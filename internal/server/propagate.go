@@ -44,6 +44,14 @@ type propagator struct {
 	aofSize   int64
 	lastFsync time.Time
 	rewrite   *bytes.Buffer
+	// everActive is set, and never cleared, the first time the stream gets a
+	// consumer (the AOF, a rewrite or the replication backlog). Until then
+	// propagate returns without taking mu, so a server used purely as a
+	// cache does not serialize its writes on this lock. It is set under mu
+	// at the snapshot point that starts the consumer, while writers are
+	// excluded from the shards being captured: a write therefore either
+	// lands in that snapshot or sees the flag.
+	everActive atomic.Bool
 
 	writerOnce sync.Once
 	writerDone chan struct{}
@@ -65,7 +73,7 @@ var (
 
 // propagate encodes and distributes commands. wrap forces MULTI/EXEC.
 func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
-	if len(cmds) == 0 {
+	if len(cmds) == 0 || !p.everActive.Load() {
 		return
 	}
 	p.mu.Lock()
@@ -149,6 +157,7 @@ func (p *propagator) openAOF() error {
 	if st != nil {
 		p.aofSize = st.Size()
 	}
+	p.everActive.Store(true)
 	p.aofFile = f
 	p.lastDB = -1
 	p.writerOnce.Do(func() { go p.aofWriter() })
@@ -294,6 +303,7 @@ func (s *Server) rewriteAOF() error {
 	}
 	s.keyspace.BeginSnapshot(func() {
 		p.mu.Lock()
+		p.everActive.Store(true)
 		p.rewrite = &bytes.Buffer{}
 		p.lastDB = -1
 		p.mu.Unlock()
@@ -396,6 +406,7 @@ func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
 		p.server.log.Warn("reopening the AOF failed, AOF logging stopped", "err", err)
 		return errors.Join(renameErr, err)
 	}
+	p.everActive.Store(true)
 	p.aofFile = nf
 	if st, err := nf.Stat(); err == nil {
 		p.aofSize = st.Size()

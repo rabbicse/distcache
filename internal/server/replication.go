@@ -337,6 +337,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	var buf bytes.Buffer
 	err := s.writeSnapshot(&buf, func() {
 		p.mu.Lock()
+		p.everActive.Store(true)
 		if p.backlog == nil {
 			p.backlog = newBacklog(int(s.cfg.ReplBacklogSize.Load()), p.offset)
 		}
