@@ -624,7 +624,7 @@ func (e *scriptEngine) scriptClient(c *Ctx) *Client {
 	sc.name.Store("")
 	sc.libName.Store("")
 	sc.libVer.Store("")
-	sc.lastCmd.Store("")
+	sc.setLastCmd("")
 	return sc
 }
 

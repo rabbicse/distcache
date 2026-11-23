@@ -436,7 +436,7 @@ func (s *Server) loadAOF(path string) error {
 	fake := &Client{s: s, isMaster: true, proto: 2, authed: true, user: "default"}
 	fake.writer = resp.NewWriter(nil, 2)
 	fake.name.Store("aof-loader")
-	fake.lastCmd.Store("")
+	fake.setLastCmd("")
 	r := resp.NewReader(br, 1<<16)
 	r.MaxBulkLen = resp.Unlimited
 	r.MaxMultiBulk = resp.Unlimited

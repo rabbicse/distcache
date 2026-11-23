@@ -795,7 +795,7 @@ func bzpopGeneric(c *Ctx, max bool) {
 			c.DB.Delete(key)
 		}
 		c.Dirty(1)
-		c.keys = []string{key}
+		c.setKeys(key)
 		c.RewriteStrings("ZREM", key, ms[0].member)
 		c.W.WriteArrayLen(3)
 		c.W.WriteBulk(k)
@@ -827,7 +827,7 @@ func zmpopCore(c *Ctx, keys []string, max bool, count int64) bool {
 			c.DB.Delete(key)
 		}
 		c.Dirty(int64(len(ms)))
-		c.keys = []string{key}
+		c.setKeys(key)
 		args := []string{"ZREM", key}
 		for _, m := range ms {
 			args = append(args, m.member)

@@ -73,6 +73,10 @@ type Server struct {
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener
 
+	// expireHook is onKeyExpired as a function value, built once so a
+	// command's database handle does not allocate a closure.
+	expireHook storage.ExpireHook
+
 	// unixTime is the wall clock in seconds, refreshed by the cron. Client
 	// idle tracking reads it instead of the system clock on every command.
 	unixTime atomic.Int64
@@ -143,6 +147,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		ready:     make(chan struct{}),
 	}
 	s.unixTime.Store(time.Now().Unix())
+	s.expireHook = s.onKeyExpired
 	s.stats.lastSaveTime.Store(time.Now().Unix())
 	s.stats.lastBgsaveOK.Store(true)
 	s.stats.lastAofRewriteOK.Store(true)

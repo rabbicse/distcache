@@ -162,7 +162,8 @@ func cmdSet(c *Ctx) {
 		c.Rewrite([]byte("SET"), c.Args[1], val, []byte("PXAT"), formatInt(exp.at))
 	} else if exp.keepTTL {
 		c.Rewrite([]byte("SET"), c.Args[1], val, []byte("KEEPTTL"))
-	} else {
+	} else if len(c.Args) > 3 {
+		// Drop NX, XX and GET. A plain SET is already in its propagated form.
 		c.Rewrite([]byte("SET"), c.Args[1], val)
 	}
 	if get {

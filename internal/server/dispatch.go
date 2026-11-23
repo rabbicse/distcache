@@ -199,6 +199,32 @@ func (s *Server) waitPause(cmd *Command) {
 // keysOf extracts key names; lockAll reports whether the command needs the
 // whole keyspace locked.
 func keysOf(cmd *Command, args [][]byte) ([]string, bool) {
+	keys, lockAll, _ := keysInto(cmd, args, nil)
+	return keys, lockAll
+}
+
+// keysInto is keysOf appending to buf. ranged reports that the keys are
+// exactly the command's First/Last/Step range, in order; that common case
+// needs no position list.
+func keysInto(cmd *Command, args [][]byte, buf []string) (keys []string, lockAll, ranged bool) {
+	if cmd.Keys == nil && cmd.LockKeys == nil {
+		if cmd.First > 0 {
+			last := cmd.Last
+			if last < 0 {
+				last = len(args) + last
+			}
+			for i := cmd.First; i <= last && i < len(args); i += cmd.Step {
+				buf = append(buf, string(args[i]))
+			}
+		}
+		return buf, cmd.Has(FlagLockAll), cmd.First > 0 && cmd.Step > 0
+	}
+	keys, lockAll = keysSlow(cmd, args)
+	return keys, lockAll, false
+}
+
+// keysSlow handles commands whose keys come from a KeysFunc or LockKeys.
+func keysSlow(cmd *Command, args [][]byte) ([]string, bool) {
 	pos, lockAll := cmd.KeyPositions(args)
 	if cmd.LockKeys != nil {
 		extra, all := cmd.LockKeys(args)
@@ -225,8 +251,12 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	start := time.Now()
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
-	keys, lockAll := keysOf(cmd, args)
-	ctx := &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, keys: keys, inScript: inScript}
+	ctx := &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
+	keys, lockAll, ranged := keysInto(cmd, args, ctx.keyBuf[:0])
+	ctx.keys = keys
+	if ranged {
+		ctx.keyFirst, ctx.keyStep = cmd.First, cmd.Step
+	}
 	ctx.isMaster = c != nil && c.isMaster
 	ctx.inMulti = locked && !inScript
 	// Scripts always run under LockAll; EXEC may hold only the shards of the
@@ -234,7 +264,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	ctx.allLocks = locked && (inScript || unit.allLocks)
 	ctx.keysLocked = locked
 	write := cmd.Has(FlagWrite)
-	ctx.DB = s.newDB(c, write, now.UnixMilli())
+	s.initDB(&ctx.db, c, write, now.UnixMilli())
+	ctx.DB = &ctx.db
 	ctx.canBlock = cmd.Has(FlagBlocking) && !locked && c != nil
 
 	if locked {
@@ -246,7 +277,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		// else (snapshot barrier, propagation, write stats).
 		lockWrite := write || cmd.Has(FlagExclusive)
 		ctx.writeLocked = lockWrite
-		ctx.unit = &executionUnit{db: -1}
+		ctx.ownUnit = executionUnit{db: -1, commands: ctx.unitBuf[:0]}
+		ctx.unit = &ctx.ownUnit
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
 		if barrier {
 			s.keyspace.HoldSnapshots()
@@ -343,7 +375,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		s.stats.errorReplies.Add(1)
 	}
 	if c != nil {
-		c.lastCmd.Store(cmd.Name)
+		c.lastCmd.Store(&cmd.Name)
 		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
 			s.slowlog.maybeAdd(s, c, args, dur)
 		}
@@ -352,7 +384,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 }
 
 func (s *Server) newDB(c *Client, write bool, nowMs int64) *storage.DB {
-	db := &storage.DB{KS: s.keyspace, Write: write, Now: nowMs}
+	db := &storage.DB{}
+	s.initDB(db, c, write, nowMs)
+	return db
+}
+
+// initDB fills a database handle for one command of client c.
+func (s *Server) initDB(db *storage.DB, c *Client, write bool, nowMs int64) {
+	*db = storage.DB{KS: s.keyspace, Write: write, Now: nowMs, OnExpire: s.expireHook}
 	if c != nil {
 		db.Idx = c.db
 		db.NoTouch = c.noTouch
@@ -361,8 +400,6 @@ func (s *Server) newDB(c *Client, write bool, nowMs int64) *storage.DB {
 		}
 	}
 	db.ReplicaMode = s.replication.isReplica()
-	db.OnExpire = func(dbi int, key string) { s.onKeyExpired(dbi, key) }
-	return db
 }
 
 // runHandler executes the handler and its post-processing (memory

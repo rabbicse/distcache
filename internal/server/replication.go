@@ -731,7 +731,7 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 	mc.name.Store("")
 	mc.libName.Store("")
 	mc.libVer.Store("")
-	mc.lastCmd.Store("")
+	mc.setLastCmd("")
 	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
 	ackStop := make(chan struct{})

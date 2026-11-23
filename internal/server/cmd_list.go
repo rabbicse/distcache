@@ -631,7 +631,7 @@ func bpopGeneric(c *Ctx, left bool) {
 		} else {
 			c.Rewrite([]byte("RPOP"), k)
 		}
-		c.keys = []string{key}
+		c.setKeys(key)
 		c.W.WriteArrayLen(2)
 		c.W.WriteBulk(k)
 		c.W.WriteBulk(v)
@@ -725,7 +725,7 @@ func lmpopCore(c *Ctx, keys []string, left bool, count int64) bool {
 			op = "LPOP"
 		}
 		c.RewriteStrings(op, key, strconv.FormatInt(n, 10))
-		c.keys = []string{key}
+		c.setKeys(key)
 		return true
 	}
 	return false

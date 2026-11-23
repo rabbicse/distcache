@@ -156,10 +156,15 @@ type Ctx struct {
 	unit  *executionUnit
 	dirty int64
 	// prop replaces the propagated commands when set.
-	prop     [][][]byte
-	propSet  bool
-	keys     []string
-	allLocks bool // every shard is already locked (lockall command, EXEC with LockAll, script)
+	prop    [][][]byte
+	propSet bool
+	keys    []string
+	// keyFirst and keyStep describe keys when it was taken straight from the
+	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then
+	// returns the string already built instead of converting again. keyStep
+	// is 0 when keys came from anywhere else.
+	keyFirst, keyStep int
+	allLocks          bool // every shard is already locked (lockall command, EXEC with LockAll, script)
 	// keysLocked reports that the shards of keysOf(Cmd, Args) are already
 	// locked by call or by the enclosing EXEC, so withKeys must not relock.
 	keysLocked bool
@@ -179,6 +184,15 @@ type Ctx struct {
 	blockState      any
 	blockDeadlineMs int64
 	errored         bool
+
+	// Storage for values every command needs, kept inside the context so a
+	// command costs one allocation for all of them: the database handle DB
+	// points to, the execution unit of a top-level command with room for
+	// its propagated form, and the names of up to two keys.
+	db      storage.DB
+	ownUnit executionUnit
+	unitBuf [1]propagatedCommand
+	keyBuf  [2]string
 }
 
 // NowMs returns the command's frozen data-path time in Unix milliseconds. It
@@ -210,8 +224,25 @@ type propagatedCommand struct {
 	args [][]byte
 }
 
-// Arg returns argument i as a string.
-func (c *Ctx) Arg(i int) string { return string(c.Args[i]) }
+// Arg returns argument i as a string. For a key argument it returns the
+// string that keysInto already built.
+func (c *Ctx) Arg(i int) string {
+	if c.keyStep != 0 {
+		if d := i - c.keyFirst; d >= 0 && d%c.keyStep == 0 {
+			if j := d / c.keyStep; j < len(c.keys) {
+				return c.keys[j]
+			}
+		}
+	}
+	return string(c.Args[i])
+}
+
+// setKeys replaces the keys this command is treated as touching (a blocking
+// multi-key command narrows them to the key it served).
+func (c *Ctx) setKeys(keys ...string) {
+	c.keys = keys
+	c.keyStep = 0
+}
 
 // NArgs returns the number of arguments including the command name.
 func (c *Ctx) NArgs() int { return len(c.Args) }

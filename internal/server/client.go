@@ -63,7 +63,7 @@ type Client struct {
 
 	created         time.Time
 	lastInteraction atomic.Int64
-	lastCmd         atomic.Value
+	lastCmd         atomic.Pointer[string] // name of the last command; see setLastCmd
 	blockedNow      atomic.Bool
 	unblockCh       chan int
 	replyMode       int
@@ -97,7 +97,7 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.name.Store("")
 	c.libName.Store("")
 	c.libVer.Store("")
-	c.lastCmd.Store("NULL")
+	c.setLastCmd("NULL")
 	c.lastInteraction.Store(time.Now().Unix())
 	c.multiLen.Store(-1)
 	c.authed = !s.cfg.RequirePassSet.Load()
@@ -266,6 +266,19 @@ func (c *Client) closePushLocked() {
 	}
 }
 
+// setLastCmd records a command name that is not in the command table. The
+// dispatcher stores a pointer to the Command's own name instead, which costs
+// nothing per command.
+func (c *Client) setLastCmd(name string) { c.lastCmd.Store(&name) }
+
+// lastCommand returns the name of the last command the client ran.
+func (c *Client) lastCommand() string {
+	if p := c.lastCmd.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
 // startPush lazily starts the goroutine delivering out-of-band messages
 // (pub/sub, MONITOR) so slow subscribers never block publishers.
 func (c *Client) startPush() {
@@ -358,5 +371,5 @@ func (c *Client) info() string {
 	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd=%s user=%s redir=-1 resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, c.lastCmd.Load().(string), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }

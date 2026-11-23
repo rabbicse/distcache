@@ -84,7 +84,7 @@ func (s *Server) NewSession() *Session {
 	c.name.Store("")
 	c.libName.Store("")
 	c.libVer.Store("")
-	c.lastCmd.Store("NULL")
+	c.setLastCmd("NULL")
 	c.lastInteraction.Store(time.Now().Unix())
 	c.multiLen.Store(-1)
 	ss.c = c
