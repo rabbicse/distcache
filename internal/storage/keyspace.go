@@ -13,6 +13,7 @@ package storage
 import (
 	"hash/maphash"
 	"math/rand/v2"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -138,12 +139,22 @@ type Shard struct {
 	lockWait atomic.Int64 // nanoseconds spent blocked acquiring mu
 }
 
-// lock acquires the shard lock, timing the wait only when the fast
-// TryLock path fails so uncontended locking makes no clock calls.
+// lock acquires the shard lock. A goroutine that finds it taken yields and
+// retries a few times before it parks: commands hold a shard for well under
+// a microsecond, so the lock is usually free again by then, while parking
+// costs a wake-up per command and, once waiters queue, turns a hot key into
+// a convoy. The wait is timed only on the parking path, so neither the fast
+// path nor the retries read the clock.
 func (sh *Shard) lock(write bool) {
 	if write {
 		if sh.mu.TryLock() {
 			return
+		}
+		for range lockYields {
+			runtime.Gosched()
+			if sh.mu.TryLock() {
+				return
+			}
 		}
 		start := time.Now()
 		sh.mu.Lock()
@@ -153,10 +164,21 @@ func (sh *Shard) lock(write bool) {
 	if sh.mu.TryRLock() {
 		return
 	}
+	for range lockYields {
+		runtime.Gosched()
+		if sh.mu.TryRLock() {
+			return
+		}
+	}
 	start := time.Now()
 	sh.mu.RLock()
 	sh.lockWait.Add(int64(time.Since(start)))
 }
+
+// lockYields is how many times lock yields and retries before parking. It is
+// kept small because a goroutine that keeps yielding still uses a CPU: with
+// a slow command holding the shard, waiters give up after this many tries.
+const lockYields = 16
 
 // Keyspace is the full multi-database dataset.
 type Keyspace struct {
