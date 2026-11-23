@@ -158,11 +158,17 @@ func (c *Console) startSampler() {
 	src := func() (server.StatsSnapshot, latency) {
 		return c.srv.Stats(), queryLatency(db)
 	}
+	s.mu.Lock()
+	first := s.changed // closed by the first add
+	s.mu.Unlock()
 	go func() {
 		defer close(finished)
 		defer stopTick()
 		s.run(ticks, done, src)
 	}()
+	// Wait for run's immediate sample, so a page rendered right after start
+	// already has its tiles and heatmap.
+	<-first
 	c.sampler = s
 	c.stopSampler = func() {
 		close(done)
