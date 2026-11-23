@@ -35,6 +35,7 @@ type Config struct {
 	DataSize int           // value size in bytes
 	Tests    []string      // test names, see DefaultTests
 	KeySpace int           // random keys key:<n> with n < KeySpace; 0 uses one fixed key
+	Spread   bool          // collection tests use one collection per random key
 	Duration time.Duration // run each test for this long instead of Requests
 }
 
@@ -74,45 +75,57 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// cmdGen appends one command to dst; key is already formatted.
-type cmdGen func(dst []byte, key string, val string, rnd *rand.Rand) []byte
+// cmdGen appends one command to dst; key is already formatted. spread makes
+// the list, set, hash and sorted-set tests use one collection per key
+// instead of a single shared one.
+type cmdGen func(dst []byte, key string, val string, rnd *rand.Rand, spread bool) []byte
+
+// collection names the key of a collection test: the fixed name (every
+// client writes the same key, as redis-benchmark does) or, when spread, a
+// name derived from the random key.
+func collection(name, key string, spread bool) string {
+	if spread {
+		return name + ":" + key
+	}
+	return name
+}
 
 var generators = map[string]cmdGen{
-	"flushall": func(dst []byte, _, _ string, _ *rand.Rand) []byte {
+	"flushall": func(dst []byte, _, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "FLUSHALL")
 	},
-	"ping": func(dst []byte, _, _ string, _ *rand.Rand) []byte {
+	"ping": func(dst []byte, _, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "PING")
 	},
-	"set": func(dst []byte, k, v string, _ *rand.Rand) []byte {
+	"set": func(dst []byte, k, v string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "SET", k, v)
 	},
-	"get": func(dst []byte, k, _ string, _ *rand.Rand) []byte {
+	"get": func(dst []byte, k, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "GET", k)
 	},
-	"incr": func(dst []byte, k, _ string, _ *rand.Rand) []byte {
+	"incr": func(dst []byte, k, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "INCR", "counter:"+k)
 	},
-	"lpush": func(dst []byte, _, v string, _ *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "LPUSH", "mylist", v)
+	"lpush": func(dst []byte, k, v string, _ *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "LPUSH", collection("mylist", k, spread), v)
 	},
-	"rpush": func(dst []byte, _, v string, _ *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "RPUSH", "mylist", v)
+	"rpush": func(dst []byte, k, v string, _ *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "RPUSH", collection("mylist", k, spread), v)
 	},
-	"lpop": func(dst []byte, _, _ string, _ *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "LPOP", "mylist")
+	"lpop": func(dst []byte, k, _ string, _ *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "LPOP", collection("mylist", k, spread))
 	},
-	"rpop": func(dst []byte, _, _ string, _ *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "RPOP", "mylist")
+	"rpop": func(dst []byte, k, _ string, _ *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "RPOP", collection("mylist", k, spread))
 	},
-	"sadd": func(dst []byte, _, _ string, rnd *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "SADD", "myset", "element:"+strconv.Itoa(rnd.IntN(1_000_000)))
+	"sadd": func(dst []byte, k, _ string, rnd *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "SADD", collection("myset", k, spread), "element:"+strconv.Itoa(rnd.IntN(1_000_000)))
 	},
-	"hset": func(dst []byte, k, v string, _ *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "HSET", "myhash", "element:"+k, v)
+	"hset": func(dst []byte, k, v string, _ *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "HSET", collection("myhash", k, spread), "element:"+k, v)
 	},
-	"zadd": func(dst []byte, _, _ string, rnd *rand.Rand) []byte {
-		return resp.AppendCommandStrings(dst, "ZADD", "myzset", strconv.Itoa(rnd.IntN(1_000_000)), "element:"+strconv.Itoa(rnd.IntN(1_000_000)))
+	"zadd": func(dst []byte, k, _ string, rnd *rand.Rand, spread bool) []byte {
+		return resp.AppendCommandStrings(dst, "ZADD", collection("myzset", k, spread), strconv.Itoa(rnd.IntN(1_000_000)), "element:"+strconv.Itoa(rnd.IntN(1_000_000)))
 	},
 }
 
@@ -212,7 +225,7 @@ func (s *shared) client(capN int, dialed *sync.WaitGroup, begin <-chan struct{})
 		}
 		buf = buf[:0]
 		for range n {
-			buf = s.gen(buf, s.key(rnd), s.val, rnd)
+			buf = s.gen(buf, s.key(rnd), s.val, rnd, s.cfg.Spread)
 		}
 		t0 := time.Now()
 		if _, err := conn.Write(buf); err != nil {

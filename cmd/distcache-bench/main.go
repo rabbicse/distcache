@@ -32,6 +32,7 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	dataSize := fs.Int("d", 3, "data size of SET/LPUSH/HSET values in bytes")
 	tests := fs.String("t", strings.Join(DefaultTests, ","), "comma-separated tests")
 	keySpace := fs.Int("r", 0, "use random keys in the range [0, r)")
+	spread := fs.Bool("spread", false, "list, set, hash and sorted-set tests use one collection per random key (needs -r) instead of a single shared key")
 	quiet := fs.Bool("q", false, "quiet: one line per test")
 	csv := fs.Bool("csv", false, "output CSV: test,ops_per_sec,p50_us,p95_us,p99_us")
 	duration := fs.Duration("duration", 0, "run each test for this long instead of -n requests")
@@ -47,6 +48,7 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 		DataSize: *dataSize,
 		Tests:    strings.Split(*tests, ","),
 		KeySpace: *keySpace,
+		Spread:   *spread,
 		Duration: *duration,
 	})
 	if err != nil {

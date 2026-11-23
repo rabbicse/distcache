@@ -1,7 +1,9 @@
 package main
 
 import (
+	"math/rand/v2"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,5 +98,23 @@ func TestRun_DurationMode(t *testing.T) {
 	}
 	if r.Seconds < d.Seconds() || r.Seconds > 5 {
 		t.Errorf("got %.3fs, want within [%v, 5s]", r.Seconds, d)
+	}
+}
+
+// TestGenerators_SpreadUsesOneCollectionPerKey checks that the collection
+// tests share one key by default and derive the key from the random key
+// when spread is set.
+func TestGenerators_SpreadUsesOneCollectionPerKey(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for test, name := range map[string]string{"lpush": "mylist", "rpush": "mylist", "lpop": "mylist", "rpop": "mylist", "sadd": "myset", "hset": "myhash", "zadd": "myzset"} {
+		gen := generators[test]
+		shared := string(gen(nil, "key:7", "v", rnd, false))
+		if !strings.Contains(shared, "\r\n"+name+"\r\n") {
+			t.Errorf("%s without spread: %q does not use the key %q", test, shared, name)
+		}
+		spread := string(gen(nil, "key:7", "v", rnd, true))
+		if !strings.Contains(spread, "\r\n"+name+":key:7\r\n") {
+			t.Errorf("%s with spread: %q does not use the key %q", test, spread, name+":key:7")
+		}
 	}
 }
