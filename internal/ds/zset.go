@@ -37,6 +37,49 @@ func (n *ZNode) Next() *ZNode { return n.level[0].forward }
 // Prev returns the previous node in score order.
 func (n *ZNode) Prev() *ZNode { return n.backward }
 
+// newNode allocates a node with lvl levels. Walking the list reads a node's
+// score and then its level array, so the two belong in one allocation: a hop
+// then touches one object instead of two. With zslP = 0.25 all but one node
+// in 256 has at most four levels; those sizes come as a single object, and
+// taller nodes fall back to a separate array.
+func newNode(member string, score float64, lvl int) *ZNode {
+	switch lvl {
+	case 1:
+		n := &struct {
+			ZNode
+			levels [1]zlevel
+		}{}
+		n.level = n.levels[:]
+		n.Member, n.Score = member, score
+		return &n.ZNode
+	case 2:
+		n := &struct {
+			ZNode
+			levels [2]zlevel
+		}{}
+		n.level = n.levels[:]
+		n.Member, n.Score = member, score
+		return &n.ZNode
+	case 3:
+		n := &struct {
+			ZNode
+			levels [3]zlevel
+		}{}
+		n.level = n.levels[:]
+		n.Member, n.Score = member, score
+		return &n.ZNode
+	case 4:
+		n := &struct {
+			ZNode
+			levels [4]zlevel
+		}{}
+		n.level = n.levels[:]
+		n.Member, n.Score = member, score
+		return &n.ZNode
+	}
+	return &ZNode{Member: member, Score: score, level: make([]zlevel, lvl)}
+}
+
 type skiplist struct {
 	header, tail *ZNode
 	length       int
@@ -84,7 +127,7 @@ func (z *skiplist) insert(score float64, member string) *ZNode {
 		}
 		z.level = lvl
 	}
-	x = &ZNode{Member: member, Score: score, level: make([]zlevel, lvl)}
+	x = newNode(member, score, lvl)
 	for i := 0; i < lvl; i++ {
 		x.level[i].forward = update[i].level[i].forward
 		update[i].level[i].forward = x
