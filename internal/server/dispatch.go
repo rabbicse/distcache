@@ -220,7 +220,11 @@ func keysOf(cmd *Command, args [][]byte) ([]string, bool) {
 // call executes a command. When locked is true the caller (EXEC, scripts)
 // already holds the needed shard locks and an execution unit.
 func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, unit *executionUnit, locked, inScript bool) *Ctx {
+	// One clock read serves the whole command: its duration, the keyspace
+	// time for expiry, and the LFU clock.
 	start := time.Now()
+	now := s.keyspace.NowAt(start)
+	s.keyspace.SetTime(now)
 	keys, lockAll := keysOf(cmd, args)
 	ctx := &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, keys: keys, inScript: inScript}
 	ctx.isMaster = c != nil && c.isMaster
@@ -230,7 +234,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	ctx.allLocks = locked && (inScript || unit.allLocks)
 	ctx.keysLocked = locked
 	write := cmd.Has(FlagWrite)
-	ctx.DB = s.newDB(c, write)
+	ctx.DB = s.newDB(c, write, now.UnixMilli())
 	ctx.canBlock = cmd.Has(FlagBlocking) && !locked && c != nil
 
 	if locked {
@@ -276,7 +280,6 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			}
 		}()
 		for {
-			ctx.DB.Now = s.Now().UnixMilli()
 			s.runHandler(ctx)
 			if !ctx.blocked {
 				break
@@ -311,6 +314,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			} else {
 				s.keyspace.Lock(idx, lockWrite)
 			}
+			// Time passed while the client was blocked.
+			ctx.DB.Now = s.Now().UnixMilli()
 			ctx.blocked = false
 			ctx.dirty = 0
 			ctx.prop = nil
@@ -346,8 +351,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	return ctx
 }
 
-func (s *Server) newDB(c *Client, write bool) *storage.DB {
-	db := &storage.DB{KS: s.keyspace, Write: write, Now: s.Now().UnixMilli()}
+func (s *Server) newDB(c *Client, write bool, nowMs int64) *storage.DB {
+	db := &storage.DB{KS: s.keyspace, Write: write, Now: nowMs}
 	if c != nil {
 		db.Idx = c.db
 		db.NoTouch = c.noTouch

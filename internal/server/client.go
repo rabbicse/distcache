@@ -205,7 +205,8 @@ func (s *Server) serveClient(c *Client) {
 		if args == nil {
 			continue
 		}
-		c.lastInteraction.Store(time.Now().Unix())
+		// Seconds are enough for idle time, so use the cron's cached clock.
+		c.lastInteraction.Store(s.unixTime.Load())
 		if !s.beginCommand() {
 			// Shutting down: replies to commands already run are sent, this
 			// one gets none.

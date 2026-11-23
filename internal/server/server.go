@@ -73,6 +73,10 @@ type Server struct {
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener
 
+	// unixTime is the wall clock in seconds, refreshed by the cron. Client
+	// idle tracking reads it instead of the system clock on every command.
+	unixTime atomic.Int64
+
 	clientsMu sync.RWMutex // guards clients
 	clients   map[int64]*Client
 	nextID    atomic.Int64
@@ -138,6 +142,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		done:      make(chan struct{}),
 		ready:     make(chan struct{}),
 	}
+	s.unixTime.Store(time.Now().Unix())
 	s.stats.lastSaveTime.Store(time.Now().Unix())
 	s.stats.lastBgsaveOK.Store(true)
 	s.stats.lastAofRewriteOK.Store(true)
@@ -397,7 +402,10 @@ func (s *Server) cron() {
 		}
 		loops++
 		now := time.Now()
-		s.keyspace.Clock.Store(uint32(s.Now().Unix()))
+		s.unixTime.Store(now.Unix())
+		dataNow := s.Now()
+		s.keyspace.Clock.Store(uint32(dataNow.Unix()))
+		s.keyspace.SetTime(dataNow)
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 		s.keyspace.LFUDecayTime.Store(s.cfg.LFUDecayTime.Load())
 		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() {

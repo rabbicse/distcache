@@ -748,7 +748,7 @@ func cmdMemory(c *Ctx) {
 		key := c.Arg(2)
 		var mem int64 = -1
 		c.withKeys([]string{key}, false, func() {
-			db := c.server.newDB(c.client, false)
+			db := c.server.newDB(c.client, false, c.DB.Now)
 			db.NoTouch = true
 			if e := db.Lookup(key); e != nil {
 				mem = storage.EntryOverhead + int64(len(key)) + storage.ValueBytes(e.Value)
@@ -954,7 +954,7 @@ func cmdDebug(c *Ctx) {
 		var out string
 		found := false
 		c.withKeys([]string{c.Arg(2)}, false, func() {
-			db := c.server.newDB(c.client, false)
+			db := c.server.newDB(c.client, false, c.DB.Now)
 			db.NoTouch = true
 			if e := db.Lookup(c.Arg(2)); e != nil {
 				found = true

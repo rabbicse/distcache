@@ -181,16 +181,46 @@ type Keyspace struct {
 	// now is the data-path clock (expiry, LRU/LFU). It is set once before the
 	// server starts and never mutated afterwards, so it needs no guard.
 	now func() time.Time
+	// realClock is true while now is time.Now. A caller that has just read
+	// the system clock can then pass its reading to NowAt instead of paying
+	// for a second read.
+	realClock bool
+	// lfuMin caches the LFU clock (minutes, 16 bits). Reading the system
+	// clock for every touched entry was a large share of command time.
+	lfuMin atomic.Uint32
 }
 
 // Now returns the current time according to the keyspace clock.
 func (ks *Keyspace) Now() time.Time { return ks.now() }
 
+// NowAt returns the keyspace time for a caller that has already read the
+// system clock as real: real itself, or the injected clock's reading when
+// SetClock replaced the clock.
+func (ks *Keyspace) NowAt(real time.Time) time.Time {
+	if ks.realClock {
+		return real
+	}
+	return ks.now()
+}
+
+// SetTime refreshes the cached LFU clock from t. The dispatcher calls it with
+// each command's time and the server cron on every tick, so it stores only
+// when the minute changes and stays read-mostly.
+func (ks *Keyspace) SetTime(t time.Time) {
+	m := uint32(t.Unix()/60) & 65535
+	if ks.lfuMin.Load() != m {
+		ks.lfuMin.Store(m)
+	}
+}
+
 // SetClock replaces the keyspace clock. It must be called before the
 // keyspace is shared between goroutines (i.e. before the server starts).
 func (ks *Keyspace) SetClock(now func() time.Time) {
 	ks.now = now
-	ks.Clock.Store(uint32(now().Unix()))
+	ks.realClock = false
+	t := now()
+	ks.Clock.Store(uint32(t.Unix()))
+	ks.SetTime(t)
 }
 
 // New creates a keyspace with nshards shards (power of two) and ndb DBs.
@@ -199,13 +229,14 @@ func New(nshards, ndb int) *Keyspace {
 		nshards = 256
 	}
 	ks := &Keyspace{
-		shards:  make([]*Shard, nshards),
-		mask:    uint64(nshards - 1),
-		NumDB:   ndb,
-		seed:    maphash.MakeSeed(),
-		sizes:   make([]atomic.Int64, ndb),
-		expires: make([]atomic.Int64, ndb),
-		now:     time.Now,
+		shards:    make([]*Shard, nshards),
+		mask:      uint64(nshards - 1),
+		NumDB:     ndb,
+		seed:      maphash.MakeSeed(),
+		sizes:     make([]atomic.Int64, ndb),
+		expires:   make([]atomic.Int64, ndb),
+		now:       time.Now,
+		realClock: true,
 	}
 	for i := range ks.shards {
 		sh := &Shard{dbs: make([]dbShard, ndb)}
@@ -215,6 +246,7 @@ func New(nshards, ndb int) *Keyspace {
 		ks.shards[i] = sh
 	}
 	ks.Clock.Store(uint32(ks.now().Unix()))
+	ks.SetTime(ks.now())
 	ks.LFULogFactor.Store(10)
 	ks.LFUDecayTime.Store(1)
 	return ks
@@ -342,7 +374,14 @@ func (ks *Keyspace) ExpiresCount(db int) int64 { return ks.expires[db].Load() }
 
 const lfuInitVal = 5
 
-func (ks *Keyspace) lfuMinutes() uint32 { return uint32(ks.now().Unix()/60) & 65535 }
+// lfuMinutes returns the LFU clock: the value cached by SetTime, or a direct
+// reading when a test injected its own clock.
+func (ks *Keyspace) lfuMinutes() uint32 {
+	if ks.realClock {
+		return ks.lfuMin.Load()
+	}
+	return uint32(ks.now().Unix()/60) & 65535
+}
 
 func (ks *Keyspace) lfuDecr(word uint32) uint32 {
 	ldt := word >> 8
