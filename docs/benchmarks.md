@@ -22,8 +22,10 @@ DistCache is **not faster than Redis overall** today.
   served about 190 times more `GET`s per second than Redis.
 
 So the multi-core design pays off for isolation between clients, not yet
-for raw throughput. Closing the throughput gap is the next planned piece of
-work (see the end of this page).
+for raw throughput. The numbers in this summary are from 2026-11-23. A first
+round of throughput work has since brought pipelined commands level with
+Redis and halved the hot-key gap; see
+[After the first round of throughput work](#after-the-first-round-of-throughput-work-2026-11-24).
 
 ## How it was measured
 
@@ -162,6 +164,50 @@ allocations per command, running a pipeline's commands for one shard under
 one lock, a log that does not serialize every write behind one mutex, and
 per-shard counters. The results on this page are the baseline it has to
 beat.
+
+## After the first round of throughput work (2026-11-24)
+
+The first five changes from the list above are in: one clock read per
+command, about six allocations per `SET` instead of sixteen, a short
+yield-and-retry before a goroutine parks on a shard lock, a sorted-set node
+that keeps its levels in the same allocation, and no propagation mutex while
+nothing consumes the stream.
+
+Measured with `scripts/bench-compare.sh`: the builds take turns inside one
+container, the server pinned to four CPUs and the load tool to the other
+four, three rounds each. Thousands of operations per second, median of the
+three; `before` is the code the tables above were measured on.
+
+| Load | Command | Before | After | Change | Redis 8.4.8 | After ÷ Redis |
+|---|---|---:|---:|---:|---:|---:|
+| 50 clients | `SET` | 257 | 282 | +10% | 202 | **1.40** |
+| 50 clients | `GET` | 282 | 291 | +3% | 215 | **1.35** |
+| 50 clients, pipeline 16 | `SET` | 715 | 952 | +33% | 1,007 | 0.95 |
+| 50 clients, pipeline 16 | `GET` | 940 | 1,100 | +17% | 1,159 | 0.95 |
+| 500 clients, pipeline 16 | `SET` | 688 | 900 | +31% | 936 | 0.96 |
+| 500 clients, pipeline 16 | `GET` | 888 | 1,120 | +26% | 1,105 | 1.01 |
+| 50 clients, pipeline 16, many keys | `SADD` | 683 | 841 | +23% | 738 | **1.14** |
+| 50 clients, pipeline 16, many keys | `HSET` | 649 | 687 | +6% | 836 | 0.82 |
+| 50 clients, pipeline 16, many keys | `ZADD` | 400 | 478 | +19% | 506 | 0.94 |
+| 50 clients, pipeline 16, one key | `SADD` | 382 | 632 | +66% | 723 | 0.87 |
+| 50 clients, pipeline 16, one key | `ZADD` | 74 | 120 | +63% | 194 | 0.62 |
+| 50 clients, one key | `ZADD` | 65 | 110 | +70% | 148 | 0.74 |
+
+What changed in the picture:
+
+- Without pipelining DistCache was already ahead of Redis in its default
+  configuration and still is, by about 1.4 times.
+- With pipelining it has gone from 0.6 to 0.8 times Redis to within about 5%
+  of it. It is level, not ahead.
+- One hot key is still the weak spot, but the gap has roughly halved: from
+  0.4 to 0.5 times Redis to 0.6 to 0.9 times.
+
+Runs of the same cell differ by up to 20%, so read single-digit changes as
+noise. Redis with `--io-threads` was not re-measured in this round; it was
+ahead by 1.3 to 4.8 times before and nothing here changes how connections
+are served. Still open from the list: the append-only log's global mutex,
+running a pipeline's commands for one shard under one lock, and the
+remaining allocations in the protocol reader.
 
 ## Limits of these numbers
 

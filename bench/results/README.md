@@ -44,6 +44,19 @@ docker run --rm -v "$PWD":/work -v /tmp/dc-linux-bin:/work/bin -w /work \
 Keep the machine idle while it runs: a build or a test run on the host
 during a cell changes that cell's numbers by tens of percent.
 
+## Comparing two builds
+
+`scripts/bench-compare.sh old=master new=WORKTREE redis` builds each git ref,
+then lets the builds (and optionally Redis) take turns inside one container,
+with the server and the load tool pinned to separate CPUs. Because the
+variants alternate, slow drift of the machine affects them alike; use it,
+not two separate `make bench` runs, to judge a performance change. On a
+laptop, keep it awake (`caffeinate -s` on macOS): a machine that sleeps
+mid-run looks like a hung server.
+
+`distcache-bench -spread` makes the list, set, hash and sorted-set tests use
+one collection per random key instead of the single shared key.
+
 ## Environment variables for `scripts/bench.sh`
 
 - `BENCH_N`: requests per test (default 1000000).
