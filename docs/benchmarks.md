@@ -26,6 +26,9 @@ for raw throughput. The numbers in this summary are from 2026-11-23. A first
 round of throughput work has since brought pipelined commands level with
 Redis and halved the hot-key gap; see
 [After the first round of throughput work](#after-the-first-round-of-throughput-work-2026-11-24).
+On a Linux server with the load tool on separate cores, DistCache is ahead of
+Redis on `SET` and `GET` with and without pipelining; see
+[On a Linux server](#on-a-linux-server-and-a-change-that-did-not-help-2026-12-02).
 
 ## How it was measured
 
@@ -205,9 +208,51 @@ What changed in the picture:
 Runs of the same cell differ by up to 20%, so read single-digit changes as
 noise. Redis with `--io-threads` was not re-measured in this round; it was
 ahead by 1.3 to 4.8 times before and nothing here changes how connections
-are served. Still open from the list: the append-only log's global mutex,
-running a pipeline's commands for one shard under one lock, and the
-remaining allocations in the protocol reader.
+are served. Still open from the list: the append-only log's global mutex
+and the remaining allocations in the protocol reader. Running a pipeline's
+commands for one shard under one lock was tried and dropped; see
+[On a Linux server](#on-a-linux-server-and-a-change-that-did-not-help-2026-12-02).
+
+## On a Linux server, and a change that did not help (2026-12-02)
+
+The same `scripts/bench-compare.sh` run, three rounds per variant, on a
+4-core, 8-thread Intel Core i7-4790 desktop with Ubuntu (kernel 6.8), Redis
+8.4.8 in Docker. The server ran on cores 0 and 1 and the load tool on cores
+2 and 3, each with its hyperthread pair, so they shared no core. Other
+services on that machine (a MongoDB replica set and ClickHouse) used about
+1.7 cores throughout. The variants took turns, so that load hit each of them
+alike, but treat differences under about 5% as noise.
+
+Thousands of operations per second, median of three runs:
+
+| Load | Command | DistCache | With pipeline batching | Redis 8.4.8 |
+|---|---|---:|---:|---:|
+| 50 clients, no pipelining | GET | 254 | 246 | 194 |
+| | SET | 240 | 240 | 185 |
+| 50 clients, 16 per batch | GET | 1228 | 1168 | 1114 |
+| | SET | 988 | 961 | 900 |
+| 500 clients, 16 per batch | GET | 1181 | 1117 | 953 |
+| | SET | 964 | 906 | 846 |
+| Many keys, 16 per batch | HSET | 819 | 798 | 829 |
+| | SADD | 824 | 792 | 736 |
+| | ZADD | 510 | 474 | 558 |
+| One key, 16 per batch | SADD | 753 | 545 | 819 |
+| | ZADD | 157 | 166 | 260 |
+| One key, no pipelining | ZADD | 151 | 155 | 130 |
+
+On this machine the build from the previous round is ahead of Redis on
+`SET` and `GET` with and without pipelining, by 1.1 to 1.3 times, and on
+`SADD` over many keys. Redis is still ahead on writes to one hot key (by up
+to 1.65 times for `ZADD`) and on `ZADD` over many keys.
+
+"With pipeline batching" kept a client's shard locks from one pipelined
+command to the next when both needed the same shards, to save the hand-off
+on a hot key. It made things worse: 28% slower on `SADD` to one key, 3 to 7%
+slower elsewhere, and only 6% faster on `ZADD` to one key. The likely reason
+is that holding a hot shard for several commands makes the other clients
+wait long enough to park, and waking them costs more than the hand-offs it
+saved; the per-command check for a buffered next command costs the rest.
+The change was not kept.
 
 ## Limits of these numbers
 

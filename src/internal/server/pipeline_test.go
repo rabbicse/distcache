@@ -1,6 +1,7 @@
-// Tests for running pipelined commands under one acquisition of their shard
-// locks (Client.holdLocks): results stay exact, every command that needs
-// other locks releases the held ones first, and nothing deadlocks or starves.
+// Pipelining under concurrency: many clients sending deep pipelines on a hot
+// key, mixed with commands that take locks of their own (EXEC, EVAL, KEYS,
+// blocking pops), eviction, CLIENT PAUSE and BGSAVE. Results must stay exact
+// and nothing may deadlock or starve.
 
 package server_test
 
@@ -78,7 +79,7 @@ func runClients(t *testing.T, addr string, n int, limit time.Duration, fn func(i
 	}
 }
 
-func TestPipelineLocks_HotKeyCountersStayExact(t *testing.T) {
+func TestPipeline_HotKeyCountersStayExact(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	const clients, rounds, depth = 16, 20, 100
 	runClients(t, addr, clients, 30*time.Second, func(_ int, c *testutil.Client) {
@@ -98,11 +99,11 @@ func TestPipelineLocks_HotKeyCountersStayExact(t *testing.T) {
 	}
 }
 
-// Every command here either needs different locks than the one before it or
-// takes locks on its own (EXEC, EVAL, KEYS, SCAN, FLUSHDB, blocking pops).
+// Every command here either needs different shards than the one before it or
+// takes locks on its own (EXEC, EVAL, KEYS, SCAN, blocking pops).
 // Running them back to back in pipelines from many clients must neither
 // deadlock nor lose a write.
-func TestPipelineLocks_MixedCommandsDoNotDeadlock(t *testing.T) {
+func TestPipeline_MixedCommandsDoNotDeadlock(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	const clients, rounds = 12, 30
 	runClients(t, addr, clients, 60*time.Second, func(i int, c *testutil.Client) {
@@ -140,9 +141,9 @@ func TestPipelineLocks_MixedCommandsDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// A long pipeline on a hot key gives the locks up every maxHeldCommands
-// commands, so a second client's single commands keep getting through.
-func TestPipelineLocks_LongPipelineDoesNotStarveOthers(t *testing.T) {
+// While deep pipelines hammer a hot key, a second client's single commands
+// keep getting through.
+func TestPipeline_LongPipelineDoesNotStarveOthers(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -178,9 +179,8 @@ func TestPipelineLocks_LongPipelineDoesNotStarveOthers(t *testing.T) {
 	wg.Wait()
 }
 
-// Eviction locks shards of its own choosing, so a client holding locks from
-// its previous command must give them up before evicting.
-func TestPipelineLocks_EvictionDuringPipelines(t *testing.T) {
+// Eviction locks shards of its own choosing while pipelined writes run.
+func TestPipeline_EvictionDuringPipelines(t *testing.T) {
 	_, addr := testutil.StartServer(t, func(c *config.Config) {
 		c.MaxMemoryPolicy.Store(config.PolicyAllKeysLRU)
 	})
@@ -207,8 +207,8 @@ func TestPipelineLocks_EvictionDuringPipelines(t *testing.T) {
 }
 
 // CLIENT PAUSE and BGSAVE take effect between pipelined commands without
-// deadlocking against clients that hold shard locks.
-func TestPipelineLocks_PauseAndBgsaveDuringPipelines(t *testing.T) {
+// deadlocking against pipelining clients.
+func TestPipeline_PauseAndBgsaveDuringPipelines(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	stop := make(chan struct{})
 	admin := testutil.MustDial(t, addr)

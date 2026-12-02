@@ -7,7 +7,6 @@ package resp
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -66,53 +65,6 @@ func NewReader(r io.Reader, size int) *Reader {
 // Buffered returns the number of bytes that can be read without blocking.
 // The server uses it to batch replies for pipelined requests.
 func (r *Reader) Buffered() int { return r.br.Buffered() }
-
-// CommandBuffered reports whether a complete multibulk request is already
-// buffered, so the next ReadCommand returns it without touching the
-// connection. Inline requests, empty requests and anything malformed report
-// false; ReadCommand then handles them as usual.
-func (r *Reader) CommandBuffered() bool {
-	n := r.br.Buffered()
-	if n == 0 {
-		return false
-	}
-	b, _ := r.br.Peek(n) // cannot fail: n bytes are buffered
-	if b[0] != '*' {
-		return false
-	}
-	count, p, ok := bufferedInt(b, 1)
-	if !ok || count <= 0 || count > int64(len(b)) {
-		return false
-	}
-	for ; count > 0; count-- {
-		if p >= len(b) || b[p] != '$' {
-			return false
-		}
-		l, q, ok := bufferedInt(b, p+1)
-		if !ok || l < 0 || l > int64(len(b)) {
-			return false
-		}
-		p = q + int(l) + 2
-		if p > len(b) {
-			return false
-		}
-	}
-	return true
-}
-
-// bufferedInt parses the CRLF-terminated integer starting at b[i] and returns
-// it with the index just past the LF.
-func bufferedInt(b []byte, i int) (v int64, next int, ok bool) {
-	if i >= len(b) {
-		return 0, 0, false
-	}
-	j := bytes.IndexByte(b[i:], '\n')
-	if j < 1 || b[i+j-1] != '\r' {
-		return 0, 0, false
-	}
-	v, ok = parseInt(b[i : i+j-1])
-	return v, i + j + 1, ok
-}
 
 // readLine returns a line without the trailing CRLF. The returned slice is
 // only valid until the next read.
