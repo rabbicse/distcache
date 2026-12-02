@@ -29,6 +29,10 @@ Redis and halved the hot-key gap; see
 On a Linux server with the load tool on separate cores, DistCache is ahead of
 Redis on `SET` and `GET` with and without pipelining; see
 [On a Linux server](#on-a-linux-server-and-a-change-that-did-not-help-2026-12-02).
+With several nodes on one machine, Redis is ahead: Redis Cluster on the same
+CPUs beats one DistCache node, and a DistCache master slows much more than a
+Redis master when it feeds replicas; see
+[Several nodes in Docker](#several-nodes-in-docker-2026-12-02).
 
 ## How it was measured
 
@@ -253,6 +257,65 @@ is that holding a hot shard for several commands makes the other clients
 wait long enough to park, and waking them costs more than the hand-offs it
 saved; the per-command check for a buffered next command costs the rest.
 The change was not kept.
+
+## Several nodes in Docker (2026-12-02)
+
+`scripts/bench-cluster.sh` on the same i7-4790, one container per node,
+three rounds, medians. All server containers shared four hardware threads
+(cores 0 and 1 with their hyperthreads) and `redis-benchmark` 8.4.8 ran on
+the other four, so every setup had the same CPU budget. The numbers show
+how each setup uses one machine's CPUs, not what separate machines would do.
+`redis-benchmark` drove every variant because it can talk to Redis Cluster.
+Raw output:
+[2026-12-02-linux-i7-4790-multi-node.md](../bench/results/2026-12-02-linux-i7-4790-multi-node.md).
+
+**One DistCache node against Redis Cluster.** DistCache has no cluster mode
+yet. Thousands of operations per second:
+
+| Load | Command | DistCache, 1 node | Redis, 1 node | Redis Cluster, 3 masters | Redis Cluster, 5 masters |
+|---|---|---:|---:|---:|---:|
+| 50 clients | `SET` | 177 | 145 | 178 | 200 |
+| 50 clients | `GET` | 200 | 160 | 200 | 200 |
+| 50 clients, pipeline 16 | `SET` | 923 | 856 | 1,333 | 1,499 |
+| 50 clients, pipeline 16 | `GET` | 1,091 | 999 | 1,713 | 1,999 |
+| 500 clients, pipeline 16 | `SET` | 922 | 798 | 1,495 | 1,496 |
+| 500 clients, pipeline 16 | `GET` | 1,089 | 921 | 1,708 | 1,993 |
+
+- One DistCache node is 1.08 to 1.18 times one Redis node with pipelining.
+- Redis Cluster spread over the same four threads is ahead of one
+  DistCache node: 1.4 to 1.6 times with 3 masters, 1.6 to 1.8 times with 5.
+  Several single-threaded Redis processes use those threads better than one
+  DistCache process does.
+- Without pipelining every setup stops near 200,000 operations per second,
+  which looks like the limit of the load tool at 50 clients rather than of
+  the servers, so those rows do not separate them.
+
+**One master with replicas.** The master takes the writes; for reads,
+every node serves its own 50 clients at once and the rates are added up.
+Thousands of operations per second:
+
+| Nodes | `SET` on the master, pipeline 16: DistCache / Redis | `SET`, no pipelining: DistCache / Redis | `GET` on all nodes, pipeline 16: DistCache / Redis | Replicas caught up after a burst: DistCache / Redis |
+|---|---:|---:|---:|---:|
+| 1 (no replicas) | 889 / 888 | 145 / 133 | 1,032 / 1,070 | — |
+| 3 (2 replicas) | 228 / 666 | 100 / 114 | 1,155 / 2,108 | 7 ms / 6 ms |
+| 5 (4 replicas) | 135 / 421 | 80 / 107 | 1,085 / 2,464 | 13 ms / 12 ms |
+
+- **Feeding replicas costs DistCache far more than Redis.** With pipelined
+  writes the DistCache master keeps 26% of its single-node rate with 2
+  replicas and 15% with 4; Redis keeps 75% and 47%. The replicas themselves
+  keep up: both servers have them caught up within about 13 ms of a burst.
+  The likely cause is how the master hands its write stream to the replica
+  connections; it is the first thing to look at next.
+- **Reads do not scale with more DistCache nodes on the same CPUs.** Each
+  Redis node adds one busy thread, so 3 and 5 Redis nodes serve 2.0 and 2.3
+  times the reads of one. Each DistCache node already spreads over all four
+  threads, so more nodes only share them: 1.0 to 1.1 times. On the same four
+  threads, 3 or 5 Redis processes served about twice the reads of 3 or 5
+  DistCache processes, so DistCache spends more CPU per `GET` than Redis.
+
+These runs say DistCache's advantage today is one node against one Redis
+node, and isolation from slow commands. Against several Redis processes on
+the same machine, or with replicas attached, Redis is ahead.
 
 ## Limits of these numbers
 

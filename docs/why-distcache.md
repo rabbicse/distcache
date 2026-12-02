@@ -50,6 +50,11 @@ Choose DistCache when:
 Stay with Redis when:
 
 - most writes go to a few hot keys, or `ZADD` throughput is what matters;
+- you run replicas and need write throughput on the master: a DistCache
+  master slows far more than a Redis master as replicas are added;
+- you can run several Redis processes, for example Redis Cluster, on the
+  same machine: on the same CPUs they served 1.4 to 1.8 times what one
+  DistCache node did;
 - you need Redis Cluster, TLS, ACL users, modules (JSON, search, time
   series, vector sets) or Sentinel failover;
 - you need RDB files that other Redis tools can read, or replication to and
