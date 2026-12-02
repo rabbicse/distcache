@@ -15,17 +15,30 @@
 #
 # Needs Docker, Go and at least 8 CPUs in the Docker VM. Keep the machine
 # idle while it runs: a build or a test run on the host changes the numbers.
+#
+# Environment:
+#   REPS          rounds per variant (default 3)
+#   SERVER_CPUS   CPUs for the server (default 0-3)
+#   CLIENT_CPUS   CPUs for the load tool (default 4-7); on a machine with
+#                 hyperthreads, give each side whole cores (see lscpu -e)
+#   BENCH_SSH     run on another machine, e.g. "ssh user@host": the builds
+#                 are copied there and Docker runs there
+#   BENCH_GOARCH  that machine's architecture (default: this machine's)
+#   BENCH_IMAGE   image with redis-server and taskset (default redis:8.4)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${BENCH_IMAGE:-redis:8.4}"
 REPS="${REPS:-3}"
-ARCH="$(go env GOARCH)"
+ARCH="${BENCH_GOARCH:-$(go env GOARCH)}"
+SERVER_CPUS="${SERVER_CPUS:-0-3}"
+CLIENT_CPUS="${CLIENT_CPUS:-4-7}"
+BENCH_SSH="${BENCH_SSH:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,18p' "$0" >&2
+  sed -n '2,29p' "$0" >&2
   exit 1
 fi
 
@@ -61,16 +74,16 @@ set -eo pipefail
 B=/w/bench/distcache-bench
 cell() { # label name bench-args...
   label="$1"; name="$2"; shift 2
-  taskset -c 4-7 $B -p 6395 -c 1 -n 1 -t flushall -q >/dev/null
-  taskset -c 4-7 $B -p 6395 "$@" --csv | awk -F, -v l="$label" -v c="$name" '{printf "%s,%s,%s,%.0f\n", c, $1, l, $2}'
+  taskset -c "$CLIENT_CPUS" $B -p 6395 -c 1 -n 1 -t flushall -q >/dev/null
+  taskset -c "$CLIENT_CPUS" $B -p 6395 "$@" --csv | awk -F, -v l="$label" -v c="$name" '{printf "%s,%s,%s,%.0f\n", c, $1, l, $2}'
 }
 for rep in $(seq 1 "$REPS"); do
   for label in "$@"; do
     rm -rf /tmp/s; mkdir -p /tmp/s
     if [ "$label" = redis ]; then
-      taskset -c 0-3 redis-server --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
+      taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
     else
-      taskset -c 0-3 "/w/bin-$label/distcache-server" --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
+      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
     fi
     pid=$!
     sleep 1.2
@@ -85,7 +98,14 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-docker run --rm -e REPS="$REPS" -v "$WORK":/w:ro "$IMAGE" bash /w/inner.sh "${labels[@]}" >"$WORK/raw.csv"
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS")
+if [ -n "$BENCH_SSH" ]; then
+  remote="/tmp/bench-compare.$$"
+  (cd "$WORK" && COPYFILE_DISABLE=1 tar -c bench bin-* inner.sh) | $BENCH_SSH "rm -rf $remote && mkdir -p $remote && tar -x -C $remote"
+  $BENCH_SSH "docker run ${run_args[*]} -v $remote:/w:ro $IMAGE bash /w/inner.sh ${labels[*]}; rc=\$?; rm -rf $remote; exit \$rc" >"$WORK/raw.csv"
+else
+  docker run "${run_args[@]}" -v "$WORK":/w:ro "$IMAGE" bash /w/inner.sh "${labels[@]}" >"$WORK/raw.csv"
+fi
 
 # One line per cell, test and variant: the median and every run.
 sort -t, -k1,1 -k2,2 -k3,3 -k4,4n "$WORK/raw.csv" | awk -F, '
