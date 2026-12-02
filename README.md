@@ -80,6 +80,21 @@ docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 
 Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
 
+### distcache-cli
+
+`make build` also writes `bin/distcache-cli`, a client that takes the same
+options as `redis-cli` 8.4 and prints replies the same way. It needs nothing
+else installed, runs on Windows, and is in the container image as
+`/distcache-cli`:
+
+```sh
+./bin/distcache-cli -p 6380 SET name mehedi
+./bin/distcache-cli -p 6380                     # interactive, with help, hints and history
+docker exec -it <container> /distcache-cli      # inside the image
+```
+
+See [the distcache-cli guide](docs/guides/04-cli.md).
+
 ## Performance
 
 Measured on 2026-12-02 on a 4-core, 8-thread Intel Core i7-4790 running
@@ -237,8 +252,8 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 ## Project layout
 
 ```
-src/cmd/          distcache-server, distcache-bench, gencommands (writes docs/commands.md)
-src/internal/     server, storage, ds, resp, lua, config, logger, web, testutil
+src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md)
+src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
 examples/         client examples: Go, Java, Python, Node
 deploy/           distcache.conf, docker/, kubernetes/, systemd/
@@ -260,6 +275,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
 | [docs/testing.md](docs/testing.md) | The five test suites and how to run them |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
+| [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
 | [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
 | [docs/code-review-2026-11-23.md](docs/code-review-2026-11-23.md) | The latest full code review and its open items |
 

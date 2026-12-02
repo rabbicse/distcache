@@ -102,6 +102,7 @@ written.
 | `INFO`, `SLOWLOG`, `LATENCY`, `MEMORY`, `CLIENT LIST/KILL/PAUSE` | works | `INFO` lacks the `latencystats` section |
 | Unix socket | works | `unixsocket` |
 | RESP2 and RESP3 | works | `HELLO 3` |
+| Command-line client | works | `distcache-cli`: `redis-cli` 8.4 options and reply formats, interactive mode with help, hints and history, `--pipe`, `--scan`, `--bigkeys`, `--memkeys`, `--keystats`, `--latency*`, `--stat`. No cluster or TLS modes. See [guides/04-cli.md](guides/04-cli.md) |
 | Load tool | works | `distcache-bench`, with pipelining and percentile latencies |
 | Web console | built, not on | Login, live dashboard and a command console exist under `src/internal/web`. The key browser, the Pub/Sub page and the switch that starts it are still to do. |
 | Prometheus metrics | planned | |
