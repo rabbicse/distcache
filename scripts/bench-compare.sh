@@ -47,7 +47,7 @@ build() { # source-dir output-dir
   [ -d "$1/src/cmd" ] || pkg=./cmd/distcache-server # refs from before the src/ layout
   (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$2/distcache-server" "$pkg")
   # Older refs reject --web-port as an unknown option; mark the ones that know it (either layout).
-  if grep -rqs '"web-port"' "$1/src/internal/config" "$1/internal/config"; then touch "$2/web-port"; fi
+  if grep -rqs --include=config.go '"web-port"' "$1"; then touch "$2/web-port"; fi
 }
 
 labels=()
