@@ -76,6 +76,9 @@ type Client struct {
 	shutdownReq  bool
 	shutdownSave bool
 	dbAtomic     atomic.Int32
+	// spareCtx is a cleared command context that the client's next
+	// top-level command reuses instead of allocating one; see call.
+	spareCtx *Ctx
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {

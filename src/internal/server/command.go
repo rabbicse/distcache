@@ -144,7 +144,10 @@ func parseFlags(s string) Flag {
 
 // ---- execution context ----
 
-// Ctx carries everything a handler needs.
+// Ctx carries everything a handler needs. It is valid only until the
+// handler returns: the client reuses it for its next command, so anything
+// that runs later, such as a goroutine the handler starts, must copy the
+// fields it needs instead of keeping the Ctx.
 type Ctx struct {
 	server *Server
 	client *Client

@@ -687,7 +687,8 @@ func cmdBgRewriteAOF(c *Ctx) {
 		c.Err("ERR Background append only file rewriting already in progress")
 		return
 	}
-	go func() { _ = c.server.rewriteAOF() }()
+	srv := c.server // the context is reused once the handler returns
+	go func() { _ = srv.rewriteAOF() }()
 	c.W.WriteSimple("Background append only file rewriting started")
 }
 
@@ -710,7 +711,8 @@ func cmdShutdown(c *Ctx) {
 	}
 	save = save && !c.server.cfg.AppendOnly.Load()
 	if c.client == nil {
-		go func() { _ = c.server.Shutdown(save) }()
+		srv := c.server // the context is reused once the handler returns
+		go func() { _ = srv.Shutdown(save) }()
 		return
 	}
 	// The shutdown waits for in-flight commands, this one included, so the

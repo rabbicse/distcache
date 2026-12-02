@@ -133,6 +133,8 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	}
 	s.waitPause(cmd)
 	s.feedMonitors(c, args)
+	// The context of a top-level call goes back to the client for reuse,
+	// so call returns nil here.
 	s.call(c, cmd, args, w, nil, false, false)
 }
 
@@ -244,14 +246,24 @@ func keysSlow(cmd *Command, args [][]byte) ([]string, bool) {
 }
 
 // call executes a command. When locked is true the caller (EXEC, scripts)
-// already holds the needed shard locks and an execution unit.
+// already holds the needed shard locks and an execution unit, and call
+// returns the command's context. A top-level call (locked false) runs in a
+// context it takes from the client and hands back when done, saving an
+// allocation per command; it returns nil.
 func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, unit *executionUnit, locked, inScript bool) *Ctx {
 	// One clock read serves the whole command: its duration, the keyspace
 	// time for expiry, and the LFU clock.
 	start := time.Now()
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
-	ctx := &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
+	var ctx *Ctx
+	if !locked && c != nil && c.spareCtx != nil {
+		// Taken, not shared: a nested top-level call would allocate.
+		ctx, c.spareCtx = c.spareCtx, nil
+		*ctx = Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
+	} else {
+		ctx = &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
+	}
 	keys, lockAll, ranged := keysInto(cmd, args, ctx.keyBuf[:0])
 	ctx.keys = keys
 	if ranged {
@@ -378,6 +390,13 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		c.lastCmd.Store(&cmd.Name)
 		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
 			s.slowlog.maybeAdd(s, c, args, dur)
+		}
+		if !locked {
+			// Cleared so an idle client does not keep its last command's
+			// arguments alive.
+			*ctx = Ctx{}
+			c.spareCtx = ctx
+			return nil
 		}
 	}
 	return ctx
