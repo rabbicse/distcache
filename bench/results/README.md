@@ -23,6 +23,9 @@ explains the latest results.
 | `2026-11-23-docker-linux-arm64-m1-redis-io-threads-4.md` | The same matrix against Redis started with `--io-threads 4` |
 | `2026-11-23-slow-command-docker-linux-arm64-m1.md` | `scripts/bench-slow-command.sh`: SET/GET while another client runs a long command |
 | `2026-11-05-docker-linux-arm64-m1.md` | First baseline (before the per-cell flush) |
+| `2026-12-02-linux-i7-4790-pipeline-batching.md` | `bench-compare.sh` on a Linux server: pipeline lock batching (dropped) |
+| `2026-12-02-linux-i7-4790-multi-node.md` | Several nodes in Docker on the Linux server |
+| `2026-12-03-linux-i7-4790-collection-writes.md` | `bench-compare.sh` runs and memory for the hash, set and sorted-set write work |
 | `microbench-baseline.txt` | Go micro-benchmarks (`make microbench`) |
 
 ## Running in Docker

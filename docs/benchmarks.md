@@ -33,6 +33,10 @@ With several nodes on one machine, Redis is ahead: Redis Cluster on the same
 CPUs beats one DistCache node, and a DistCache master slows much more than a
 Redis master when it feeds replicas; see
 [Several nodes in Docker](#several-nodes-in-docker-2026-12-02).
+Later work on hash, set and sorted-set writes put DistCache ahead of Redis
+on that server for `HSET`, `SADD` and `ZADD` over many keys and `ZADD` to one
+key, and level on `SADD` to one key; see
+[Hash, set and sorted-set writes](#hash-set-and-sorted-set-writes-2026-12-03).
 
 ## How it was measured
 
@@ -316,6 +320,74 @@ Thousands of operations per second:
 These runs say DistCache's advantage today is one node against one Redis
 node, and isolation from slow commands. Against several Redis processes on
 the same machine, or with replicas attached, Redis is ahead.
+
+## Hash, set and sorted-set writes (2026-12-03)
+
+The same Linux box, setup and `scripts/bench-compare.sh` command as
+[On a Linux server](#on-a-linux-server-and-a-change-that-did-not-help-2026-12-02),
+three rounds per variant; treat differences under about 5% as noise. Raw
+output, including every intermediate run, is in
+[2026-12-03-linux-i7-4790-collection-writes.md](../bench/results/2026-12-03-linux-i7-4790-collection-writes.md).
+
+Thousands of operations per second, median of three runs:
+
+| Load | Command | Before (master) | After | Redis 8.4.8 |
+|---|---|---:|---:|---:|
+| 50 clients, no pipelining | GET | 251 | 252 | 193 |
+| | SET | 228 | 244 | 179 |
+| 50 clients, 16 per batch | GET | 1225 | 1519 | 1125 |
+| | SET | 966 | 1201 | 939 |
+| 500 clients, 16 per batch | GET | 1173 | 1546 | 1058 |
+| | SET | 979 | 1208 | 852 |
+| Many keys, 16 per batch | HSET | 818 | 971 | 839 |
+| | SADD | 803 | 944 | 766 |
+| | ZADD | 506 | 758 | 570 |
+| One key, 16 per batch | SADD | 674 | 852 | 855 |
+| | ZADD | 156 | 334 | 264 |
+| One key, no pipelining | ZADD | 155 | 201 | 134 |
+
+After these changes DistCache is ahead of Redis on every cell of this
+table except `SADD` to one key, where the two are level. `ZADD` to one key
+went from 0.59 to 1.27 times Redis, `ZADD` over many keys from 0.89 to 1.33
+times, and `HSET` over many keys from 0.97 to 1.16 times. In this run
+master's `SADD` to one key measured 674, lower than the 740 to 753 of the
+earlier runs.
+
+What changed, each measured against the step before it:
+
+- **Sorted sets are an order-statistic B+tree** instead of a skiplist:
+  leaves of up to 64 score-member pairs, per-child counts for ranks, and a
+  single leaf without a map for sets of up to 64 members. Alone, it took
+  `ZADD` to one key from 163 to 263 and over many keys from 493 to 590.
+- **SADD and ZADD stop allocating per argument**: an existing member is
+  looked up without copying it, ZADD's options are parsed without
+  allocating, and integer scores take a fast path. `ZADD` to one key 260
+  to 301; the rest unchanged.
+- **Each connection reuses its command context** instead of allocating one
+  per command: 16 to 29% on every pipelined cell (for example `GET` 1239 to
+  1578, `ZADD` over many keys 645 to 737).
+- **Hashes of up to 128 fields are two slices** (fields and values in
+  insertion order, found by scanning a small array of field hashes, like a
+  Redis listpack), with a map index only past 128 fields. Throughput was
+  neutral (`HSET` over many keys 981 to 1005); it was kept for memory: after
+  the many-keys `HSET` load the server's RSS fell from 164.5 MB to 75.7 MB
+  (Redis: 22.3 MB).
+
+Tried and dropped:
+
+- **Cache-line padding** between shards and around the per-command
+  statistics: no cell moved by more than 3%, and `SADD` to one key went
+  from 756 to 732. Removed.
+- **Spinning less or more on a busy shard lock** (4 or 48 yields before
+  parking instead of 16): 4 made `ZADD` to one key 9% slower; 48 changed
+  nothing. Not kept.
+
+On one hot key both `SADD` and `ZADD` are now bound by the shard lock: the
+lock is held for about 60 to 80% of the time, and the clients waiting for
+it spend a fifth of the CPU spinning. Going clearly past Redis there needs
+a different lock or having the lock holder run the commands others have
+queued, not faster data structures. Go's memory use stays 3 to 4 times
+Redis's on these loads (run 4 in the raw file).
 
 ## Limits of these numbers
 
