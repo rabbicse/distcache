@@ -1,40 +1,45 @@
 <p align="center"><img src="docs/assets/logo.svg" alt="DistCache" width="320"></p>
 
-# DistCache
+<p align="center">
+  <b>A Redis-compatible in-memory server that uses every core.</b><br>
+  Written in Go with only the standard library. Speaks RESP2/RESP3, so any Redis client works unchanged.
+</p>
 
-DistCache is a Redis-compatible in-memory server written in Go. It targets Redis 8.4 command semantics and replies, uses only the Go standard library (including its own Lua 5.1 interpreter), and runs on Linux and macOS, with Windows as a preview. Unlike Redis, which executes commands on one thread, DistCache executes them concurrently across a sharded keyspace so a single node can use every core. Any Redis client should work unchanged.
+<p align="center">
+  <a href="https://github.com/rabbicse/distcache/actions/workflows/ci.yml"><img src="https://github.com/rabbicse/distcache/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go" alt="Go 1.27">
+  <img src="https://img.shields.io/badge/Redis-8.4%20compatible-DC382D?logo=redis&logoColor=white" alt="Redis 8.4 compatible">
+  <img src="https://img.shields.io/badge/dependencies-none-2ea44f" alt="No dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0"></a>
+</p>
 
-| Read this | For |
-|---|---|
-| [docs/features.md](docs/features.md) | Everything the server does, with its status |
-| [docs/commands.md](docs/commands.md) | All 247 commands |
-| [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
-| [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
-| [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
-| [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
-| [docs/architecture.md](docs/architecture.md) | How it works, end to end |
-| [docs/code-review-2026-11-23.md](docs/code-review-2026-11-23.md) | The latest full code review and its open items |
+---
 
-## Status
+Redis runs every command on one thread. DistCache splits the keyspace into
+256 shards, each with its own lock, and runs commands on different shards at
+the same time. Behaviour and replies follow Redis 8.4: 247 commands, Lua
+scripting, functions, transactions, pub/sub, streams, persistence and
+replication.
 
-| Area | Status |
-|---|---|
-| Strings, lists, hashes (incl. field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (247 commands registered) |
-| RESP2 and RESP3, pipelining, pub/sub, sharded pub/sub, MULTI/EXEC/WATCH, blocking commands | Implemented |
-| Lua scripting (EVAL, EVALSHA, SCRIPT) and FUNCTIONs on a built-in Lua 5.1 interpreter | Implemented |
-| TTL, eviction (LRU, LFU, random, TTL), keyspace notifications | Implemented |
-| Persistence: snapshots (SAVE/BGSAVE) and AOF | Implemented, custom format (not RDB) |
-| Replication with PSYNC-style partial resync, WAIT, WAITAOF | Implemented |
-| Protected mode, protected configs, `enable-debug-command`, limits before `AUTH` | Implemented, with Redis's defaults |
-| ACL | Partial: a single `default` user backed by `requirepass` |
-| LATENCY, MODULE | Partial: canned replies |
-| Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes manifests, systemd unit | Implemented; Windows is a preview |
-| Web console (login, dashboard, command console) | Built under `src/internal/web`, not started by the server yet |
-| Automatic AOF rewrite, `min-replicas-to-write` | Planned |
-| Redis 8.x additions (vector sets, JSON, Query Engine, time series, probabilistic types) | Planned, except HGETDEL/HGETEX/HSETEX which exist |
-| Redis Cluster-compatible cluster mode, FAILOVER | Planned |
-| TLS | Planned |
-| Prometheus metrics endpoint | Planned |
+## Why DistCache
+
+- **Drop-in.** `redis-cli`, go-redis, Jedis, redis-py and ioredis connect
+  as they would to Redis. Replies are checked against a real Redis 8.4 in
+  differential tests.
+- **Multi-core.** A command locks only the shards its keys live on.
+  Commands on other keys keep running.
+- **One slow command does not stall everyone.** While one client ran a
+  long `SINTERCARD` in a loop, Redis served about 1,000 `GET`s per second
+  to the others. DistCache kept serving about 186,000.
+- **No dependencies.** One static Go binary. The Lua 5.1 interpreter is
+  built in too.
+- **Durable and replicated.** Copy-on-write snapshots that do not block
+  writers, an append-only file, and master–replica replication with partial
+  resync.
+- **Secure defaults, like Redis.** Protected mode, protected configs and
+  `DEBUG` turned off unless you enable it.
+
+<p align="center"><img src="docs/diagrams/c4-context.svg" alt="DistCache in its environment: applications, operators, replicas and local disk" width="900"></p>
 
 ## Quick start
 
@@ -45,13 +50,13 @@ make build
 ./bin/distcache-server --port 6380 --dir /tmp/distcache
 ```
 
-Or run without building:
+or, without building:
 
 ```sh
 go run ./src/cmd/distcache-server --port 6380
 ```
 
-Talk to it with any Redis client, for example `redis-cli`:
+Then use any Redis client:
 
 ```sh
 redis-cli -p 6380 PING
@@ -59,20 +64,120 @@ redis-cli -p 6380 SET name mehedi
 redis-cli -p 6380 GET name
 ```
 
-Docker (the image listens on 6379, stores data in `/data` and runs as an unprivileged user):
+With Docker (port 6379, data in `/data`, unprivileged user):
 
 ```sh
 make docker
 docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 ```
 
-Release archives for Linux, macOS and Windows come from `make dist`. Compose, Kubernetes and systemd files are in [deploy/](deploy/); [the deployment guide](docs/guides/03-deployment.md) walks through each.
+Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
 
-Like Redis, the server runs with `protected-mode yes`: while no `requirepass` is set it only accepts clients from loopback or a Unix socket and answers others with `-DENIED`. The Docker image passes `--protected-mode no` because the published port is the access control there; set `--requirepass` for anything beyond local use. `dir`, `dbfilename` and `appendfilename` are protected configs: CONFIG SET refuses them unless the server was started with `enable-protected-configs yes` (or `local`, for loopback clients only). `DEBUG` is refused unless the server was started with `enable-debug-command yes` or `local`.
+## Performance
 
-Client examples in Go, Java, Python and Node are in [examples/README.md](examples/README.md). A walkthrough for poking at the server by hand is in [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md).
+Measured on 2026-12-02 on a 4-core, 8-thread Intel Core i7-4790 running
+Ubuntu, against Redis 8.4.8 in its default configuration. The server and the
+load tool were pinned to separate cores. Thousands of operations per second,
+median of three runs:
 
-## Configuration
+| Load | Command | DistCache | Redis 8.4.8 | DistCache ÷ Redis |
+|---|---|---:|---:|---:|
+| 50 clients | `GET` | 254 | 194 | **1.31** |
+| 50 clients | `SET` | 240 | 185 | **1.30** |
+| 50 clients, pipeline 16 | `GET` | 1,228 | 1,114 | **1.10** |
+| 50 clients, pipeline 16 | `SET` | 988 | 900 | **1.10** |
+| 500 clients, pipeline 16 | `GET` | 1,181 | 953 | **1.24** |
+| 500 clients, pipeline 16 | `SET` | 964 | 846 | **1.14** |
+| Many keys, pipeline 16 | `SADD` | 824 | 736 | **1.12** |
+| Many keys, pipeline 16 | `HSET` | 819 | 829 | 0.99 |
+| Many keys, pipeline 16 | `ZADD` | 510 | 558 | 0.91 |
+| One key, pipeline 16 | `SADD` | 753 | 819 | 0.92 |
+| One key, pipeline 16 | `ZADD` | 157 | 260 | 0.60 |
+
+DistCache is ahead on `SET` and `GET` with and without pipelining. Redis is
+still ahead when every client writes the same key, and on `ZADD`. Redis
+with `--io-threads` was faster than DistCache in earlier runs and has not
+been re-measured since.
+
+One slow command, measured on 2026-11-23 in Docker on an Apple M1: 50
+clients ran `SET`/`GET` while one more ran `SINTERCARD` over two sets of
+500,000 members back to back.
+
+| Server | `GET` ops/s | `GET` median latency |
+|---|---:|---:|
+| DistCache | 185,772 | 0.23 ms |
+| Redis 8.4.8 | 978 | 51 ms |
+
+[docs/benchmarks.md](docs/benchmarks.md) has every run, the method, and the
+changes that were tried and dropped. To measure on your own machine:
+
+```sh
+make bench                                          # DistCache vs redis-server on PATH
+scripts/bench-compare.sh old=master new=HEAD redis  # builds side by side, in Docker
+scripts/bench-slow-command.sh                       # one slow command vs everyone else
+```
+
+## How it works
+
+<p align="center"><img src="docs/diagrams/c4-component.svg" alt="Components inside the DistCache server" width="900"></p>
+
+Each connection has its own goroutine. A command is parsed, checked as Redis
+would check it (arity, auth, MULTI queueing, OOM, read-only replica), then
+takes read or write locks on the shards of its keys, in ascending order so
+two commands cannot deadlock. `MULTI`/`EXEC` and Lua scripts hold their
+locks until they finish, so they stay atomic.
+
+<p align="center"><img src="docs/diagrams/request-path.svg" alt="Sequence of one command from socket to reply" width="900"></p>
+
+Every write produces an effect that goes into one ordered stream. That
+stream feeds the append-only file, the replication backlog and the
+replicas, so all three see writes in the same order.
+
+<p align="center"><img src="docs/diagrams/write-path.svg" alt="Where a write goes: keyspace, AOF, backlog, replicas" width="900"></p>
+
+`BGSAVE` cuts a point-in-time snapshot while writers continue: a writer
+copies a key's old value before changing it, and the background save reads
+that copy.
+
+<p align="center"><img src="docs/diagrams/bgsave.svg" alt="Copy-on-write BGSAVE" width="820"></p>
+
+More diagrams (C4 containers, replication, key lifecycle, core types,
+repository layout) are in [docs/diagrams](docs/diagrams/README.md), and the
+full design is in [docs/architecture.md](docs/architecture.md).
+
+## Features
+
+| Area | Status |
+|---|---|
+| Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (247 commands) |
+| RESP2 and RESP3, pipelining, pub/sub, sharded pub/sub, MULTI/EXEC/WATCH, blocking commands | Implemented |
+| Lua scripting (EVAL, EVALSHA, SCRIPT) and FUNCTIONs on a built-in Lua 5.1 interpreter | Implemented |
+| TTL, eviction (LRU, LFU, random, TTL), keyspace notifications | Implemented |
+| Persistence: snapshots (SAVE/BGSAVE) and AOF | Implemented, own format (not RDB) |
+| Replication with partial resync, WAIT, WAITAOF | Implemented |
+| Protected mode, protected configs, `enable-debug-command`, limits before `AUTH` | Implemented, with Redis's defaults |
+| ACL | Partial: one `default` user backed by `requirepass` |
+| LATENCY, MODULE | Partial: fixed replies |
+| Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
+| Web console (login, dashboard, command console) | Built in `src/internal/web`, not started by the server yet |
+| Automatic AOF rewrite, `min-replicas-to-write` | Planned |
+| Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Planned; HGETDEL/HGETEX/HSETEX exist |
+| Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
+
+Details: [docs/features.md](docs/features.md) · all commands:
+[docs/commands.md](docs/commands.md).
+
+## Compatibility
+
+DistCache implements 247 of Redis 8.4's 259 core commands and none of the
+154 module commands. Replies are compared with a real Redis 8.4 in
+differential tests; intentional differences are listed in
+[src/internal/testutil/differential.go](src/internal/testutil/differential.go).
+The snapshot format (DCSNAP) is not RDB, so RDB files and `DUMP` payloads
+do not move between DistCache and Redis, and DistCache replicates only with
+DistCache. See [docs/redis-compatibility.md](docs/redis-compatibility.md).
+
+## Configuration and security
 
 Configuration uses redis.conf syntax and redis-server-style flags:
 
@@ -80,86 +185,82 @@ Configuration uses redis.conf syntax and redis-server-style flags:
 ./bin/distcache-server /path/to/distcache.conf --maxmemory 2gb --appendonly yes
 ```
 
-A commented sample is in [deploy/distcache.conf](deploy/distcache.conf). Defaults: port 6379, snapshot file `dump.dcs`, AOF `appendonly.aof`, 256 shards (`--shards`, power of two). Settings are live: `CONFIG GET *` lists every supported parameter, and `CONFIG SET` / `CONFIG REWRITE` work. Unsupported redis.conf directives are accepted and ignored. The legacy `-listenAddr host:port` flag still works.
+[deploy/distcache.conf](deploy/distcache.conf) is a commented sample.
+Defaults: port 6379, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
+(`--shards`, a power of two). `CONFIG GET`, `CONFIG SET` and
+`CONFIG REWRITE` work while the server runs. redis.conf directives that
+DistCache does not support are accepted and ignored.
 
-## Architecture
+As in Redis:
 
-Request path (one goroutine per connection):
+- With `protected-mode yes` and no `requirepass`, only loopback and Unix
+  socket clients are accepted. The Docker image passes
+  `--protected-mode no` because the published port is the access control
+  there; set `--requirepass` for anything beyond local use.
+- `dir`, `dbfilename` and `appendfilename` cannot be changed with
+  `CONFIG SET` unless the server was started with
+  `enable-protected-configs yes` (or `local`).
+- `DEBUG` is refused unless the server was started with
+  `enable-debug-command yes` (or `local`).
 
-```mermaid
-flowchart LR
-    C[Client] --> R[RESP parser]
-    R --> D[Dispatch: arity, auth, MULTI, OOM checks]
-    D --> L[Shard locks]
-    L --> H[Command handler]
-    H --> P[Propagation]
-    P --> A[AOF]
-    P --> B[Replication backlog]
-```
+## Deployment
 
-Persistence and replication share one ordered stream of write effects:
+Release archives for Linux, macOS and Windows come from `make dist`.
+Docker, Compose, Kubernetes (kustomize) and systemd files are in
+[deploy/](deploy/); [the deployment guide](docs/guides/03-deployment.md)
+walks through each.
 
-```mermaid
-flowchart LR
-    W[Write command] --> S[Ordered RESP stream]
-    S --> AOF[AOF file]
-    S --> BL[Backlog]
-    BL --> RP[Replicas]
-    K[(Keyspace)] -->|copy-on-write snapshot| SN[DCSNAP file]
-    SN -.->|full sync| RP
-```
-
-Commands lock only the shards their keys hash to (in ascending order), so commands on different keys run in parallel. MULTI/EXEC and scripts hold their locks for their whole duration. The full design, including blocking commands, durability and replication, is in [docs/architecture.md](docs/architecture.md).
-
-## Compatibility
-
-DistCache speaks RESP2 and RESP3 and is compared reply-for-reply against a real Redis 8.4 in differential tests. It implements 247 of Redis 8.4's 259 core commands and none of the 154 module commands (JSON, search, time series, probabilistic types, vector sets). Intentional differences are listed in `testutil.KnownDivergences` ([src/internal/testutil/differential.go](src/internal/testutil/differential.go)); bugs found so far are tracked in [src/internal/server/redis84_divergence_test.go](src/internal/server/redis84_divergence_test.go). The DCSNAP snapshot format is not RDB: RDB files and DUMP payloads are not interchangeable with Redis, and DistCache replicates only with DistCache. The full comparison is in [docs/redis-compatibility.md](docs/redis-compatibility.md).
-
-## Performance
-
-```sh
-make bench                       # DistCache vs redis-server (if on PATH), see scripts/bench.sh
-scripts/bench-slow-command.sh    # what one slow command does to the other clients
-make microbench                  # Go micro-benchmarks
-```
-
-Measured against Redis 8.4.8 on 2026-11-23 (one Docker VM on an Apple M1, single runs, load tool sharing the CPUs):
-
-- Without pipelining, DistCache is 1.1 to 1.5 times faster than Redis in its default configuration on `SET`, `GET`, `INCR`, `LPUSH` and `HSET`.
-- With pipelining, and against Redis started with `--io-threads 4`, Redis is faster, by up to about 5 times. `ZADD` is 2 to 3.5 times faster on Redis in every test.
-- While one client runs a long command, Redis serves the others at about 1,000 `GET`s per second because it runs one command at a time. DistCache locks only that command's shards and keeps serving about 186,000.
-
-So DistCache is not faster than Redis overall yet; its advantage today is that clients do not stall each other. [docs/benchmarks.md](docs/benchmarks.md) has every number, the method and the planned work on throughput.
+<p align="center"><img src="docs/diagrams/deployment.svg" alt="DistCache on Kubernetes with replicas" width="900"></p>
 
 ## Testing
 
-```sh
-make test       # unit and integration tests with -race
-make test-e2e   # end-to-end tests (separate module in src/test/e2e)
-make test-all
-```
+| Suite | Command | What it covers |
+|---|---|---|
+| Unit | `make test-unit` | Packages on their own: protocol, storage, data structures, Lua, config |
+| Integration | `make test-integration` | An in-process server over TCP, command family by command family, compared with real Redis |
+| Functional | `make test-functional` | User scenarios: caching, sessions, queues, leaderboards, rate limits, locks, restarts, replicas |
+| End-to-end | `make test-e2e` | The real binary through go-redis: persistence, replication, crash recovery, signals |
+| Load | `make test-load` | Sustained concurrent load, checking that no write is lost and latency stays bounded |
 
-Differential tests start a real `redis-server` if one is on PATH; set `DISTCACHE_SKIP_REDIS=1` to skip them. `src/internal/testutil` boots in-process servers for tests.
+`make test` runs unit, integration and functional tests with `-race`;
+`make test-all` adds end-to-end. Differential tests start `redis-server` if
+it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
+[docs/testing.md](docs/testing.md).
 
 ## Project layout
 
 ```
-cmd/            distcache-server, distcache-bench
-src/internal/       config, logger, resp, server, storage, ds, lua, web, testutil
-examples/       client examples (Go, Java, Python, Node)
-src/test/e2e/       end-to-end tests (own Go module)
-deploy/         distcache.conf, docker/ (Dockerfile, Compose), kubernetes/ (kustomize), systemd/
-scripts/        release.sh, bench.sh, bench-slow-command.sh, gencommands
-bench/results/  benchmark results
-docs/           features, commands, compatibility, benchmarks, architecture, guides, specs
+src/cmd/          distcache-server, distcache-bench, gencommands (writes docs/commands.md)
+src/internal/     server, storage, ds, resp, lua, config, logger, web, testutil
+src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
+examples/         client examples: Go, Java, Python, Node
+deploy/           distcache.conf, docker/, kubernetes/, systemd/
+scripts/          release, benchmarks, diagrams
+bench/results/    raw benchmark output
+docs/             architecture, diagrams, features, commands, compatibility, benchmarks, testing, guides
 ```
+
+## Documentation
+
+| Read this | For |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | How it works, end to end |
+| [docs/diagrams](docs/diagrams/README.md) | C4, sequence, data-flow and state diagrams |
+| [docs/features.md](docs/features.md) | Everything the server does, with its status |
+| [docs/commands.md](docs/commands.md) | All 247 commands |
+| [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
+| [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
+| [docs/testing.md](docs/testing.md) | The five test suites and how to run them |
+| [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
+| [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
+| [docs/code-review-2026-11-23.md](docs/code-review-2026-11-23.md) | The latest full code review and its open items |
 
 ## Roadmap
 
 Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-11-04-distcache-roadmap-and-test-harness-design.md):
 
 1. Test harness, baseline and README (done)
-2. Single-node throughput: remove the global propagation lock, per-shard counters, a faster sorted set (next)
+2. Single-node throughput (first round done; next: the AOF's global mutex and allocations in the protocol reader)
 3. Redis Cluster-compatible cluster mode
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
@@ -168,8 +269,9 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 
 ## Credits
 
-- [Redis](https://github.com/redis/redis): the reference implementation for behavior and protocol.
+- [Redis](https://github.com/redis/redis): the reference for behaviour and protocol.
 - https://www.youtube.com/watch?v=sRXIRikME14&t=178s: inspiration and background.
+- Diagrams generated with [archify](https://github.com/tt-a1i/archify).
 
 ## License
 
