@@ -7,6 +7,7 @@ help:
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
 	go build -o bin/distcache-bench ./src/cmd/distcache-bench
+	go build -o bin/distcache-cli ./src/cmd/distcache-cli
 
 # Test suites (see docs/testing.md):
 #   unit         package tests beside the code, no server
