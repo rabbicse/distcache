@@ -91,7 +91,7 @@ func checkTree(t *testing.T, z *ZSet) {
 			t.Fatal("small set is not one leaf with a hash per member")
 		}
 		for i, m := range z.root.members {
-			if z.root.hashes[i] != zhash(m) {
+			if z.root.hashes[i] != memberHash(m) {
 				t.Fatalf("hash of %q out of date", m)
 			}
 		}

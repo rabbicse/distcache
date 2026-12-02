@@ -47,11 +47,13 @@ const (
 	ZSetMemberOverhead = 80
 )
 
-// zseed seeds the member hashes of small sets.
-var zseed = maphash.MakeSeed()
+// memberSeed seeds the hashes small sorted sets and hashes keep of their
+// members and fields.
+var memberSeed = maphash.MakeSeed()
 
-// zhash returns the hash a small set stores for member.
-func zhash(member string) uint32 { return uint32(maphash.String(zseed, member)) }
+// memberHash returns the hash a small sorted set or hash stores for a
+// member or field: comparing it first spares most string comparisons.
+func memberHash(member string) uint32 { return uint32(maphash.String(memberSeed, member)) }
 
 // znode is a tree node. A leaf holds members and scores in order and is
 // linked to its neighbours. An inner node holds its children, the number of
@@ -64,7 +66,7 @@ type znode struct {
 	members []string
 	kids    []*znode // inner nodes only
 	counts  []int    // inner nodes only
-	hashes  []uint32 // the leaf of a small set only: zhash of each member
+	hashes  []uint32 // the leaf of a small set only: memberHash of each member
 
 	prev, next *znode // leaves only
 }
@@ -171,7 +173,7 @@ func (z *ZSet) Bytes() int64 { return z.bytes + int64(z.n)*ZSetMemberOverhead }
 
 // smallIndex returns the position of member in a small set's leaf, or -1.
 func (z *ZSet) smallIndex(member string) int {
-	h := zhash(member)
+	h := memberHash(member)
 	r := z.root
 	for i, x := range r.hashes {
 		if x == h && r.members[i] == member {
@@ -205,7 +207,7 @@ func (z *ZSet) Add(member string, score float64) (added, changed bool) {
 			j := r.lowerBound(score, member)
 			r.scores = slices.Insert(r.scores, j, score)
 			r.members = slices.Insert(r.members, j, member)
-			r.hashes = slices.Insert(r.hashes, j, zhash(member))
+			r.hashes = slices.Insert(r.hashes, j, memberHash(member))
 			z.n++
 			z.bytes += int64(len(member)) + 8
 			return true, true
