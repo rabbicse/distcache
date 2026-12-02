@@ -131,3 +131,23 @@ func BenchmarkPipeline16(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkParallelHotKeySAdd has every goroutine add random members to one
+// set, as the load tool's one-key SADD does: the members come from a
+// million, so the set grows large and later calls often find the member.
+func BenchmarkParallelHotKeySAdd(b *testing.B) {
+	s, _, _ := startBenchServer(b)
+	parallelExec(b, s, func(i int) []string {
+		return []string{"SADD", "myset", "element:" + strconv.Itoa(int(uint32(i*2654435761))%1_000_000)}
+	})
+}
+
+// BenchmarkParallelHotKeyZAdd is the one-key ZADD of the load tool: random
+// scores and members from a million each, all on one sorted set.
+func BenchmarkParallelHotKeyZAdd(b *testing.B) {
+	s, _, _ := startBenchServer(b)
+	parallelExec(b, s, func(i int) []string {
+		h := uint32(i * 2654435761)
+		return []string{"ZADD", "myzset", strconv.Itoa(int(h>>8) % 1_000_000), "element:" + strconv.Itoa(int(h)%1_000_000)}
+	})
+}
