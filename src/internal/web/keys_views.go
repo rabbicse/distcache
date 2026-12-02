@@ -31,6 +31,9 @@ const (
 	// 82S), where no real data lives, so it is much more likely an ordinary
 	// small score such as a rank or a count.
 	geoScoreFloor = float64(1 << 40)
+	// geoCornerLon and geoCornerLat bound that corner for the probe check:
+	// Unix-millisecond timestamps decode to lon < -170 and lat < -80.
+	geoCornerLon, geoCornerLat = -170.0, -80.0
 	// hllMagic is the header every HyperLogLog string starts with.
 	hllMagic = "HYLL"
 )
@@ -125,9 +128,14 @@ func loadZset(s *session, h keyHeader, q keyQuery) (*zsetView, error) {
 	return zv, nil
 }
 
-// isGeo reports whether key looks like a geo index: every score is an integer
-// geohash in [geoScoreFloor, 2^52) and GEOPOS gives coordinates for its
-// first geoProbeMembers members.
+// isGeo guesses whether key is a geo index. A geo key is an ordinary sorted
+// set, so there is no exact test; this is a heuristic that can be wrong. It
+// requires the lowest and highest scores to be integers in [geoScoreFloor,
+// 2^52) and rejects keys whose first geoProbeMembers members all decode into
+// the far south-west corner (lon < -170, lat < -80), where Unix-millisecond
+// timestamps land. Known false positive: sets scored with microsecond
+// timestamps (about 1.7e15) still pass and show a meaningless map. Only the
+// minimum and maximum score are checked, not every score.
 func isGeo(s *session, key string) (bool, error) {
 	for _, rev := range [][]string{nil, {"REV"}} {
 		args := append([]string{"ZRANGE", key, "0", "0"}, rev...)
@@ -156,12 +164,19 @@ func isGeo(s *session, key string) (bool, error) {
 	if err != nil || len(pos.Elems) != len(v.Elems) {
 		return false, err
 	}
+	corner := true
 	for _, p := range pos.Elems {
 		if p.Null || p.Type == '_' || len(p.Elems) != 2 {
 			return false, nil
 		}
+		lon, ok1 := coordOf(p.Elems[0])
+		lat, ok2 := coordOf(p.Elems[1])
+		if !ok1 || !ok2 {
+			return false, nil
+		}
+		corner = corner && lon < geoCornerLon && lat < geoCornerLat
 	}
-	return true, nil
+	return !corner, nil
 }
 
 // coordOf parses one GEOPOS coordinate (bulk in RESP2, double in RESP3).

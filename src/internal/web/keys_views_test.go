@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // chartSVG returns the SVG element of the chart named name, or "".
@@ -133,6 +134,21 @@ func TestKeyViews_GeoScatter(t *testing.T) {
 	e.must(t, "ZADD", "plain", "1", "a", "9007199254740993", "b")
 	if b := e.openKey(t, "plain"); strings.Contains(b, "geo-scatter") {
 		t.Fatal("zset with large scores treated as geo")
+	}
+}
+
+func TestKeyViews_MillisecondScoresAreNotGeo(t *testing.T) {
+	e := newConsoleEnv(t)
+	now := time.Now().UnixMilli()
+	for i := range 5 {
+		e.must(t, "ZADD", "delayq", strconv.FormatInt(now+int64(i), 10), "job"+strconv.Itoa(i))
+	}
+	if b := e.openKey(t, "delayq"); strings.Contains(b, "geo-scatter") || strings.Contains(b, "<summary>Map") {
+		t.Fatal("millisecond-scored zset offered a Map tab")
+	}
+	e.must(t, "GEOADD", "g", "2.35", "48.85", "paris")
+	if b := e.openKey(t, "g"); !strings.Contains(b, "geo-scatter") {
+		t.Fatal("real geo key lost its Map tab")
 	}
 }
 
