@@ -126,3 +126,30 @@ select:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px; 
 .chart-frame { fill: var(--surface); stroke: var(--border); }
 .chart-label { fill: var(--muted); font: 12px var(--sans); }
 .chart a:focus-visible { outline: 2px solid var(--accent-a); }
+
+/* Key browser */
+.key-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 14px; }
+.key-filter select { padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.key-table { width: 100%; border-collapse: collapse; }
+.key-table th { text-align: left; color: var(--muted); font-size: 0.85rem; font-weight: 500; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.key-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--t, var(--border)); color: var(--t, var(--text)); font-size: 0.8rem; }
+.key-card { padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 16px; }
+.key-name { margin: 0 0 10px; font-size: 1.1rem; overflow-wrap: anywhere; }
+.key-card dl { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.key-card dt { color: var(--muted); font-size: 0.8rem; }
+.key-card dd { margin: 0; }
+.ttl-bar { vertical-align: middle; }
+.ttl-track { fill: var(--border); }
+.ttl-fill { fill: var(--accent-a); }
+.viewer .value { margin: 0; padding: 12px; max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.json-tree { padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); overflow: auto; }
+.json-tree ul { margin: 0; padding-left: 20px; list-style: none; }
+.json-tree summary { cursor: pointer; }
+.jk { color: var(--accent-b); }
+.j-string { color: #6ee7b7; }
+.j-number { color: #fbbf24; }
+.j-bool, .j-null { color: #f472b6; }
+.chart-wrap { margin: 8px 0 14px; overflow-x: auto; }
+.pager { display: flex; gap: 16px; align-items: center; margin-top: 14px; }
+.chip { display: inline-block; padding: 1px 8px; margin: 0 4px 4px 0; border: 1px solid var(--border); border-radius: 6px; }
