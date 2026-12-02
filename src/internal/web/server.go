@@ -97,6 +97,9 @@ type Console struct {
 	// keepalive and writeTimeout tune SSE streams; tests shorten them.
 	keepalive    time.Duration
 	writeTimeout time.Duration
+	// streamPushLimit, when positive, overrides the server's unread-push
+	// limit on Pub/Sub stream sessions; tests lower it to force an overflow.
+	streamPushLimit int
 
 	// done is closed (once, by Close) to end every Pub/Sub stream, which
 	// closes its dedicated server session on the way out.

@@ -299,16 +299,52 @@ func (c *Client) startPush() {
 	go func() {
 		for msg := range ch {
 			c.writeMu.Lock()
-			_, err := c.writer.Out.Write(msg)
+			err := c.writePush(msg)
 			c.writeMu.Unlock()
 			if err != nil {
-				_ = c.conn.Close() // best-effort: cleanup after failure or teardown
+				if errors.Is(err, ErrSessionOverflow) {
+					c.s.stats.evictedClients.Add(1)
+					c.s.log.Warn("in-process session closed for overcoming of output buffer limits", "id", c.id)
+				}
+				c.dropOutput()
+				c.pushMu.Lock()
+				c.closePushLocked() // publishers stop queueing for a dead client
+				c.pushMu.Unlock()
 				for range ch {
 				}
 				return
 			}
 		}
 	}()
+}
+
+// pushSink is an output that bounds out-of-band frames itself: the buffer of
+// an in-process Session, which has no socket to apply backpressure.
+type pushSink interface {
+	writePush(p []byte) error
+	markOverflow()
+}
+
+// writePush writes one out-of-band frame. The caller holds writeMu.
+func (c *Client) writePush(msg []byte) error {
+	if ps, ok := c.writer.Out.(pushSink); ok {
+		return ps.writePush(msg)
+	}
+	_, err := c.writer.Out.Write(msg)
+	return err
+}
+
+// dropOutput disconnects a client whose output fell too far behind: it
+// closes the socket or, for an in-process Session (which has none), marks
+// the session's buffer overflowed so its reader gets ErrSessionOverflow.
+func (c *Client) dropOutput() {
+	if c.conn != nil {
+		_ = c.conn.Close() // best-effort: cleanup after failure or teardown
+		return
+	}
+	if ps, ok := c.writer.Out.(pushSink); ok {
+		ps.markOverflow()
+	}
 }
 
 // push queues an encoded message; a full queue disconnects the client
@@ -325,7 +361,7 @@ func (c *Client) push(msg []byte) {
 		c.closePushLocked()
 		c.s.stats.evictedClients.Add(1)
 		c.s.log.Warn("client closed for overcoming of output buffer limits", "id", c.id, "addr", c.addr)
-		_ = c.conn.Close() // best-effort: cleanup after failure or teardown
+		c.dropOutput()
 	}
 }
 

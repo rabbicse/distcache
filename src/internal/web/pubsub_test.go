@@ -279,6 +279,30 @@ func TestPubSub_StreamEndsOnConsoleClose(t *testing.T) {
 	waitFor(t, "stream count to drop", func() bool { return e.s.pubsubStreams.Load() == 0 })
 }
 
+func TestPubSub_StreamStopsWhenSessionOverflows(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	e.c.streamPushLimit = 1024
+	st := subscribed(t, ts.URL, e, "ch=news")
+	// One message larger than the limit overflows the stream's session at
+	// once, as a backlog would; no race with the stream's reader.
+	publish(t, e, "news", strings.Repeat("x", 2048))
+	ev := st.next(t, "stopped", 2*time.Second, nil)
+	if !strings.Contains(ev.data, "data-stopped") || !strings.Contains(ev.data, "Subscribe again") {
+		t.Fatalf("stopped frame lacks the note: %q", ev.data)
+	}
+	timeout := time.After(2 * time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-st.events:
+		case <-timeout:
+			t.Fatal("stream still open after the stopped event")
+		}
+	}
+	waitFor(t, "subscription and stream count to go", func() bool {
+		return numSub(t, e, "news") == 0 && e.s.pubsubStreams.Load() == 0
+	})
+}
+
 func TestPubSub_Limits(t *testing.T) {
 	e, ts := newPubSubServer(t)
 	many := make([]string, maxSubTargets+1)
@@ -411,7 +435,8 @@ func TestPubSub_PageListsChannels(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `sse-connect="/events/pubsub?ch=orders%2Calerts&amp;pat=log.%2A"`) {
 		t.Fatalf("subscribed page: status %d, no stream for orders,alerts + log.*", code)
 	}
-	for _, want := range []string{`sse-swap="rate"`, `data-chart="pubsub-rate"`, `sse-swap="message"`, `data-max="500"`} {
+	for _, want := range []string{`sse-swap="rate"`, `data-chart="pubsub-rate"`, `sse-swap="message"`, `data-max="500"`,
+		`sse-close="stopped"`, `sse-swap="stopped"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("subscribed page lacks %s", want)
 		}
@@ -461,6 +486,9 @@ func TestPubSub_PushMessage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if got := isMessagePush(tt.v); got != tt.ok {
+				t.Fatalf("isMessagePush: got %v, want %v", got, tt.ok)
+			}
 			m, ok := pushMessage(tt.v, time.Unix(0, 0))
 			if ok != tt.ok {
 				t.Fatalf("got ok %v, want %v", ok, tt.ok)

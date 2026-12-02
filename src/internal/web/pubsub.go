@@ -5,7 +5,9 @@
 // Each stream opens its own server.Session, because a subscribed RESP
 // session cannot run ordinary commands, and closes it when the browser goes
 // away, the browser session ends or the console shuts down, so the
-// subscription disappears from PUBSUB NUMSUB. The stream forwards every push
+// subscription disappears from PUBSUB NUMSUB. The session's unread backlog
+// is bounded by the server (8 MiB); a stream that falls that far behind is
+// dropped and ends with an "event: stopped" note. The stream forwards every push
 // as an "event: message" row and, once a second, an "event: rate" sparkline
 // of messages per second over the last minute.
 //
@@ -305,6 +307,9 @@ func (c *Console) handlePubSubStream(w http.ResponseWriter, r *http.Request) {
 	defer s.pubsubStreams.Add(-1)
 	db := c.srv.NewSession()
 	defer db.Close()
+	if c.streamPushLimit > 0 {
+		db.SetPushLimit(c.streamPushLimit)
+	}
 	if err := subscribe(db, chs, pats); err != nil {
 		c.log.Warn("web pubsub subscribe", "err", err)
 		http.Error(w, "subscribe failed", http.StatusBadGateway)
@@ -352,15 +357,25 @@ func (c *Console) pumpPubSub(w http.ResponseWriter, r *http.Request, rc *http.Re
 		default:
 		}
 		v, err := db.ReadPush(pushPoll)
-		if errors.Is(err, server.ErrNoPush) {
+		switch {
+		case errors.Is(err, server.ErrNoPush):
 			continue
-		}
-		if err != nil {
+		case errors.Is(err, server.ErrSessionOverflow):
+			// Messages piled up faster than this stream could forward them,
+			// so the server dropped the subscription, as Redis drops a slow
+			// subscriber. Tell the page, which then stops reconnecting.
+			c.log.Info("web pubsub stream dropped: too far behind", "user", s.user)
+			if f := c.frame("stopped", "pubsub-stopped", nil); f != nil {
+				c.streamWrite(w, rc, f)
+			}
+			return
+		case err != nil:
 			c.log.Warn("web pubsub read", "err", err)
 			return
 		}
-		m, ok := pushMessage(v, time.Now())
-		if !ok {
+		// Classify cheaply first: rows over the per-second cap are counted
+		// but never decoded (hex formatting a payload is the costly part).
+		if !isMessagePush(v) {
 			continue
 		}
 		count++
@@ -368,11 +383,28 @@ func (c *Console) pumpPubSub(w http.ResponseWriter, r *http.Request, rc *http.Re
 			skipped++
 			continue
 		}
+		m, ok := pushMessage(v, time.Now())
+		if !ok {
+			continue
+		}
 		shown++
 		if f := c.messageFrame(m); f != nil && !c.streamWrite(w, rc, f) {
 			return
 		}
 	}
+}
+
+// isMessagePush reports whether v is a "message" or "pmessage" push, the
+// frames pushMessage decodes.
+func isMessagePush(v resp.Value) bool {
+	e := v.Elems
+	switch {
+	case len(e) == 3:
+		return string(e[0].Str) == "message"
+	case len(e) == 4:
+		return string(e[0].Str) == "pmessage"
+	}
+	return false
 }
 
 // pushMessage decodes a "message" or "pmessage" push; anything else (such as

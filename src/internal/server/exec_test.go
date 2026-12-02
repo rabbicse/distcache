@@ -232,6 +232,97 @@ func TestSession_ReadPush(t *testing.T) {
 	}
 }
 
+// waitOverflow polls ReadPush until it reports ErrSessionOverflow, skipping
+// frames that were buffered before the limit was crossed.
+func waitOverflow(t *testing.T, ss *Session) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := ss.ReadPush(10 * time.Millisecond)
+		if errors.Is(err, ErrSessionOverflow) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ReadPush: got %v, want ErrSessionOverflow", err)
+		}
+	}
+}
+
+func TestSession_PushLimitDropsSlowReader(t *testing.T) {
+	s := newExecServer(t)
+	ss := s.NewSession()
+	t.Cleanup(ss.Close)
+	ss.SetPushLimit(1024)
+	mustExec(t, ss, "SUBSCRIBE", "ch")
+	payload := strings.Repeat("x", 100)
+	for range 50 { // about 6 KiB of frames, none read
+		if _, err := s.Exec("PUBLISH", "ch", payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitOverflow(t, ss)
+	if _, err := ss.Exec("PING"); !errors.Is(err, ErrSessionOverflow) {
+		t.Fatalf("Exec after overflow: got %v, want ErrSessionOverflow", err)
+	}
+	// Publishing to the dead subscriber must stay harmless.
+	if _, err := s.Exec("PUBLISH", "ch", payload); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.stats.evictedClients.Load(); got != 1 {
+		t.Fatalf("got evicted_clients %d, want 1", got)
+	}
+	ss.Close()
+	if v := mustExec(t, s.NewSession(), "PUBSUB", "NUMSUB", "ch"); v.Elems[1].Int != 0 {
+		t.Fatalf("got NUMSUB %d after Close, want 0", v.Elems[1].Int)
+	}
+}
+
+func TestSession_PushLimitKeepsReaderThatKeepsUp(t *testing.T) {
+	s := newExecServer(t)
+	ss := s.NewSession()
+	t.Cleanup(ss.Close)
+	ss.SetPushLimit(1024)
+	mustExec(t, ss, "SUBSCRIBE", "ch")
+	payload := strings.Repeat("x", 100)
+	for i := range 50 {
+		if _, err := s.Exec("PUBLISH", "ch", payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ss.ReadPush(time.Second); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	// Replies are not push frames: a reply above the limit still arrives.
+	big := strings.Repeat("y", 4096)
+	mustExec(t, s.NewSession(), "SET", "big", big)
+	ss2 := s.NewSession()
+	t.Cleanup(ss2.Close)
+	ss2.SetPushLimit(1024)
+	if v := mustExec(t, ss2, "GET", "big"); string(v.Str) != big {
+		t.Fatalf("GET big: got %d bytes, want %d", len(v.Str), len(big))
+	}
+}
+
+func TestSession_PushQueueOverflowWithoutConn(t *testing.T) {
+	cfg := config.Default()
+	cfg.PubsubBufferLimit.Store(16)
+	s := New(cfg, nil)
+	ss := s.NewSession()
+	t.Cleanup(ss.Close)
+	mustExec(t, ss, "SUBSCRIBE", "ch")
+	// Hold the write mutex so the push goroutine stalls and the queue fills;
+	// the overflow path must not touch the nil net.Conn of a Session.
+	ss.c.writeMu.Lock()
+	for i := range 20 {
+		if v, err := s.Exec("PUBLISH", "ch", "m"); err != nil || v.Type == '-' {
+			ss.c.writeMu.Unlock()
+			t.Fatalf("PUBLISH %d: %v %q", i, err, v.Str)
+		}
+	}
+	ss.c.writeMu.Unlock()
+	waitOverflow(t, ss)
+}
+
 func TestExec_BlockOptionSkipsGroupNames(t *testing.T) {
 	s := newExecServer(t)
 	for _, args := range [][]string{
