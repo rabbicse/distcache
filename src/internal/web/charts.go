@@ -3,6 +3,7 @@
 // there is no chart library and no script. Layout is done here in Go so that
 // templates only print finite numbers and strings, and colour comes from CSS
 // classes (static/app.css) because the CSP forbids inline styles.
+
 package web
 
 import (
@@ -19,6 +20,7 @@ const (
 	stackHeight    = 20  // height of a stacked bar
 	timelineHeight = 56  // height of the timeline canvas
 	chartPad       = 12  // inner padding for timeline and scatter
+	barLabelRunes  = 18  // longest bar label shown, in runes, at 12px in the gutter
 	minChartWidth  = barLabelGutter + 20
 
 	maxMercatorLat = 85.05113 // latitude limit shared with GEO commands
@@ -60,6 +62,8 @@ type barRow struct {
 	Label, Text, Href, Class string
 	X, Y, W, H               float64
 	LabelY                   float64
+	// Short is Label truncated to fit the label gutter.
+	Short string
 }
 
 // barsView is a laid-out horizontal bar chart.
@@ -122,7 +126,7 @@ func hbars(chart string, items []barItem, w int) barsView {
 		}
 		y := float64(i * barRowHeight)
 		v.Bars = append(v.Bars, barRow{
-			Label: it.Label, Text: it.Text, Href: it.Href, Class: it.Class,
+			Label: it.Label, Short: shorten(it.Label, barLabelRunes), Text: it.Text, Href: it.Href, Class: it.Class,
 			X: round2(x), Y: y + (barRowHeight-barHeight)/2, W: round2(bw), H: barHeight,
 			LabelY: y + barRowHeight/2,
 		})
@@ -299,4 +303,14 @@ func fitSpan(lo, hi, limLo, limHi float64) (float64, float64) {
 		lo, hi = math.Max(lo-(hi-limHi), limLo), limHi
 	}
 	return lo, hi
+}
+
+// shorten truncates s to at most n runes, ending in an ellipsis when cut. It
+// never splits a multi-byte rune.
+func shorten(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n || n < 1 {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }

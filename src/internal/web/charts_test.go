@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // chartTmpl parses only the chart templates so tests render them directly.
@@ -152,5 +153,21 @@ func TestCharts_TypeColorsStable(t *testing.T) {
 		if got := typeColor(typ); got != "t-other" {
 			t.Errorf("typeColor(%q) = %q, want t-other", typ, got)
 		}
+	}
+}
+
+func TestCharts_LongBarLabelShortened(t *testing.T) {
+	long := strings.Repeat("éü", 5) + strings.Repeat("k", 50)
+	v := hbars("long", []barItem{{Label: long, Value: 1}}, 300)
+	short := v.Bars[0].Short
+	if !utf8.ValidString(short) || !strings.HasSuffix(short, "…") || utf8.RuneCountInString(short) > barLabelRunes {
+		t.Errorf("bad short label %q", short)
+	}
+	out := renderChart(t, "hbars", v)
+	if !strings.Contains(out, ">"+short+"<title>") {
+		t.Errorf("visible text not shortened: %s", out)
+	}
+	if !strings.Contains(out, "<title>"+long) {
+		t.Errorf("full label missing from title: %s", out)
 	}
 }

@@ -2,7 +2,7 @@
 {{define "hbars"}}<svg class="chart chart-bars" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" data-chart="{{.Chart}}" role="img" aria-label="{{.Chart}}">
 {{- if .Bars}}<line class="chart-axis" x1="{{.Zero}}" y1="0" x2="{{.Zero}}" y2="{{.H}}"/>{{end}}
 {{- range .Bars}}
-<g class="chart-row">{{if .Href}}<a href="{{.Href}}">{{end}}<rect class="chart-bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></rect><text class="chart-label" x="0" y="{{.LabelY}}" dominant-baseline="middle">{{.Label}}<title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></text>{{if .Href}}</a>{{end}}</g>
+<g class="chart-row">{{if .Href}}<a href="{{.Href}}">{{end}}<rect class="chart-bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></rect><text class="chart-label" x="0" y="{{.LabelY}}" dominant-baseline="middle">{{.Short}}<title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></text>{{if .Href}}</a>{{end}}</g>
 {{- end}}
 </svg>{{end}}
 
