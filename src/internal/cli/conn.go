@@ -109,7 +109,7 @@ func (c *Conn) handshake() error {
 			return err
 		}
 		if v.Type == '-' {
-			fmt.Fprintf(c.stderr, "AUTH failed: %s\n", v.Str)
+			_, _ = fmt.Fprintf(c.stderr, "AUTH failed: %s\n", v.Str)
 		}
 	}
 	if c.DB != 0 {
@@ -118,7 +118,7 @@ func (c *Conn) handshake() error {
 			return err
 		}
 		if v.Type == '-' {
-			fmt.Fprintf(c.stderr, "SELECT %d failed: %s\n", c.DB, v.Str)
+			_, _ = fmt.Fprintf(c.stderr, "SELECT %d failed: %s\n", c.DB, v.Str)
 			c.DB = 0
 		}
 	}
@@ -128,7 +128,7 @@ func (c *Conn) handshake() error {
 			return err
 		}
 		if v.Type == '-' {
-			fmt.Fprintf(c.stderr, "HELLO 3 failed: %s\n", v.Str)
+			_, _ = fmt.Fprintf(c.stderr, "HELLO 3 failed: %s\n", v.Str)
 			c.Protocol = 2
 		}
 	}
@@ -138,7 +138,7 @@ func (c *Conn) handshake() error {
 			return err
 		}
 		if v.Type == '-' {
-			fmt.Fprintf(c.stderr, "CLIENT SETNAME failed: %s\n", v.Str)
+			_, _ = fmt.Fprintf(c.stderr, "CLIENT SETNAME failed: %s\n", v.Str)
 		}
 	}
 	return nil

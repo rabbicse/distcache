@@ -199,7 +199,7 @@ func TestConnectionRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	l.Close()
+	_ = l.Close() // nothing listens on addr from now on
 	r := runCLI(t, addr, "", "PING")
 	want := "Could not connect to DistCache at " + addr + ": Connection refused\n"
 	if r.status != 1 || r.stderr != want {
@@ -282,10 +282,10 @@ func TestPipe(t *testing.T) {
 func TestScan(t *testing.T) {
 	addr, c := startServer(t, nil)
 	for i := range 25 {
-		c.Do("SET", "user:"+strconv.Itoa(i), "x")
+		mustDo(t, c, "SET", "user:"+strconv.Itoa(i), "x")
 	}
-	c.Do("SET", "other", "x")
-	c.Do("SET", "bin\x01key", "x")
+	mustDo(t, c, "SET", "other", "x")
+	mustDo(t, c, "SET", "bin\x01key", "x")
 	r := runCLI(t, addr, "", "--scan", "--pattern", "user:*", "--count", "5")
 	keys := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
 	sort.Strings(keys)
@@ -302,20 +302,29 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// mustDo runs a setup command and reports a failure or an error reply.
+func mustDo(t *testing.T, c *testutil.Client, args ...string) {
+	t.Helper()
+	v, err := c.Do(args...)
+	if err != nil || v.Type == '-' {
+		t.Errorf("%q: %v %s", args, err, v.Str)
+	}
+}
+
 // keyToolData loads one key of each type.
-func keyToolData(c *testutil.Client) {
-	c.Do("SET", "str", "hello")
-	c.Do("SET", "bigstr", strings.Repeat("x", 300))
-	c.Do("RPUSH", "mylist", "a", "b", "c", "d", "e")
-	c.Do("HSET", "myhash", "f1", "v1", "f2", "v2", "f3", "v3")
-	c.Do("SADD", "myset", "a", "b")
-	c.Do("ZADD", "myzset", "1", "a", "2", "b", "3", "c", "4", "d")
-	c.Do("XADD", "mystream", "1-1", "f", "v")
+func keyToolData(t *testing.T, c *testutil.Client) {
+	mustDo(t, c, "SET", "str", "hello")
+	mustDo(t, c, "SET", "bigstr", strings.Repeat("x", 300))
+	mustDo(t, c, "RPUSH", "mylist", "a", "b", "c", "d", "e")
+	mustDo(t, c, "HSET", "myhash", "f1", "v1", "f2", "v2", "f3", "v3")
+	mustDo(t, c, "SADD", "myset", "a", "b")
+	mustDo(t, c, "ZADD", "myzset", "1", "a", "2", "b", "3", "c", "4", "d")
+	mustDo(t, c, "XADD", "mystream", "1-1", "f", "v")
 }
 
 func TestBigKeys(t *testing.T) {
 	addr, c := startServer(t, nil)
-	keyToolData(c)
+	keyToolData(t, c)
 	r := runCLI(t, addr, "", "--bigkeys")
 	for _, want := range []string{
 		"# Scanning the entire keyspace to find biggest keys as well as\n",
@@ -417,7 +426,7 @@ func streamUntil(t *testing.T, addr, stdin string, trigger func(), want string, 
 
 func TestMonitorInteractive(t *testing.T) {
 	addr, c := startServer(t, nil)
-	r := streamUntil(t, addr, "MONITOR\n", func() { c.Do("SET", "watched", "value") }, `"SET" "watched" "value"`)
+	r := streamUntil(t, addr, "MONITOR\n", func() { mustDo(t, c, "SET", "watched", "value") }, `"SET" "watched" "value"`)
 	if !strings.HasPrefix(r.stdout, "OK\n") || !strings.HasSuffix(r.stdout, "PONG\n") {
 		t.Errorf("got %q", r.stdout)
 	}
@@ -509,7 +518,7 @@ func TestInteractiveNotConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	l.Close()
+	_ = l.Close() // nothing listens on addr from now on
 	r := runCLI(t, addr, "PING\nPING\n")
 	msg := "Could not connect to DistCache at " + addr + ": Connection refused\n"
 	if r.stderr != strings.Repeat(msg, 3) || r.status != 0 {
@@ -528,13 +537,17 @@ func TestInteractiveReconnect(t *testing.T) {
 	go func() {
 		done <- Main(hostPort(t, addr), Env{Stdin: pr, Stdout: &stdout, Stderr: &stderr})
 	}()
-	io.WriteString(pw, input)
+	if _, err := io.WriteString(pw, input); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "PONG", func() bool { return strings.Contains(stdout.String(), "PONG") })
 	v, err := c.Do("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes")
 	if err != nil || v.Int != 1 {
 		t.Fatalf("CLIENT KILL: %v %+v", err, v)
 	}
-	io.WriteString(pw, "ECHO again\nquit\n")
+	if _, err := io.WriteString(pw, "ECHO again\nquit\n"); err != nil {
+		t.Fatal(err)
+	}
 	<-done
 	if got := stdout.String(); got != "OK\nPONG\nagain\n" {
 		t.Errorf("stdout %q stderr %q", got, stderr.String())

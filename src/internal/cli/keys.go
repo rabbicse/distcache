@@ -184,7 +184,7 @@ type typeStats struct {
 func (c *CLI) findBigKeys() int {
 	out := c.env.Stdout
 	memory := c.opts.MemKeys
-	fmt.Fprint(out, "\n# Scanning the entire keyspace to find biggest keys as well as\n"+
+	_, _ = fmt.Fprint(out, "\n# Scanning the entire keyspace to find biggest keys as well as\n"+
 		"# average sizes per key type.  You can use -i 0.1 to sleep 0.1 sec\n"+
 		"# per 100 SCAN commands (not usually needed).\n\n")
 	stats := map[string]*typeStats{}
@@ -207,25 +207,25 @@ func (c *CLI) findBigKeys() int {
 		st.totalSize += size
 		if size > st.maxSize {
 			st.maxSize, st.biggest = size, k
-			fmt.Fprintf(out, "[%05.2f%%] Biggest %-6s found so far %s with %d %s\n", pct, k.kind, Repr(k.name), size, unit)
+			_, _ = fmt.Fprintf(out, "[%05.2f%%] Biggest %-6s found so far %s with %d %s\n", pct, k.kind, Repr(k.name), size, unit)
 		}
 	}
 	if err := w.walk("0"); err != nil {
-		fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
+		_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
 		return 1
 	}
-	fmt.Fprint(out, "\n-------- summary -------\n\n")
-	fmt.Fprintf(out, "Sampled %d keys in the keyspace!\n", w.sampled)
-	fmt.Fprintf(out, "Total key length in bytes is %d (avg len %.2f)\n\n", keyBytes, ratio(keyBytes, w.sampled))
+	_, _ = fmt.Fprint(out, "\n-------- summary -------\n\n")
+	_, _ = fmt.Fprintf(out, "Sampled %d keys in the keyspace!\n", w.sampled)
+	_, _ = fmt.Fprintf(out, "Total key length in bytes is %d (avg len %.2f)\n\n", keyBytes, ratio(keyBytes, w.sampled))
 	for _, t := range keyTypes {
 		if st := stats[t.name]; st.maxSize > 0 {
-			fmt.Fprintf(out, "Biggest %6s found %s has %d %s\n", t.name, Repr(st.biggest.name), st.maxSize, unitFor(t.name, memory))
+			_, _ = fmt.Fprintf(out, "Biggest %6s found %s has %d %s\n", t.name, Repr(st.biggest.name), st.maxSize, unitFor(t.name, memory))
 		}
 	}
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out)
 	for _, t := range keyTypes {
 		st := stats[t.name]
-		fmt.Fprintf(out, "%d %ss with %d %s (%05.2f%% of keys, avg size %.2f)\n",
+		_, _ = fmt.Fprintf(out, "%d %ss with %d %s (%05.2f%% of keys, avg size %.2f)\n",
 			st.count, t.name, st.totalSize, unitFor(t.name, memory), 100*ratio(st.count, w.sampled), ratio(st.totalSize, st.count))
 	}
 	return 0
@@ -252,7 +252,7 @@ func ratio(a, b int64) float64 {
 // size distributions and a per-type table.
 func (c *CLI) keyStats() int {
 	out := c.env.Stdout
-	fmt.Fprint(out, "\n# Scanning the entire keyspace to find the biggest keys and distribution information.\n"+
+	_, _ = fmt.Fprint(out, "\n# Scanning the entire keyspace to find the biggest keys and distribution information.\n"+
 		"# Use -i 0.1 to sleep 0.1 sec per 100 SCAN commands (not usually needed).\n"+
 		"# Use --cursor <n> to start the scan at the cursor <n> (usually after a Ctrl-C).\n"+
 		"# Use --top <n> to display <n> top key sizes (default is 10).\n"+
@@ -280,7 +280,7 @@ func (c *CLI) keyStats() int {
 		}
 	}
 	if err := w.walk(strconv.FormatUint(c.opts.Cursor, 10)); err != nil {
-		fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
+		_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
 		return 1
 	}
 	var totalMem, totalKeyLen int64
@@ -291,46 +291,46 @@ func (c *CLI) keyStats() int {
 		totalKeyLen += int64(len(k.name))
 		sizes[i], nameLens[i] = k.memory, int64(len(k.name))
 	}
-	fmt.Fprintf(out, "%.2f%% keys scanned\n", 100.0)
-	fmt.Fprintf(out, "Keys sampled: %d\n", len(all))
-	fmt.Fprintf(out, "Keys size:    %s\n\n", bytesToHuman(totalMem))
+	_, _ = fmt.Fprintf(out, "%.2f%% keys scanned\n", 100.0)
+	_, _ = fmt.Fprintf(out, "Keys sampled: %d\n", len(all))
+	_, _ = fmt.Fprintf(out, "Keys size:    %s\n\n", bytesToHuman(totalMem))
 
 	top := append([]sampledKey(nil), all...)
 	sort.SliceStable(top, func(i, j int) bool { return top[i].memory > top[j].memory })
 	if len(top) > c.opts.Top {
 		top = top[:c.opts.Top]
 	}
-	fmt.Fprintf(out, "--- Top %d key sizes ---\n", c.opts.Top)
+	_, _ = fmt.Fprintf(out, "--- Top %d key sizes ---\n", c.opts.Top)
 	for i, k := range top {
-		fmt.Fprintf(out, "%3d %8s %-10s %s\n", i+1, bytesToHuman(k.memory), k.kind, Repr(k.name))
+		_, _ = fmt.Fprintf(out, "%3d %8s %-10s %s\n", i+1, bytesToHuman(k.memory), k.kind, Repr(k.name))
 	}
-	fmt.Fprint(out, "\n--- Top size per type ---\n")
+	_, _ = fmt.Fprint(out, "\n--- Top size per type ---\n")
 	for _, t := range keyTypes {
 		if st := stats[t.name]; st.count > 0 {
-			fmt.Fprintf(out, "%-10s %s is %s\n", t.name, st.biggest.name, bytesToHuman(st.maxSize))
+			_, _ = fmt.Fprintf(out, "%-10s %s is %s\n", t.name, st.biggest.name, bytesToHuman(st.maxSize))
 		}
 	}
-	fmt.Fprint(out, "\n--- Top length and cardinality per type ---\n")
+	_, _ = fmt.Fprint(out, "\n--- Top length and cardinality per type ---\n")
 	for _, t := range keyTypes {
 		if st := stats[t.name]; st.count > 0 {
 			if t.name == "string" {
-				fmt.Fprintf(out, "%-10s %s has %s\n", t.name, st.longest.name, bytesToHuman(st.maxLen))
+				_, _ = fmt.Fprintf(out, "%-10s %s has %s\n", t.name, st.longest.name, bytesToHuman(st.maxLen))
 			} else {
-				fmt.Fprintf(out, "%-10s %s has %d %s\n", t.name, st.longest.name, st.maxLen, t.unit)
+				_, _ = fmt.Fprintf(out, "%-10s %s has %d %s\n", t.name, st.longest.name, st.maxLen, t.unit)
 			}
 		}
 	}
 
-	fmt.Fprint(out, "\nKey size Percentile Total keys\n-------- ---------- -----------\n")
+	_, _ = fmt.Fprint(out, "\nKey size Percentile Total keys\n-------- ---------- -----------\n")
 	writePercentiles(out, sizes, 8)
 	mean, stddev := meanStdDev(sizes)
-	fmt.Fprintf(out, "Note: 0.01%% size precision, Mean: %s, StdDeviation: %s\n", bytesToHuman(int64(mean)), bytesToHuman(int64(stddev)))
+	_, _ = fmt.Fprintf(out, "Note: 0.01%% size precision, Mean: %s, StdDeviation: %s\n", bytesToHuman(int64(mean)), bytesToHuman(int64(stddev)))
 
-	fmt.Fprint(out, "\nKey name length Percentile Total keys\n--------------- ---------- -----------\n")
+	_, _ = fmt.Fprint(out, "\nKey name length Percentile Total keys\n--------------- ---------- -----------\n")
 	writePercentiles(out, nameLens, 15)
-	fmt.Fprintf(out, "Total key length is %s (%s avg)\n", bytesToHuman(totalKeyLen), bytesToHuman(int64(ratio(totalKeyLen, int64(len(all))))))
+	_, _ = fmt.Fprintf(out, "Total key length is %s (%s avg)\n", bytesToHuman(totalKeyLen), bytesToHuman(int64(ratio(totalKeyLen, int64(len(all))))))
 
-	fmt.Fprint(out, "\nType        Total keys  Keys % Tot size Avg size  Total length/card Avg ln/card\n"+
+	_, _ = fmt.Fprint(out, "\nType        Total keys  Keys % Tot size Avg size  Total length/card Avg ln/card\n"+
 		"--------- ------------ ------- -------- -------- ------------------ -----------\n")
 	for _, t := range keyTypes {
 		st := stats[t.name]
@@ -341,7 +341,7 @@ func (c *CLI) keyStats() int {
 		if t.name == "string" {
 			length, avgLen = bytesToHuman(st.totalLen), bytesToHuman(int64(ratio(st.totalLen, st.count)))
 		}
-		fmt.Fprintf(out, "%-9s %12d %6.2f%% %8s %8s %18s %11s\n", t.name, st.count, 100*ratio(st.count, int64(len(all))),
+		_, _ = fmt.Fprintf(out, "%-9s %12d %6.2f%% %8s %8s %18s %11s\n", t.name, st.count, 100*ratio(st.count, int64(len(all))),
 			bytesToHuman(st.totalMem), bytesToHuman(int64(ratio(st.totalMem, st.count))), length, avgLen)
 	}
 	return 0
@@ -368,15 +368,15 @@ func writePercentiles(w io.Writer, values []int64, width int) {
 		}
 		v := sorted[min(idx, n-1)]
 		if v == maxValue {
-			fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(v), 100.0, n)
+			_, _ = fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(v), 100.0, n)
 			return
 		}
 		if v != last {
-			fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(v), p, atOrBelow(v))
+			_, _ = fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(v), p, atOrBelow(v))
 			last = v
 		}
 		if step < 1e-9 {
-			fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(maxValue), 100.0, n)
+			_, _ = fmt.Fprintf(w, "%*s %9.4f%% %11d\n", width, bytesToHuman(maxValue), 100.0, n)
 			return
 		}
 	}

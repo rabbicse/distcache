@@ -65,13 +65,13 @@ func (c *CLI) latency() int {
 	for {
 		d, err := c.ping()
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "\nI/O error: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "\nI/O error: %s\n", describeNetError(err))
 			return 1
 		}
 		st.add(d.Milliseconds())
 		switch {
 		case tty:
-			fmt.Fprintf(out, "\x1b[0G\x1b[2Kmin: %d, max: %d, avg: %.2f (%d samples)", st.min, st.max, st.avg(), st.count)
+			_, _ = fmt.Fprintf(out, "\x1b[0G\x1b[2Kmin: %d, max: %d, avg: %.2f (%d samples)", st.min, st.max, st.avg(), st.count)
 		case c.opts.LatencyHistory:
 			c.writeLatencyLine(st)
 		}
@@ -84,7 +84,7 @@ func (c *CLI) latency() int {
 					return 0
 				}
 			} else {
-				fmt.Fprintf(out, " -- %.2f seconds range\n", elapsed.Seconds())
+				_, _ = fmt.Fprintf(out, " -- %.2f seconds range\n", elapsed.Seconds())
 				st = latencyStats{}
 				periodStart = time.Now()
 			}
@@ -98,11 +98,11 @@ func (c *CLI) latency() int {
 func (c *CLI) writeLatencyLine(st latencyStats) {
 	switch c.opts.Output {
 	case OutputCSV:
-		fmt.Fprintf(c.env.Stdout, "%d,%d,%.2f,%d\n", st.min, st.max, st.avg(), st.count)
+		_, _ = fmt.Fprintf(c.env.Stdout, "%d,%d,%.2f,%d\n", st.min, st.max, st.avg(), st.count)
 	case OutputJSON, OutputQuotedJSON:
-		fmt.Fprintf(c.env.Stdout, "{\"min\": %d, \"max\": %d, \"avg\": %.2f, \"count\": %d}\n", st.min, st.max, st.avg(), st.count)
+		_, _ = fmt.Fprintf(c.env.Stdout, "{\"min\": %d, \"max\": %d, \"avg\": %.2f, \"count\": %d}\n", st.min, st.max, st.avg(), st.count)
 	default:
-		fmt.Fprintf(c.env.Stdout, "%d %d %.2f %d\n", st.min, st.max, st.avg(), st.count)
+		_, _ = fmt.Fprintf(c.env.Stdout, "%d %d %.2f %d\n", st.min, st.max, st.avg(), st.count)
 	}
 }
 
@@ -148,7 +148,7 @@ func (c *CLI) latencyDist() int {
 	if period == 0 {
 		period = time.Second
 	}
-	fmt.Fprint(out, "---------------------------------------------\n"+
+	_, _ = fmt.Fprint(out, "---------------------------------------------\n"+
 		". - * #          .01 .125 .25 .5 milliseconds\n"+
 		"1,2,3,...,9      from 1 to 9     milliseconds\n"+
 		"A,B,C,D,E        10,20,30,40,50  milliseconds\n"+
@@ -156,16 +156,16 @@ func (c *CLI) latencyDist() int {
 		"K,L,M,N,O,P,Q,?  1,2,4,8,16,30,60,>60 seconds\n"+
 		"From 0 to 100%: ")
 	for _, col := range distPalette {
-		fmt.Fprintf(out, "\x1b[48;5;%dm ", col)
+		_, _ = fmt.Fprintf(out, "\x1b[48;5;%dm ", col)
 	}
-	fmt.Fprint(out, "\x1b[0m\n---------------------------------------------\n")
+	_, _ = fmt.Fprint(out, "\x1b[0m\n---------------------------------------------\n")
 	counts := make([]int64, len(distBuckets))
 	var total int64
 	periodStart := time.Now()
 	for {
 		d, err := c.ping()
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "\nI/O error: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "\nI/O error: %s\n", describeNetError(err))
 			return 1
 		}
 		i := 0
@@ -175,12 +175,12 @@ func (c *CLI) latencyDist() int {
 		counts[i]++
 		total++
 		if time.Since(periodStart) > period {
-			fmt.Fprint(out, "\x1b[38;5;0m")
+			_, _ = fmt.Fprint(out, "\x1b[38;5;0m")
 			for j, b := range distBuckets {
-				fmt.Fprintf(out, "\x1b[48;5;%dm%c", distColor(counts[j], total), b.char)
+				_, _ = fmt.Fprintf(out, "\x1b[48;5;%dm%c", distColor(counts[j], total), b.char)
 				counts[j] = 0
 			}
-			fmt.Fprint(out, "\x1b[0m\n")
+			_, _ = fmt.Fprint(out, "\x1b[0m\n")
 			total = 0
 			periodStart = time.Now()
 		}
@@ -209,7 +209,7 @@ func (c *CLI) intrinsicLatency(test time.Duration) int {
 		now := time.Now()
 		if lat := now.Sub(prev).Microseconds(); lat > maxLatency {
 			maxLatency = lat
-			fmt.Fprintf(out, "Max latency so far: %d microseconds.\n", maxLatency)
+			_, _ = fmt.Fprintf(out, "Max latency so far: %d microseconds.\n", maxLatency)
 		}
 		runs++
 		prev = now
@@ -219,7 +219,7 @@ func (c *CLI) intrinsicLatency(test time.Duration) int {
 	}
 	elapsedMicros := float64(time.Since(start).Microseconds())
 	avg := elapsedMicros / float64(runs)
-	fmt.Fprintf(out, "\n%d total runs (avg latency: %.4f microseconds / %.2f nanoseconds per run).\n", runs, avg, avg*1000)
-	fmt.Fprintf(out, "Worst run took %.0fx longer than the average latency.\n", float64(maxLatency)/avg)
+	_, _ = fmt.Fprintf(out, "\n%d total runs (avg latency: %.4f microseconds / %.2f nanoseconds per run).\n", runs, avg, avg*1000)
+	_, _ = fmt.Fprintf(out, "Worst run took %.0fx longer than the average latency.\n", float64(maxLatency)/avg)
 	return 0
 }

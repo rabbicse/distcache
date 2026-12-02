@@ -93,7 +93,7 @@ func TestEditorHintTruncated(t *testing.T) {
 func TestEditorCursorKeys(t *testing.T) {
 	tests := []struct {
 		name, input, line string
-		cursor           int
+		cursor            int
 	}{
 		{"left and insert", "get abc\x1b[D\x1b[DX", "get aXbc", 6},
 		{"right", "abc\x1b[D\x1b[D\x1b[C", "abc", 2},

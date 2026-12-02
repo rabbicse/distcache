@@ -5,7 +5,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -56,7 +55,7 @@ func Main(args []string, env Env) int {
 	}
 	opts, err := ParseArgs(args, env.Getenv, env.StdoutIsTerminal)
 	if err != nil {
-		fmt.Fprintln(env.Stderr, err)
+		_, _ = fmt.Fprintln(env.Stderr, err)
 		return 1
 	}
 	if opts.ShowHelp {
@@ -64,7 +63,7 @@ func Main(args []string, env Env) int {
 		return 0
 	}
 	if opts.ShowVersion {
-		fmt.Fprintf(env.Stdout, "distcache-cli %s\n", Version)
+		_, _ = fmt.Fprintf(env.Stdout, "distcache-cli %s\n", Version)
 		return 0
 	}
 	c := &CLI{opts: opts, env: env, format: NewFormatter(opts.Output)}
@@ -74,7 +73,7 @@ func Main(args []string, env Env) int {
 		return c.intrinsicLatency(time.Duration(opts.IntrinsicLatency) * time.Second)
 	}
 	if opts.PasswordOnCommandLine && !opts.NoAuthWarning {
-		fmt.Fprintln(env.Stderr, authWarning)
+		_, _ = fmt.Fprintln(env.Stderr, authWarning)
 	}
 	if opts.AskPassword {
 		pw, err := c.askPassword()
@@ -107,7 +106,7 @@ func Main(args []string, env Env) int {
 // withConnection connects, reporting a failure, and then runs tool.
 func (c *CLI) withConnection(tool func() int) int {
 	if err := c.conn.Connect(); err != nil {
-		fmt.Fprintln(c.env.Stderr, err)
+		_, _ = fmt.Fprintln(c.env.Stderr, err)
 		return 1
 	}
 	defer c.conn.Close()
@@ -121,7 +120,7 @@ func (c *CLI) askPassword() (string, error) {
 		lr.Editor.Mask = true
 		return lr.ReadLine("Please input password: ")
 	}
-	fmt.Fprint(c.env.Stdout, "Please input password: ")
+	_, _ = fmt.Fprint(c.env.Stdout, "Please input password: ")
 	var sb strings.Builder
 	buf := make([]byte, 1)
 	for {
@@ -131,7 +130,7 @@ func (c *CLI) askPassword() (string, error) {
 			continue
 		}
 		if n == 1 || err != nil {
-			fmt.Fprintln(c.env.Stdout)
+			_, _ = fmt.Fprintln(c.env.Stdout)
 			return strings.TrimRight(sb.String(), "\r"), nil
 		}
 	}
@@ -153,13 +152,13 @@ func (c *CLI) oneShot() int {
 		return status
 	}
 	if err := c.conn.Connect(); err != nil {
-		fmt.Fprintln(c.env.Stderr, err)
+		_, _ = fmt.Fprintln(c.env.Stderr, err)
 		return 1
 	}
 	defer c.conn.Close()
 	status, err := c.runRepeated(args, c.opts.Repeat, false)
 	if err != nil {
-		fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
+		_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
 		return 1
 	}
 	return status
@@ -172,7 +171,7 @@ func (c *CLI) commandArgs() ([]string, int) {
 	if c.opts.EvalFile != "" {
 		script, err := os.ReadFile(c.opts.EvalFile)
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "Can't open file '%s': %s\n", c.opts.EvalFile, describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "Can't open file '%s': %s\n", c.opts.EvalFile, describeNetError(err))
 			return nil, 1
 		}
 		args = evalArgs(string(script), args)
@@ -180,7 +179,7 @@ func (c *CLI) commandArgs() ([]string, int) {
 	if c.opts.StdinLastArg || c.opts.StdinTag != "" {
 		data, err := io.ReadAll(c.env.Stdin)
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "Reading from standard input failed: %s\n", err)
+			_, _ = fmt.Fprintf(c.env.Stderr, "Reading from standard input failed: %s\n", err)
 			return nil, 1
 		}
 		if c.opts.StdinTag != "" {
@@ -192,7 +191,7 @@ func (c *CLI) commandArgs() ([]string, int) {
 				}
 			}
 			if !found {
-				fmt.Fprintf(c.env.Stderr, "Could not find the -X tag '%s' in the command arguments.\n", c.opts.StdinTag)
+				_, _ = fmt.Fprintf(c.env.Stderr, "Could not find the -X tag '%s' in the command arguments.\n", c.opts.StdinTag)
 				return nil, 1
 			}
 		} else {
@@ -271,7 +270,7 @@ func (c *CLI) runOnce(args []string, interactive bool) (int, error) {
 		}
 		c.conn.Track(args, v)
 		if v.Type == '-' && c.opts.ExitOnError && !interactive {
-			fmt.Fprintf(c.env.Stderr, "%s\n", v.Str)
+			_, _ = fmt.Fprintf(c.env.Stderr, "%s\n", v.Str)
 			return 1, nil
 		}
 		c.print(args, v)
@@ -307,9 +306,4 @@ func (c *CLI) stream(interactive bool) error {
 		}
 		c.print(nil, v)
 	}
-}
-
-// isClosedConn reports whether err came from reading a socket we closed.
-func isClosedConn(err error) bool {
-	return err != nil && (errors.Is(err, os.ErrClosed) || strings.Contains(err.Error(), "use of closed network connection"))
 }

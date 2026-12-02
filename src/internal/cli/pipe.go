@@ -24,7 +24,7 @@ import (
 func (c *CLI) pipe() int {
 	marker := make([]byte, 20)
 	if _, err := rand.Read(marker); err != nil {
-		fmt.Fprintf(c.env.Stderr, "Error: %s\n", err)
+		_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", err)
 		return 1
 	}
 	magic := []byte(hex.EncodeToString(marker))
@@ -41,7 +41,7 @@ func (c *CLI) pipe() int {
 			err = w.Flush()
 		}
 		if err == nil {
-			fmt.Fprintln(c.env.Stdout, "All data transferred. Waiting for the last reply...")
+			_, _ = fmt.Fprintln(c.env.Stdout, "All data transferred. Waiting for the last reply...")
 			transferDone.Store(true)
 			if c.opts.PipeTimeout > 0 {
 				c.conn.SetReadDeadline(time.Now().Add(c.opts.PipeTimeout))
@@ -56,13 +56,13 @@ func (c *CLI) pipe() int {
 		if err != nil {
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() && transferDone.Load() {
-				fmt.Fprintf(c.env.Stderr, "No replies for %d seconds: exiting.\n", int(c.opts.PipeTimeout/time.Second))
+				_, _ = fmt.Fprintf(c.env.Stderr, "No replies for %d seconds: exiting.\n", int(c.opts.PipeTimeout/time.Second))
 				return 1
 			}
 			if werr := drainError(writeErr); werr != nil {
 				err = werr
 			}
-			fmt.Fprintf(c.env.Stderr, "Error reading replies from server: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "Error reading replies from server: %s\n", describeNetError(err))
 			return 1
 		}
 		if transferDone.Load() && c.opts.PipeTimeout > 0 {
@@ -74,15 +74,15 @@ func (c *CLI) pipe() int {
 		replies++
 		if v.Type == '-' {
 			errorCount++
-			fmt.Fprintf(c.env.Stderr, "%s\n", v.Str)
+			_, _ = fmt.Fprintf(c.env.Stderr, "%s\n", v.Str)
 		}
 	}
 	if err := <-writeErr; err != nil {
-		fmt.Fprintf(c.env.Stderr, "Error writing to the server: %s\n", describeNetError(err))
+		_, _ = fmt.Fprintf(c.env.Stderr, "Error writing to the server: %s\n", describeNetError(err))
 		return 1
 	}
-	fmt.Fprintln(c.env.Stdout, "Last reply received from server.")
-	fmt.Fprintf(c.env.Stdout, "errors: %d, replies: %d\n", errorCount, replies)
+	_, _ = fmt.Fprintln(c.env.Stdout, "Last reply received from server.")
+	_, _ = fmt.Fprintf(c.env.Stdout, "errors: %d, replies: %d\n", errorCount, replies)
 	if errorCount > 0 {
 		return 1
 	}

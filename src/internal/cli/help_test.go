@@ -33,7 +33,7 @@ func loadHelpGolden(t *testing.T) []helpGolden {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	var cases []helpGolden
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 4<<20), 4<<20)

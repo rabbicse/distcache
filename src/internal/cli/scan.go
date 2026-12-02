@@ -39,7 +39,7 @@ func (c *CLI) scan() int {
 	for {
 		next, keys, err := c.scanPage(cursor)
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
 			return 1
 		}
 		for _, k := range keys {

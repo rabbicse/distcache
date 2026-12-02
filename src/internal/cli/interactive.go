@@ -70,7 +70,7 @@ func (c *CLI) interactive() int {
 	}
 
 	if err := c.conn.Connect(); err != nil {
-		fmt.Fprintln(c.env.Stderr, err)
+		_, _ = fmt.Fprintln(c.env.Stderr, err)
 	} else if history != nil {
 		c.loadHelp()
 	}
@@ -89,7 +89,7 @@ func (c *CLI) interactive() int {
 		}
 		args, ok := resp.SplitArgs(line)
 		if !ok {
-			fmt.Fprintln(c.env.Stdout, "Invalid argument(s)")
+			_, _ = fmt.Fprintln(c.env.Stdout, "Invalid argument(s)")
 			continue
 		}
 		if history != nil {
@@ -109,7 +109,7 @@ func (c *CLI) interactive() int {
 			case "nohints":
 				hints = false
 			default:
-				fmt.Fprintf(c.env.Stdout, "unknown distcache-cli preference '%s'\n", args[1])
+				_, _ = fmt.Fprintf(c.env.Stdout, "unknown distcache-cli preference '%s'\n", args[1])
 			}
 		case name == "connect" && (len(args) == 2 || len(args) == 3):
 			c.reconnectTo(args[1:])
@@ -164,14 +164,14 @@ func (c *CLI) reconnectTo(args []string) {
 	if len(args) == 2 {
 		port, err := parsePort(args[1])
 		if err != nil {
-			fmt.Fprintln(c.env.Stderr, err)
+			_, _ = fmt.Fprintln(c.env.Stderr, err)
 			return
 		}
 		c.opts.Port = port
 	}
 	c.conn.DB = c.opts.DB
 	if err := c.conn.Connect(); err != nil {
-		fmt.Fprintln(c.env.Stderr, err)
+		_, _ = fmt.Fprintln(c.env.Stderr, err)
 		return
 	}
 	c.help = nil
@@ -185,7 +185,7 @@ func (c *CLI) runInteractive(args []string) {
 	if len(args) > 1 {
 		if n, err := strconv.ParseInt(args[0], 10, 64); err == nil {
 			if n <= 0 {
-				fmt.Fprintln(c.env.Stdout, "Invalid redis-cli repeat command option value.")
+				_, _ = fmt.Fprintln(c.env.Stdout, "Invalid redis-cli repeat command option value.")
 				return
 			}
 			repeat, args = n, args[1:]
@@ -198,7 +198,7 @@ func (c *CLI) runInteractive(args []string) {
 	}
 	if !c.conn.Connected() {
 		if err := c.conn.Connect(); err != nil {
-			fmt.Fprintln(c.env.Stderr, err)
+			_, _ = fmt.Fprintln(c.env.Stderr, err)
 			return
 		}
 		c.loadHelp()
@@ -210,26 +210,26 @@ func (c *CLI) runInteractive(args []string) {
 		// server is picked up transparently.
 		c.conn.Close()
 		if cerr := c.conn.Connect(); cerr != nil {
-			fmt.Fprintln(c.env.Stderr, cerr)
+			_, _ = fmt.Fprintln(c.env.Stderr, cerr)
 			return
 		}
 		start = time.Now()
 		interrupted, err = c.runInterruptible(args, repeat)
 		if err != nil && !interrupted {
-			fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "Error: %s\n", describeNetError(err))
 			c.conn.Close()
 			return
 		}
 	}
 	if elapsed := time.Since(start); c.env.StdoutIsTerminal && c.opts.Output == OutputStandard && elapsed >= 500*time.Millisecond {
-		fmt.Fprintf(c.env.Stdout, "(%.2fs)\n", elapsed.Seconds())
+		_, _ = fmt.Fprintf(c.env.Stdout, "(%.2fs)\n", elapsed.Seconds())
 	}
 	if interrupted {
 		// The connection was closed to stop the command; open a fresh
 		// one so the prompt is ready again.
 		c.conn.Close()
 		if err := c.conn.Connect(); err != nil {
-			fmt.Fprintln(c.env.Stderr, err)
+			_, _ = fmt.Fprintln(c.env.Stderr, err)
 		}
 	}
 }

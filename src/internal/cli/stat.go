@@ -52,16 +52,16 @@ func (c *CLI) stat() int {
 	for line := 0; ; line++ {
 		v, err := c.conn.Do("INFO")
 		if err != nil {
-			fmt.Fprintf(c.env.Stderr, "ERROR: %s\n", describeNetError(err))
+			_, _ = fmt.Fprintf(c.env.Stderr, "ERROR: %s\n", describeNetError(err))
 			return 1
 		}
 		if v.Type == '-' {
-			fmt.Fprintf(c.env.Stderr, "ERROR: %s\n", v.Str)
+			_, _ = fmt.Fprintf(c.env.Stderr, "ERROR: %s\n", v.Str)
 			return 1
 		}
 		f := infoFields(string(v.Str))
 		if line%20 == 0 {
-			fmt.Fprint(out, "------- data ------ --------------------- load -------------------- - child -\n"+
+			_, _ = fmt.Fprint(out, "------- data ------ --------------------- load -------------------- - child -\n"+
 				"keys       mem      clients blocked requests            connections          \n")
 		}
 		used, _ := strconv.ParseInt(f["used_memory"], 10, 64)
@@ -78,7 +78,7 @@ func (c *CLI) stat() int {
 		case f["aof_rewrite_in_progress"] == "1":
 			child = "AOF"
 		}
-		fmt.Fprintf(out, "%-11s%-9s%-8s%-8s%-20s%-12s%s\n",
+		_, _ = fmt.Fprintf(out, "%-11s%-9s%-8s%-8s%-20s%-12s%s\n",
 			strconv.FormatInt(keyspaceKeys(f), 10), bytesToHuman(used), f["connected_clients"], f["blocked_clients"],
 			fmt.Sprintf("%d (+%d)", requests, delta), f["total_connections_received"], child)
 		time.Sleep(interval)

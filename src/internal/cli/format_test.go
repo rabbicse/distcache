@@ -41,7 +41,7 @@ func loadGolden(t *testing.T, path string) []*goldenCase {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	var cases []*goldenCase
 	var cur *goldenCase
 	sc := bufio.NewScanner(f)

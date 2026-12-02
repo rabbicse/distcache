@@ -215,14 +215,14 @@ func (e *helpEntry) syntax() string {
 
 // writeEntry prints one command's help block.
 func writeEntry(w io.Writer, e *helpEntry, withGroup bool) {
-	fmt.Fprintf(w, "\r\n  %s%s%s", colorBold, e.name, colorReset)
+	_, _ = fmt.Fprintf(w, "\r\n  %s%s%s", colorBold, e.name, colorReset)
 	if args := e.syntax(); args != "" {
-		fmt.Fprintf(w, " %s%s%s", colorGrey, args, colorReset)
+		_, _ = fmt.Fprintf(w, " %s%s%s", colorGrey, args, colorReset)
 	}
-	fmt.Fprintf(w, "\r\n  %ssummary:%s %s\r\n", colorYellow, colorReset, e.summary)
-	fmt.Fprintf(w, "  %ssince:%s %s\r\n", colorYellow, colorReset, e.since)
+	_, _ = fmt.Fprintf(w, "\r\n  %ssummary:%s %s\r\n", colorYellow, colorReset, e.summary)
+	_, _ = fmt.Fprintf(w, "  %ssince:%s %s\r\n", colorYellow, colorReset, e.since)
 	if withGroup {
-		fmt.Fprintf(w, "  %sgroup:%s %s\r\n", colorYellow, colorReset, e.group)
+		_, _ = fmt.Fprintf(w, "  %sgroup:%s %s\r\n", colorYellow, colorReset, e.group)
 	}
 }
 
@@ -231,8 +231,8 @@ func writeEntry(w io.Writer, e *helpEntry, withGroup bool) {
 // documents the commands whose name starts with those words.
 func (h *HelpIndex) WriteHelp(w io.Writer, args []string) {
 	if len(args) == 0 {
-		fmt.Fprintf(w, "distcache-cli %s\n", Version)
-		fmt.Fprint(w, "To get help about DistCache commands type:\n"+
+		_, _ = fmt.Fprintf(w, "distcache-cli %s\n", Version)
+		_, _ = fmt.Fprint(w, "To get help about DistCache commands type:\n"+
 			"      \"help @<group>\" to get a list of commands in <group>\n"+
 			"      \"help <command>\" for help on <command>\n"+
 			"      \"help <tab>\" to get a list of possible help topics\n"+
@@ -249,7 +249,7 @@ func (h *HelpIndex) WriteHelp(w io.Writer, args []string) {
 				writeEntry(w, e, false)
 			}
 		}
-		fmt.Fprint(w, "\r\n")
+		_, _ = fmt.Fprint(w, "\r\n")
 		return
 	}
 	for _, e := range h.entries {
@@ -267,7 +267,7 @@ func (h *HelpIndex) WriteHelp(w io.Writer, args []string) {
 			writeEntry(w, e, true)
 		}
 	}
-	fmt.Fprint(w, "\r\n")
+	_, _ = fmt.Fprint(w, "\r\n")
 }
 
 // Hint returns the grey argument hint for the line being typed, as

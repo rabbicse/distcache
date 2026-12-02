@@ -104,5 +104,5 @@ there for help on commands.
 
 // writeUsage prints the version line and usageText.
 func writeUsage(w io.Writer) {
-	fmt.Fprintf(w, "distcache-cli %s\n\n%s", Version, usageText)
+	_, _ = fmt.Fprintf(w, "distcache-cli %s\n\n%s", Version, usageText)
 }
