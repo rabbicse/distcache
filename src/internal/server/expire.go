@@ -52,24 +52,40 @@ func (s *Server) activeExpireCycle(cursor int) int {
 	return cursor % n
 }
 
-// performEvictions frees memory according to maxmemory-policy. Returns false
-// when memory is still above the limit (the command must be refused).
-func (s *Server) performEvictions() bool {
+// evictResult is the outcome of an eviction pass, as in Redis' evict.c.
+type evictResult int
+
+const (
+	evictOK      evictResult = iota // memory is within maxmemory
+	evictRunning                    // the pass ran out of time; background eviction continues
+	evictFail                       // memory is over maxmemory and nothing can be evicted
+)
+
+// evictPassBudget bounds how long one eviction pass, and so the command
+// waiting on it, keeps evicting.
+const evictPassBudget = 50 * time.Millisecond
+
+// performEvictions frees memory according to maxmemory-policy for at most
+// evictPassBudget. Like Redis, only evictFail means the command must be
+// refused: when time runs out first, the command goes ahead and the rest is
+// evicted in the background.
+func (s *Server) performEvictions() evictResult {
 	max := s.cfg.MaxMemory.Load()
 	if max <= 0 || s.keyspace.UsedMemory() <= max {
-		return true
+		return evictOK
 	}
 	policy := s.cfg.MaxMemoryPolicy.Load()
 	if policy == config.PolicyNoEviction {
-		return false
+		return evictFail
 	}
 	volatile := policy >= config.PolicyVolatileLRU
 	samples := int(s.cfg.MaxMemorySamples.Load())
 	n := s.keyspace.NumShards()
-	deadline := time.Now().Add(50 * time.Millisecond)
+	deadline := time.Now().Add(evictPassBudget)
 	for s.keyspace.UsedMemory() > max {
 		if time.Now().After(deadline) {
-			return s.keyspace.UsedMemory() <= max
+			s.startBackgroundEviction()
+			return evictRunning
 		}
 		type cand struct {
 			db    int
@@ -118,7 +134,7 @@ func (s *Server) performEvictions() bool {
 				}
 			}
 			if !any {
-				return false
+				return evictFail
 			}
 			continue
 		}
@@ -132,5 +148,19 @@ func (s *Server) performEvictions() bool {
 		}
 		s.keyspace.UnlockShard(i, true)
 	}
-	return true
+	return evictOK
+}
+
+// startBackgroundEviction keeps running eviction passes in a goroutine until
+// memory fits or nothing more can be evicted, like Redis' eviction time
+// proc. At most one runs at a time; it stops when the server shuts down.
+func (s *Server) startBackgroundEviction() {
+	if !s.evicting.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.evicting.Store(false)
+		for !s.closing.Load() && s.performEvictions() == evictRunning {
+		}
+	}()
 }

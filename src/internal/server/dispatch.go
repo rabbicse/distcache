@@ -159,7 +159,7 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 		return errReadonly
 	}
 	if cmd.Has(FlagDenyOOM) && s.cfg.MaxMemory.Load() > 0 && !c.isMaster {
-		if !s.performEvictions() {
+		if s.performEvictions() == evictFail {
 			return errOOM
 		}
 	}

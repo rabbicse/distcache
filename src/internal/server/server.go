@@ -104,6 +104,7 @@ type Server struct {
 	bgsave       atomic.Bool
 	aofRewriting atomic.Bool
 	closing      atomic.Bool
+	evicting     atomic.Bool // a background eviction loop is running
 	pauseMu      sync.RWMutex
 	pauseEnd     atomic.Int64
 	pauseAll     atomic.Bool

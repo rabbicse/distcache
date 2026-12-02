@@ -431,9 +431,8 @@ func TestEvictionUnderPressure(t *testing.T) {
 		w.seq++
 		err := w.c.ok("SET", s.key("ev", strconv.Itoa(w.id), strconv.FormatUint(w.seq, 10)), value)
 		if re, isReply := err.(*replyError); isReply && strings.HasPrefix(re.msg, "OOM") {
-			// DistCache bounds each eviction pass to 50ms and then refuses the
-			// write; on a loaded or -race build that happens spuriously. Count
-			// it (judged against a threshold below) instead of aborting.
+			// allkeys-lru can always evict, so OOM is a failure; counted
+			// rather than aborting so the report shows how many.
 			oom.Add(1)
 			return 0, nil
 		}
@@ -457,10 +456,8 @@ func TestEvictionUnderPressure(t *testing.T) {
 	if used > limit+limit/4 {
 		s.errorf("used_memory %d exceeds the %d limit by more than 25%%", used, limit)
 	}
-	if n, attempts := oom.Load(), oom.Load()+s.ops.Load(); n*100 > attempts {
-		s.errorf("%d of %d writes (>1%%) were refused with OOM although allkeys-lru can always evict", n, attempts)
-	} else if n > 0 {
-		t.Logf("eviction: %d of %d writes got a transient OOM reply (eviction pass timed out under load)", n, attempts)
+	if n := oom.Load(); n > 0 {
+		s.errorf("%d of %d writes were refused with OOM although allkeys-lru can always evict", n, n+s.ops.Load())
 	}
 	if evicted == 0 {
 		s.errorf("nothing was evicted although %d MB were written", written.Load()>>20)

@@ -614,7 +614,7 @@ func (s *Server) applyConfigChange(name string) {
 			s.propagator.closeAOF()
 		}
 	case "maxmemory":
-		go s.performEvictions()
+		s.startBackgroundEviction()
 	case "lfu-log-factor":
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 	case "lfu-decay-time":
