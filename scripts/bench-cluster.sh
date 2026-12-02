@@ -70,7 +70,7 @@ start_node() { # kind port [server args...]
   local kind="$1" port="$2"; shift 2
   local cmd
   if [ "$kind" = distcache ]; then
-    cmd=(/w/distcache-server)
+    cmd=(/w/distcache-server --web-port 0)
   else
     cmd=(redis-server)
   fi

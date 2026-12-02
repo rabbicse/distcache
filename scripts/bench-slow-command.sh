@@ -31,7 +31,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$TMP/dc" "$TMP/rd"
-"$BIN/distcache-server" --port "$DC_PORT" --save "" --appendonly no --dir "$TMP/dc" >"$TMP/dc.log" 2>&1 &
+"$BIN/distcache-server" --port "$DC_PORT" --web-port 0 --save "" --appendonly no --dir "$TMP/dc" >"$TMP/dc.log" 2>&1 &
 PIDS+=("$!")
 redis-server --port "$RD_PORT" --save "" --appendonly no --dir "$TMP/rd" >"$TMP/rd.log" 2>&1 &
 PIDS+=("$!")

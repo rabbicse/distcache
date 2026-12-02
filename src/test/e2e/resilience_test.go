@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,10 +51,31 @@ func serverBinary(t *testing.T) string {
 	return binPath
 }
 
+// syncBuffer is a bytes.Buffer safe for the process's output copier to write
+// while a test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+// Write appends p to the buffer.
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// String returns the output captured so far.
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // proc is a server subprocess and a client connected to it.
 type proc struct {
 	cmd *exec.Cmd
-	log *bytes.Buffer
+	log *syncBuffer
 	rc  *redis.Client
 }
 
@@ -80,12 +102,19 @@ func startProcConf(t *testing.T, dir, conf string, args ...string) *proc {
 	}
 	all = append(all, "--port", strconv.Itoa(port), "--bind", "127.0.0.1", "--dir", dir, "--save", "", "--enable-debug-command", "local")
 	all = append(all, args...)
-	p := &proc{cmd: exec.Command(serverBinary(t), all...), log: &bytes.Buffer{}}
+	if !slices.Contains(args, "--web-port") {
+		all = append(all, "--web-port", "0") // keep the web console off unless the test asks for it
+	}
+	p := &proc{cmd: exec.Command(serverBinary(t), all...), log: &syncBuffer{}}
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p.rc = redis.NewClient(&redis.Options{Addr: "127.0.0.1:" + strconv.Itoa(port), PoolSize: 16, MaxRetries: -1})
+	opts := &redis.Options{Addr: "127.0.0.1:" + strconv.Itoa(port), PoolSize: 16, MaxRetries: -1}
+	if i := slices.Index(args, "--requirepass"); i >= 0 && i+1 < len(args) {
+		opts.Password = args[i+1]
+	}
+	p.rc = redis.NewClient(opts)
 	t.Cleanup(func() {
 		_ = p.rc.Close()         // best-effort: teardown
 		_ = p.cmd.Process.Kill() // no-op if already dead

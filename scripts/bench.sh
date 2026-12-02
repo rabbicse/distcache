@@ -81,7 +81,7 @@ flush() { # port
 
 mkdir -p "$TMP/dc"
 require_free "$DC_PORT"
-bin/distcache-server --port "$DC_PORT" --save "" --appendonly no --dir "$TMP/dc" >"$TMP/dc.log" 2>&1 &
+bin/distcache-server --port "$DC_PORT" --web-port 0 --save "" --appendonly no --dir "$TMP/dc" >"$TMP/dc.log" 2>&1 &
 PIDS+=("$!")
 wait_port "$DC_PORT" "$!"
 

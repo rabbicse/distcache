@@ -252,6 +252,17 @@ func (c *Console) Addr() string {
 	return c.ln.Addr().String()
 }
 
+// Scheme returns "https" when the started console serves TLS and "http"
+// otherwise, including before Start.
+func (c *Console) Scheme() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hs != nil && c.hs.TLSConfig != nil {
+		return "https"
+	}
+	return "http"
+}
+
 // Close gracefully stops the listener; it is a no-op before Start.
 func (c *Console) Close() error {
 	c.mu.Lock()

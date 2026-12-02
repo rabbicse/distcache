@@ -23,6 +23,8 @@ services:
       - ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
     ports:
       - "127.0.0.1:6379:6379"
+      # Web console: needs a password (set above), and --web-bind 0.0.0.0 in the command, to be reached from outside the container.
+      # - "127.0.0.1:7380:7380"
     volumes:
       - distcache-data:/data
     restart: unless-stopped
