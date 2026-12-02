@@ -15,7 +15,7 @@ const (
 
 // hashSmallMax is the most fields a hash finds by scanning their hashes;
 // past that it builds an index map.
-const hashSmallMax = 64
+const hashSmallMax = 128
 
 // Hash is a field/value map with optional per-field expiration (Redis 7.4
 // HEXPIRE family).
@@ -71,7 +71,7 @@ func (h *Hash) add(f string, v []byte) {
 	}
 	h.hashes = append(h.hashes, memberHash(f))
 	if len(h.fields) > hashSmallMax {
-		h.index = make(map[string]int, 2*len(h.fields))
+		h.index = make(map[string]int, len(h.fields))
 		for i, name := range h.fields {
 			h.index[name] = i
 		}
