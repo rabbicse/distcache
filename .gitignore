@@ -38,3 +38,8 @@ dump.dcs
 appendonly.aof
 .claude/worktrees/
 dist/
+
+# Diagram build output (scripts/diagrams.sh): only the sources and SVGs are kept
+docs/diagrams/*.html
+docs/diagrams/*.delivery.json
+docs/diagrams/.receipts/

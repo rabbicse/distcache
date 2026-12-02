@@ -1,0 +1,187 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "BGSAVE: a point-in-time snapshot while writes continue",
+    "output": "docs/diagrams/bgsave.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    },
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Server step"
+        },
+        "database": {
+          "label": "Disk I/O"
+        },
+        "messagebus": {
+          "label": "Concurrent writes"
+        },
+        "external": {
+          "label": "Client command"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "cmd",
+      "label": "BGSAVE caller"
+    },
+    {
+      "id": "ks",
+      "label": "Keyspace"
+    },
+    {
+      "id": "bg",
+      "label": "Background goroutine"
+    },
+    {
+      "id": "writers",
+      "label": "Other clients' writes"
+    }
+  ],
+  "mainPath": [
+    "req",
+    "cut",
+    "copy",
+    "write",
+    "rename",
+    "done"
+  ],
+  "nodes": [
+    {
+      "id": "req",
+      "lane": "cmd",
+      "col": 0,
+      "type": "external",
+      "label": "BGSAVE",
+      "sublabel": "replies at once",
+      "sources": [
+        {
+          "path": "src/internal/server/persistence.go",
+          "line": 148,
+          "label": "bgSave"
+        }
+      ]
+    },
+    {
+      "id": "cut",
+      "lane": "ks",
+      "col": 1,
+      "type": "backend",
+      "label": "Snapshot cut",
+      "sublabel": "all shards locked briefly",
+      "sources": [
+        {
+          "path": "src/internal/server/persistence.go",
+          "line": 78,
+          "label": "writeSnapshot"
+        },
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 769,
+          "label": "BeginSnapshot"
+        }
+      ]
+    },
+    {
+      "id": "copy",
+      "lane": "bg",
+      "col": 2,
+      "type": "backend",
+      "label": "Walk shards",
+      "sublabel": "reads the cut's view"
+    },
+    {
+      "id": "preserve",
+      "lane": "writers",
+      "col": 2,
+      "type": "messagebus",
+      "label": "Preserve old value",
+      "sublabel": "before mutating a key",
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 615,
+          "label": "Preserve"
+        }
+      ]
+    },
+    {
+      "id": "write",
+      "lane": "bg",
+      "col": 3,
+      "type": "database",
+      "label": "Write temp file",
+      "sublabel": "DCSNAP format",
+      "sources": [
+        {
+          "path": "src/internal/server/persistence.go",
+          "line": 105,
+          "label": "saveSync"
+        }
+      ]
+    },
+    {
+      "id": "rename",
+      "lane": "bg",
+      "col": 4,
+      "type": "database",
+      "label": "Rename to dump.dcs",
+      "sublabel": "atomic replace"
+    },
+    {
+      "id": "done",
+      "lane": "cmd",
+      "col": 5,
+      "type": "backend",
+      "label": "LASTSAVE updated",
+      "sublabel": "rdb_bgsave_in_progress:0"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "req",
+      "to": "cut",
+      "label": "start"
+    },
+    {
+      "id": "e2",
+      "from": "cut",
+      "to": "copy",
+      "label": "unlock, hand off"
+    },
+    {
+      "id": "e3",
+      "from": "preserve",
+      "to": "copy",
+      "label": "old values"
+    },
+    {
+      "id": "e4",
+      "from": "copy",
+      "to": "write",
+      "label": "encode"
+    },
+    {
+      "id": "e5",
+      "from": "write",
+      "to": "rename",
+      "label": "fsync"
+    },
+    {
+      "id": "e6",
+      "from": "rename",
+      "to": "done",
+      "label": "finish"
+    }
+  ]
+}

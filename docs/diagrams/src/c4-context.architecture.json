@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DistCache in its environment (C4 level 1: system context)",
+    "output": "docs/diagrams/c4-context.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "apps",
+      "type": "external",
+      "label": "Applications",
+      "sublabel": "any Redis client library"
+    },
+    {
+      "id": "ops",
+      "type": "external",
+      "label": "Operators",
+      "sublabel": "redis-cli, monitoring, scripts"
+    },
+    {
+      "id": "dc",
+      "type": "backend",
+      "label": "DistCache server",
+      "sublabel": "Redis 8.4 protocol, multi-core",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "src/cmd/distcache-server/main.go",
+          "line": 20,
+          "label": "main"
+        },
+        {
+          "path": "src/internal/server/server.go",
+          "line": 192,
+          "label": "Start"
+        }
+      ]
+    },
+    {
+      "id": "disk",
+      "type": "database",
+      "label": "Local disk",
+      "sublabel": "dump.dcs, appendonly.aof",
+      "sources": [
+        {
+          "path": "src/internal/server/persistence.go",
+          "line": 105,
+          "label": "saveSync"
+        },
+        {
+          "path": "src/internal/server/propagate.go",
+          "line": 146,
+          "label": "openAOF"
+        }
+      ]
+    },
+    {
+      "id": "replicas",
+      "type": "backend",
+      "label": "Replica servers",
+      "sublabel": "DistCache, read-only copies",
+      "sources": [
+        {
+          "path": "src/internal/server/replication.go",
+          "line": 560,
+          "label": "syncWithMaster"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "apps-dc",
+      "from": "apps",
+      "to": "dc",
+      "label": "RESP2/RESP3 over TCP :6379",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ops-dc",
+      "from": "ops",
+      "to": "dc",
+      "label": "INFO, CONFIG, SHUTDOWN",
+      "variant": "security"
+    },
+    {
+      "id": "dc-disk",
+      "from": "dc",
+      "to": "disk",
+      "label": "snapshots, append-only log"
+    },
+    {
+      "id": "replicas-dc",
+      "from": "replicas",
+      "to": "dc",
+      "label": "PSYNC, REPLCONF ACK"
+    },
+    {
+      "id": "dc-replicas",
+      "from": "dc",
+      "to": "replicas",
+      "label": "write stream",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Drop-in for Redis",
+      "items": [
+        "Speaks RESP2 and RESP3; existing clients connect unchanged",
+        "247 of Redis 8.4's 259 core commands"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Different inside",
+      "items": [
+        "Commands run in parallel across 256 locked shards",
+        "One static Go binary, no dependencies"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Secure by default",
+      "items": [
+        "Protected mode until a password is set",
+        "DEBUG and protected configs off by default"
+      ]
+    }
+  ]
+}

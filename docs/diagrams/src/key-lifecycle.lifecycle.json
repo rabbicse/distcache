@@ -1,0 +1,155 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "The life of a key",
+    "output": "docs/diagrams/key-lifecycle.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "mainPath": [
+    "absent",
+    "live",
+    "volatile",
+    "expired"
+  ],
+  "states": [
+    {
+      "id": "absent",
+      "type": "start",
+      "label": "Absent",
+      "sublabel": "no entry in its shard",
+      "step": "01"
+    },
+    {
+      "id": "live",
+      "type": "active",
+      "label": "Live",
+      "sublabel": "no TTL",
+      "step": "02"
+    },
+    {
+      "id": "volatile",
+      "type": "waiting",
+      "label": "Volatile",
+      "sublabel": "has a TTL",
+      "step": "03"
+    },
+    {
+      "id": "expired",
+      "type": "neutral",
+      "label": "Expired",
+      "sublabel": "DEL propagated",
+      "step": "04",
+      "sources": [
+        {
+          "path": "src/internal/server/dispatch.go",
+          "line": 526,
+          "label": "onKeyExpired"
+        }
+      ]
+    },
+    {
+      "id": "evicted",
+      "type": "failure",
+      "label": "Evicted",
+      "sublabel": "maxmemory policy",
+      "sources": [
+        {
+          "path": "src/internal/server/expire.go",
+          "line": 57,
+          "label": "performEvictions"
+        }
+      ]
+    },
+    {
+      "id": "deleted",
+      "type": "neutral",
+      "label": "Deleted",
+      "sublabel": "DEL, UNLINK, FLUSH"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "absent",
+      "to": "live",
+      "label": "SET, LPUSH, HSET..."
+    },
+    {
+      "id": "t2",
+      "from": "live",
+      "to": "volatile",
+      "label": "EXPIRE, SET EX"
+    },
+    {
+      "id": "t3",
+      "from": "volatile",
+      "to": "live",
+      "label": "PERSIST, plain SET"
+    },
+    {
+      "id": "t4",
+      "from": "volatile",
+      "to": "expired",
+      "label": "read after TTL, or cron sweep",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t5",
+      "from": "live",
+      "to": "evicted",
+      "label": "over maxmemory",
+      "variant": "security"
+    },
+    {
+      "id": "t6",
+      "from": "volatile",
+      "to": "evicted",
+      "label": "over maxmemory",
+      "variant": "security"
+    },
+    {
+      "id": "t7",
+      "from": "live",
+      "to": "deleted",
+      "label": "DEL"
+    },
+    {
+      "id": "t11",
+      "from": "volatile",
+      "to": "deleted",
+      "label": "DEL"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two ways to expire",
+      "items": [
+        "Lazily, when a command touches the key",
+        "Actively, by the cron sampling shards"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Eviction policies",
+      "items": [
+        "LRU, LFU, random or TTL, over all keys or only volatile ones"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Gone means gone",
+      "items": [
+        "Expired, evicted and deleted keys are removed from their shard; a later write creates a new key"
+      ]
+    }
+  ]
+}

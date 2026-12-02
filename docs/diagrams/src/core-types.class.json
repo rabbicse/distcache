@@ -1,0 +1,365 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "Core Go types of the server",
+    "output": "docs/diagrams/core-types.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "types": [
+    {
+      "id": "server",
+      "label": "Server",
+      "kind": "class",
+      "sublabel": "internal/server",
+      "row": 0,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "keyspace",
+          "type": "*Keyspace",
+          "visibility": "private"
+        },
+        {
+          "name": "propagator",
+          "type": "*propagator",
+          "visibility": "private"
+        },
+        {
+          "name": "commands",
+          "type": "map[string]*Command",
+          "visibility": "private"
+        }
+      ],
+      "methods": [
+        {
+          "name": "Start",
+          "returns": "error",
+          "visibility": "public"
+        },
+        {
+          "name": "call",
+          "parameters": "c, cmd, args",
+          "returns": "*Ctx",
+          "visibility": "private"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/server/server.go",
+          "line": 67,
+          "label": "Server"
+        }
+      ]
+    },
+    {
+      "id": "client",
+      "label": "Client",
+      "kind": "class",
+      "sublabel": "one per connection",
+      "row": 0,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "reader",
+          "type": "*resp.Reader",
+          "visibility": "private"
+        },
+        {
+          "name": "writer",
+          "type": "*resp.Writer",
+          "visibility": "private"
+        },
+        {
+          "name": "db",
+          "type": "int",
+          "visibility": "private"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/server/client.go",
+          "line": 27,
+          "label": "Client"
+        }
+      ]
+    },
+    {
+      "id": "command",
+      "label": "Command",
+      "kind": "class",
+      "sublabel": "entry in the command table",
+      "row": 0,
+      "col": 2,
+      "attributes": [
+        {
+          "name": "Name",
+          "type": "string",
+          "visibility": "public"
+        },
+        {
+          "name": "Arity",
+          "type": "int",
+          "visibility": "public"
+        },
+        {
+          "name": "Flags",
+          "type": "Flag",
+          "visibility": "public"
+        },
+        {
+          "name": "Handler",
+          "type": "func(*Ctx)",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/server/command.go",
+          "line": 86,
+          "label": "Command"
+        }
+      ]
+    },
+    {
+      "id": "ctx",
+      "label": "Ctx",
+      "kind": "class",
+      "sublabel": "one command execution",
+      "row": 1,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "Args",
+          "type": "[][]byte",
+          "visibility": "public"
+        },
+        {
+          "name": "DB",
+          "type": "*storage.DB",
+          "visibility": "public"
+        },
+        {
+          "name": "W",
+          "type": "*resp.Writer",
+          "visibility": "public"
+        },
+        {
+          "name": "dirty",
+          "type": "int64",
+          "visibility": "private"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/server/command.go",
+          "line": 148,
+          "label": "Ctx"
+        }
+      ]
+    },
+    {
+      "id": "keyspace",
+      "label": "Keyspace",
+      "kind": "class",
+      "sublabel": "internal/storage",
+      "row": 1,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "shards",
+          "type": "[]*Shard",
+          "visibility": "private"
+        }
+      ],
+      "methods": [
+        {
+          "name": "Lock",
+          "parameters": "idx []int, write bool",
+          "returns": "void",
+          "visibility": "public"
+        },
+        {
+          "name": "BeginSnapshot",
+          "parameters": "cut func()",
+          "returns": "void",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 184,
+          "label": "Keyspace"
+        }
+      ]
+    },
+    {
+      "id": "shard",
+      "label": "Shard",
+      "kind": "class",
+      "sublabel": "RWMutex + per-DB maps",
+      "row": 2,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "mu",
+          "type": "sync.RWMutex",
+          "visibility": "private"
+        },
+        {
+          "name": "dbs",
+          "type": "[]dbShard",
+          "visibility": "private"
+        },
+        {
+          "name": "overlay",
+          "type": "snapshot copies",
+          "visibility": "private"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 131,
+          "label": "Shard"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "label": "DB",
+      "kind": "class",
+      "sublabel": "view of one database",
+      "row": 2,
+      "col": 1,
+      "methods": [
+        {
+          "name": "Lookup",
+          "parameters": "key string",
+          "returns": "*Entry",
+          "visibility": "public"
+        },
+        {
+          "name": "Set",
+          "parameters": "key string, e *Entry",
+          "returns": "void",
+          "visibility": "public"
+        },
+        {
+          "name": "Preserve",
+          "parameters": "key string",
+          "returns": "void",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 465,
+          "label": "DB"
+        }
+      ]
+    },
+    {
+      "id": "entry",
+      "label": "Entry",
+      "kind": "class",
+      "sublabel": "value, expiry, LRU/LFU clock",
+      "row": 2,
+      "col": 2,
+      "attributes": [
+        {
+          "name": "Value",
+          "type": "any",
+          "visibility": "public"
+        },
+        {
+          "name": "ExpireAt",
+          "type": "int64",
+          "visibility": "public"
+        },
+        {
+          "name": "Mem",
+          "type": "int64",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go",
+          "line": 40,
+          "label": "Entry"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "r1",
+      "from": "server",
+      "to": "keyspace",
+      "kind": "composition",
+      "label": "owns"
+    },
+    {
+      "id": "r2",
+      "from": "server",
+      "to": "command",
+      "kind": "association",
+      "label": "looks up"
+    },
+    {
+      "id": "r3",
+      "from": "client",
+      "to": "server",
+      "kind": "association",
+      "label": "served by"
+    },
+    {
+      "id": "r4",
+      "from": "ctx",
+      "to": "command",
+      "kind": "dependency",
+      "label": "runs"
+    },
+    {
+      "id": "r5",
+      "from": "ctx",
+      "to": "db",
+      "kind": "dependency",
+      "label": "reads, writes"
+    },
+    {
+      "id": "r6",
+      "from": "keyspace",
+      "to": "shard",
+      "kind": "composition",
+      "label": "256 by default"
+    },
+    {
+      "id": "r7",
+      "from": "db",
+      "to": "shard",
+      "kind": "dependency",
+      "label": "caller holds lock"
+    },
+    {
+      "id": "r8",
+      "from": "shard",
+      "to": "entry",
+      "kind": "composition",
+      "label": "stores"
+    }
+  ]
+}

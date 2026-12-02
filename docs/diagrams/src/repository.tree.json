@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "diagram_type": "tree",
+  "meta": {
+    "title": "Repository layout",
+    "output": "docs/diagrams/repository.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "layout": {
+    "direction": "right"
+  },
+  "nodes": [
+    {
+      "id": "root",
+      "label": "distcache",
+      "sublabel": "Go module, stdlib only",
+      "sources": [
+        {
+          "path": "go.mod",
+          "line": 1,
+          "label": "module"
+        }
+      ]
+    },
+    {
+      "id": "src",
+      "label": "src/",
+      "parent": "root",
+      "sublabel": "all Go code"
+    },
+    {
+      "id": "cmd",
+      "label": "cmd/",
+      "parent": "src",
+      "sublabel": "binaries"
+    },
+    {
+      "id": "srv",
+      "label": "distcache-server",
+      "parent": "cmd",
+      "sources": [
+        {
+          "path": "src/cmd/distcache-server/main.go",
+          "line": 20,
+          "label": "main"
+        }
+      ]
+    },
+    {
+      "id": "bench",
+      "label": "distcache-bench",
+      "parent": "cmd",
+      "sources": [
+        {
+          "path": "src/cmd/distcache-bench/main.go"
+        }
+      ]
+    },
+    {
+      "id": "gen",
+      "label": "gencommands",
+      "parent": "cmd",
+      "sublabel": "writes docs/commands.md",
+      "sources": [
+        {
+          "path": "src/cmd/gencommands/main.go"
+        }
+      ]
+    },
+    {
+      "id": "internal",
+      "label": "internal/",
+      "parent": "src",
+      "sublabel": "packages"
+    },
+    {
+      "id": "server",
+      "label": "server",
+      "parent": "internal",
+      "sublabel": "dispatch, commands, replication",
+      "sources": [
+        {
+          "path": "src/internal/server/dispatch.go"
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "label": "storage",
+      "parent": "internal",
+      "sublabel": "sharded keyspace, codec",
+      "sources": [
+        {
+          "path": "src/internal/storage/keyspace.go"
+        }
+      ]
+    },
+    {
+      "id": "ds",
+      "label": "ds",
+      "parent": "internal",
+      "sublabel": "list, zset, stream, HLL, geo",
+      "sources": [
+        {
+          "path": "src/internal/ds/zset.go"
+        }
+      ]
+    },
+    {
+      "id": "resp",
+      "label": "resp",
+      "parent": "internal",
+      "sublabel": "RESP2/3 reader, writer",
+      "sources": [
+        {
+          "path": "src/internal/resp/reader.go"
+        }
+      ]
+    },
+    {
+      "id": "lua",
+      "label": "lua",
+      "parent": "internal",
+      "sublabel": "Lua 5.1 interpreter",
+      "sources": [
+        {
+          "path": "src/internal/lua/state.go"
+        }
+      ]
+    },
+    {
+      "id": "cfg",
+      "label": "config, logger, web, testutil",
+      "parent": "internal"
+    },
+    {
+      "id": "test",
+      "label": "test/",
+      "parent": "src",
+      "sublabel": "suites"
+    },
+    {
+      "id": "func",
+      "label": "functional",
+      "parent": "test"
+    },
+    {
+      "id": "e2e",
+      "label": "e2e",
+      "parent": "test",
+      "sublabel": "go-redis, own module",
+      "sources": [
+        {
+          "path": "src/test/e2e/go.mod"
+        }
+      ]
+    },
+    {
+      "id": "load",
+      "label": "load",
+      "parent": "test",
+      "sublabel": "build tag load"
+    },
+    {
+      "id": "deploy",
+      "label": "deploy/",
+      "parent": "root",
+      "sublabel": "docker, kubernetes, systemd",
+      "sources": [
+        {
+          "path": "deploy/docker/Dockerfile"
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "label": "docs/",
+      "parent": "root",
+      "sublabel": "guides, diagrams, benchmarks"
+    },
+    {
+      "id": "examples",
+      "label": "examples/",
+      "parent": "root",
+      "sublabel": "Go, Java, Python, Node"
+    },
+    {
+      "id": "scripts",
+      "label": "scripts/",
+      "parent": "root",
+      "sublabel": "release, bench"
+    }
+  ]
+}

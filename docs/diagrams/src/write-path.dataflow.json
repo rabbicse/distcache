@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Where a write goes: one ordered stream to every consumer",
+    "output": "docs/diagrams/write-path.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    },
+    "legend": {
+      "entries": {
+        "emphasis": {
+          "label": "client command"
+        },
+        "default": {
+          "label": "write effect"
+        },
+        "dashed": {
+          "label": "async replication"
+        }
+      }
+    }
+  },
+  "stages": [
+    {
+      "label": "Clients"
+    },
+    {
+      "label": "Execute"
+    },
+    {
+      "label": "Order"
+    },
+    {
+      "label": "Persist"
+    },
+    {
+      "label": "Replicate"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "c1",
+      "type": "external",
+      "label": "Client A",
+      "sublabel": "SET k1",
+      "stage": 0,
+      "row": 0
+    },
+    {
+      "id": "c2",
+      "type": "external",
+      "label": "Client B",
+      "sublabel": "HSET k2",
+      "stage": 0,
+      "row": 2
+    },
+    {
+      "id": "s1",
+      "type": "database",
+      "label": "Shard 17",
+      "sublabel": "k1 locked",
+      "stage": 1,
+      "row": 0,
+      "sources": [
+        {
+          "path": "src/internal/server/dispatch.go",
+          "line": 248,
+          "label": "call"
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "type": "database",
+      "label": "Shard 201",
+      "sublabel": "k2 locked",
+      "stage": 1,
+      "row": 2
+    },
+    {
+      "id": "prop",
+      "type": "messagebus",
+      "label": "Propagator",
+      "sublabel": "one RESP stream",
+      "stage": 2,
+      "row": 1,
+      "tag": "ordered",
+      "sources": [
+        {
+          "path": "src/internal/server/propagate.go",
+          "line": 75,
+          "label": "propagate"
+        }
+      ]
+    },
+    {
+      "id": "aof",
+      "type": "database",
+      "label": "appendonly.aof",
+      "sublabel": "fsync policy",
+      "stage": 3,
+      "row": 0,
+      "sources": [
+        {
+          "path": "src/internal/server/propagate.go",
+          "line": 167,
+          "label": "writeAOF"
+        }
+      ]
+    },
+    {
+      "id": "backlog",
+      "type": "database",
+      "label": "Backlog",
+      "sublabel": "partial resync",
+      "stage": 3,
+      "row": 2
+    },
+    {
+      "id": "rep",
+      "type": "backend",
+      "label": "Replicas",
+      "sublabel": "apply in order",
+      "stage": 4,
+      "row": 1,
+      "sources": [
+        {
+          "path": "src/internal/server/replication.go",
+          "line": 727,
+          "label": "streamFromMaster"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "c1",
+      "to": "s1",
+      "label": "SET k1 v",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f2",
+      "from": "c2",
+      "to": "s2",
+      "label": "HSET k2 f v",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f3",
+      "from": "s1",
+      "to": "prop",
+      "label": "effect, lock held"
+    },
+    {
+      "id": "f4",
+      "from": "s2",
+      "to": "prop",
+      "label": "effect, lock held"
+    },
+    {
+      "id": "f5",
+      "from": "prop",
+      "to": "aof",
+      "label": "append"
+    },
+    {
+      "id": "f6",
+      "from": "prop",
+      "to": "backlog",
+      "label": "append"
+    },
+    {
+      "id": "f7",
+      "from": "backlog",
+      "to": "rep",
+      "label": "stream",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why it is safe",
+      "items": [
+        "Effects are flushed before the shard is unlocked, so two writes to one key reach the log in the order they ran"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Rewritten on the way",
+      "items": [
+        "Relative expiry becomes PXAT; expired keys go out as DEL"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Cheap when idle",
+      "items": [
+        "With no AOF and no replica the stream is skipped entirely"
+      ]
+    }
+  ]
+}

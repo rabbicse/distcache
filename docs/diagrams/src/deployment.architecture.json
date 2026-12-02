@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DistCache on Kubernetes with replicas (deploy/kubernetes)",
+    "output": "docs/diagrams/deployment.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "apps",
+      "type": "external",
+      "label": "Application pods",
+      "sublabel": "in the cluster"
+    },
+    {
+      "id": "svc",
+      "type": "cloud",
+      "label": "Service distcache",
+      "sublabel": "ClusterIP :6379",
+      "sources": [
+        {
+          "path": "deploy/kubernetes/base/service.yaml",
+          "line": 5,
+          "label": "Service"
+        }
+      ]
+    },
+    {
+      "id": "master",
+      "type": "backend",
+      "label": "distcache-0",
+      "sublabel": "StatefulSet, master",
+      "emphasis": true,
+      "tag": "writes",
+      "sources": [
+        {
+          "path": "deploy/kubernetes/base/statefulset.yaml",
+          "line": 2,
+          "label": "StatefulSet"
+        }
+      ]
+    },
+    {
+      "id": "pvc0",
+      "type": "database",
+      "label": "PVC data-distcache-0",
+      "sublabel": "10Gi at /data",
+      "sources": [
+        {
+          "path": "deploy/kubernetes/base/statefulset.yaml",
+          "line": 86,
+          "label": "volumeClaimTemplates"
+        }
+      ]
+    },
+    {
+      "id": "cfg",
+      "type": "security",
+      "label": "ConfigMap + Secret",
+      "sublabel": "distcache.conf, password",
+      "sources": [
+        {
+          "path": "deploy/kubernetes/base/configmap.yaml",
+          "line": 2,
+          "label": "ConfigMap"
+        },
+        {
+          "path": "deploy/kubernetes/base/statefulset.yaml",
+          "line": 37,
+          "label": "DISTCACHE_PASSWORD"
+        }
+      ]
+    },
+    {
+      "id": "rep",
+      "type": "backend",
+      "label": "distcache-replica-0..1",
+      "sublabel": "StatefulSet, 2 replicas",
+      "tag": "reads",
+      "sources": [
+        {
+          "path": "deploy/kubernetes/overlays/replication/replica-statefulset.yaml",
+          "line": 2,
+          "label": "StatefulSet"
+        },
+        {
+          "path": "deploy/kubernetes/overlays/replication/replica-statefulset.yaml",
+          "line": 36,
+          "label": "--replicaof"
+        }
+      ]
+    },
+    {
+      "id": "pvcr",
+      "type": "database",
+      "label": "PVC per replica",
+      "sublabel": "own copy of the data"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Kubernetes namespace",
+      "wraps": [
+        "svc",
+        "master",
+        "pvc0",
+        "cfg",
+        "rep",
+        "pvcr"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "a-svc",
+      "from": "apps",
+      "to": "svc",
+      "label": "RESP + AUTH",
+      "variant": "emphasis"
+    },
+    {
+      "id": "svc-m",
+      "from": "svc",
+      "to": "master",
+      "label": "route",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m-pvc",
+      "from": "master",
+      "to": "pvc0",
+      "label": "snapshot, AOF"
+    },
+    {
+      "id": "cfg-m",
+      "from": "cfg",
+      "to": "master",
+      "label": "mounted",
+      "variant": "security"
+    },
+    {
+      "id": "r-m",
+      "from": "rep",
+      "to": "master",
+      "label": "--replicaof (headless DNS)"
+    },
+    {
+      "id": "r-pvc",
+      "from": "rep",
+      "to": "pvcr",
+      "label": "own data"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Also packaged",
+      "items": [
+        "docker compose up (deploy/docker)",
+        "systemd unit with hardening (deploy/systemd)"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Not automatic",
+      "items": [
+        "No failover: promote a replica with REPLICAOF NO ONE"
+      ]
+    }
+  ]
+}

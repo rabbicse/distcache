@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DistCache deployable parts (C4 level 2: containers)",
+    "output": "docs/diagrams/c4-container.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/rabbicse/distcache",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "151374fd1c386c5f7903b0b3924ccc0d851da2f4"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "apps",
+      "type": "external",
+      "label": "Applications",
+      "sublabel": "Redis clients"
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "distcache-server",
+      "sublabel": "Go binary, one process",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "src/cmd/distcache-server/main.go",
+          "line": 20,
+          "label": "main"
+        }
+      ]
+    },
+    {
+      "id": "conf",
+      "type": "security",
+      "label": "distcache.conf + flags",
+      "sublabel": "redis.conf-style settings",
+      "sources": [
+        {
+          "path": "src/internal/config/config.go",
+          "line": 692,
+          "label": "LoadFile"
+        },
+        {
+          "path": "src/internal/config/config.go",
+          "line": 754,
+          "label": "ParseArgs"
+        }
+      ]
+    },
+    {
+      "id": "dump",
+      "type": "database",
+      "label": "dump.dcs",
+      "sublabel": "point-in-time snapshot",
+      "sources": [
+        {
+          "path": "src/internal/server/persistence.go",
+          "line": 148,
+          "label": "bgSave"
+        }
+      ]
+    },
+    {
+      "id": "aof",
+      "type": "database",
+      "label": "appendonly.aof",
+      "sublabel": "every write, replayed at start",
+      "sources": [
+        {
+          "path": "src/internal/server/propagate.go",
+          "line": 167,
+          "label": "writeAOF"
+        }
+      ]
+    },
+    {
+      "id": "replica",
+      "type": "backend",
+      "label": "Replica distcache-server",
+      "sublabel": "--replicaof master",
+      "sources": [
+        {
+          "path": "src/internal/server/replication.go",
+          "line": 727,
+          "label": "streamFromMaster"
+        }
+      ]
+    },
+    {
+      "id": "bench",
+      "type": "frontend",
+      "label": "distcache-bench",
+      "sublabel": "load generator, redis-benchmark style",
+      "sources": [
+        {
+          "path": "src/cmd/distcache-bench/main.go"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "One host or container",
+      "wraps": [
+        "server",
+        "conf",
+        "dump",
+        "aof"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "a-s",
+      "from": "apps",
+      "to": "server",
+      "label": "RESP over TCP",
+      "variant": "emphasis"
+    },
+    {
+      "id": "b-s",
+      "from": "bench",
+      "to": "server",
+      "label": "pipelined load",
+      "variant": "dashed"
+    },
+    {
+      "id": "c-s",
+      "from": "conf",
+      "to": "server",
+      "label": "read at start"
+    },
+    {
+      "id": "s-d",
+      "from": "server",
+      "to": "dump",
+      "label": "SAVE, BGSAVE"
+    },
+    {
+      "id": "s-a",
+      "from": "server",
+      "to": "aof",
+      "label": "append, fsync"
+    },
+    {
+      "id": "s-r",
+      "from": "server",
+      "to": "replica",
+      "label": "snapshot, then stream",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Ship it as",
+      "items": [
+        "Release archives for Linux, macOS, Windows",
+        "Multi-arch Docker image, Compose, Kubernetes, systemd"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Start-up",
+      "items": [
+        "Loads appendonly.aof when appendonly is on, else dump.dcs"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Coming",
+      "items": [
+        "A web console (login, dashboard, command console) is built into the binary but not started yet"
+      ]
+    }
+  ]
+}
