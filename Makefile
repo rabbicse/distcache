@@ -1,19 +1,45 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: build test test-e2e test-all lint cover bench microbench docker docker-multiarch dist docs-commands help
+.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands help
 
 help:
-	@echo "targets: build test test-e2e test-all lint cover bench microbench docker docker-multiarch dist docs-commands"
+	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
 	go build -o bin/distcache-bench ./src/cmd/distcache-bench
 
+# Test suites (see docs/testing.md):
+#   unit         package tests beside the code, no server
+#   integration  in-process server over TCP, one command family at a time
+#   functional   user scenarios (cache, queue, leaderboard, locks, restart, replica)
+#   e2e          the built binary driven by go-redis, in its own module
+#   load         sustained concurrent load with invariants; LOAD_* env vars
+# `make test` runs unit, integration and functional together.
+UNIT_PKGS = ./src/cmd/... ./src/internal/config/... ./src/internal/logger/... \
+	./src/internal/resp/... ./src/internal/storage/... ./src/internal/ds/... \
+	./src/internal/lua/... ./src/internal/web/...
+
 test:
 	go test -race -count=1 ./...
+
+test-unit:
+	go test -race -count=1 $(UNIT_PKGS)
+
+test-integration:
+	go test -race -count=1 ./src/internal/server/... ./src/internal/testutil/...
+
+test-functional:
+	go test -race -count=1 ./src/test/functional/...
 
 # src/test/e2e is a separate module (it depends on go-redis; the server stays stdlib-only).
 test-e2e:
 	cd src/test/e2e && go test -race -count=1 ./...
+
+# Not part of test-all: it runs for minutes. Examples:
+#   make test-load LOAD_DURATION=2s
+#   make test-load LOAD_ADDR=10.0.0.5:6379 LOAD_CLIENTS=200
+test-load:
+	go test -tags load -count=1 -timeout 60m -v ./src/test/load/...
 
 test-all: test test-e2e
 

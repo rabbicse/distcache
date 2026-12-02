@@ -39,6 +39,8 @@ jobs:
           go-version: 1.27.x
       - run: make test
       - run: make test-e2e
+      - name: Load test (short)
+        run: make test-load LOAD_DURATION=2s LOAD_CLIENTS=20
       - run: make cover
       - uses: actions/upload-artifact@v4
         with:
