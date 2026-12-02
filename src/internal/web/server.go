@@ -3,8 +3,9 @@
 //
 // This file holds the Console lifecycle (construction, listening, shutdown),
 // routing and page rendering. Security headers and panic recovery live in
-// middleware.go. Authentication lives in auth.go and TLS
-// material in tls.go.
+// middleware.go, authentication in auth.go, TLS material in tls.go, and each
+// page in its own file (dashboard.go, console.go, keys.go, keyspace.go,
+// pubsub.go).
 package web
 
 import (
@@ -96,6 +97,11 @@ type Console struct {
 	// keepalive and writeTimeout tune SSE streams; tests shorten them.
 	keepalive    time.Duration
 	writeTimeout time.Duration
+
+	// done is closed (once, by Close) to end every Pub/Sub stream, which
+	// closes its dedicated server session on the way out.
+	done      chan struct{}
+	closeDone sync.Once
 }
 
 // page is the data passed to layout.html for every page.
@@ -114,6 +120,7 @@ type page struct {
 	Keys      *keysView     // key list
 	Key       *keyView      // key page
 	Keyspace  *keyspaceView // keyspace overview
+	PubSub    *pubsubView   // Pub/Sub page
 }
 
 // New builds the console handler and parses templates. It does not listen.
@@ -144,6 +151,7 @@ func New(o Options) (*Console, error) {
 		sessions: make(map[string]*session), lockouts: make(map[netip.Prefix]*lockout),
 		newTicker: defaultTicker,
 		keepalive: keepaliveEvery, writeTimeout: streamWriteTimeout,
+		done:       make(chan struct{}),
 		sampleTick: func() (<-chan time.Time, func()) { return defaultTicker(sampleEvery) },
 	}
 
@@ -160,7 +168,9 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
 	c.mux.HandleFunc("GET /console/complete", c.handleComplete)
-	c.mux.HandleFunc("GET /pubsub", c.pageHandler("Pub/Sub", "pubsub"))
+	c.mux.HandleFunc("GET /pubsub", c.handlePubSub)
+	c.mux.HandleFunc("POST /pubsub/publish", c.handlePublish)
+	c.mux.HandleFunc("GET /events/pubsub", c.handlePubSubStream)
 	c.mux.HandleFunc("GET /login", c.handleLoginGet)
 	c.mux.HandleFunc("POST /login", c.handleLoginPost)
 	c.mux.HandleFunc("POST /logout", c.handleLogout)
@@ -269,8 +279,10 @@ func (c *Console) Scheme() string {
 	return "http"
 }
 
-// Close gracefully stops the listener; it is a no-op before Start.
+// Close ends the Pub/Sub streams, stops the sampler, drops every session and
+// gracefully stops the listener (the last is a no-op before Start).
 func (c *Console) Close() error {
+	c.closeDone.Do(func() { close(c.done) })
 	c.mu.Lock()
 	hs, ln := c.hs, c.ln
 	if c.stopWarn != nil {
@@ -300,17 +312,6 @@ func (c *Console) Close() error {
 		return hs.Close()
 	}
 	return nil
-}
-
-// pageHandler returns a handler that renders a placeholder page in the layout.
-func (c *Console) pageHandler(title, active string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		p := page{Title: title, Active: active, Insecure: c.insecure()}
-		if s := sessionOf(r); s != nil {
-			p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
-		}
-		c.render(w, http.StatusOK, "layout.html", p)
-	}
 }
 
 // insecure reports whether the banner slot should show: web-insecure with

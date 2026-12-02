@@ -86,10 +86,11 @@ type session struct {
 	mu sync.Mutex      // serialises every db.Exec; server.Session is single-goroutine
 	db *server.Session // nil when the console has no server (tests)
 
-	history []string     // console history, newest first; guarded by mu
-	streams atomic.Int32 // open dashboard SSE streams on this session
-	inMulti bool         // an open MULTI on db; guarded by mu
-	queued  int          // commands queued in that MULTI; guarded by mu
+	history       []string     // console history, newest first; guarded by mu
+	streams       atomic.Int32 // open dashboard SSE streams on this session
+	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
+	inMulti       bool         // an open MULTI on db; guarded by mu
+	queued        int          // commands queued in that MULTI; guarded by mu
 }
 
 // lockout tracks login failures from one client IP.

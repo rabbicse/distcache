@@ -22,6 +22,9 @@ import (
 // zero (block forever), which an in-process caller could never wake.
 var ErrWouldBlock = errors.New("exec: blocking command with zero timeout")
 
+// ErrNoPush is returned by ReadPush when no frame arrived before its timeout.
+var ErrNoPush = errors.New("exec: no push before timeout")
+
 // errShuttingDown is returned by Session.Exec once shutdown stopped execution.
 var errShuttingDown = errors.New("exec: server is shutting down")
 
@@ -149,12 +152,13 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 }
 
 // ReadPush returns the next frame the server sent to this session (typically
-// a pub/sub message), waiting up to timeout for one to arrive.
+// a pub/sub message), waiting up to timeout for one to arrive. It returns
+// ErrNoPush when none arrives in time.
 func (ss *Session) ReadPush(timeout time.Duration) (resp.Value, error) {
 	deadline := time.Now().Add(timeout)
 	for ss.r.Buffered() == 0 && ss.buf.len() == 0 {
 		if time.Now().After(deadline) {
-			return resp.Value{}, errors.New("exec: no push before timeout")
+			return resp.Value{}, ErrNoPush
 		}
 		time.Sleep(time.Millisecond)
 	}

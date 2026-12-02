@@ -156,3 +156,22 @@ select:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px; 
 .empty-name { color: var(--muted); font-style: italic; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 14px; padding: 0; list-style: none; }
 .keyspace h2 { margin: 18px 0 6px; font-size: 1rem; }
+
+/* Pub/Sub */
+.pubsub { display: grid; gap: 16px; }
+.pubsub-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 16px; }
+.panel { padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.panel h2 { margin: 0 0 10px; font-size: 1rem; }
+.panel h2 .muted { font-weight: 400; margin-left: 8px; }
+.panel form { display: grid; gap: 10px; }
+textarea { padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; resize: vertical; }
+textarea:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px; }
+.pubsub-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.pubsub-rate .spark { max-width: 32rem; }
+.pubsub-log { margin: 0; padding: 0; list-style: none; max-height: 60vh; overflow: auto; }
+.pubsub-msg { padding: 8px 0; border-top: 1px solid var(--border); }
+.pubsub-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 0.85rem; }
+.pubsub-msg .channel { color: var(--accent-a); overflow-wrap: anywhere; }
+.pubsub-msg .pattern { color: var(--accent-b); overflow-wrap: anywhere; }
+.pubsub-msg .payload { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pubsub-msg p { margin: 4px 0 0; font-size: 0.85rem; }
