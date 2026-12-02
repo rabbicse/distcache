@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,6 +77,54 @@ type Client struct {
 	shutdownReq  bool
 	shutdownSave bool
 	dbAtomic     atomic.Int32
+
+	// Shard locks kept from one pipelined command to the next; see
+	// holdLocks. Only the client's own goroutine touches these.
+	heldIdx    []int // nil when nothing is held
+	heldBuf    [4]int
+	heldWrite  bool
+	heldCmds   int  // commands run since the locks were taken
+	pipelining bool // serveClient: another complete command is buffered
+}
+
+// maxHeldCommands caps how many pipelined commands run under one
+// acquisition of the shard locks, so a long pipeline on a hot key still
+// lets other clients in.
+const maxHeldCommands = 32
+
+// releaseHeld drops the shard locks kept from earlier pipelined commands.
+func (c *Client) releaseHeld() {
+	if c.heldIdx == nil {
+		return
+	}
+	c.s.keyspace.Unlock(c.heldIdx, c.heldWrite)
+	c.heldIdx = nil
+	c.heldCmds = 0
+}
+
+// reuseHeld reports whether the held locks are exactly the shards idx in a
+// mode at least as strong as write. Anything else is released, so the caller
+// can lock afresh: holding a different set while locking would break the
+// ascending lock order.
+func (c *Client) reuseHeld(idx []int, write bool) bool {
+	if c.heldIdx == nil {
+		return false
+	}
+	if (c.heldWrite || !write) && slices.Equal(c.heldIdx, idx) {
+		return true
+	}
+	c.releaseHeld()
+	return false
+}
+
+// holdLocks keeps the shard locks idx after a command instead of releasing
+// them, for the next pipelined command to reuse.
+func (c *Client) holdLocks(idx []int, write bool) {
+	if c.heldIdx == nil {
+		c.heldIdx = append(c.heldBuf[:0], idx...)
+		c.heldWrite = write
+	}
+	c.heldCmds++
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -186,6 +235,17 @@ func (s *Server) serveClient(c *Client) {
 			s.stats.unexpectedErrors.Add(1)
 		}
 	}()
+	// Pipelined commands that need the same shards share one acquisition of
+	// their locks (see holdLocks). The locks are only kept while the next
+	// command is already buffered, and never outside the command gate, so a
+	// client never waits on the network or on shutdown while holding them.
+	inGate := false
+	defer func() {
+		c.releaseHeld()
+		if inGate {
+			s.endCommand()
+		}
+	}()
 	for {
 		if to := s.cfg.Timeout.Load(); to > 0 && !c.inPubSub() && !c.isMaster && !c.isReplica {
 			_ = c.conn.SetReadDeadline(time.Now().Add(time.Duration(to) * time.Second))
@@ -207,14 +267,23 @@ func (s *Server) serveClient(c *Client) {
 		}
 		// Seconds are enough for idle time, so use the cron's cached clock.
 		c.lastInteraction.Store(s.unixTime.Load())
-		if !s.beginCommand() {
-			// Shutting down: replies to commands already run are sent, this
-			// one gets none.
-			_ = c.flush()
-			return
+		if !inGate {
+			if !s.beginCommand() {
+				// Shutting down: replies to commands already run are sent,
+				// this one gets none.
+				_ = c.flush()
+				return
+			}
+			inGate = true
 		}
+		c.pipelining = c.heldCmds < maxHeldCommands && c.writer.Len() <= 64*1024 && c.reader.CommandBuffered()
 		s.processCommand(c, args)
-		s.endCommand()
+		c.pipelining = false
+		if c.heldIdx == nil || c.shutdownReq || c.closeAfterReply || c.isReplica || c.writer.Len() > 64*1024 {
+			c.releaseHeld()
+			s.endCommand()
+			inGate = false
+		}
 		if c.shutdownReq {
 			c.shutdownReq = false
 			if err := s.shutdown(c.shutdownSave, true); err == nil {

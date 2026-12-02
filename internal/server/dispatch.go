@@ -131,6 +131,10 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		w.WriteError(rejected)
 		return
 	}
+	if s.pauseEnd.Load() != 0 {
+		// Do not sit on shard locks while paused.
+		c.releaseHeld()
+	}
 	s.waitPause(cmd)
 	s.feedMonitors(c, args)
 	s.call(c, cmd, args, w, nil, false, false)
@@ -159,6 +163,8 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 		return errReadonly
 	}
 	if cmd.Has(FlagDenyOOM) && s.cfg.MaxMemory.Load() > 0 && !c.isMaster {
+		// Eviction locks shards of its own choosing.
+		c.releaseHeld()
 		if !s.performEvictions() {
 			return errOOM
 		}
@@ -279,20 +285,39 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		ctx.writeLocked = lockWrite
 		ctx.ownUnit = executionUnit{db: -1, commands: ctx.unitBuf[:0]}
 		ctx.unit = &ctx.ownUnit
+		var idx []int
+		var shardBuf [8]int
+		if !lockAll && len(keys) > 0 {
+			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
+		}
+		// A pipelined command may still hold the locks of the client's
+		// previous command (see Client.holdLocks). They are reused when they
+		// are exactly this command's shards, and released otherwise before
+		// anything else is locked.
+		holdable := c != nil && len(idx) > 0 && !cmd.Has(FlagBlocking) && !cmd.Has(FlagGlobal)
+		held := false
+		if c != nil && c.heldIdx != nil {
+			if holdable && c.reuseHeld(idx, lockWrite) {
+				held = true
+				lockWrite = c.heldWrite
+				ctx.writeLocked = lockWrite
+			} else {
+				c.releaseHeld()
+			}
+		}
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
 		if barrier {
 			s.keyspace.HoldSnapshots()
 		}
-		var idx []int
-		var shardBuf [8]int
 		hasLocks := false
 		if lockAll {
 			s.keyspace.LockAll(lockWrite)
 			ctx.allLocks = true
 			hasLocks = true
 		} else if len(keys) > 0 {
-			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
-			s.keyspace.Lock(idx, lockWrite)
+			if !held {
+				s.keyspace.Lock(idx, lockWrite)
+			}
 			// Counted once per command, not per blocking retry. LockAll
 			// commands are deliberately not counted per shard: 256 atomic
 			// adds per FLUSHALL/EVAL would cost more than the stat is worth,
@@ -356,9 +381,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 		s.flushUnit(ctx)
 		if hasLocks {
-			if lockAll {
+			switch {
+			case lockAll:
 				s.keyspace.UnlockAll(lockWrite)
-			} else {
+			case holdable && c.pipelining:
+				c.holdLocks(idx, lockWrite)
+			case held:
+				c.releaseHeld()
+			default:
 				s.keyspace.Unlock(idx, lockWrite)
 			}
 		}
