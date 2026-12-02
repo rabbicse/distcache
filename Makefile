@@ -7,6 +7,7 @@ help:
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
 	go build -o bin/distcache-bench ./src/cmd/distcache-bench
+	go build -o bin/distcache-cli ./src/cmd/distcache-cli
 
 # Test suites (see docs/testing.md):
 #   unit         package tests beside the code, no server
@@ -17,7 +18,7 @@ build:
 # `make test` runs unit, integration and functional together.
 UNIT_PKGS = ./src/cmd/... ./src/internal/config/... ./src/internal/logger/... \
 	./src/internal/resp/... ./src/internal/storage/... ./src/internal/ds/... \
-	./src/internal/lua/... ./src/internal/web/...
+	./src/internal/lua/... ./src/internal/web/... ./src/internal/term/...
 
 test:
 	go test -race -count=1 ./...
@@ -26,7 +27,7 @@ test-unit:
 	go test -race -count=1 $(UNIT_PKGS)
 
 test-integration:
-	go test -race -count=1 ./src/internal/server/... ./src/internal/testutil/...
+	go test -race -count=1 ./src/internal/server/... ./src/internal/testutil/... ./src/internal/cli/...
 
 test-functional:
 	go test -race -count=1 ./src/test/functional/...

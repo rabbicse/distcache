@@ -1,0 +1,416 @@
+// Command-line options: the redis-cli-compatible flag set, its parsing
+// rules (options first, the command after the first non-option word) and
+// the redis:// URI syntax.
+
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/resp"
+)
+
+// Version is the distcache-cli version. Release builds stamp it with
+// -ldflags "-X github.com/rabbicse/distcache/src/internal/cli.Version=x.y.z";
+// it matches the server's version by default.
+var Version = "1.0.0"
+
+// Options holds everything the command line selects.
+type Options struct {
+	// Host, Port and Socket address the server; Socket wins when set.
+	Host   string
+	Port   int
+	Socket string
+	// Network is "tcp", or "tcp4"/"tcp6" with -4/-6.
+	Network string
+	// ConnectTimeout bounds the dial (-t); zero means no limit.
+	ConnectTimeout time.Duration
+
+	// User and Password authenticate after connecting. HasPassword is set
+	// when any source supplied a password, even an empty one.
+	User        string
+	Password    string
+	HasPassword bool
+	// AskPassword prompts for the password with a masked input (--askpass).
+	AskPassword bool
+	// PasswordOnCommandLine triggers redis-cli's warning (-a, --pass, -u).
+	PasswordOnCommandLine bool
+	// NoAuthWarning silences that warning.
+	NoAuthWarning bool
+
+	// DB is selected after connecting (-n or the URI path).
+	DB int
+	// Protocol is 2 or 3; 3 sends HELLO 3 after connecting.
+	Protocol int
+	// ClientName is sent with CLIENT SETNAME (--name, a DistCache addition).
+	ClientName string
+
+	// Output is the reply format; outputSet records an explicit choice.
+	Output    OutputMode
+	outputSet bool
+	// BulkDelimiter (-d) and ReplyDelimiter (-D) apply to raw output.
+	BulkDelimiter  string
+	ReplyDelimiter string
+
+	// Repeat runs the command this many times (-r); -1 means forever.
+	Repeat int64
+	// Interval waits between repetitions and tool cycles (-i).
+	Interval time.Duration
+	// StdinLastArg reads the last argument from stdin (-x).
+	StdinLastArg bool
+	// StdinTag replaces the argument equal to it with stdin (-X).
+	StdinTag string
+	// QuotedInput parses every argument with redis-cli's quoting rules.
+	QuotedInput bool
+	// ExitOnError makes an error reply exit with status 1 (-e).
+	ExitOnError bool
+
+	// Tool modes; at most one is used, in redis-cli's order of precedence.
+	Pipe           bool
+	PipeTimeout    time.Duration
+	Scan           bool
+	Pattern        string
+	ScanCount      int
+	BigKeys        bool
+	MemKeys        bool
+	MemKeysSamples int
+	KeyStats       bool
+	Cursor         uint64
+	Top            int
+	Latency        bool
+	LatencyHistory bool
+	LatencyDist    bool
+	Stat           bool
+	EvalFile       string
+	// IntrinsicLatency is the test duration in seconds; zero disables it.
+	IntrinsicLatency int
+
+	// ShowHelp and ShowVersion print and exit.
+	ShowHelp    bool
+	ShowVersion bool
+
+	// Command is the command to run; empty means interactive mode.
+	Command []string
+}
+
+// UsageError is a command-line mistake; the caller prints it and exits 1.
+type UsageError struct{ Msg string }
+
+// Error returns the message.
+func (e *UsageError) Error() string { return e.Msg }
+
+// unsupported maps redis-cli options DistCache has no counterpart for to the
+// mode they would enable.
+var unsupported = map[string]string{
+	"-c":                 "cluster mode",
+	"--cluster":          "the cluster manager",
+	"--tls":              "TLS connections",
+	"--sni":              "TLS connections",
+	"--cacert":           "TLS connections",
+	"--cacertdir":        "TLS connections",
+	"--insecure":         "TLS connections",
+	"--cert":             "TLS connections",
+	"--key":              "TLS connections",
+	"--tls-ciphers":      "TLS connections",
+	"--tls-ciphersuites": "TLS connections",
+	"--rdb":              "RDB transfers",
+	"--functions-rdb":    "RDB transfers",
+	"--replica":          "replica simulation",
+	"--slave":            "replica simulation",
+	"--ldb":              "the Lua debugger",
+	"--ldb-sync-mode":    "the Lua debugger",
+	"--lru-test":         "the LRU test",
+	"--hotkeys":          "hot-key sampling",
+}
+
+// ParseArgs parses args (without the program name) the way redis-cli does:
+// options come first and the first word that is not an option starts the
+// command. getenv supplies DISTCACHECLI_AUTH and REDISCLI_AUTH;
+// stdoutIsTerminal picks the default output mode.
+func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool) (*Options, error) {
+	o := &Options{
+		Host:           "127.0.0.1",
+		Port:           6379,
+		Network:        "tcp",
+		Protocol:       2,
+		BulkDelimiter:  "\n",
+		ReplyDelimiter: "\n",
+		Repeat:         1,
+		PipeTimeout:    30 * time.Second,
+		ScanCount:      10,
+		Top:            10,
+		Output:         OutputRaw,
+	}
+	if stdoutIsTerminal {
+		o.Output = OutputStandard
+	}
+	protocolSet := false
+	jsonSet := false
+	var uri string
+
+	i := 0
+	// value returns the argument after the option at i, or false when the
+	// option is the last word (redis-cli then reports a bad option).
+	value := func() (string, bool) {
+		if i+1 >= len(args) {
+			return "", false
+		}
+		i++
+		return args[i], true
+	}
+	bad := func(opt string) error {
+		return &UsageError{fmt.Sprintf("Unrecognized option or bad number of args for: '%s'", opt)}
+	}
+	for ; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			break
+		}
+		if mode, ok := unsupported[arg]; ok {
+			return nil, &UsageError{fmt.Sprintf("Option '%s' is not supported: DistCache does not support %s.", arg, mode)}
+		}
+		var err error
+		switch arg {
+		case "-h", "-p", "-s", "-a", "--pass", "--user", "-u", "-n", "-r", "-i", "-t", "-d", "-D", "-X",
+			"--name", "--pipe-timeout", "--pattern", "--quoted-pattern", "--count", "--memkeys-samples",
+			"--keystats-samples", "--cursor", "--top", "--eval", "--intrinsic-latency", "--show-pushes":
+			v, ok := value()
+			if !ok {
+				return nil, bad(arg)
+			}
+			err = o.setValue(arg, v, &uri)
+		case "--help":
+			o.ShowHelp = true
+		case "-v", "--version":
+			o.ShowVersion = true
+		case "-2":
+			o.Protocol, protocolSet = 2, true
+		case "-3":
+			o.Protocol, protocolSet = 3, true
+		case "-4":
+			o.Network = "tcp4"
+		case "-6":
+			o.Network = "tcp6"
+		case "-x":
+			o.StdinLastArg = true
+		case "-e":
+			o.ExitOnError = true
+		case "--raw":
+			o.Output, o.outputSet = OutputRaw, true
+		case "--no-raw":
+			o.Output, o.outputSet = OutputStandard, true
+		case "--csv":
+			o.Output, o.outputSet = OutputCSV, true
+		case "--json":
+			o.Output, o.outputSet, jsonSet = OutputJSON, true, true
+		case "--quoted-json":
+			o.Output, o.outputSet, jsonSet = OutputQuotedJSON, true, true
+		case "--quoted-input":
+			o.QuotedInput = true
+		case "--askpass":
+			o.AskPassword = true
+		case "--no-auth-warning":
+			o.NoAuthWarning = true
+		case "--verbose":
+			// Accepted for compatibility; there is nothing extra to report.
+		case "--pipe":
+			o.Pipe = true
+		case "--scan":
+			o.Scan = true
+		case "--bigkeys":
+			o.BigKeys = true
+		case "--memkeys":
+			o.MemKeys = true
+		case "--keystats":
+			o.KeyStats = true
+		case "--latency":
+			o.Latency = true
+		case "--latency-history":
+			o.Latency, o.LatencyHistory = true, true
+		case "--latency-dist":
+			o.Latency, o.LatencyDist = true, true
+		case "--stat":
+			o.Stat = true
+		default:
+			return nil, bad(arg)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	o.Command = append([]string(nil), args[i:]...)
+
+	// --json speaks RESP3 unless -2 was given, like redis-cli.
+	if jsonSet && !protocolSet {
+		o.Protocol = 3
+	}
+	if uri != "" {
+		if err := o.applyURI(uri); err != nil {
+			return nil, err
+		}
+	}
+	// The password sources in order of precedence: -a/--pass/-u, then the
+	// environment. --askpass replaces them all at connect time.
+	if !o.HasPassword {
+		for _, name := range []string{"DISTCACHECLI_AUTH", "REDISCLI_AUTH"} {
+			if pw := getenv(name); pw != "" {
+				o.Password, o.HasPassword = pw, true
+				break
+			}
+		}
+	}
+	if o.QuotedInput {
+		for j, a := range o.Command {
+			parts, ok := resp.SplitArgs(a)
+			if !ok || len(parts) != 1 {
+				return nil, &UsageError{fmt.Sprintf("Invalid quoted string specified for --quoted-input: %s", a)}
+			}
+			o.Command[j] = parts[0]
+		}
+	}
+	return o, nil
+}
+
+// setValue applies an option that takes a value.
+func (o *Options) setValue(opt, v string, uri *string) error {
+	var err error
+	switch opt {
+	case "-h":
+		o.Host = v
+	case "-p":
+		o.Port, err = parsePort(v)
+	case "-s":
+		o.Socket = v
+	case "-a", "--pass":
+		o.Password, o.HasPassword, o.PasswordOnCommandLine = v, true, true
+	case "--user":
+		o.User = v
+	case "-u":
+		*uri = v
+	case "-n":
+		o.DB, err = strconv.Atoi(v)
+	case "-r":
+		o.Repeat, err = strconv.ParseInt(v, 10, 64)
+	case "-i", "-t":
+		var secs float64
+		if secs, err = strconv.ParseFloat(v, 64); err == nil {
+			d := time.Duration(secs * float64(time.Second))
+			if opt == "-i" {
+				o.Interval = d
+			} else {
+				o.ConnectTimeout = d
+			}
+		}
+	case "-d":
+		o.BulkDelimiter = v
+	case "-D":
+		o.ReplyDelimiter = v
+	case "-X":
+		o.StdinTag = v
+	case "--name":
+		o.ClientName = v
+	case "--pipe-timeout":
+		var secs int
+		secs, err = strconv.Atoi(v)
+		o.PipeTimeout = time.Duration(secs) * time.Second
+	case "--pattern":
+		o.Pattern = v
+	case "--quoted-pattern":
+		parts, ok := resp.SplitArgs(v)
+		if !ok || len(parts) != 1 {
+			return &UsageError{"Invalid quoted string specified for --quoted-pattern."}
+		}
+		o.Pattern = parts[0]
+	case "--count":
+		o.ScanCount, err = strconv.Atoi(v)
+	case "--memkeys-samples", "--keystats-samples":
+		o.MemKeysSamples, err = strconv.Atoi(v)
+		if opt == "--memkeys-samples" {
+			o.MemKeys = true
+		} else {
+			o.KeyStats = true
+		}
+	case "--cursor":
+		o.Cursor, err = strconv.ParseUint(v, 10, 64)
+	case "--top":
+		o.Top, err = strconv.Atoi(v)
+	case "--eval":
+		o.EvalFile = v
+	case "--intrinsic-latency":
+		o.IntrinsicLatency, err = strconv.Atoi(v)
+	case "--show-pushes":
+		// Pushes are always shown; the option is accepted for scripts.
+	}
+	if err != nil {
+		var ue *UsageError
+		if errors.As(err, &ue) {
+			return err
+		}
+		return &UsageError{fmt.Sprintf("Invalid value for '%s': %s", opt, v)}
+	}
+	return nil
+}
+
+// parsePort parses a TCP port number.
+func parsePort(v string) (int, error) {
+	p, err := strconv.Atoi(v)
+	if err != nil || p < 0 || p > 65535 {
+		return 0, &UsageError{fmt.Sprintf("Invalid server port: %s", v)}
+	}
+	return p, nil
+}
+
+// applyURI fills host, port, credentials and database from a
+// redis://[[user]:password@]host[:port][/db] URI; distcache:// is accepted
+// as a synonym. rediss:// would need TLS, which DistCache does not offer.
+func (o *Options) applyURI(raw string) error {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	switch {
+	case !ok:
+		return &UsageError{"Invalid URI scheme"}
+	case scheme == "rediss":
+		return &UsageError{"Option '-u rediss://' is not supported: DistCache does not support TLS connections."}
+	case scheme != "redis" && scheme != "distcache":
+		return &UsageError{"Invalid URI scheme"}
+	}
+	u, err := url.Parse("redis://" + rest)
+	if err != nil {
+		return &UsageError{"Invalid URI: " + err.Error()}
+	}
+	if u.User != nil {
+		if name := u.User.Username(); name != "" {
+			o.User = name
+		}
+		if pw, set := u.User.Password(); set {
+			o.Password, o.HasPassword, o.PasswordOnCommandLine = pw, true, true
+		}
+	}
+	if h := u.Hostname(); h != "" {
+		o.Host = h
+	}
+	if p := u.Port(); p != "" {
+		if o.Port, err = parsePort(p); err != nil {
+			return err
+		}
+	}
+	if path := strings.TrimPrefix(u.Path, "/"); path != "" {
+		if o.DB, err = strconv.Atoi(path); err != nil {
+			return &UsageError{"Invalid URI: bad database number " + path}
+		}
+	}
+	return nil
+}
+
+// Address returns the host:port (or socket path) the options point at, as
+// shown in error messages and the prompt.
+func (o *Options) Address() string {
+	if o.Socket != "" {
+		return o.Socket
+	}
+	return o.Host + ":" + strconv.Itoa(o.Port)
+}

@@ -19,6 +19,11 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/server.Version=$VERSION}" \
       -o /out/distcache-server ./src/cmd/distcache-server \
     && mkdir /out/data
+# The client, for `docker exec <container> /distcache-cli PING`: the base
+# image has no shell, so it is run directly.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+      -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/cli.Version=$VERSION}" \
+      -o /out/distcache-cli ./src/cmd/distcache-cli
 
 FROM gcr.io/distroless/static-debian12:nonroot
 LABEL org.opencontainers.image.title="DistCache" \
@@ -27,6 +32,7 @@ LABEL org.opencontainers.image.title="DistCache" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.authors="Md Mehedi Hasan <rabbi.se@gmail.com>"
 COPY --from=build /out/distcache-server /distcache-server
+COPY --from=build /out/distcache-cli /distcache-cli
 # The data directory belongs to the unprivileged user (uid 65532, "nonroot").
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532

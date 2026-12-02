@@ -5,8 +5,8 @@ one runs and how long it takes.
 
 | Suite | Where | What runs | Command |
 |---|---|---|---|
-| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web}` and `src/cmd` | One package, no server | `make test-unit` |
-| Integration | `src/internal/server`, `src/internal/testutil` | An in-process server on a random port, driven over TCP, one command family at a time | `make test-integration` |
+| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web,term}` and `src/cmd` | One package, no server | `make test-unit` |
+| Integration | `src/internal/server`, `src/internal/testutil`, `src/internal/cli` | An in-process server on a random port, driven over TCP, one command family at a time; `distcache-cli` against such a server, and its reply formatting against `redis-cli` 8.4.8 goldens | `make test-integration` |
 | Functional | `src/test/functional` | User scenarios against an in-process server: cache, sessions, queues, leaderboards, rate limits, locks, WATCH, pub/sub, streams, geo, restart, replica | `make test-functional` |
 | End-to-end | `src/test/e2e` (its own Go module) | The built `distcache-server` binary and in-process nodes, driven by the go-redis client: Redis compatibility, persistence, replication, crash recovery, config files, signals | `make test-e2e` |
 | Load | `src/test/load` (build tag `load`) | Sustained concurrent workloads, checking invariants and reporting throughput and latency | `make test-load` |
@@ -53,7 +53,8 @@ expired while the server was down stays gone after restart.
 example config files, signals and crash recovery. `startProcConf` in
 `src/test/e2e/resilience_test.go` builds `./src/cmd/distcache-server` once and
 runs it with a config file and flags. The e2e suite passes
-`--enable-debug-command local`.
+`--enable-debug-command local`. `src/test/e2e/cli_test.go` builds
+`./src/cmd/distcache-cli` the same way and runs it against a started node.
 
 **Known divergences.** `TestKnownDivergences` in
 `src/internal/lua/semantics_test.go` records places where the Lua

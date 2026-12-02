@@ -22,7 +22,8 @@ make dist              # all six archives, in dist/
 TARGETS="linux/amd64" make dist
 ```
 
-Each archive holds `distcache-server`, `distcache-bench` (the load tool), a
+Each archive holds `distcache-server`, `distcache-cli` (the command-line
+client, see [guide 4](04-cli.md)), `distcache-bench` (the load tool), a
 commented `distcache.conf`, and on Linux a systemd unit.
 
 Check a download before you run it:
@@ -78,7 +79,7 @@ only to `/var/lib/distcache`.
 
 ```sh
 tar -xzf distcache-1.0.0-darwin-arm64.tar.gz && cd distcache-1.0.0-darwin-arm64
-xattr -d com.apple.quarantine distcache-server distcache-bench 2>/dev/null   # downloaded binaries are not notarized
+xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/dev/null   # downloaded binaries are not notarized
 ./distcache-server distcache.conf
 ```
 

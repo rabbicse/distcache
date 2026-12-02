@@ -1,0 +1,1395 @@
+### ping
+cmd: ping
+resp2: K1BPTkcNCg==
+resp3: K1BPTkcNCg==
+out -2 --no-raw: UE9ORwo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: UE9ORwo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: UE9ORwo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: UE9ORwo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IlBPTkciCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: IlBPTkciCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: IlBPTkciCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: IlBPTkciCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: IlBPTkciCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: IlBPTkciCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### status-set
+cmd: set k v
+resp2: K09LDQo=
+resp3: K09LDQo=
+out -2 --no-raw: T0sK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: T0sK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: T0sK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: T0sK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Ik9LIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Ik9LIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: Ik9LIgo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: Ik9LIgo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: Ik9LIgo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: Ik9LIgo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### get
+cmd: get str
+resp2: JDUNCmhlbGxvDQo=
+resp3: JDUNCmhlbGxvDQo=
+out -2 --no-raw: ImhlbGxvIgo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: ImhlbGxvIgo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: aGVsbG8K
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: aGVsbG8K
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImhlbGxvIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImhlbGxvIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ImhlbGxvIgo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ImhlbGxvIgo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ImhlbGxvIgo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ImhlbGxvIgo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### get-empty
+cmd: get empty
+resp2: JDANCg0K
+resp3: JDANCg0K
+out -2 --no-raw: IiIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: IiIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IiIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: IiIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: IiIK
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: IiIK
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: IiIK
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: IiIK
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### get-escape
+cmd: get esc
+resp2: JDE2DQphImJcYwoNCQcIAX/DqSB6DQo=
+resp3: JDE2DQphImJcYwoNCQcIAX/DqSB6DQo=
+out -2 --no-raw: ImFcImJcXGNcblxyXHRcYVxiXHgwMVx4N2ZceGMzXHhhOSB6Igo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: ImFcImJcXGNcblxyXHRcYVxiXHgwMVx4N2ZceGMzXHhhOSB6Igo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YSJiXGMKDQkHCAF/w6kgego=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YSJiXGMKDQkHCAF/w6kgego=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImFcImJcXGNcblxyXHRcYVxiXHgwMVx4N2ZceGMzXHhhOSB6Igo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImFcImJcXGNcblxyXHRcYVxiXHgwMVx4N2ZceGMzXHhhOSB6Igo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ImFcImJcXGNcblxyXHRcdTAwMDdcYlx1MDAwMX/DqSB6Igo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ImFcImJcXGNcblxyXHRcdTAwMDdcYlx1MDAwMX/DqSB6Igo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ImFcXCJiXFxcXGNcXG5cXHJcXHRcXGFcXGJcXHgwMVxceDdmXFx4YzNcXHhhOSB6Igo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ImFcXCJiXFxcXGNcXG5cXHJcXHRcXGFcXGJcXHgwMVxceDdmXFx4YzNcXHhhOSB6Igo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### get-nil
+cmd: get missing
+resp2: JC0xDQo=
+resp3: Xw0K
+out -2 --no-raw: KG5pbCkK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KG5pbCkK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: TlVMTAo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: TlVMTAo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: bnVsbAo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: bnVsbAo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: bnVsbAo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: bnVsbAo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### int
+cmd: strlen str
+resp2: OjUNCg==
+resp3: OjUNCg==
+out -2 --no-raw: KGludGVnZXIpIDUK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGludGVnZXIpIDUK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: NQo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: NQo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: NQo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: NQo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: NQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: NQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: NQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: NQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### int-neg
+cmd: eval return\ -7 0
+resp2: Oi03DQo=
+resp3: Oi03DQo=
+out -2 --no-raw: KGludGVnZXIpIC03Cg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGludGVnZXIpIC03Cg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: LTcK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: LTcK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: LTcK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: LTcK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: LTcK
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: LTcK
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: LTcK
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: LTcK
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### array
+cmd: lrange list 0 -1
+resp2: KjMNCiQxDQphDQokMQ0KYg0KJDENCmMNCg==
+resp3: KjMNCiQxDQphDQokMQ0KYg0KJDENCmMNCg==
+out -2 --no-raw: MSkgImEiCjIpICJiIgozKSAiYyIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgImEiCjIpICJiIgozKSAiYyIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YQpiCmMK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YQpiCmMK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImEiLCJiIiwiYyIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImEiLCJiIiwiYyIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJhIiwiYiIsImMiXQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyJhIiwiYiIsImMiXQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJhIiwiYiIsImMiXQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJhIiwiYiIsImMiXQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### array-empty
+cmd: lrange missing 0 -1
+resp2: KjANCg==
+resp3: KjANCg==
+out -2 --no-raw: KGVtcHR5IGFycmF5KQo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGVtcHR5IGFycmF5KQo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Cg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Cg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W10K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W10K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W10K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W10K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### array-12
+cmd: lrange big 0 -1
+resp2: KjEyDQokMQ0KMQ0KJDENCjINCiQxDQozDQokMQ0KNA0KJDENCjUNCiQxDQo2DQokMQ0KNw0KJDENCjgNCiQxDQo5DQokMg0KMTANCiQyDQoxMQ0KJDINCjEyDQo=
+resp3: KjEyDQokMQ0KMQ0KJDENCjINCiQxDQozDQokMQ0KNA0KJDENCjUNCiQxDQo2DQokMQ0KNw0KJDENCjgNCiQxDQo5DQokMg0KMTANCiQyDQoxMQ0KJDINCjEyDQo=
+out -2 --no-raw: IDEpICIxIgogMikgIjIiCiAzKSAiMyIKIDQpICI0IgogNSkgIjUiCiA2KSAiNiIKIDcpICI3IgogOCkgIjgiCiA5KSAiOSIKMTApICIxMCIKMTEpICIxMSIKMTIpICIxMiIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: IDEpICIxIgogMikgIjIiCiAzKSAiMyIKIDQpICI0IgogNSkgIjUiCiA2KSAiNiIKIDcpICI3IgogOCkgIjgiCiA5KSAiOSIKMTApICIxMCIKMTEpICIxMSIKMTIpICIxMiIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MQoyCjMKNAo1CjYKNwo4CjkKMTAKMTEKMTIK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: MQoyCjMKNAo1CjYKNwo4CjkKMTAKMTEKMTIK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IjEiLCIyIiwiMyIsIjQiLCI1IiwiNiIsIjciLCI4IiwiOSIsIjEwIiwiMTEiLCIxMiIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: IjEiLCIyIiwiMyIsIjQiLCI1IiwiNiIsIjciLCI4IiwiOSIsIjEwIiwiMTEiLCIxMiIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyIxIiwiMiIsIjMiLCI0IiwiNSIsIjYiLCI3IiwiOCIsIjkiLCIxMCIsIjExIiwiMTIiXQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyIxIiwiMiIsIjMiLCI0IiwiNSIsIjYiLCI3IiwiOCIsIjkiLCIxMCIsIjExIiwiMTIiXQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyIxIiwiMiIsIjMiLCI0IiwiNSIsIjYiLCI3IiwiOCIsIjkiLCIxMCIsIjExIiwiMTIiXQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyIxIiwiMiIsIjMiLCI0IiwiNSIsIjYiLCI3IiwiOCIsIjkiLCIxMCIsIjExIiwiMTIiXQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### hash
+cmd: hgetall h
+resp2: KjINCiQyDQpmMQ0KJDINCnYxDQo=
+resp3: JTENCiQyDQpmMQ0KJDINCnYxDQo=
+out -2 --no-raw: MSkgImYxIgoyKSAidjEiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSMgImYxIiA9PiAidjEiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: ZjEKdjEK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: ZjEgdjEK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImYxIiwidjEiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImYxIiwidjEiCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJmMSIsInYxIl0K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: eyJmMSI6InYxIn0K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJmMSIsInYxIl0K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: eyJmMSI6InYxIn0K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### hash-empty
+cmd: hgetall missing
+resp2: KjANCg==
+resp3: JTANCg==
+out -2 --no-raw: KGVtcHR5IGFycmF5KQo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGVtcHR5IGhhc2gpCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Cg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Cg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W10K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: e30K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W10K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: e30K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### set
+cmd: smembers s
+resp2: KjENCiQyDQptMQ0K
+resp3: fjENCiQyDQptMQ0K
+out -2 --no-raw: MSkgIm0xIgo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MX4gIm0xIgo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: bTEK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: bTEK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Im0xIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Im0xIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJtMSJdCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyJtMSJdCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJtMSJdCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJtMSJdCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### set-empty
+cmd: smembers missing
+resp2: KjANCg==
+resp3: fjANCg==
+out -2 --no-raw: KGVtcHR5IGFycmF5KQo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGVtcHR5IHNldCkK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Cg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Cg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W10K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W10K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W10K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W10K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### zrange-scores
+cmd: zrange z 0 -1 withscores
+resp2: KjYNCiQxDQphDQokMQ0KMQ0KJDENCmINCiQzDQoyLjUNCiQxDQpjDQokMw0KaW5mDQo=
+resp3: KjMNCioyDQokMQ0KYQ0KLDENCioyDQokMQ0KYg0KLDIuNQ0KKjINCiQxDQpjDQosaW5mDQo=
+out -2 --no-raw: MSkgImEiCjIpICIxIgozKSAiYiIKNCkgIjIuNSIKNSkgImMiCjYpICJpbmYiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgMSkgImEiCiAgIDIpIChkb3VibGUpIDEKMikgMSkgImIiCiAgIDIpIChkb3VibGUpIDIuNQozKSAxKSAiYyIKICAgMikgKGRvdWJsZSkgaW5mCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YQoxCmIKMi41CmMKaW5mCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YQoxCmIKMi41CmMKaW5mCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImEiLCIxIiwiYiIsIjIuNSIsImMiLCJpbmYiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImEiLDEsImIiLDIuNSwiYyIsaW5mCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJhIiwiMSIsImIiLCIyLjUiLCJjIiwiaW5mIl0K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W1siYSIsMV0sWyJiIiwyLjVdLFsiYyIsaW5mXV0K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJhIiwiMSIsImIiLCIyLjUiLCJjIiwiaW5mIl0K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W1siYSIsMV0sWyJiIiwyLjVdLFsiYyIsaW5mXV0K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### double
+cmd: zscore z b
+resp2: JDMNCjIuNQ0K
+resp3: LDIuNQ0K
+out -2 --no-raw: IjIuNSIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGRvdWJsZSkgMi41Cg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Mi41Cg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Mi41Cg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IjIuNSIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Mi41Cg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: IjIuNSIK
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: Mi41Cg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: IjIuNSIK
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: Mi41Cg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### double-inf
+cmd: zscore z c
+resp2: JDMNCmluZg0K
+resp3: LGluZg0K
+out -2 --no-raw: ImluZiIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGRvdWJsZSkgaW5mCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: aW5mCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: aW5mCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImluZiIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: aW5mCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ImluZiIK
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: aW5mCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ImluZiIK
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: aW5mCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### stream
+cmd: xrange st - +
+resp2: KjENCioyDQokMw0KMS0xDQoqNA0KJDENCmYNCiQxDQp2DQokMQ0KeA0KJDENCnkNCg==
+resp3: KjENCioyDQokMw0KMS0xDQoqNA0KJDENCmYNCiQxDQp2DQokMQ0KeA0KJDENCnkNCg==
+out -2 --no-raw: MSkgMSkgIjEtMSIKICAgMikgMSkgImYiCiAgICAgIDIpICJ2IgogICAgICAzKSAieCIKICAgICAgNCkgInkiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgMSkgIjEtMSIKICAgMikgMSkgImYiCiAgICAgIDIpICJ2IgogICAgICAzKSAieCIKICAgICAgNCkgInkiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MS0xCmYKdgp4CnkK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: MS0xCmYKdgp4CnkK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IjEtMSIsImYiLCJ2IiwieCIsInkiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: IjEtMSIsImYiLCJ2IiwieCIsInkiCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### xread
+cmd: xread streams st 0
+resp2: KjENCioyDQokMg0Kc3QNCioxDQoqMg0KJDMNCjEtMQ0KKjQNCiQxDQpmDQokMQ0Kdg0KJDENCngNCiQxDQp5DQo=
+resp3: JTENCiQyDQpzdA0KKjENCioyDQokMw0KMS0xDQoqNA0KJDENCmYNCiQxDQp2DQokMQ0KeA0KJDENCnkNCg==
+out -2 --no-raw: MSkgMSkgInN0IgogICAyKSAxKSAxKSAiMS0xIgogICAgICAgICAyKSAxKSAiZiIKICAgICAgICAgICAgMikgInYiCiAgICAgICAgICAgIDMpICJ4IgogICAgICAgICAgICA0KSAieSIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSMgInN0IiA9PiAKICAgMSkgMSkgIjEtMSIKICAgICAgMikgMSkgImYiCiAgICAgICAgIDIpICJ2IgogICAgICAgICAzKSAieCIKICAgICAgICAgNCkgInkiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: c3QKMS0xCmYKdgp4CnkK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: c3QgMS0xCmYKdgp4CnkK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: InN0IiwiMS0xIiwiZiIsInYiLCJ4IiwieSIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: InN0IiwiMS0xIiwiZiIsInYiLCJ4IiwieSIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W1sic3QiLFtbIjEtMSIsWyJmIiwidiIsIngiLCJ5Il1dXV1dCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: eyJzdCI6W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dfQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W1sic3QiLFtbIjEtMSIsWyJmIiwidiIsIngiLCJ5Il1dXV1dCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: eyJzdCI6W1siMS0xIixbImYiLCJ2IiwieCIsInkiXV1dfQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### mget-nil
+cmd: mget str missing
+resp2: KjINCiQ1DQpoZWxsbw0KJC0xDQo=
+resp3: KjINCiQ1DQpoZWxsbw0KXw0K
+out -2 --no-raw: MSkgImhlbGxvIgoyKSAobmlsKQo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgImhlbGxvIgoyKSAobmlsKQo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: aGVsbG8KCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: aGVsbG8KCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImhlbGxvIixOVUxMCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImhlbGxvIixOVUxMCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJoZWxsbyIsbnVsbF0K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyJoZWxsbyIsbnVsbF0K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJoZWxsbyIsbnVsbF0K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJoZWxsbyIsbnVsbF0K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### config-map
+cmd: config get maxmemory
+resp2: KjINCiQ5DQptYXhtZW1vcnkNCiQxDQowDQo=
+resp3: JTENCiQ5DQptYXhtZW1vcnkNCiQxDQowDQo=
+out -2 --no-raw: MSkgIm1heG1lbW9yeSIKMikgIjAiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSMgIm1heG1lbW9yeSIgPT4gIjAiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: bWF4bWVtb3J5CjAK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: bWF4bWVtb3J5IDAK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Im1heG1lbW9yeSIsIjAiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Im1heG1lbW9yeSIsIjAiCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJtYXhtZW1vcnkiLCIwIl0K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: eyJtYXhtZW1vcnkiOiIwIn0K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJtYXhtZW1vcnkiLCIwIl0K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: eyJtYXhtZW1vcnkiOiIwIn0K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### err-unknown
+cmd: foo bar
+resp2: LUVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgDQo=
+resp3: LUVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgDQo=
+out -2 --no-raw: KGVycm9yKSBFUlIgdW5rbm93biBjb21tYW5kICdmb28nLCB3aXRoIGFyZ3MgYmVnaW5uaW5nIHdpdGg6ICdiYXInIAo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGVycm9yKSBFUlIgdW5rbm93biBjb21tYW5kICdmb28nLCB3aXRoIGFyZ3MgYmVnaW5uaW5nIHdpdGg6ICdiYXInIAo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: RVJSIHVua25vd24gY29tbWFuZCAnZm9vJywgd2l0aCBhcmdzIGJlZ2lubmluZyB3aXRoOiAnYmFyJyAKCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: RVJSIHVua25vd24gY29tbWFuZCAnZm9vJywgd2l0aCBhcmdzIGJlZ2lubmluZyB3aXRoOiAnYmFyJyAKCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: RVJST1IsIkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: RVJST1IsIkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ZXJyb3I6IkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ZXJyb3I6IkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ZXJyb3I6IkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ZXJyb3I6IkVSUiB1bmtub3duIGNvbW1hbmQgJ2ZvbycsIHdpdGggYXJncyBiZWdpbm5pbmcgd2l0aDogJ2JhcicgIgo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### err-wrongtype
+cmd: lpush str x
+resp2: LVdST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlDQo=
+resp3: LVdST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlDQo=
+out -2 --no-raw: KGVycm9yKSBXUk9OR1RZUEUgT3BlcmF0aW9uIGFnYWluc3QgYSBrZXkgaG9sZGluZyB0aGUgd3Jvbmcga2luZCBvZiB2YWx1ZQo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGVycm9yKSBXUk9OR1RZUEUgT3BlcmF0aW9uIGFnYWluc3QgYSBrZXkgaG9sZGluZyB0aGUgd3Jvbmcga2luZCBvZiB2YWx1ZQo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: V1JPTkdUWVBFIE9wZXJhdGlvbiBhZ2FpbnN0IGEga2V5IGhvbGRpbmcgdGhlIHdyb25nIGtpbmQgb2YgdmFsdWUKCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: V1JPTkdUWVBFIE9wZXJhdGlvbiBhZ2FpbnN0IGEga2V5IGhvbGRpbmcgdGhlIHdyb25nIGtpbmQgb2YgdmFsdWUKCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: RVJST1IsIldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: RVJST1IsIldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ZXJyb3I6IldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ZXJyb3I6IldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ZXJyb3I6IldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ZXJyb3I6IldST05HVFlQRSBPcGVyYXRpb24gYWdhaW5zdCBhIGtleSBob2xkaW5nIHRoZSB3cm9uZyBraW5kIG9mIHZhbHVlIgo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-nested
+cmd: eval return\ \{1\,\'a\'\,\{2\,\{\'x\'\,\'y\'\}\}\,false\,\{\}\,\{err=\'E1\ bad\ thing\'\}\,\{ok=\'fine\'\}\,\'\'\} 0
+resp2: KjgNCjoxDQokMQ0KYQ0KKjINCjoyDQoqMg0KJDENCngNCiQxDQp5DQokLTENCiowDQotRTEgYmFkIHRoaW5nDQorZmluZQ0KJDANCg0K
+resp3: KjgNCjoxDQokMQ0KYQ0KKjINCjoyDQoqMg0KJDENCngNCiQxDQp5DQpfDQoqMA0KLUUxIGJhZCB0aGluZw0KK2ZpbmUNCiQwDQoNCg==
+out -2 --no-raw: MSkgKGludGVnZXIpIDEKMikgImEiCjMpIDEpIChpbnRlZ2VyKSAyCiAgIDIpIDEpICJ4IgogICAgICAyKSAieSIKNCkgKG5pbCkKNSkgKGVtcHR5IGFycmF5KQo2KSAoZXJyb3IpIEUxIGJhZCB0aGluZwo3KSBmaW5lCjgpICIiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgKGludGVnZXIpIDEKMikgImEiCjMpIDEpIChpbnRlZ2VyKSAyCiAgIDIpIDEpICJ4IgogICAgICAyKSAieSIKNCkgKG5pbCkKNSkgKGVtcHR5IGFycmF5KQo2KSAoZXJyb3IpIEUxIGJhZCB0aGluZwo3KSBmaW5lCjgpICIiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MQphCjIKeAp5CgoKRTEgYmFkIHRoaW5nCgpmaW5lCgo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: MQphCjIKeAp5CgoKRTEgYmFkIHRoaW5nCgpmaW5lCgo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: MSwiYSIsMiwieCIsInkiLE5VTEwsLEVSUk9SLCJFMSBiYWQgdGhpbmciLCJmaW5lIiwiIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: MSwiYSIsMiwieCIsInkiLE5VTEwsLEVSUk9SLCJFMSBiYWQgdGhpbmciLCJmaW5lIiwiIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WzEsImEiLFsyLFsieCIsInkiXV0sbnVsbCxbXSxlcnJvcjoiRTEgYmFkIHRoaW5nIiwiZmluZSIsIiJdCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WzEsImEiLFsyLFsieCIsInkiXV0sbnVsbCxbXSxlcnJvcjoiRTEgYmFkIHRoaW5nIiwiZmluZSIsIiJdCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WzEsImEiLFsyLFsieCIsInkiXV0sbnVsbCxbXSxlcnJvcjoiRTEgYmFkIHRoaW5nIiwiZmluZSIsIiJdCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WzEsImEiLFsyLFsieCIsInkiXV0sbnVsbCxbXSxlcnJvcjoiRTEgYmFkIHRoaW5nIiwiZmluZSIsIiJdCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-nested-12
+cmd: eval local\ t=\{\}\ for\ i=1\,11\ do\ t\[i\]=\{i\,\{\'a\'\,\'b\'\}\}\ end\ return\ t 0
+resp2: KjExDQoqMg0KOjENCioyDQokMQ0KYQ0KJDENCmINCioyDQo6Mg0KKjINCiQxDQphDQokMQ0KYg0KKjINCjozDQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjQNCioyDQokMQ0KYQ0KJDENCmINCioyDQo6NQ0KKjINCiQxDQphDQokMQ0KYg0KKjINCjo2DQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjcNCioyDQokMQ0KYQ0KJDENCmINCioyDQo6OA0KKjINCiQxDQphDQokMQ0KYg0KKjINCjo5DQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjEwDQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjExDQoqMg0KJDENCmENCiQxDQpiDQo=
+resp3: KjExDQoqMg0KOjENCioyDQokMQ0KYQ0KJDENCmINCioyDQo6Mg0KKjINCiQxDQphDQokMQ0KYg0KKjINCjozDQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjQNCioyDQokMQ0KYQ0KJDENCmINCioyDQo6NQ0KKjINCiQxDQphDQokMQ0KYg0KKjINCjo2DQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjcNCioyDQokMQ0KYQ0KJDENCmINCioyDQo6OA0KKjINCiQxDQphDQokMQ0KYg0KKjINCjo5DQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjEwDQoqMg0KJDENCmENCiQxDQpiDQoqMg0KOjExDQoqMg0KJDENCmENCiQxDQpiDQo=
+out -2 --no-raw: IDEpIDEpIChpbnRlZ2VyKSAxCiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogMikgMSkgKGludGVnZXIpIDIKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiAzKSAxKSAoaW50ZWdlcikgMwogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKIDQpIDEpIChpbnRlZ2VyKSA0CiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogNSkgMSkgKGludGVnZXIpIDUKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiA2KSAxKSAoaW50ZWdlcikgNgogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKIDcpIDEpIChpbnRlZ2VyKSA3CiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogOCkgMSkgKGludGVnZXIpIDgKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiA5KSAxKSAoaW50ZWdlcikgOQogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKMTApIDEpIChpbnRlZ2VyKSAxMAogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKMTEpIDEpIChpbnRlZ2VyKSAxMQogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: IDEpIDEpIChpbnRlZ2VyKSAxCiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogMikgMSkgKGludGVnZXIpIDIKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiAzKSAxKSAoaW50ZWdlcikgMwogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKIDQpIDEpIChpbnRlZ2VyKSA0CiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogNSkgMSkgKGludGVnZXIpIDUKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiA2KSAxKSAoaW50ZWdlcikgNgogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKIDcpIDEpIChpbnRlZ2VyKSA3CiAgICAyKSAxKSAiYSIKICAgICAgIDIpICJiIgogOCkgMSkgKGludGVnZXIpIDgKICAgIDIpIDEpICJhIgogICAgICAgMikgImIiCiA5KSAxKSAoaW50ZWdlcikgOQogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKMTApIDEpIChpbnRlZ2VyKSAxMAogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIKMTEpIDEpIChpbnRlZ2VyKSAxMQogICAgMikgMSkgImEiCiAgICAgICAyKSAiYiIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MQphCmIKMgphCmIKMwphCmIKNAphCmIKNQphCmIKNgphCmIKNwphCmIKOAphCmIKOQphCmIKMTAKYQpiCjExCmEKYgo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: MQphCmIKMgphCmIKMwphCmIKNAphCmIKNQphCmIKNgphCmIKNwphCmIKOAphCmIKOQphCmIKMTAKYQpiCjExCmEKYgo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: MSwiYSIsImIiLDIsImEiLCJiIiwzLCJhIiwiYiIsNCwiYSIsImIiLDUsImEiLCJiIiw2LCJhIiwiYiIsNywiYSIsImIiLDgsImEiLCJiIiw5LCJhIiwiYiIsMTAsImEiLCJiIiwxMSwiYSIsImIiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: MSwiYSIsImIiLDIsImEiLCJiIiwzLCJhIiwiYiIsNCwiYSIsImIiLDUsImEiLCJiIiw2LCJhIiwiYiIsNywiYSIsImIiLDgsImEiLCJiIiw5LCJhIiwiYiIsMTAsImEiLCJiIiwxMSwiYSIsImIiCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W1sxLFsiYSIsImIiXV0sWzIsWyJhIiwiYiJdXSxbMyxbImEiLCJiIl1dLFs0LFsiYSIsImIiXV0sWzUsWyJhIiwiYiJdXSxbNixbImEiLCJiIl1dLFs3LFsiYSIsImIiXV0sWzgsWyJhIiwiYiJdXSxbOSxbImEiLCJiIl1dLFsxMCxbImEiLCJiIl1dLFsxMSxbImEiLCJiIl1dXQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W1sxLFsiYSIsImIiXV0sWzIsWyJhIiwiYiJdXSxbMyxbImEiLCJiIl1dLFs0LFsiYSIsImIiXV0sWzUsWyJhIiwiYiJdXSxbNixbImEiLCJiIl1dLFs3LFsiYSIsImIiXV0sWzgsWyJhIiwiYiJdXSxbOSxbImEiLCJiIl1dLFsxMCxbImEiLCJiIl1dLFsxMSxbImEiLCJiIl1dXQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W1sxLFsiYSIsImIiXV0sWzIsWyJhIiwiYiJdXSxbMyxbImEiLCJiIl1dLFs0LFsiYSIsImIiXV0sWzUsWyJhIiwiYiJdXSxbNixbImEiLCJiIl1dLFs3LFsiYSIsImIiXV0sWzgsWyJhIiwiYiJdXSxbOSxbImEiLCJiIl1dLFsxMCxbImEiLCJiIl1dLFsxMSxbImEiLCJiIl1dXQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W1sxLFsiYSIsImIiXV0sWzIsWyJhIiwiYiJdXSxbMyxbImEiLCJiIl1dLFs0LFsiYSIsImIiXV0sWzUsWyJhIiwiYiJdXSxbNixbImEiLCJiIl1dLFs3LFsiYSIsImIiXV0sWzgsWyJhIiwiYiJdXSxbOSxbImEiLCJiIl1dLFsxMCxbImEiLCJiIl1dLFsxMSxbImEiLCJiIl1dXQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-empty-nested
+cmd: eval return\ \{\{\}\,\ \{\{\}\}\} 0
+resp2: KjINCiowDQoqMQ0KKjANCg==
+resp3: KjINCiowDQoqMQ0KKjANCg==
+out -2 --no-raw: MSkgKGVtcHR5IGFycmF5KQoyKSAxKSAoZW1wdHkgYXJyYXkpCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgKGVtcHR5IGFycmF5KQoyKSAxKSAoZW1wdHkgYXJyYXkpCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: Cgo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: Cgo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: LAo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: LAo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W1tdLFtbXV1dCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W1tdLFtbXV1dCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W1tdLFtbXV1dCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W1tdLFtbXV1dCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-double
+cmd: eval redis.setresp\(3\)\;\ return\ \{double=3.14\} 0
+resp2: JDQNCjMuMTQNCg==
+resp3: LDMuMTQNCg==
+out -2 --no-raw: IjMuMTQiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGRvdWJsZSkgMy4xNAo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: My4xNAo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: My4xNAo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: IjMuMTQiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: My4xNAo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: IjMuMTQiCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: My4xNAo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: IjMuMTQiCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: My4xNAo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-true
+cmd: eval redis.setresp\(3\)\;\ return\ true 0
+resp2: OjENCg==
+resp3: I3QNCg==
+out -2 --no-raw: KGludGVnZXIpIDEK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KHRydWUpCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MQo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: KHRydWUpCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: MQo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: dHJ1ZQo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: MQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: dHJ1ZQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: MQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: dHJ1ZQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-false
+cmd: eval redis.setresp\(3\)\;\ return\ false 0
+resp2: OjANCg==
+resp3: I2YNCg==
+out -2 --no-raw: KGludGVnZXIpIDAK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGZhbHNlKQo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MAo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: KGZhbHNlKQo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: MAo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ZmFsc2UK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: MAo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ZmFsc2UK
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: MAo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ZmFsc2UK
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-bignum
+cmd: eval redis.setresp\(3\)\;\ return\ \{big_number=\'1234567890123456789012345678901234567890\'\} 0
+resp2: JDQwDQoxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwDQo=
+resp3: KDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTANCg==
+out -2 --no-raw: IjEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: 
+err -3 --no-raw: VW5rbm93biByZXBseSB0eXBlOiAxMwo=
+rc -3 --no-raw: 1
+out -2 --raw: MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MAo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: 
+err -3 --raw: VW5rbm93biByZXBseSB0eXBlOiAxMwo=
+rc -3 --raw: 1
+out -2 --csv: IjEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: 
+err -3 --csv: VW5rbm93biByZXBseSB0eXBlOiAxMwo=
+rc -3 --csv: 1
+out -2 --json: IjEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAiCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: 
+err -3 --json: VW5rbm93biByZXBseSB0eXBlOiAxMwo=
+rc -3 --json: 1
+out -2 --quoted-json: IjEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAiCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: 
+err -3 --quoted-json: VW5rbm93biByZXBseSB0eXBlOiAxMwo=
+rc -3 --quoted-json: 1
+### lua-verbatim
+cmd: eval redis.setresp\(3\)\;\ return\ \{verbatim_string=\{format=\'txt\'\,\ string=\'hello\\nworld\'\}\} 0
+resp2: JDExDQpoZWxsbwp3b3JsZA0K
+resp3: PTE1DQp0eHQ6aGVsbG8Kd29ybGQNCg==
+out -2 --no-raw: ImhlbGxvXG53b3JsZCIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: aGVsbG8Kd29ybGQK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: aGVsbG8Kd29ybGQK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: aGVsbG8Kd29ybGQK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImhlbGxvXG53b3JsZCIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImhlbGxvXG53b3JsZCIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ImhlbGxvXG53b3JsZCIK
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ImhlbGxvXG53b3JsZCIK
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ImhlbGxvXFxud29ybGQiCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ImhlbGxvXFxud29ybGQiCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-map
+cmd: eval redis.setresp\(3\)\;\ return\ \{map=\{k=\{1\,\'two\'\,\{map=\{z=\'q\'\}\}\}\}\} 0
+resp2: KjINCiQxDQprDQoqMw0KOjENCiQzDQp0d28NCioyDQokMQ0Keg0KJDENCnENCg==
+resp3: JTENCiQxDQprDQoqMw0KOjENCiQzDQp0d28NCiUxDQokMQ0Keg0KJDENCnENCg==
+out -2 --no-raw: MSkgImsiCjIpIDEpIChpbnRlZ2VyKSAxCiAgIDIpICJ0d28iCiAgIDMpIDEpICJ6IgogICAgICAyKSAicSIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSMgImsiID0+IAogICAxKSAoaW50ZWdlcikgMQogICAyKSAidHdvIgogICAzKSAxIyAieiIgPT4gInEiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: awoxCnR3bwp6CnEK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: ayAxCnR3bwp6IHEK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImsiLDEsInR3byIsInoiLCJxIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImsiLDEsInR3byIsInoiLCJxIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJrIixbMSwidHdvIixbInoiLCJxIl1dXQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: eyJrIjpbMSwidHdvIix7InoiOiJxIn1dfQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJrIixbMSwidHdvIixbInoiLCJxIl1dXQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: eyJrIjpbMSwidHdvIix7InoiOiJxIn1dfQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-set
+cmd: eval redis.setresp\(3\)\;\ return\ \{set=\{a=true\}\} 0
+resp2: KjENCiQxDQphDQo=
+resp3: fjENCiQxDQphDQo=
+out -2 --no-raw: MSkgImEiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MX4gImEiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YQo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YQo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImEiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImEiCg==
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJhIl0K
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyJhIl0K
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJhIl0K
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJhIl0K
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-nul
+cmd: eval return\ \'a\\0b\' 0
+resp2: JDMNCmEAYg0K
+resp3: JDMNCmEAYg0K
+out -2 --no-raw: ImFceDAwYiIK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: ImFceDAwYiIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YQBiCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YQBiCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImFceDAwYiIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImFceDAwYiIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: ImFcdTAwMDBiIgo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: ImFcdTAwMDBiIgo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: ImFcXHgwMGIiCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: ImFcXHgwMGIiCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-nil-in-array
+cmd: eval redis.setresp\(3\)\;\ return\ \{1\,\ redis.call\(\'get\'\,\'missing\'\)\,\ 3\} 0
+resp2: KjENCjoxDQo=
+resp3: KjENCjoxDQo=
+out -2 --no-raw: MSkgKGludGVnZXIpIDEK
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgKGludGVnZXIpIDEK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: MQo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: MQo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: MQo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: MQo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WzFdCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WzFdCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WzFdCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WzFdCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-arr-of-maps
+cmd: eval redis.setresp\(3\)\;\ return\ \{\{map=\{a=1\}\}\,\{map=\{b=\{1\,2\}\}\}\} 0
+resp2: KjINCioyDQokMQ0KYQ0KOjENCioyDQokMQ0KYg0KKjINCjoxDQo6Mg0K
+resp3: KjINCiUxDQokMQ0KYQ0KOjENCiUxDQokMQ0KYg0KKjINCjoxDQo6Mg0K
+out -2 --no-raw: MSkgMSkgImEiCiAgIDIpIChpbnRlZ2VyKSAxCjIpIDEpICJiIgogICAyKSAxKSAoaW50ZWdlcikgMQogICAgICAyKSAoaW50ZWdlcikgMgo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgMSMgImEiID0+IChpbnRlZ2VyKSAxCjIpIDEjICJiIiA9PiAKICAgICAgMSkgKGludGVnZXIpIDEKICAgICAgMikgKGludGVnZXIpIDIK
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: YQoxCmIKMQoyCg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: YSAxCmIgMQoyCg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: ImEiLDEsImIiLDEsMgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: ImEiLDEsImIiLDEsMgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: W1siYSIsMV0sWyJiIixbMSwyXV1dCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: W3siYSI6MX0seyJiIjpbMSwyXX1dCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: W1siYSIsMV0sWyJiIixbMSwyXV1dCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: W3siYSI6MX0seyJiIjpbMSwyXX1dCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-double-neg
+cmd: eval redis.setresp\(3\)\;\ return\ \{double=-0.5\} 0
+resp2: JDQNCi0wLjUNCg==
+resp3: LC0wLjUNCg==
+out -2 --no-raw: Ii0wLjUiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: KGRvdWJsZSkgLTAuNQo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: LTAuNQo=
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: LTAuNQo=
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Ii0wLjUiCg==
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: LTAuNQo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: Ii0wLjUiCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: LTAuNQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: Ii0wLjUiCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: LTAuNQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### lua-unicode
+cmd: eval return\ \{\'\\226\\130\\172\'\,\ \'tab\\there\'\,\ \'back\\\\slash\'\} 0
+resp2: KjMNCiQzDQrigqwNCiQ4DQp0YWIJaGVyZQ0KJDEwDQpiYWNrXHNsYXNoDQo=
+resp3: KjMNCiQzDQrigqwNCiQ4DQp0YWIJaGVyZQ0KJDEwDQpiYWNrXHNsYXNoDQo=
+out -2 --no-raw: MSkgIlx4ZTJceDgyXHhhYyIKMikgInRhYlx0aGVyZSIKMykgImJhY2tcXHNsYXNoIgo=
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgIlx4ZTJceDgyXHhhYyIKMikgInRhYlx0aGVyZSIKMykgImJhY2tcXHNsYXNoIgo=
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: 4oKsCnRhYgloZXJlCmJhY2tcc2xhc2gK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: 4oKsCnRhYgloZXJlCmJhY2tcc2xhc2gK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Ilx4ZTJceDgyXHhhYyIsInRhYlx0aGVyZSIsImJhY2tcXHNsYXNoIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Ilx4ZTJceDgyXHhhYyIsInRhYlx0aGVyZSIsImJhY2tcXHNsYXNoIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyLigqwiLCJ0YWJcdGhlcmUiLCJiYWNrXFxzbGFzaCJdCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyLigqwiLCJ0YWJcdGhlcmUiLCJiYWNrXFxzbGFzaCJdCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJcXHhlMlxceDgyXFx4YWMiLCJ0YWJcXHRoZXJlIiwiYmFja1xcXFxzbGFzaCJdCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJcXHhlMlxceDgyXFx4YWMiLCJ0YWJcXHRoZXJlIiwiYmFja1xcXFxzbGFzaCJdCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### status-in-array
+cmd: eval return\ \{\{ok=\'OK\'\}\,\{ok=\'QUEUED\'\}\} 0
+resp2: KjINCitPSw0KK1FVRVVFRA0K
+resp3: KjINCitPSw0KK1FVRVVFRA0K
+out -2 --no-raw: MSkgT0sKMikgUVVFVUVECg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSkgT0sKMikgUVVFVUVECg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: T0sKUVVFVUVECg==
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: T0sKUVVFVUVECg==
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: Ik9LIiwiUVVFVUVEIgo=
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: Ik9LIiwiUVVFVUVEIgo=
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJPSyIsIlFVRVVFRCJdCg==
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: WyJPSyIsIlFVRVVFRCJdCg==
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJPSyIsIlFVRVVFRCJdCg==
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: WyJPSyIsIlFVRVVFRCJdCg==
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### hello-like
+cmd: eval redis.setresp\(3\)\;\ return\ \{map=\{server=\'redis\'\,\ proto=3\}\} 0
+resp2: KjQNCiQ1DQpwcm90bw0KOjMNCiQ2DQpzZXJ2ZXINCiQ1DQpyZWRpcw0K
+resp3: JTINCiQ1DQpwcm90bw0KOjMNCiQ2DQpzZXJ2ZXINCiQ1DQpyZWRpcw0K
+out -2 --no-raw: MSkgInByb3RvIgoyKSAoaW50ZWdlcikgMwozKSAic2VydmVyIgo0KSAicmVkaXMiCg==
+err -2 --no-raw: 
+rc -2 --no-raw: 0
+out -3 --no-raw: MSMgInByb3RvIiA9PiAoaW50ZWdlcikgMwoyIyAic2VydmVyIiA9PiAicmVkaXMiCg==
+err -3 --no-raw: 
+rc -3 --no-raw: 0
+out -2 --raw: cHJvdG8KMwpzZXJ2ZXIKcmVkaXMK
+err -2 --raw: 
+rc -2 --raw: 0
+out -3 --raw: cHJvdG8gMwpzZXJ2ZXIgcmVkaXMK
+err -3 --raw: 
+rc -3 --raw: 0
+out -2 --csv: InByb3RvIiwzLCJzZXJ2ZXIiLCJyZWRpcyIK
+err -2 --csv: 
+rc -2 --csv: 0
+out -3 --csv: InByb3RvIiwzLCJzZXJ2ZXIiLCJyZWRpcyIK
+err -3 --csv: 
+rc -3 --csv: 0
+out -2 --json: WyJwcm90byIsMywic2VydmVyIiwicmVkaXMiXQo=
+err -2 --json: 
+rc -2 --json: 0
+out -3 --json: eyJwcm90byI6Mywic2VydmVyIjoicmVkaXMifQo=
+err -3 --json: 
+rc -3 --json: 0
+out -2 --quoted-json: WyJwcm90byIsMywic2VydmVyIiwicmVkaXMiXQo=
+err -2 --quoted-json: 
+rc -2 --quoted-json: 0
+out -3 --quoted-json: eyJwcm90byI6Mywic2VydmVyIjoicmVkaXMifQo=
+err -3 --quoted-json: 
+rc -3 --quoted-json: 0
+### end
