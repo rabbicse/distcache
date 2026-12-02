@@ -114,13 +114,10 @@ type page struct {
 }
 
 // New builds the console handler and parses templates. It does not listen.
-// It returns ErrNoPassword when requirepass is empty and web-insecure is off.
+// Without a password the console answers only browsers on the same machine.
 func New(o Options) (*Console, error) {
 	if o.Config == nil {
 		return nil, errors.New("web: nil config")
-	}
-	if o.Config.RequirePass() == "" && !o.Config.WebInsecure {
-		return nil, ErrNoPassword
 	}
 	trusted, err := parsePrefixes(o.Config.WebTrustedProxy)
 	if err != nil {
@@ -211,6 +208,9 @@ func (c *Console) Start() error {
 		// WriteTimeout is deliberately unset: it would kill long-lived SSE streams.
 		IdleTimeout: 2 * time.Minute,
 		ErrorLog:    slog.NewLogLogger(c.log.Handler(), slog.LevelWarn),
+	}
+	if c.cfg.RequirePass() == "" && !isLoopbackBind(c.cfg.WebBind) {
+		c.log.Warn("web console answers only this machine until requirepass is set")
 	}
 	c.mu.Lock()
 	c.ln, c.hs = ln, hs

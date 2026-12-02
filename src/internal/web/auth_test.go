@@ -2,7 +2,6 @@ package web
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -407,28 +406,12 @@ func TestAuth_PasswordChangeAppliesToNewLogins(t *testing.T) {
 	}
 }
 
-func TestAuth_NoPasswordRefusesStart(t *testing.T) {
-	cfg := config.Default()
-	_, err := New(Options{Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if !errors.Is(err, ErrNoPassword) {
-		t.Fatalf("got %v, want ErrNoPassword", err)
-	}
-	if ErrNoPassword.Error() != "web console requires requirepass (or web-insecure yes)" {
-		t.Errorf("message: got %q", ErrNoPassword.Error())
-	}
-	cfg.WebInsecure = true
-	c, err := New(Options{Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+func TestAuth_NewWithoutPasswordSucceeds(t *testing.T) {
+	c, err := New(Options{Config: config.Default(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
-		t.Fatalf("insecure New: %v", err)
+		t.Fatalf("New without password: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	rec := authedGet(c, "/keys", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("insecure no-password page: got %d, want 200", rec.Code)
-	}
-	if findCookie(rec.Result().Cookies(), sessionCookie) == nil {
-		t.Error("insecure mode issued no session cookie")
-	}
 }
 
 func TestAuth_LogoutDeletesSession(t *testing.T) {
