@@ -80,6 +80,20 @@ docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 
 Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
 
+## Web console
+
+The server also starts a web console, on port 7380 by default, separate
+from the Redis port. Open <http://localhost:7380> on the same machine.
+
+![Dashboard: operations per second, memory, clients, hit rate and per-shard activity](docs/assets/screenshots/dashboard.png)
+
+![Console: run any command, with sample data and example commands for each type](docs/assets/screenshots/console.png)
+
+- Without `requirepass`, the console answers only browsers on the same
+  machine. With a password, everyone logs in with it.
+- `--web-port 0` turns it off; `--web-port` and `--web-bind` move it.
+- A key browser and a pub/sub page are in progress.
+
 ## Performance
 
 Measured on 2026-12-02 on a 4-core, 8-thread Intel Core i7-4790 running
@@ -166,7 +180,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | ACL | Partial: one `default` user backed by `requirepass` |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
-| Web console (login, dashboard, command console) | Built in `src/internal/web`, not started by the server yet |
+| Web console (dashboard, command console, login) | Implemented, on port 7380 by default; key browser and pub/sub page in progress |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Planned; HGETDEL/HGETEX/HSETEX exist |
 | Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
@@ -273,7 +287,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 and 3 written)
-7. Built-in authenticated web console (htmx, embedded in the server binary; 7 of 10 tasks done)
+7. Built-in web console (htmx, embedded in the server binary; dashboard and command console done, key browser, keyspace and pub/sub pages in progress)
 
 ## Credits
 
