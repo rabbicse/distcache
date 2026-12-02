@@ -237,16 +237,67 @@ func (c *Console) isHTTPS(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
-// isLocal reports whether the browser is on this machine: the peer, or the
-// address clientIP derives when the peer is a trusted proxy, is loopback.
-// Without a trusted-proxy peer, any Forwarded or X-Forwarded-For header marks
-// the request as relayed, so it is not local.
+// isLocal reports whether the browser is on this machine. The Host header
+// must name this machine (see hostAllowed), which defeats DNS rebinding. A
+// direct peer must be loopback and the request must carry no Forwarded or
+// X-Forwarded-For header. Through a trusted proxy, the request is local only
+// when an X-Forwarded-For hop resolves to a loopback address; the proxy's own
+// address proves nothing, so there is no fallback to it.
 func (c *Console) isLocal(r *http.Request) bool {
-	if !inPrefixes(peerAddr(r), c.trusted) &&
-		(len(r.Header.Values("Forwarded")) > 0 || len(r.Header.Values("X-Forwarded-For")) > 0) {
+	if !c.hostAllowed(r.Host) {
 		return false
 	}
-	return clientIP(r, c.trusted).IsLoopback()
+	peer := peerAddr(r)
+	if inPrefixes(peer, c.trusted) {
+		return len(r.Header.Values("Forwarded")) == 0 && forwardedLoopback(r, c.trusted)
+	}
+	if len(r.Header.Values("Forwarded")) > 0 || len(r.Header.Values("X-Forwarded-For")) > 0 {
+		return false
+	}
+	return peer.IsLoopback()
+}
+
+// hostAllowed reports whether a Host header names this machine: localhost, a
+// loopback IP literal, or a name in web-tls-hosts (case-insensitive). Without
+// the check a page on another domain could rebind its name to 127.0.0.1 and
+// act as a same-machine browser.
+func (c *Console) hostAllowed(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsLoopback()
+	}
+	for _, n := range c.cfg.WebTLSHosts {
+		if strings.EqualFold(host, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedLoopback walks X-Forwarded-For from the right, skipping trusted
+// hops, and reports whether the first untrusted hop is a loopback address. An
+// absent chain, an unparsable hop or a chain of only trusted hops is false.
+func forwardedLoopback(r *http.Request, trusted []netip.Prefix) bool {
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, ok := parseHop(hops[i])
+		if !ok {
+			return false
+		}
+		if !inPrefixes(a, trusted) {
+			return a.IsLoopback()
+		}
+	}
+	return false
 }
 
 // cookieName returns base with the __Host- prefix when the request is HTTPS.

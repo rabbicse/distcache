@@ -35,7 +35,12 @@ func newOpenConsole(t *testing.T, mutate func(*config.Config)) *Console {
 func accessGet(c *Console, path, remote string, hdr map[string]string, ck *http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, path, nil)
 	r.RemoteAddr = remote
+	r.Host = "localhost:7380"
 	for k, v := range hdr {
+		if k == "Host" {
+			r.Host = v
+			continue
+		}
 		r.Header.Set(k, v)
 	}
 	if ck != nil {
@@ -171,5 +176,31 @@ func TestAccess_StartWarnsOnNonLoopbackBindWithoutPassword(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("bind %s: warned=%v, want %v", tc.bind, got, tc.want)
 		}
+	}
+}
+
+func TestAccess_HostHeaderMustNameThisMachine(t *testing.T) {
+	c := newOpenConsole(t, func(cfg *config.Config) { cfg.WebTLSHosts = []string{"Console.Example"} })
+	wantForbidden(t, accessGet(c, "/", "127.0.0.1:5000", map[string]string{"Host": "evil.example:7380"}, nil))
+	wantForbidden(t, accessGet(c, "/login", "127.0.0.1:5000", map[string]string{"Host": "evil.example"}, nil))
+	for _, h := range []string{"localhost:7380", "LOCALHOST", "127.0.0.1:7380", "127.9.9.9", "[::1]:7380", "[::1]", "console.example:7380"} {
+		if rec := accessGet(c, "/", "127.0.0.1:5000", map[string]string{"Host": h}, nil); rec.Code != http.StatusOK {
+			t.Errorf("Host %s: got %d, want 200", h, rec.Code)
+		}
+	}
+}
+
+func TestAccess_LoopbackTrustedProxyDoesNotFailOpen(t *testing.T) {
+	c := newOpenConsole(t, func(cfg *config.Config) { cfg.WebTrustedProxy = []string{"127.0.0.1"} })
+	for _, h := range []map[string]string{
+		{"Forwarded": "for=192.0.2.9"},
+		{"X-Forwarded-For": "unknown"},
+		{"X-Forwarded-For": "127.0.0.1", "Forwarded": "for=192.0.2.9"},
+		nil,
+	} {
+		wantForbidden(t, accessGet(c, "/", "127.0.0.1:5000", h, nil))
+	}
+	if rec := accessGet(c, "/", "127.0.0.1:5000", map[string]string{"X-Forwarded-For": "::1"}, nil); rec.Code != http.StatusOK {
+		t.Errorf("forwarded loopback: got %d, want 200", rec.Code)
 	}
 }
