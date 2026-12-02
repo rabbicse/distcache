@@ -236,3 +236,21 @@
 - [ ] **Step 3: Add** the README section and the guide images.
 - [ ] **Step 4: Run** `make test` — expect PASS (no code change, sanity only).
 - [ ] **Step 5: Commit** `docs: web console screenshots in the README and guide`.
+
+**Demo clip (added 2026-12-02 at the user's request):** an animated GIF at the top of the README's "Web console" section, recorded by a script so it can be redone when the UI changes.
+
+**Files:**
+- Create: `src/cmd/democapture/main.go` (dev tool, like `gencommands`; stdlib only), `scripts/demo-gif.sh`, `docs/assets/screenshots/demo.gif`
+- Modify: `README.md` (the GIF above the still images), `Makefile` (`make demo-gif`)
+
+**Interfaces:**
+- `democapture -chrome <path> -url <base> -out <dir> -fps 8 -width 1280 -height 800`: starts Chrome with `--headless=new --remote-debugging-port=0 --user-data-dir=<tmp>`, reads the DevTools websocket URL from Chrome's stderr, and drives it over the DevTools protocol with a minimal stdlib websocket client (client handshake plus text frames, no extensions). It runs a fixed storyboard and saves numbered PNG frames (`Page.captureScreenshot`) at `-fps` while it runs:
+  1. Dashboard, 4 s (live ops/s, heatmap).
+  2. Console: click "Load sample data", then type and run `ZRANGE sample:zset 0 -1 WITHSCORES` and `GEODIST sample:geo Dhaka Chittagong km`, one character every 60 ms, 1.5 s after each reply.
+  3. Keys page: filter `sample:*`, open the zset key (score bars), 2.5 s; open the geo key (scatter), 2.5 s.
+  4. Keyspace page, 3 s.
+  Clicks and typing go through `Runtime.evaluate` on elements found by CSS selector; a missing selector fails the run with its name. Chrome and its profile directory are removed on exit, also on failure.
+- `scripts/demo-gif.sh`: same server, sample data and background load as `scripts/screenshots.sh` (share the setup, don't copy it); runs `democapture`; then `ffmpeg` with a two-pass palette (`palettegen` / `paletteuse`, `fps=8`, `scale=1000:-1`) writes `docs/assets/screenshots/demo.gif`. Prerequisites at the top: Chrome or Chromium, and ffmpeg.
+- [ ] **Step 6: Write** `democapture` with a unit test of the websocket framing (`TestFrameRoundTrip`: masked client frame of 0, 125, 126 and 70 000 bytes encodes and decodes to the same payload) and the script; run `scripts/demo-gif.sh` — expect `demo.gif` under 5 MB, 12 to 20 s long.
+- [ ] **Step 7: Inspect** the GIF (open it): each storyboard step is visible and readable, no blank or half-loaded frames.
+- [ ] **Step 8: Add** it to the README (`![DistCache web console demo](docs/assets/screenshots/demo.gif)` above the still images), run `go vet ./...` and `make test`, and commit `docs: animated web console demo in the README`.
