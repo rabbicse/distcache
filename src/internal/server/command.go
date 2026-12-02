@@ -391,6 +391,9 @@ func parseInt(b []byte) (int64, bool) {
 
 // parseFloat parses a float like Redis' string2ld (rejecting NaN, spaces).
 func parseFloat(b []byte) (float64, bool) {
+	if f, ok := parseDecimalFloat(b); ok {
+		return f, true
+	}
 	if len(b) == 0 || len(b) > 5000 {
 		return 0, false
 	}
@@ -417,6 +420,34 @@ func parseFloat(b []byte) (float64, bool) {
 		return 0, false
 	}
 	return f, true
+}
+
+// parseDecimalFloat is parseFloat's fast path for the most common score, a
+// plain integer such as "42" or "-7": up to 15 digits, which a float64 holds
+// exactly, so the result is the one strtod gives. It reports false for
+// anything else, including "-0", whose sign the slow path keeps.
+func parseDecimalFloat(b []byte) (float64, bool) {
+	digits := b
+	if len(b) > 0 && b[0] == '-' {
+		digits = b[1:]
+	}
+	if len(digits) == 0 || len(digits) > 15 {
+		return 0, false
+	}
+	var v int64
+	for _, ch := range digits {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		v = v*10 + int64(ch-'0')
+	}
+	if len(digits) < len(b) {
+		if v == 0 {
+			return 0, false
+		}
+		v = -v
+	}
+	return float64(v), true
 }
 
 func formatInt(n int64) []byte { return strconv.AppendInt(nil, n, 10) }

@@ -89,7 +89,11 @@ func cmdZAdd(c *Ctx) {
 	i := 2
 loop:
 	for ; i < len(c.Args); i++ {
-		// Is compares without allocating, unlike lower-casing a copy.
+		// Options are short words; the first score ends them. Is compares
+		// without allocating, unlike lower-casing a copy.
+		if a := c.Args[i]; len(a) == 0 || len(a) > len("incr") || !isASCIILetter(a[0]) {
+			break
+		}
 		switch {
 		case c.Is(i, "nx"):
 			nx = true
@@ -213,6 +217,9 @@ loop:
 		c.W.WriteInt(added)
 	}
 }
+
+// isASCIILetter reports whether ch is an ASCII letter.
+func isASCIILetter(ch byte) bool { return (ch|0x20) >= 'a' && (ch|0x20) <= 'z' }
 
 func cmdZIncrBy(c *Ctx) {
 	incr, ok := parseFloat(c.Args[2])
