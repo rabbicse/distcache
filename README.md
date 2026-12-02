@@ -39,6 +39,9 @@ replication.
 - **Secure defaults, like Redis.** Protected mode, protected configs and
   `DEBUG` turned off unless you enable it.
 
+When Redis is still the better choice, and how to try DistCache in its
+place: [docs/why-distcache.md](docs/why-distcache.md).
+
 <p align="center"><img src="docs/diagrams/c4-context.svg" alt="DistCache in its environment: applications, operators, replicas and local disk" width="900"></p>
 
 ## Quick start
@@ -244,6 +247,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 
 | Read this | For |
 |---|---|
+| [docs/why-distcache.md](docs/why-distcache.md) | When to choose DistCache over Redis, and when not to |
 | [docs/architecture.md](docs/architecture.md) | How it works, end to end |
 | [docs/diagrams](docs/diagrams/README.md) | C4, sequence, data-flow and state diagrams |
 | [docs/features.md](docs/features.md) | Everything the server does, with its status |
