@@ -11,8 +11,8 @@ DistCache is a Redis-compatible (targets Redis 8.4 command semantics and replies
 ```sh
 go build ./...                                   # build everything
 go vet ./...
-go test ./...                                    # run all tests
-make build | test | test-e2e | test-all | lint | cover | bench | microbench | docker | docker-multiarch
+go test ./...                                    # unit + integration + functional
+make build | test | test-unit | test-integration | test-functional | test-e2e | test-load | test-all | lint | cover | bench | microbench | docker | docker-multiarch
 make dist            # release archives for linux/darwin/windows × amd64/arm64 in dist/ (scripts/release.sh)
 make docs-commands   # regenerate docs/commands.md from the command table; CI fails if it is stale
 go test ./src/internal/lua -run TestLuaBasics -v     # single test
@@ -22,11 +22,18 @@ go run ./src/cmd/distcache-server /path/to/distcache.conf --maxmemory 2gb
 
 All Go code lives under `src/`: binaries (and the `gencommands` doc generator) in `src/cmd/`, all core code in `src/internal/`, test suites in `src/test/` (see Tests below), the built-in web console in `src/internal/web` (htmx, embedded; not started by the server yet). Outside `src/`: client examples in `examples/<lang>` (each its own project), packaging in `deploy/` (`distcache.conf`, `docker/`, `kubernetes/`, `systemd/`), scripts in `scripts/`, docs in `docs/`. The module root stays at the repository root, so import paths are `github.com/rabbicse/distcache/src/internal/...`; Go's `internal` rule means only code under `src/` may import those packages. Configuration is redis.conf-style files and redis-server-style `--name value` args (plus legacy `-listenAddr host:port`), parsed in [src/internal/config/config.go](src/internal/config/config.go). Default port 6379, snapshot file `dump.dcs`, AOF `appendonly.aof`.
 
-`src/test/e2e` is a separate Go module (it depends on go-redis; the server stays stdlib-only), so `go test ./...` at the root skips it — run it with `make test-e2e`.
-
 Security defaults follow Redis: `protected-mode yes` (no password → loopback clients only), `enable-protected-configs no` (CONFIG SET cannot change `dir`/`dbfilename`), `enable-debug-command no`. `testutil.StartServerOpts` turns DEBUG on for tests and binds 127.0.0.1; the e2e suite passes `--enable-debug-command local`. A new test that needs a remote-looking client, or DEBUG off, must set that itself.
 
-Integration tests should use [src/internal/testutil](src/internal/testutil/client.go): `StartServer(t, mutate)` boots an in-process server on a random port with a temp dir; `StartRedis(t)` starts a real `redis-server` (if on PATH, unless `DISTCACHE_SKIP_REDIS` is set) for side-by-side reply comparison via `Render`/`DoS`.
+## Tests
+
+Five suites; [docs/testing.md](docs/testing.md) has the details.
+- **Unit**: `_test.go` beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web}` and `src/cmd` (`make test-unit`).
+- **Integration**: `src/internal/server` and `src/internal/testutil`, an in-process server over TCP per command family (`make test-integration`). Use [src/internal/testutil](src/internal/testutil/client.go): `StartServer(t, mutate)` boots a server on a random port with a temp dir; `StartRedis(t)` gives a real Redis (`REDIS_SERVER_ADDR`, else `redis-server` on PATH unless `DISTCACHE_SKIP_REDIS` is set) for side-by-side reply comparison via `Render`/`DoS`. Tests using `REDIS_SERVER_ADDR` must not be parallel.
+- **Functional**: `src/test/functional`, user scenarios (cache, session, queue, leaderboard, rate limit, lock, WATCH, pub/sub, streams, durability, replica) (`make test-functional`).
+- **E2E**: `src/test/e2e` is a separate Go module (it depends on go-redis; the server stays stdlib-only), so `go test ./...` at the root skips it — run `make test-e2e`. Process-level tests build `./src/cmd/distcache-server` and run it via `startProc`/`startProcConf`.
+- **Load**: `src/test/load`, every file tagged `//go:build load`; `make test-load`, tuned with `LOAD_ADDR`, `LOAD_DURATION`, `LOAD_CLIENTS`, `LOAD_PIPELINE`, `LOAD_P99_MAX`, `LOAD_REPORT`. Scenarios assert invariants (no errors, exact counts), not throughput; throughput comparisons go through `scripts/bench-compare.sh` ([docs/benchmarks.md](docs/benchmarks.md)).
+
+`TestKnownDivergences` in `src/internal/lua/semantics_test.go` lists known Lua 5.1 divergences as skipped subtests; remove the skip when fixing one.
 
 ## Architecture
 
