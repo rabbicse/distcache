@@ -139,15 +139,22 @@ func withLine(line int, fn stmtFn) stmtFn {
 func (fs *fstate) stmt(s stmt) stmtFn {
 	switch st := s.(type) {
 	case *sLocal:
-		vals := fs.explist(st.exprs)
-		// Declare after evaluating expressions (local x = x).
+		// Compile the expressions before declaring the names, so that in
+		// "local x = x + 1" the right-hand side reads the shadowed x.
+		single := len(st.exprs) == 1 && len(st.names) == 1
+		var e func(*frame) Value
+		var vals func(*frame, int) []Value
+		if single {
+			e = fs.expr(st.exprs[0])
+		} else {
+			vals = fs.explist(st.exprs)
+		}
 		lis := make([]*localInfo, len(st.names))
 		for i, n := range st.names {
 			lis[i] = fs.declare(n)
 		}
 		n := len(lis)
-		if len(st.exprs) == 1 && n == 1 {
-			e := fs.expr(st.exprs[0])
+		if single {
 			slot := lis[0].slot
 			return withLine(st.line, func(f *frame) int {
 				f.slots[slot] = &cell{e(f)}

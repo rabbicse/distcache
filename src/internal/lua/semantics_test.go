@@ -246,15 +246,22 @@ func TestControlFlow(t *testing.T) {
 	})
 }
 
+// TestLocalRedeclarationReadsOuter pins that the right-hand side of a local
+// declaration sees the variable it shadows, not the one being declared.
+func TestLocalRedeclarationReadsOuter(t *testing.T) {
+	checkCases(t, []struct{ src, want string }{
+		{`local x = 1 local x = x + 1 return x`, "2"},
+		{`local s = "a" local s = s .. "b" return s`, "ab"},
+		{`local t = {7} local t = t[1] return t`, "7"},
+		{`local x = 10 local function f() local x = x + 1 return x end return f(), x`, "11,10"},
+		{`local a, b = 1, 2 local a, b = b, a return a, b`, "2,1"},
+		{`x = 5 local x = x return x`, "5"},
+	})
+}
+
 // TestKnownDivergences records places where the interpreter differs from
 // Lua 5.1 / Redis; each is skipped until the production code is fixed.
 func TestKnownDivergences(t *testing.T) {
-	t.Run("local redeclaration reading itself", func(t *testing.T) {
-		t.Skip("BUG: `local x = 1 local x = x + 1 return x` panics with a nil pointer dereference (expected 2)")
-		if got := evalJoined(t, `local x = 1 local x = x + 1 return x`); got != "2" {
-			t.Fatalf("got %q", got)
-		}
-	})
 	t.Run("protected metatable", func(t *testing.T) {
 		t.Skip("BUG: setmetatable ignores __metatable protection (expected 'cannot change a protected metatable')")
 		if got := evalJoined(t, `return pcall(function() setmetatable(setmetatable({}, {__metatable = 1}), {}) end)`); !strings.Contains(got, "protected") {
