@@ -9,6 +9,7 @@
   <section class="tile"><h2>hit rate</h2><p class="big mono">{{template "stat" .HitRate}}</p></section>
   <section class="tile"><h2>evictions</h2><p class="big mono">{{template "stat" .Evicted}}</p></section>
   <section class="tile"><h2>expired</h2><p class="big mono">{{template "stat" .Expired}}</p></section>
+  <section class="tile"><h2>keys</h2><p class="big mono">{{template "stat" .Keys}}</p><p><a href="/keyspace">Keyspace overview</a></p></section>
   <section class="tile"><h2>role</h2><p class="big mono">{{template "stat" .Role}}</p></section>
 </div>
 <div class="sparks">{{range .Sparks}}

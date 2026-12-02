@@ -290,9 +290,11 @@ type tilesView struct {
 	MemMax, MemPct                     string
 	MeterW, MeterFill, MemPctInt       int
 	Clients, HitRate, Evicted, Expired stat
-	Role                               stat
-	Sparks                             []sparkView
-	Heat                               heatView
+	// Keys is the total key count across shards.
+	Keys   stat
+	Role   stat
+	Sparks []sparkView
+	Heat   heatView
 }
 
 // buildTiles derives the tiles from the sampler history; with no samples it
@@ -300,7 +302,7 @@ type tilesView struct {
 func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
 	t := tilesView{OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
 		MemUsed: noValue, MemMax: noValue, Clients: noValue, HitRate: noValue,
-		Evicted: noValue, Expired: noValue, Role: noValue, MeterW: meterW}
+		Evicted: noValue, Expired: noValue, Keys: noValue, Role: noValue, MeterW: meterW}
 	if len(samples) == 0 {
 		return t
 	}
@@ -319,6 +321,11 @@ func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
 	t.HitRate = stat(hitRate(cur.Hits, cur.Misses))
 	t.Evicted = stat(strconv.FormatInt(cur.Evicted, 10))
 	t.Expired = stat(strconv.FormatInt(cur.Expired, 10))
+	var keys int64
+	for _, sh := range cur.Shards {
+		keys += sh.Keys
+	}
+	t.Keys = stat(strconv.FormatInt(keys, 10))
 	t.Role = stat(cur.Role)
 	t.Sparks = []sparkView{
 		spark("ops/s", samples, func(s server.StatsSnapshot) float64 { return float64(s.OpsPerSec) }, func(v float64) string { return strconv.FormatInt(int64(v), 10) }),

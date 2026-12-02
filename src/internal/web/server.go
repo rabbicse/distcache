@@ -113,6 +113,7 @@ type page struct {
 	Memory    *memoryView   // dashboard memory control
 	Keys      *keysView     // key list
 	Key       *keyView      // key page
+	Keyspace  *keyspaceView // keyspace overview
 }
 
 // New builds the console handler and parses templates. It does not listen.
@@ -153,6 +154,8 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /settings/memory", c.handleMemory)
 	c.mux.HandleFunc("GET /keys", c.handleKeys)
 	c.mux.HandleFunc("GET /key", c.handleKey)
+	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
+	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
