@@ -30,7 +30,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -44,9 +43,9 @@ import (
 	"github.com/rabbicse/distcache/src/internal/server"
 )
 
-// ErrNoPassword is returned by New when the console would run without any
-// authentication: requirepass is empty and web-insecure is off.
-var ErrNoPassword = errors.New("web console requires requirepass (or web-insecure yes)")
+// remoteRefusal is the 403 message for a browser that is not on this machine
+// while no password is set.
+const remoteRefusal = "This console only answers browsers on the same machine until a password is set. Set requirepass (for example --requirepass <password>) and log in."
 
 const (
 	sessionCookie = "dc_session"
@@ -61,8 +60,8 @@ const (
 	// maxLockoutEntries bounds the lockout map so a client spraying source
 	// addresses cannot grow it without limit; the oldest entry is evicted.
 	maxLockoutEntries = 10000
-	// maxSessions bounds live sessions (relevant in insecure no-password
-	// mode, where any request creates one); the least recently seen goes.
+	// maxSessions bounds live sessions (relevant without a password, where any
+	// local request creates one); the least recently seen goes.
 	maxSessions = 1024
 
 	globalFailLimit  = 100
@@ -76,20 +75,22 @@ const (
 	defaultUser = "default"
 )
 
-// session is one logged-in browser. id, csrf, user and created are fixed at
-// creation; lastSeen is guarded by Console.authMu.
+// session is one logged-in browser. id, csrf, user, created and passwordless
+// are fixed at creation; lastSeen is guarded by Console.authMu.
 type session struct {
 	id, csrf, user string
 	created        time.Time
 	lastSeen       time.Time
+	passwordless   bool // created without login because no password was set
 
 	mu sync.Mutex      // serialises every db.Exec; server.Session is single-goroutine
 	db *server.Session // nil when the console has no server (tests)
 
-	history []string     // console history, newest first; guarded by mu
-	streams atomic.Int32 // open dashboard SSE streams on this session
-	inMulti bool         // an open MULTI on db; guarded by mu
-	queued  int          // commands queued in that MULTI; guarded by mu
+	history       []string     // console history, newest first; guarded by mu
+	streams       atomic.Int32 // open dashboard SSE streams on this session
+	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
+	inMulti       bool         // an open MULTI on db; guarded by mu
+	queued        int          // commands queued in that MULTI; guarded by mu
 }
 
 // lockout tracks login failures from one client IP.
@@ -237,10 +238,67 @@ func (c *Console) isHTTPS(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
-// loginRequired reports whether requests need a session obtained by login.
-// Read per request so CONFIG SET requirepass takes effect.
-func (c *Console) loginRequired() bool {
-	return c.cfg.RequirePass() != "" || !c.cfg.WebInsecure
+// isLocal reports whether the browser is on this machine. The Host header
+// must name this machine (see hostAllowed), which defeats DNS rebinding. A
+// direct peer must be loopback and the request must carry no Forwarded or
+// X-Forwarded-For header. Through a trusted proxy, the request is local only
+// when an X-Forwarded-For hop resolves to a loopback address; the proxy's own
+// address proves nothing, so there is no fallback to it.
+func (c *Console) isLocal(r *http.Request) bool {
+	if !c.hostAllowed(r.Host) {
+		return false
+	}
+	peer := peerAddr(r)
+	if inPrefixes(peer, c.trusted) {
+		return len(r.Header.Values("Forwarded")) == 0 && forwardedLoopback(r, c.trusted)
+	}
+	if len(r.Header.Values("Forwarded")) > 0 || len(r.Header.Values("X-Forwarded-For")) > 0 {
+		return false
+	}
+	return peer.IsLoopback()
+}
+
+// hostAllowed reports whether a Host header names this machine: localhost, a
+// loopback IP literal, or a name in web-tls-hosts (case-insensitive). Without
+// the check a page on another domain could rebind its name to 127.0.0.1 and
+// act as a same-machine browser.
+func (c *Console) hostAllowed(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsLoopback()
+	}
+	for _, n := range c.cfg.WebTLSHosts {
+		if strings.EqualFold(host, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedLoopback walks X-Forwarded-For from the right, skipping trusted
+// hops, and reports whether the first untrusted hop is a loopback address. An
+// absent chain, an unparsable hop or a chain of only trusted hops is false.
+func forwardedLoopback(r *http.Request, trusted []netip.Prefix) bool {
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, ok := parseHop(hops[i])
+		if !ok {
+			return false
+		}
+		if !inPrefixes(a, trusted) {
+			return a.IsLoopback()
+		}
+	}
+	return false
 }
 
 // cookieName returns base with the __Host- prefix when the request is HTTPS.
@@ -339,19 +397,43 @@ func (c *Console) deleteSession(id string) {
 	closeSession(s)
 }
 
-// requireAuth is the session/CSRF middleware. /login and /static/ pass
-// through; everything else needs a live session, and every state-changing
-// method needs the session's CSRF token.
+// requireAuth is the session/CSRF middleware. /static/ passes through. With a
+// password set, /login passes through and everything else needs a session
+// from login; a passwordless session dies when a password appears. Without a
+// password, browsers on this machine get an automatic passwordless session
+// and everyone else the 403 page (see isLocal). Every state-changing method
+// needs the session's CSRF token.
 func (c *Console) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") {
+		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		s := c.sessionFrom(r)
-		if s == nil && !c.loginRequired() {
-			s = c.newSession(defaultUser)
-			c.setCookie(w, r, sessionCookie, s.id, 0)
+		if c.cfg.RequirePass() != "" {
+			if s != nil && s.passwordless {
+				// A password was set after this session was issued.
+				c.deleteSession(s.id)
+				s = nil
+			}
+			if r.URL.Path == "/login" {
+				next.ServeHTTP(w, r)
+				return
+			}
+		} else {
+			if !c.isLocal(r) {
+				c.renderError(w, http.StatusForbidden, remoteRefusal)
+				return
+			}
+			if r.URL.Path == "/login" {
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+			if s == nil {
+				s = c.newSession(defaultUser)
+				s.passwordless = true
+				c.setCookie(w, r, sessionCookie, s.id, 0)
+			}
 		}
 		if s == nil {
 			if r.Header.Get("HX-Request") == "true" {
@@ -413,7 +495,9 @@ func (c *Console) loginPage(w http.ResponseWriter, r *http.Request, status int, 
 }
 
 func (c *Console) handleLoginGet(w http.ResponseWriter, r *http.Request) {
-	if s := c.sessionFrom(r); s != nil {
+	// A passwordless session is void once a password is set, so it must not
+	// bounce the browser away from the login form.
+	if s := c.sessionFrom(r); s != nil && !s.passwordless {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -460,8 +544,8 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkPassword validates the default user's password against the current
-// requirepass. An empty requirepass never matches: in insecure no-password
-// mode login is skipped entirely instead.
+// requirepass. An empty requirepass never matches: without a password login
+// is not offered at all.
 func (c *Console) checkPassword(user, pass string) bool {
 	want := c.cfg.RequirePass()
 	ok := tokenEqual(pass, want)

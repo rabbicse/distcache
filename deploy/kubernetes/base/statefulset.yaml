@@ -45,6 +45,9 @@ spec:
           ports:
             - name: resp
               containerPort: 6379
+            # Web console: a password is required (it refuses remote browsers without one).
+            # - name: web
+            #   containerPort: 7380
           startupProbe:
             tcpSocket:
               port: resp

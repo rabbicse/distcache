@@ -43,3 +43,4 @@ dist/
 docs/diagrams/*.html
 docs/diagrams/*.delivery.json
 docs/diagrams/.receipts/
+.playwright-mcp/

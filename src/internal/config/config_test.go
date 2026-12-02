@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -483,7 +484,7 @@ func TestConfig_LuaTimeLimitAlias(t *testing.T) {
 
 func TestConfig_WebParams(t *testing.T) {
 	d := Default()
-	if d.WebPort != 0 || d.WebBind != "127.0.0.1" || d.WebTLS != "auto" || d.WebInsecure ||
+	if d.WebPort != DefaultWebPort || d.WebBind != "127.0.0.1" || d.WebTLS != "auto" || d.WebInsecure ||
 		d.WebSessionTimeout != 30*time.Minute {
 		t.Errorf("defaults got port=%d bind=%q tls=%q insecure=%v timeout=%v",
 			d.WebPort, d.WebBind, d.WebTLS, d.WebInsecure, d.WebSessionTimeout)
@@ -606,5 +607,80 @@ func TestConfig_WebParams_RewriteRoundTrip(t *testing.T) {
 	}
 	if got, want := fresh.Get("web-*"), c.Get("web-*"); !reflect.DeepEqual(got, want) || len(want) != 9 {
 		t.Errorf("round trip got %v, want %v", got, want)
+	}
+}
+
+func TestConfig_WebPortDefault(t *testing.T) {
+	c := Default()
+	if c.WebPort != DefaultWebPort || DefaultWebPort != 7380 {
+		t.Fatalf("WebPort got %d, want 7380", c.WebPort)
+	}
+	got := c.Get("web-port")
+	if len(got) != 1 || got[0][1] != "7380" {
+		t.Errorf("CONFIG GET web-port got %v, want 7380", got)
+	}
+}
+
+func TestConfig_IsSet(t *testing.T) {
+	c := Default()
+	if err := c.ParseArgs([]string{"--port", "6400"}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.IsSet("port") || c.IsSet("web-port") {
+		t.Errorf("IsSet(port)=%v IsSet(web-port)=%v, want true false", c.IsSet("port"), c.IsSet("web-port"))
+	}
+
+	path := writeFile(t, t.TempDir(), "redis.conf", "web-port 7390\n")
+	c2 := Default()
+	if err := c2.ParseArgs([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if !c2.IsSet("web-port") {
+		t.Error("web-port from a file should count as set")
+	}
+
+	if err := c.SetFromClient("maxmemory", "1mb", true); err != nil {
+		t.Fatal(err)
+	}
+	if c.IsSet("maxmemory") {
+		t.Error("CONFIG SET must not count as explicitly set")
+	}
+
+	c3 := Default()
+	if err := c3.Set("slaveof", "127.0.0.1 7000", true); err != nil {
+		t.Fatal(err)
+	}
+	if !c3.IsSet("slaveof") || !c3.IsSet("replicaof") {
+		t.Error("alias should record both the given and the canonical name")
+	}
+}
+
+func TestConfig_ValidateWebPort(t *testing.T) {
+	cases := []struct {
+		args     []string
+		conflict bool
+		collides bool
+	}{
+		{[]string{"--port", "7380", "--web-port", "7380"}, true, false},
+		{[]string{"--port", "7380"}, false, true},
+		{[]string{"--web-port", "0", "--port", "7380"}, false, false},
+		{nil, false, false},
+	}
+	for _, tc := range cases {
+		c := Default()
+		if err := c.ParseArgs(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		err := c.Validate()
+		if tc.conflict {
+			if !errors.Is(err, ErrWebPortConflict) || !strings.Contains(err.Error(), "web-port 7380 is the same as port 7380") {
+				t.Errorf("%v: Validate got %v, want ErrWebPortConflict", tc.args, err)
+			}
+		} else if err != nil {
+			t.Errorf("%v: Validate got %v, want nil", tc.args, err)
+		}
+		if got := c.WebPortCollides(); got != tc.collides {
+			t.Errorf("%v: WebPortCollides got %v, want %v", tc.args, got, tc.collides)
+		}
 	}
 }

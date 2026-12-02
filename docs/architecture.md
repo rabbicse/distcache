@@ -261,7 +261,7 @@ is in [superpowers/specs/2026-11-10-web-console-design.md](superpowers/specs/202
 | 4 | Hardening | partly done: protected mode, protected configs, the `DEBUG` gate. Planned: ACL users, TLS, automatic AOF rewrite, `FAILOVER` |
 | 5 | Client examples (Go, Java, Python, Node) and a WebSocket gateway for browsers | examples written; gateway planned |
 | 6 | Numbered technical guides | Guide 1 (manual testing) and Guide 3 (deployment) written |
-| 7 | Built-in web console (htmx, embedded in the binary) | 7 of 10 tasks done; not started by the server yet |
+| 7 | Built-in web console (htmx, embedded in the binary) | Started by the server on port 7380; dashboard, key browser, keyspace, command console and pub/sub done |
 
 Today every write passes through one propagator mutex (`propagator.mu`). That
 is the main contention point sub-project 2 removes; the numbers it has to

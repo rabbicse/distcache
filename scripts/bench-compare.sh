@@ -46,6 +46,8 @@ build() { # source-dir output-dir
   local pkg=./src/cmd/distcache-server
   [ -d "$1/src/cmd" ] || pkg=./cmd/distcache-server # refs from before the src/ layout
   (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$2/distcache-server" "$pkg")
+  # Older refs reject --web-port as an unknown option; mark the ones that know it (either layout).
+  if grep -rqs --include=config.go '"web-port"' "$1"; then touch "$2/web-port"; fi
 }
 
 labels=()
@@ -85,7 +87,8 @@ for rep in $(seq 1 "$REPS"); do
     if [ "$label" = redis ]; then
       taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
     else
-      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
+      web=(); [ -e "/w/bin-$label/web-port" ] && web=(--web-port 0)
+      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 "${web[@]}" --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
     fi
     pid=$!
     sleep 1.2

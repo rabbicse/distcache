@@ -229,6 +229,10 @@ func TestTLS_InsecureWarnsPeriodically(t *testing.T) {
 	cfg := config.Default()
 	cfg.WebBind, cfg.WebPort, cfg.WebTLS, cfg.WebInsecure = "0.0.0.0", 0, "off", true
 	cfg.Dir = t.TempDir()
+	// A password makes /login render for remote browsers (without one they get 403).
+	if err := cfg.Set("requirepass", testPass, true); err != nil {
+		t.Fatal(err)
+	}
 	c, err := New(Options{Config: cfg, Log: log})
 	if err != nil {
 		t.Fatal(err)

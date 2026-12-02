@@ -1,0 +1,811 @@
+// Key browser: the paged key list (GET /keys), the key page (GET /key) with
+// its header card, and the string, hash, list and set viewers. Every read goes
+// through the browser session's server.Session, never the keyspace directly.
+//
+// Key names travel in URLs as base64url without padding (the k parameter), so
+// any byte string round-trips. Names and values reach HTML only through
+// html/template; binary data is shown as hex. The zset, stream, geo and HLL
+// viewers live in keys_views.go and plug in at fillViewer.
+package web
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/resp"
+)
+
+const (
+	// pageSize is the number of elements shown per page of a collection.
+	pageSize = 100
+	// stringCap is the longest string prefix the key page loads and shows.
+	stringCap = 64 << 10
+	// scanCount is the SCAN COUNT hint used by the key list.
+	scanCount = "200"
+	// ttlBarSpan is the remaining time that fills the TTL bar completely.
+	ttlBarSpan = 24 * time.Hour
+	// cellRunes is the longest value shown in a table cell, in runes.
+	cellRunes = 300
+	// jsonMaxNodes and jsonMaxDepth bound the JSON tree built for a string.
+	jsonMaxNodes = 5000
+	jsonMaxDepth = 64
+	// listStripWidth and hashChartWidth are SVG widths in user units.
+	listStripWidth = 420
+	hashChartWidth = 480
+	// setSampleSize is the SRANDMEMBER sample shown on the first set page.
+	setSampleSize = "20"
+	// maxPagedElements is the largest hash or set paged through HSCAN/SSCAN.
+	// The server answers those commands with the whole collection, so above
+	// this size the page shows a random sample instead of paging.
+	maxPagedElements = 10000
+	// bigSampleSize is the sample size shown for a collection above that limit.
+	bigSampleSize = 100
+)
+
+// scanTypes are the type names SCAN TYPE accepts from the filter form.
+var scanTypes = []string{"string", "hash", "list", "set", "zset", "stream"}
+
+// errNoSession reports a request with no usable server session.
+var errNoSession = errors.New("web: no server session")
+
+// do runs one command on the browser session. It holds s.mu for the whole
+// Exec because the console's command runner shares the session.
+func (s *session) do(args ...string) (resp.Value, error) {
+	if s.db == nil {
+		return resp.Value{}, errNoSession
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db.Exec(args...)
+}
+
+// doOK is do with error replies turned into Go errors.
+func (s *session) doOK(args ...string) (resp.Value, error) {
+	v, err := s.do(args...)
+	if err != nil {
+		return v, err
+	}
+	if v.Type == '-' || v.Type == '!' {
+		return v, fmt.Errorf("%s: %s", args[0], v.Str)
+	}
+	return v, nil
+}
+
+// encodeKey encodes a key name for the k query parameter.
+func encodeKey(k string) string { return base64.RawURLEncoding.EncodeToString([]byte(k)) }
+
+// decodeKey reverses encodeKey.
+func decodeKey(s string) (string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	return string(b), err
+}
+
+// displayName returns a key or field name fit for display: the name itself
+// when it is printable UTF-8, else "0x" followed by hex.
+func displayName(k string) string {
+	if isPrintable([]byte(k), false) {
+		return k
+	}
+	return fmt.Sprintf("0x% x", k)
+}
+
+// keyHeader is the summary shown at the top of every key page.
+type keyHeader struct {
+	// Key is the raw key name.
+	Key string
+	// Type is the TYPE reply and Encoding the OBJECT ENCODING reply.
+	Type, Encoding string
+	// Memory is the MEMORY USAGE figure, formatted.
+	Memory string
+	// TTLms is the remaining time in milliseconds, or -1 without an expiry.
+	TTLms int64
+	// TTLBar is the remaining time as a percentage of 24 h, at most 100. The
+	// original TTL is not stored, so it cannot be relative to that.
+	TTLBar int
+	// Count is the element count (bytes for a string).
+	Count int64
+}
+
+// countCommand maps a type to the command that counts its elements.
+var countCommand = map[string]string{
+	"string": "STRLEN", "hash": "HLEN", "list": "LLEN",
+	"set": "SCARD", "zset": "ZCARD", "stream": "XLEN",
+}
+
+// loadHeader gathers the header for key. The bool is false when the key no
+// longer exists.
+func loadHeader(s *session, key string) (keyHeader, bool, error) {
+	h := keyHeader{Key: key, TTLms: -1}
+	v, err := s.doOK("TYPE", key)
+	if err != nil {
+		return h, false, err
+	}
+	h.Type = string(v.Str)
+	if h.Type == "none" {
+		return h, false, nil
+	}
+	if v, err = s.doOK("PTTL", key); err != nil {
+		return h, false, err
+	}
+	if v.Int == -2 {
+		return h, false, nil
+	}
+	if v.Int >= 0 {
+		h.TTLms = v.Int
+		h.TTLBar = int(min(100, v.Int*100/ttlBarSpan.Milliseconds()))
+	}
+	if v, err = s.doOK("OBJECT", "ENCODING", key); err != nil {
+		return h, false, err
+	}
+	if !v.Null {
+		h.Encoding = string(v.Str)
+	}
+	if v, err = s.doOK("MEMORY", "USAGE", key); err != nil {
+		return h, false, err
+	}
+	if !v.Null {
+		h.Memory = humanBytes(v.Int)
+	}
+	if cmd := countCommand[h.Type]; cmd != "" {
+		if v, err = s.doOK(cmd, key); err != nil {
+			return h, false, err
+		}
+		h.Count = v.Int
+	}
+	return h, true, nil
+}
+
+// formatTTL renders a remaining time in milliseconds compactly.
+func formatTTL(ms int64) string {
+	if ms < 0 {
+		return "no expiry"
+	}
+	d := time.Duration(ms) * time.Millisecond
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%d ms", ms)
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d m %d s", int(d.Minutes()), int(d.Seconds())%60)
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d h %d m", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%d d %d h", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+// keyRow is one line of the key list.
+type keyRow struct {
+	Name, Href, Type, TypeClass, TTL, Mem string
+	// Empty marks a blank name, shown as a placeholder label.
+	Empty bool
+}
+
+// isBlankName reports whether a key name has nothing visible to show.
+func isBlankName(k string) bool { return strings.TrimSpace(k) == "" }
+
+// sampleNote explains a random sample shown in place of paging.
+func sampleNote(count int64) string {
+	return fmt.Sprintf("This collection has %d entries, too many to page here; this is a random sample of %d. Use the console (HSCAN, SSCAN, HGET and friends) for specific entries.", count, bigSampleSize)
+}
+
+// keysView is the data of the key list page and its rows fragment.
+type keysView struct {
+	Pattern, Type string
+	Types         []string
+	Rows          []keyRow
+	// Next is the link that loads the following batch; empty at the end.
+	Next string
+}
+
+// handleKeys serves the key list, or only the rows when htmx asks.
+func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
+	s := sessionOf(r)
+	if s == nil || s.db == nil {
+		c.renderError(w, http.StatusServiceUnavailable, "No server session")
+		return
+	}
+	q := r.URL.Query()
+	kv := &keysView{Pattern: q.Get("pattern"), Type: q.Get("type"), Types: scanTypes}
+	cursor := q.Get("cursor")
+	if cursor == "" {
+		cursor = "0"
+	}
+	if !isDigits(cursor) {
+		c.renderError(w, http.StatusBadRequest, "Invalid cursor")
+		return
+	}
+	if kv.Type != "" && !slices.Contains(scanTypes, kv.Type) {
+		c.renderError(w, http.StatusBadRequest, "Unknown key type")
+		return
+	}
+	args := []string{"SCAN", cursor}
+	if kv.Pattern != "" && kv.Pattern != "*" {
+		args = append(args, "MATCH", kv.Pattern)
+	}
+	args = append(args, "COUNT", scanCount)
+	if kv.Type != "" {
+		args = append(args, "TYPE", kv.Type)
+	}
+	v, err := s.doOK(args...)
+	if err != nil || v.Type != '*' || len(v.Elems) != 2 {
+		c.log.Warn("web keys scan", "err", err)
+		c.renderError(w, http.StatusInternalServerError, "Could not list keys")
+		return
+	}
+	for _, k := range v.Elems[1].Elems {
+		row, ok, err := c.keyRow(s, string(k.Str))
+		if err != nil {
+			c.log.Warn("web keys row", "err", err)
+			c.renderError(w, http.StatusInternalServerError, "Could not list keys")
+			return
+		}
+		if ok {
+			kv.Rows = append(kv.Rows, row)
+		}
+	}
+	if next := string(v.Elems[0].Str); next != "0" {
+		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next}}.Encode()
+	}
+	p := page{Title: "Keys", Active: "keys", Insecure: c.insecure(), Keys: kv}
+	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+	name := "layout.html"
+	if r.Header.Get("HX-Request") != "" {
+		name = "keyrows-fragment"
+	}
+	c.render(w, http.StatusOK, name, p)
+}
+
+// keyRow loads the list columns for one key; the bool is false when the key
+// vanished since SCAN returned it.
+func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
+	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k)}
+	v, err := s.doOK("TYPE", k)
+	if err != nil {
+		return row, false, err
+	}
+	if row.Type = string(v.Str); row.Type == "none" {
+		return row, false, nil
+	}
+	row.TypeClass = typeColor(row.Type)
+	if v, err = s.doOK("PTTL", k); err != nil {
+		return row, false, err
+	}
+	if v.Int == -2 {
+		return row, false, nil
+	}
+	row.TTL = formatTTL(v.Int)
+	if v, err = s.doOK("MEMORY", "USAGE", k); err != nil {
+		return row, false, err
+	}
+	if !v.Null {
+		row.Mem = humanBytes(v.Int)
+	}
+	return row, true, nil
+}
+
+// isDigits reports whether s is a non-empty run of ASCII digits.
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// keyView is the data of the key page.
+type keyView struct {
+	Header keyHeader
+	// Name is the displayable key name; TypeClass the badge colour class.
+	Name, TypeClass string
+	// Empty marks a blank key name, shown as a placeholder label.
+	Empty      bool
+	TTLText    string
+	CountLabel string
+	// Viewer names the viewer template and fills data-viewer.
+	Viewer string
+	Str    *stringView
+	Hash   *hashView
+	List   *listView
+	Set    *setView
+	Zset   *zsetView
+	Stream *streamView
+	HLL    *hllView
+}
+
+// keyQuery carries the paging parameters of a key page request.
+type keyQuery struct {
+	Key, Cursor, View string
+	// After is the stream ID a stream page starts after; empty for the first page.
+	After string
+	Page  int
+}
+
+// hrefAfter builds a link to the same stream key starting after id.
+func (q keyQuery) hrefAfter(id string) string {
+	v := url.Values{"k": {encodeKey(q.Key)}}
+	if id != "" {
+		v.Set("after", id)
+	}
+	return "/key?" + v.Encode()
+}
+
+// href builds a link to the same key with the given paging parameters.
+func (q keyQuery) href(cursor string, page int, view string) string {
+	v := url.Values{"k": {encodeKey(q.Key)}}
+	if cursor != "" && cursor != "0" {
+		v.Set("cursor", cursor)
+	}
+	if page > 1 {
+		v.Set("page", strconv.Itoa(page))
+	}
+	if view != "" {
+		v.Set("view", view)
+	}
+	return "/key?" + v.Encode()
+}
+
+// handleKey serves the key page.
+func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
+	s := sessionOf(r)
+	if s == nil || s.db == nil {
+		c.renderError(w, http.StatusServiceUnavailable, "No server session")
+		return
+	}
+	qs := r.URL.Query()
+	key, err := decodeKey(qs.Get("k"))
+	if err != nil || !qs.Has("k") {
+		c.renderError(w, http.StatusBadRequest, "Invalid key parameter")
+		return
+	}
+	q := keyQuery{Key: key, Cursor: qs.Get("cursor"), View: qs.Get("view"), Page: 1}
+	if q.Cursor == "" {
+		q.Cursor = "0"
+	}
+	if after := qs.Get("after"); after != "" {
+		if !streamAfterRe.MatchString(after) {
+			c.renderError(w, http.StatusBadRequest, "Invalid stream ID")
+			return
+		}
+		q.After = after
+	}
+	if n, err := strconv.Atoi(qs.Get("page")); err == nil && n > 1 {
+		q.Page = n
+	}
+	if !isDigits(q.Cursor) {
+		c.renderError(w, http.StatusBadRequest, "Invalid cursor")
+		return
+	}
+	h, ok, err := loadHeader(s, key)
+	if err != nil {
+		c.log.Warn("web key header", "err", err)
+		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
+		return
+	}
+	if !ok {
+		c.renderError(w, http.StatusNotFound, "Key not found; it may have expired or been deleted")
+		return
+	}
+	kv := &keyView{
+		Header: h, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
+		TTLText: formatTTL(h.TTLms), CountLabel: "Elements",
+	}
+	if h.Type == "string" {
+		kv.CountLabel = "Bytes"
+	}
+	if err := fillViewer(s, kv, q); err != nil {
+		c.log.Warn("web key viewer", "type", h.Type, "err", err)
+		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
+		return
+	}
+	p := page{Title: "Key", Active: "keys", Insecure: c.insecure(), Key: kv}
+	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+	c.render(w, http.StatusOK, "layout.html", p)
+}
+
+// fillViewer loads the type-specific part of the key page. A new viewer adds
+// a case here and a template under key.html. A string holding a HyperLogLog
+// switches kv.Viewer to "hll".
+func fillViewer(s *session, kv *keyView, q keyQuery) error {
+	var err error
+	switch kv.Header.Type {
+	case "string":
+		var hll bool
+		if hll, err = isHLL(s, kv.Header.Key); err == nil && hll {
+			if kv.HLL, err = loadHLL(s, kv.Header.Key); err == nil && kv.HLL != nil {
+				kv.Viewer = "hll"
+				return nil
+			}
+		}
+		if err == nil {
+			kv.Str, err = loadString(s, kv.Header, q)
+		}
+	case "hash":
+		kv.Hash, err = loadHash(s, kv.Header, q)
+	case "list":
+		kv.List, err = loadList(s, kv.Header, q)
+	case "set":
+		kv.Set, err = loadSet(s, kv.Header, q)
+	case "zset":
+		kv.Zset, err = loadZset(s, kv.Header, q)
+	case "stream":
+		kv.Stream, err = loadStream(s, kv.Header, q)
+	}
+	return err
+}
+
+// jsonNode is one node of the pretty-printed JSON tree.
+type jsonNode struct {
+	Name     string
+	HasName  bool
+	Kind     string // object, array, string, number, bool or null
+	Text     string // scalar text
+	Count    int    // children of a container
+	Open     bool
+	Children []jsonNode
+}
+
+// IsContainer reports whether the node is an object or array.
+func (n jsonNode) IsContainer() bool { return n.Kind == "object" || n.Kind == "array" }
+
+// parseJSONTree parses b into a tree, keeping key order. It reports false
+// unless b is a single object or array within the node and depth limits.
+func parseJSONTree(b []byte) (jsonNode, bool) {
+	t := bytes.TrimSpace(b)
+	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(t) {
+		return jsonNode{}, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.UseNumber()
+	nodes := 0
+	n, err := readJSON(dec, 0, &nodes)
+	if err != nil {
+		return jsonNode{}, false
+	}
+	n.Open = true
+	return n, true
+}
+
+// errJSONLimit reports a document too large or deep for the tree view.
+var errJSONLimit = errors.New("json tree limit")
+
+// readJSON reads one value from dec.
+func readJSON(dec *json.Decoder, depth int, nodes *int) (jsonNode, error) {
+	if *nodes++; *nodes > jsonMaxNodes || depth > jsonMaxDepth {
+		return jsonNode{}, errJSONLimit
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return jsonNode{}, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		n := jsonNode{Kind: "array"}
+		if t == '{' {
+			n.Kind = "object"
+		}
+		for dec.More() {
+			name := ""
+			if t == '{' {
+				kt, err := dec.Token()
+				if err != nil {
+					return n, err
+				}
+				name, _ = kt.(string)
+			}
+			child, err := readJSON(dec, depth+1, nodes)
+			if err != nil {
+				return n, err
+			}
+			child.Name, child.HasName = name, t == '{'
+			n.Children = append(n.Children, child)
+		}
+		if _, err := dec.Token(); err != nil { // closing delimiter
+			return n, err
+		}
+		n.Count = len(n.Children)
+		return n, nil
+	case string:
+		return jsonNode{Kind: "string", Text: t}, nil
+	case json.Number:
+		return jsonNode{Kind: "number", Text: t.String()}, nil
+	case bool:
+		return jsonNode{Kind: "bool", Text: strconv.FormatBool(t)}, nil
+	}
+	return jsonNode{Kind: "null", Text: "null"}, nil
+}
+
+// stringView is the string viewer: JSON tree, text or hex.
+type stringView struct {
+	// Mode is json, text or hex.
+	Mode string
+	Text string
+	Tree *jsonNode
+	// Note is set when the value was cut at stringCap.
+	Note string
+	// ToggleHref and ToggleLabel switch between hex and the automatic view.
+	ToggleHref, ToggleLabel string
+}
+
+// loadString reads at most stringCap bytes of the value.
+func loadString(s *session, h keyHeader, q keyQuery) (*stringView, error) {
+	v, err := s.doOK("GETRANGE", h.Key, "0", strconv.Itoa(stringCap-1))
+	if err != nil {
+		return nil, err
+	}
+	b := v.Str
+	cut := h.Count > int64(len(b))
+	sv := &stringView{}
+	if cut {
+		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
+	}
+	switch {
+	case q.View == "hex":
+		sv.Mode = "hex"
+	case !cut && jsonOK(b, sv):
+		sv.Mode = "json"
+	case isPrintable(b, cut):
+		sv.Mode = "text"
+	default:
+		sv.Mode = "hex"
+	}
+	if sv.Mode == "hex" {
+		sv.Text = fmt.Sprintf("% x", b)
+	} else if sv.Mode == "text" {
+		sv.Text = strings.ToValidUTF8(string(b), "�")
+	}
+	if q.View == "hex" {
+		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, ""), "Automatic view"
+	} else {
+		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, "hex"), "Show as hex"
+	}
+	return sv, nil
+}
+
+// jsonOK fills sv.Tree when b is a JSON object or array.
+func jsonOK(b []byte, sv *stringView) bool {
+	n, ok := parseJSONTree(b)
+	if ok {
+		sv.Tree = &n
+	}
+	return ok
+}
+
+// cellText renders a bulk reply for a table cell.
+func cellText(v resp.Value) (string, bool) {
+	rv := viewOf(v)
+	return shorten(rv.Text, cellRunes), rv.Binary
+}
+
+// pager holds the previous and next links of a paged viewer.
+type pager struct {
+	Prev, Next string
+	Page       int
+}
+
+// hashRow is one field of the hash viewer.
+type hashRow struct {
+	Field, Value string
+	Binary       bool
+}
+
+// hashView is the hash viewer: a table plus a value-length chart.
+type hashView struct {
+	// Note is set when a random sample replaces paging.
+	Note  string
+	Rows  []hashRow
+	Chart barsView
+	pager
+}
+
+// scanPage reads one page of HSCAN/SSCAN (unit is 2 for hash, 1 for set). A
+// server that answers the whole collection at cursor 0 is paged here instead,
+// in sorted order so pages stay stable.
+func scanPage(s *session, cmd string, unit int, q keyQuery) (elems []resp.Value, p pager, err error) {
+	v, err := s.doOK(cmd, q.Key, q.Cursor, "COUNT", strconv.Itoa(pageSize))
+	if err != nil {
+		return nil, p, err
+	}
+	if v.Type != '*' || len(v.Elems) != 2 {
+		return nil, p, fmt.Errorf("%s: unexpected reply", cmd)
+	}
+	next, items := string(v.Elems[0].Str), v.Elems[1].Elems
+	p.Page = q.Page
+	if q.Cursor != "0" || next != "0" {
+		if next != "0" {
+			p.Next = q.href(next, 1, "")
+		}
+		return items, p, nil
+	}
+	n := len(items) / unit
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int { return bytes.Compare(items[a*unit].Str, items[b*unit].Str) })
+	start := min((q.Page-1)*pageSize, n)
+	end := min(start+pageSize, n)
+	for _, i := range idx[start:end] {
+		elems = append(elems, items[i*unit:(i+1)*unit]...)
+	}
+	if q.Page > 1 {
+		p.Prev = q.href("", q.Page-1, "")
+	}
+	if end < n {
+		p.Next = q.href("", q.Page+1, "")
+	}
+	return elems, p, nil
+}
+
+// flattenPairs turns RESP3 [field, value] pair arrays into a flat field,
+// value list; RESP2 replies are already flat.
+func flattenPairs(in []resp.Value) []resp.Value {
+	var out []resp.Value
+	for _, e := range in {
+		if e.Type == '*' {
+			out = append(out, e.Elems...)
+		} else {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// sortPairs sorts a flat field, value list by field.
+func sortPairs(flat []resp.Value) {
+	n := len(flat) / 2
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int { return bytes.Compare(flat[2*a].Str, flat[2*b].Str) })
+	out := make([]resp.Value, 0, 2*n)
+	for _, i := range idx {
+		out = append(out, flat[2*i], flat[2*i+1])
+	}
+	copy(flat, out)
+}
+
+// loadHash reads one page of fields.
+func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
+	var elems []resp.Value
+	hv := &hashView{}
+	if h.Count > maxPagedElements {
+		v, err := s.doOK("HRANDFIELD", h.Key, strconv.Itoa(bigSampleSize), "WITHVALUES")
+		if err != nil {
+			return nil, err
+		}
+		elems = flattenPairs(v.Elems)
+		sortPairs(elems)
+		hv.Note = sampleNote(h.Count)
+	} else {
+		var err error
+		if elems, hv.pager, err = scanPage(s, "HSCAN", 2, q); err != nil {
+			return nil, err
+		}
+	}
+	var items []barItem
+	for i := 0; i+1 < len(elems); i += 2 {
+		f := displayName(string(elems[i].Str))
+		text, bin := cellText(elems[i+1])
+		hv.Rows = append(hv.Rows, hashRow{Field: f, Value: text, Binary: bin})
+		items = append(items, barItem{
+			Label: f, Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
+			Value: float64(len(elems[i+1].Str)), Class: typeColor("hash"),
+		})
+	}
+	hv.Chart = hbars("hash value length", items, hashChartWidth)
+	return hv, nil
+}
+
+// listRow is one element of the list viewer.
+type listRow struct {
+	Index  int
+	Value  string
+	Binary bool
+}
+
+// listView is the list viewer: a table and a strip locating the page in the list.
+type listView struct {
+	Rows  []listRow
+	Strip stackedView
+	pager
+	Range string
+}
+
+// loadList reads one page of elements.
+func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
+	start := (q.Page - 1) * pageSize
+	v, err := s.doOK("LRANGE", h.Key, strconv.Itoa(start), strconv.Itoa(start+pageSize-1))
+	if err != nil {
+		return nil, err
+	}
+	lv := &listView{pager: pager{Page: q.Page}}
+	for i, e := range v.Elems {
+		text, bin := cellText(e)
+		lv.Rows = append(lv.Rows, listRow{Index: start + i, Value: text, Binary: bin})
+	}
+	shown := int64(len(lv.Rows))
+	before := min(int64(start), h.Count)
+	after := max(h.Count-before-shown, 0)
+	if shown > 0 {
+		lv.Range = fmt.Sprintf("items %d to %d of %d", start+1, start+int(shown), h.Count)
+	} else {
+		lv.Range = fmt.Sprintf("no items on this page (list has %d)", h.Count)
+	}
+	lv.Strip = stacked("list position", []barItem{
+		{Label: "before", Text: fmt.Sprintf("%d items", before), Value: float64(before), Class: typeColor("")},
+		{Label: "this page", Text: lv.Range, Value: float64(shown), Class: typeColor("list")},
+		{Label: "after", Text: fmt.Sprintf("%d items", after), Value: float64(after), Class: typeColor("")},
+	}, listStripWidth)
+	if q.Page > 1 {
+		lv.Prev = q.href("", q.Page-1, "")
+	}
+	if int64(start)+shown < h.Count {
+		lv.Next = q.href("", q.Page+1, "")
+	}
+	return lv, nil
+}
+
+// setRow is one member of the set viewer.
+type setRow struct {
+	Member string
+	Binary bool
+}
+
+// setView is the set viewer: a member table, plus a random sample on page 1.
+type setView struct {
+	// Note is set when a random sample replaces paging.
+	Note   string
+	Rows   []setRow
+	Sample []setRow
+	pager
+}
+
+// loadSet reads one page of members.
+func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
+	sv := &setView{}
+	var elems []resp.Value
+	if h.Count > maxPagedElements {
+		v, err := s.doOK("SRANDMEMBER", h.Key, strconv.Itoa(bigSampleSize))
+		if err != nil {
+			return nil, err
+		}
+		elems = v.Elems
+		slices.SortFunc(elems, func(a, b resp.Value) int { return bytes.Compare(a.Str, b.Str) })
+		sv.Note = sampleNote(h.Count)
+	} else {
+		var err error
+		if elems, sv.pager, err = scanPage(s, "SSCAN", 1, q); err != nil {
+			return nil, err
+		}
+	}
+	for _, e := range elems {
+		text, bin := cellText(e)
+		sv.Rows = append(sv.Rows, setRow{Member: text, Binary: bin})
+	}
+	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
+		v, err := s.doOK("SRANDMEMBER", h.Key, setSampleSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range v.Elems {
+			text, bin := cellText(e)
+			sv.Sample = append(sv.Sample, setRow{Member: text, Binary: bin})
+		}
+	}
+	return sv, nil
+}

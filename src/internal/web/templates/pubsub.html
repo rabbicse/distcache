@@ -1,0 +1,56 @@
+{{define "pubsub"}}<section class="pubsub">
+  <div class="pubsub-forms">
+    <section class="panel">
+      <h2>Publish</h2>
+      <form hx-post="/pubsub/publish" hx-target="#publish-result" hx-swap="innerHTML">
+        <label>Channel <input class="mono" type="text" name="channel" required spellcheck="false" autocomplete="off"></label>
+        <label>Message <textarea class="mono" name="message" rows="3" spellcheck="false"></textarea></label>
+        <button type="submit">Publish</button>
+      </form>
+      <div id="publish-result" aria-live="polite"></div>
+    </section>
+    <section class="panel">
+      <h2>Subscribe</h2>
+      <form method="get" action="/pubsub">
+        <label>Channels <span class="muted">comma-separated</span> <input class="mono" type="text" name="ch" value="{{.Ch}}" spellcheck="false" autocomplete="off"></label>
+        <label>Patterns <span class="muted">comma-separated, e.g. news.*</span> <input class="mono" type="text" name="pat" value="{{.Pat}}" spellcheck="false" autocomplete="off"></label>
+        <button type="submit">Subscribe</button>
+      </form>
+      <p class="muted">Up to {{.MaxRows}} messages stay on screen; payloads are cut at 4 KiB.</p>
+      {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+    </section>
+  </div>
+  {{if .Stream}}<section class="panel pubsub-live" hx-ext="sse" sse-connect="{{.Stream}}" sse-close="stopped">
+    <h2>Live messages</h2>
+    <div sse-swap="stopped"></div>
+    <p class="pubsub-targets">{{range .Targets}}<span class="chip mono" data-kind="{{.Kind}}">{{if eq .Kind "pattern"}}<span class="muted">pattern</span> {{end}}{{.Name}}</span>{{end}}</p>
+    <div class="pubsub-rate" sse-swap="rate">{{template "pubsub-rate" .Rate}}</div>
+    <div class="pubsub-tools">
+      <button type="button" id="pubsub-pause" aria-pressed="false">Pause</button>
+      <button type="button" id="pubsub-clear">Clear</button>
+      <span class="muted" id="pubsub-state" aria-live="polite"></span>
+    </div>
+    <ol id="pubsub-log" class="pubsub-log" sse-swap="message" hx-swap="afterbegin" data-max="{{.MaxRows}}" aria-label="Received messages, newest first"></ol>
+  </section>{{else}}<p class="muted">Subscribe to channels or patterns to watch messages live.</p>{{end}}
+  <section class="panel">
+    <h2>Active channels <span class="muted" data-numpat="{{.NumPat}}">{{.NumPat}} pattern subscriptions</span></h2>
+    {{if .ListError}}<p class="form-error" role="alert">{{.ListError}}</p>{{else if .Channels}}
+    <table class="key-table">
+      <thead><tr><th scope="col">Channel</th><th scope="col">Subscribers</th></tr></thead>
+      <tbody>{{range .Channels}}<tr data-channel="{{.Raw}}"><td class="data">{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td><td data-subs="{{.Subs}}">{{.Subs}}</td></tr>{{end}}</tbody>
+    </table>
+    {{if .MoreChannels}}<p class="muted">and {{.MoreChannels}} more</p>{{end}}
+    {{else}}<p class="muted">No channel has subscribers.</p>{{end}}
+  </section>
+</section>{{end}}
+
+{{define "pubsub-rate"}}<p class="muted"><span class="mono" data-total="{{.Total}}">{{.Total}}</span> messages in the last minute{{if .Skipped}}; <span data-skipped="{{.Skipped}}">{{.Skipped}}</span> in the last second arrived too fast to show{{end}}</p>
+{{template "spark" .Spark}}{{end}}
+
+{{define "pubsub-msg"}}<li class="pubsub-msg"><div class="pubsub-meta"><time class="muted mono">{{.Time}}</time> <span class="channel mono">{{.Channel}}</span>{{if .Pattern}} <span class="muted">via</span> <span class="pattern mono">{{.Pattern}}</span>{{end}}{{if .Binary}} <span class="badge" data-binary>hex</span>{{end}}</div>
+<div class="payload mono">{{.Payload}}</div>{{if .Truncated}}
+<p class="muted" data-truncated>Showing the first 4 KiB of {{.Size}} bytes.</p>{{end}}</li>{{end}}
+
+{{define "pubsub-stopped"}}<p class="form-error" role="alert" data-stopped>Stopped: messages arrived faster than this page could show them. Subscribe again to resume.</p>{{end}}
+
+{{define "pubsub-published"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p class="form-ok" role="status" data-receivers="{{.Receivers}}">Delivered to {{.Receivers}} {{if eq .Receivers 1}}subscriber{{else}}subscribers{{end}} on <span class="mono">{{.Channel}}</span>.</p>{{end}}{{end}}

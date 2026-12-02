@@ -247,12 +247,17 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", f, suffix[i])
 }
 
-// sparkView is one sparkline: polyline points in a sparkW x sparkH box.
+// sparkView is one sparkline: polyline points in a sparkW x sparkH box. It
+// is rendered by the "spark" template, shared by the dashboard and Pub/Sub.
 type sparkView struct {
 	Label  string
 	Points string
 	Max    string
 	W, H   int
+	// Span describes the time window for screen readers, e.g. "last 5 minutes".
+	Span string
+	// Chart, when set, becomes the SVG's data-chart attribute.
+	Chart string
 }
 
 // cell is one heatmap rectangle.
@@ -290,9 +295,11 @@ type tilesView struct {
 	MemMax, MemPct                     string
 	MeterW, MeterFill, MemPctInt       int
 	Clients, HitRate, Evicted, Expired stat
-	Role                               stat
-	Sparks                             []sparkView
-	Heat                               heatView
+	// Keys is the total key count across shards.
+	Keys   stat
+	Role   stat
+	Sparks []sparkView
+	Heat   heatView
 }
 
 // buildTiles derives the tiles from the sampler history; with no samples it
@@ -300,7 +307,7 @@ type tilesView struct {
 func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
 	t := tilesView{OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
 		MemUsed: noValue, MemMax: noValue, Clients: noValue, HitRate: noValue,
-		Evicted: noValue, Expired: noValue, Role: noValue, MeterW: meterW}
+		Evicted: noValue, Expired: noValue, Keys: noValue, Role: noValue, MeterW: meterW}
 	if len(samples) == 0 {
 		return t
 	}
@@ -319,6 +326,11 @@ func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
 	t.HitRate = stat(hitRate(cur.Hits, cur.Misses))
 	t.Evicted = stat(strconv.FormatInt(cur.Evicted, 10))
 	t.Expired = stat(strconv.FormatInt(cur.Expired, 10))
+	var keys int64
+	for _, sh := range cur.Shards {
+		keys += sh.Keys
+	}
+	t.Keys = stat(strconv.FormatInt(keys, 10))
 	t.Role = stat(cur.Role)
 	t.Sparks = []sparkView{
 		spark("ops/s", samples, func(s server.StatsSnapshot) float64 { return float64(s.OpsPerSec) }, func(v float64) string { return strconv.FormatInt(int64(v), 10) }),
@@ -342,22 +354,32 @@ func orDash(s string) string {
 
 // spark builds a sparkline over samples, scaled from zero to the series max.
 func spark(label string, samples []server.StatsSnapshot, val func(server.StatsSnapshot) float64, format func(float64) string) sparkView {
+	vals := make([]float64, len(samples))
+	for i, s := range samples {
+		vals[i] = val(s)
+	}
+	return sparkLine(label, "last 5 minutes", vals, ringSize, format)
+}
+
+// sparkLine builds a sparkline over vals placed in slots evenly spaced
+// columns (vals may fill only the first ones), scaled from zero to the max.
+func sparkLine(label, span string, vals []float64, slots int, format func(float64) string) sparkView {
 	hi := 0.0
-	for _, s := range samples {
-		hi = max(hi, val(s))
+	for _, v := range vals {
+		hi = max(hi, v)
 	}
 	var b strings.Builder
-	if len(samples) > 1 {
-		for i, s := range samples {
-			x := float64(i) * sparkW / float64(ringSize-1)
+	if len(vals) > 1 && slots > 1 {
+		for i, v := range vals {
+			x := float64(i) * sparkW / float64(slots-1)
 			y := float64(sparkH - 2) // 2px headroom so the stroke is not clipped
 			if hi > 0 {
-				y = float64(sparkH-2) - val(s)/hi*float64(sparkH-4)
+				y = float64(sparkH-2) - v/hi*float64(sparkH-4)
 			}
 			fmt.Fprintf(&b, "%.1f,%.1f ", x, y)
 		}
 	}
-	return sparkView{Label: label, Points: strings.TrimSpace(b.String()), Max: format(hi), W: sparkW, H: sparkH}
+	return sparkView{Label: label, Points: strings.TrimSpace(b.String()), Max: format(hi), W: sparkW, H: sparkH, Span: span}
 }
 
 // buildHeat builds the shard grid. Intensity is the ops each shard served
@@ -538,9 +560,18 @@ func (c *Console) renderFrame(samples []server.StatsSnapshot, lat latency) []byt
 		c.log.Error("render tiles", "err", err)
 		return nil
 	}
+	return sseFrame("tiles", buf.Bytes())
+}
+
+// sseFrame wraps rendered HTML as one SSE event. Each line becomes a data
+// line (the browser joins them with newlines). A carriage return also ends
+// an SSE line, so any CR left in the HTML (from user data) is written as the
+// character reference &#13;, which renders the same in text and attributes.
+func sseFrame(event string, html []byte) []byte {
 	var out bytes.Buffer
-	out.WriteString("event: tiles\n")
-	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+	out.WriteString("event: " + event + "\n")
+	body := strings.ReplaceAll(strings.TrimSpace(string(html)), "\r", "&#13;")
+	for line := range strings.SplitSeq(body, "\n") {
 		out.WriteString("data: " + line + "\n")
 	}
 	out.WriteString("\n")

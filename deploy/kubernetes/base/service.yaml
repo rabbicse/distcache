@@ -13,6 +13,10 @@ spec:
     - name: resp
       port: 6379
       targetPort: resp
+    # Web console: a password is required (it refuses remote browsers without one).
+    # - name: web
+    #   port: 7380
+    #   targetPort: web
 ---
 apiVersion: v1
 kind: Service

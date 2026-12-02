@@ -1,0 +1,30 @@
+{{/* Server-drawn SVG charts. Geometry comes from charts.go; colour comes from CSS classes (no inline styles). */}}
+{{define "hbars"}}<svg class="chart chart-bars" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" data-chart="{{.Chart}}" role="img" aria-label="{{.Chart}}">
+{{- if .Bars}}<line class="chart-axis" x1="{{.Zero}}" y1="0" x2="{{.Zero}}" y2="{{.H}}"/>{{end}}
+{{- range .Bars}}
+<g class="chart-row">{{if .Href}}<a href="{{.Href}}">{{end}}<rect class="chart-bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></rect><text class="chart-label" x="0" y="{{.LabelY}}" dominant-baseline="middle">{{.Short}}<title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></text>{{if .Href}}</a>{{end}}</g>
+{{- end}}
+</svg>{{end}}
+
+{{define "stacked"}}<svg class="chart chart-stacked" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" data-chart="{{.Chart}}" role="img" aria-label="{{.Chart}}">
+{{- range .Parts}}
+{{if .Href}}<a href="{{.Href}}">{{end}}<rect class="chart-seg {{.Class}}" x="{{.X}}" y="0" width="{{.W}}" height="{{$.H}}"><title>{{.Label}}{{if .Text}}: {{.Text}}{{end}}</title></rect>{{if .Href}}</a>{{end}}
+{{- end}}
+</svg>{{end}}
+
+{{define "timeline"}}<svg class="chart chart-timeline" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" data-chart="{{.Chart}}" role="img" aria-label="{{.Chart}}">
+<line class="chart-axis" x1="0" y1="28" x2="{{.W}}" y2="28"/>
+{{- range .Points}}
+{{if .Href}}<a href="{{.Href}}">{{end}}<circle class="chart-dot" cx="{{.X}}" cy="{{.Y}}" r="5"><title>{{.Label}}</title></circle>{{if .Href}}</a>{{end}}
+{{- end}}
+{{- if .Start}}
+<text class="chart-label" x="0" y="52">{{.Start}}</text><text class="chart-label chart-end" x="{{.W}}" y="52" text-anchor="end">{{.End}}</text>
+{{- end}}
+</svg>{{end}}
+
+{{define "scatter"}}<svg class="chart chart-scatter" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" data-chart="{{.Chart}}" role="img" aria-label="{{.Chart}}">
+<rect class="chart-frame" x="0" y="0" width="{{.W}}" height="{{.H}}"/>
+{{- range .Points}}
+<circle class="chart-dot t-geo" cx="{{.X}}" cy="{{.Y}}" r="4"><title>{{.Label}}</title></circle>
+{{- end}}
+</svg>{{end}}

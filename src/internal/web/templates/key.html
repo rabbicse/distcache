@@ -1,0 +1,88 @@
+{{define "key"}}<section class="key-page">
+  <p><a href="/keys">&larr; All keys</a></p>
+  {{template "keyheader" .}}
+  {{if eq .Viewer "string"}}{{template "viewer-string" .Str}}
+  {{else if eq .Viewer "hash"}}{{template "viewer-hash" .Hash}}
+  {{else if eq .Viewer "list"}}{{template "viewer-list" .List}}
+  {{else if eq .Viewer "set"}}{{template "viewer-set" .Set}}
+  {{else if eq .Viewer "zset"}}{{template "viewer-zset" .Zset}}
+  {{else if eq .Viewer "stream"}}{{template "viewer-stream" .Stream}}
+  {{else if eq .Viewer "hll"}}{{template "viewer-hll" .HLL}}
+  {{else}}<div class="viewer viewer-soon" data-viewer="{{.Viewer}}"><p class="muted">The {{.Viewer}} viewer coming soon; use the console to inspect this key.</p></div>{{end}}
+</section>{{end}}
+
+{{define "keyheader"}}<div class="key-card">
+  <h2 class="mono key-name">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</h2>
+  <dl>
+    <div><dt>Type</dt><dd><span class="badge {{.TypeClass}}">{{.Header.Type}}</span></dd></div>
+    <div><dt>Encoding</dt><dd>{{.Header.Encoding}}</dd></div>
+    <div><dt>Memory</dt><dd>{{.Header.Memory}}</dd></div>
+    <div><dt>{{.CountLabel}}</dt><dd>{{.Header.Count}}</dd></div>
+    <div><dt>TTL</dt><dd>{{.TTLText}}{{if ge .Header.TTLms 0}} <svg class="ttl-bar" viewBox="0 0 100 6" width="100" height="6" role="img" aria-label="remaining time as a share of 24 hours"><rect class="ttl-track" x="0" y="0" width="100" height="6"/><rect class="ttl-fill" x="0" y="0" width="{{.Header.TTLBar}}" height="6"/><title>{{.Header.TTLBar}}% of 24 h</title></svg>{{end}}</dd></div>
+  </dl>
+</div>{{end}}
+
+{{define "pager"}}<nav class="pager" aria-label="Pages">{{if .Prev}}<a class="prev" href="{{.Prev}}">Previous</a>{{end}}<span class="muted">Page {{.Page}}</span>{{if .Next}}<a class="next" href="{{.Next}}">Next</a>{{end}}</nav>{{end}}
+
+{{define "viewer-string"}}<div class="viewer" data-viewer="string" data-mode="{{.Mode}}">
+  {{if .Note}}<p class="muted">{{.Note}}</p>{{end}}
+  {{if eq .Mode "json"}}<div class="json-tree">{{template "jsonnode" .Tree}}</div>
+  {{else}}<pre class="value">{{.Text}}</pre>{{end}}
+  <p><a href="{{.ToggleHref}}">{{.ToggleLabel}}</a></p>
+</div>{{end}}
+
+{{define "jsonnode"}}{{if .IsContainer}}<details{{if .Open}} open{{end}}><summary>{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}{{if eq .Kind "object"}}object{{else}}array{{end}} <span class="muted">({{.Count}})</span></summary><ul>{{range .Children}}<li>{{template "jsonnode" .}}</li>{{end}}</ul></details>{{else}}{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}<span class="jv j-{{.Kind}}">{{.Text}}</span>{{end}}{{end}}
+
+{{define "viewer-hash"}}<div class="viewer" data-viewer="hash">
+  {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
+  <div class="chart-wrap">{{template "hbars" .Chart}}</div>
+  <table class="key-table"><thead><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead><tbody>
+  {{range .Rows}}<tr><td class="data hash-field">{{.Field}}</td><td class="data">{{.Value}}</td></tr>
+  {{end}}</tbody></table>
+  {{if not .Note}}{{template "pager" .}}{{end}}
+</div>{{end}}
+
+{{define "viewer-list"}}<div class="viewer" data-viewer="list">
+  <p class="muted">{{.Range}}</p>
+  <div class="chart-wrap">{{template "stacked" .Strip}}</div>
+  <table class="key-table"><thead><tr><th scope="col">Index</th><th scope="col">Value</th></tr></thead><tbody>
+  {{range .Rows}}<tr><td>{{.Index}}</td><td class="data list-value">{{.Value}}</td></tr>
+  {{end}}</tbody></table>
+  {{template "pager" .}}
+</div>{{end}}
+
+{{define "viewer-set"}}<div class="viewer" data-viewer="set">
+  {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
+  {{if .Sample}}<section class="sample"><h3>Random sample</h3><p class="mono">{{range .Sample}}<span class="chip">{{.Member}}</span> {{end}}</p></section>{{end}}
+  <table class="key-table"><thead><tr><th scope="col">Member</th></tr></thead><tbody>
+  {{range .Rows}}<tr><td class="data set-member">{{.Member}}</td></tr>
+  {{end}}</tbody></table>
+  {{if not .Note}}{{template "pager" .}}{{end}}
+</div>{{end}}
+
+
+{{define "viewer-zset"}}<div class="viewer" data-viewer="zset">
+  <div class="chart-wrap">{{template "hbars" .Chart}}</div>
+  {{if .Geo}}<details class="map-tab" open><summary>Map</summary><div class="chart-wrap">{{template "scatter" .Map}}</div></details>{{end}}
+  <table class="key-table"><thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col">Score</th>{{if .Geo}}<th scope="col">Longitude</th><th scope="col">Latitude</th>{{end}}</tr></thead><tbody>
+  {{range .Rows}}<tr><td>{{.Rank}}</td><td class="data zset-member">{{.Member}}</td><td class="zset-score">{{.Score}}</td>{{if $.Geo}}<td>{{if .HasPos}}{{.Lon}}{{end}}</td><td>{{if .HasPos}}{{.Lat}}{{end}}</td>{{end}}</tr>
+  {{end}}</tbody></table>
+  {{template "pager" .}}
+</div>{{end}}
+
+{{define "viewer-stream"}}<div class="viewer" data-viewer="stream">
+  <div class="chart-wrap">{{template "timeline" .Timeline}}</div>
+  <table class="key-table"><thead><tr><th scope="col">ID</th><th scope="col">Fields</th></tr></thead><tbody>
+  {{range .Rows}}<tr><td class="mono stream-id">{{.ID}}</td><td class="data">{{range .Fields}}<span class="chip">{{.Name}}={{.Value}}</span> {{end}}</td></tr>
+  {{end}}</tbody></table>
+  <nav class="pager" aria-label="Pages">{{if .First}}<a class="first" href="{{.First}}">First page</a>{{end}}{{if .Next}}<a class="next" href="{{.Next}}">Next</a>{{end}}</nav>
+  <section class="groups"><h3>Consumer groups</h3>
+  {{if .Groups}}<table class="key-table"><thead><tr><th scope="col">Group</th><th scope="col">Consumers</th><th scope="col">Pending</th><th scope="col">Last delivered ID</th><th scope="col">Lag</th></tr></thead><tbody>
+  {{range .Groups}}<tr><td class="data">{{.Name}}</td><td>{{.Consumers}}</td><td class="group-pending">{{.Pending}}</td><td class="mono">{{.LastID}}</td><td>{{.Lag}}</td></tr>
+  {{end}}</tbody></table>{{else}}<p class="muted">No consumer groups.</p>{{end}}</section>
+</div>{{end}}
+
+{{define "viewer-hll"}}<div class="viewer" data-viewer="hll">
+  <div class="key-card"><dl><div><dt>PFCOUNT</dt><dd class="pfcount">{{.Count}}</dd></div></dl></div>
+  <p class="muted">A HyperLogLog estimates the number of distinct elements added; it cannot list them.</p>
+</div>{{end}}

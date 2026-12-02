@@ -7,14 +7,17 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/logger"
 	"github.com/rabbicse/distcache/src/internal/server"
+	"github.com/rabbicse/distcache/src/internal/web"
 )
 
 func main() {
@@ -36,6 +39,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, "*** FATAL CONFIG ERROR ***")
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	log, closer, err := logger.New(cfg.LogLevel, cfg.LogFile, false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot open log file:", err)
@@ -45,14 +53,53 @@ func main() {
 	srv := server.New(cfg, log)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	var (
+		consoleMu sync.Mutex
+		console   *web.Console
+	)
 	go func() {
 		s := <-sig
 		log.Info("received signal, scheduling shutdown", "signal", s.String())
+		consoleMu.Lock()
+		if console != nil {
+			_ = console.Close() // best-effort: the server shutdown follows
+		}
+		consoleMu.Unlock()
 		save := len(cfg.Save) > 0 && !cfg.AppendOnly.Load()
 		_ = srv.Shutdown(save)
+	}()
+	go func() {
+		<-srv.Ready()
+		c := startConsole(cfg, srv, log)
+		consoleMu.Lock()
+		console = c
+		consoleMu.Unlock()
 	}()
 	if err := srv.Start(); err != nil {
 		log.Error("server error", "err", err)
 		os.Exit(1)
 	}
+}
+
+// startConsole starts the web console once the server is ready. A console
+// that cannot start is logged and skipped; it never stops the server. It
+// returns nil when the console is off.
+func startConsole(cfg *config.Config, srv *server.Server, log *slog.Logger) *web.Console {
+	if cfg.WebPort == 0 {
+		return nil
+	}
+	if cfg.WebPortCollides() {
+		log.Warn(fmt.Sprintf("web console disabled: port %d is also the Redis port; set --web-port to another port", cfg.WebPort))
+		return nil
+	}
+	console, err := web.New(web.Options{Server: srv, Config: cfg, Log: log})
+	if err == nil {
+		err = console.Start()
+	}
+	if err != nil {
+		log.Warn(fmt.Sprintf("web console disabled: %v", err))
+		return nil
+	}
+	log.Info(fmt.Sprintf("web console at %s://%s", console.Scheme(), console.Addr()))
+	return console
 }

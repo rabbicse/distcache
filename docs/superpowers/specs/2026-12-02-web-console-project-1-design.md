@@ -271,6 +271,14 @@ the SVG fragment, swapped into its own target beside the message list.
   commits the PNGs. *Builder's call, settled here.*
 - The README gets a "Web console" section with two or three of the images
   and a link to the rest in the console guide.
+- Above the images, an animated demo (`demo.gif`, 12 to 20 s, under 5 MB):
+  dashboard, console with sample data and two commands, key browser on a
+  sorted set and a geo key, keyspace page. Added at the user's request.
+  GIF because it plays inline everywhere a README is shown; a committed
+  MP4 only shows as a link. Recorded by `scripts/demo-gif.sh` with a small
+  stdlib-only tool, `src/cmd/democapture`, that drives headless Chrome over
+  the DevTools protocol and saves frames, and `ffmpeg`, which makes the
+  GIF. Still no Node or Playwright dependency.
 
 ### 5.7 Docs
 

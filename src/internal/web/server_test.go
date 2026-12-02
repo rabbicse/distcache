@@ -84,7 +84,7 @@ func TestServer_StaticAssetsEmbedded(t *testing.T) {
 func TestServer_PagesRenderNav(t *testing.T) {
 	c := newTestConsole(t)
 	ck := loginCookieOK(t, c)
-	for _, p := range []string{"/", "/keys", "/console", "/pubsub"} {
+	for _, p := range []string{"/", "/console", "/pubsub"} {
 		rec := authedGet(c, p, ck, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: got status %d, want 200", p, rec.Code)

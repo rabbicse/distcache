@@ -22,14 +22,78 @@ import (
 // zero (block forever), which an in-process caller could never wake.
 var ErrWouldBlock = errors.New("exec: blocking command with zero timeout")
 
+// ErrNoPush is returned by ReadPush when no frame arrived before its timeout.
+var ErrNoPush = errors.New("exec: no push before timeout")
+
+// ErrSessionOverflow is returned by ReadPush and Exec once the session was
+// dropped because its unread push frames exceeded the push limit (see
+// SetPushLimit), the in-process equivalent of Redis disconnecting a slow
+// subscriber. The session is dead; Close it.
+var ErrSessionOverflow = errors.New("exec: session dropped: unread pushes exceeded its buffer limit")
+
+// defaultPushLimit is how many bytes of unread push frames (pub/sub messages,
+// MONITOR lines) a Session holds before it is dropped. A network client's
+// backlog is bounded by pubsub-max-queued-messages and its socket; a
+// Session's push goroutine copies straight into memory, so without this cap
+// a reader that falls behind would let the buffer grow without limit.
+const defaultPushLimit = 8 << 20
+
 // errShuttingDown is returned by Session.Exec once shutdown stopped execution.
 var errShuttingDown = errors.New("exec: server is shutting down")
 
 // syncBuf is a bytes.Buffer safe for the push goroutine (writer, under the
-// client's wmu) and Session.Exec (reader) to use concurrently.
+// client's wmu) and Session.Exec (reader) to use concurrently. Push frames
+// are bounded by pushLimit (see writePush); command replies are not.
 type syncBuf struct {
-	mu sync.Mutex // guards b
-	b  bytes.Buffer
+	mu        sync.Mutex // guards every field
+	b         bytes.Buffer
+	pushLimit int  // most unread bytes a push frame may leave buffered
+	overflow  bool // a push crossed pushLimit; the session is dead
+}
+
+// writePush appends an out-of-band frame unless that would leave more than
+// pushLimit bytes unread; then it marks the buffer overflowed, drops what it
+// holds and fails, which ends the client's push goroutine.
+func (s *syncBuf) writePush(p []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.overflow && s.b.Len()+len(p) > s.pushLimit {
+		s.overflowLocked()
+	}
+	if s.overflow {
+		return ErrSessionOverflow
+	}
+	_, _ = s.b.Write(p) // bytes.Buffer.Write only fails by panicking
+	return nil
+}
+
+// markOverflow marks the buffer overflowed and releases its contents.
+func (s *syncBuf) markOverflow() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.overflowLocked()
+}
+
+func (s *syncBuf) overflowLocked() {
+	s.overflow = true
+	s.b = bytes.Buffer{}
+}
+
+// overflowed reports whether the session was dropped for falling behind.
+func (s *syncBuf) overflowed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.overflow
+}
+
+// setPushLimit changes pushLimit; n <= 0 restores the default.
+func (s *syncBuf) setPushLimit(n int) {
+	if n <= 0 {
+		n = defaultPushLimit
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pushLimit = n
 }
 
 func (s *syncBuf) Write(p []byte) (int, error) {
@@ -69,7 +133,7 @@ type Session struct {
 // as the default user and speaking RESP2. It is not listed in CLIENT LIST.
 // Call Close when done so subscriptions and watches are released.
 func (s *Server) NewSession() *Session {
-	ss := &Session{s: s, buf: &syncBuf{}}
+	ss := &Session{s: s, buf: &syncBuf{pushLimit: defaultPushLimit}}
 	c := &Client{
 		s:         s,
 		id:        s.nextID.Add(1),
@@ -113,6 +177,9 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	if len(args) == 0 {
 		return resp.Value{}, errors.New("exec: empty command")
 	}
+	if ss.buf.overflowed() {
+		return resp.Value{}, ErrSessionOverflow
+	}
 	argv := make([][]byte, len(args))
 	for i, a := range args {
 		argv[i] = []byte(a)
@@ -148,15 +215,28 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	return v, nil
 }
 
+// SetPushLimit sets how many bytes of unread push frames the session may
+// hold before it is dropped with ErrSessionOverflow (default 8 MiB); n <= 0
+// restores the default. Set it before subscribing.
+func (ss *Session) SetPushLimit(n int) { ss.buf.setPushLimit(n) }
+
 // ReadPush returns the next frame the server sent to this session (typically
-// a pub/sub message), waiting up to timeout for one to arrive.
+// a pub/sub message), waiting up to timeout for one to arrive. It returns
+// ErrNoPush when none arrives in time, and ErrSessionOverflow once the
+// session was dropped for letting too many pushes pile up unread.
 func (ss *Session) ReadPush(timeout time.Duration) (resp.Value, error) {
 	deadline := time.Now().Add(timeout)
 	for ss.r.Buffered() == 0 && ss.buf.len() == 0 {
+		if ss.buf.overflowed() {
+			return resp.Value{}, ErrSessionOverflow
+		}
 		if time.Now().After(deadline) {
-			return resp.Value{}, errors.New("exec: no push before timeout")
+			return resp.Value{}, ErrNoPush
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if ss.buf.overflowed() {
+		return resp.Value{}, ErrSessionOverflow
 	}
 	v, err := ss.r.ReadValue()
 	if err != nil {

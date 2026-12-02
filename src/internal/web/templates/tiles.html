@@ -9,12 +9,11 @@
   <section class="tile"><h2>hit rate</h2><p class="big mono">{{template "stat" .HitRate}}</p></section>
   <section class="tile"><h2>evictions</h2><p class="big mono">{{template "stat" .Evicted}}</p></section>
   <section class="tile"><h2>expired</h2><p class="big mono">{{template "stat" .Expired}}</p></section>
+  <section class="tile"><h2>keys</h2><p class="big mono">{{template "stat" .Keys}}</p><p><a href="/keyspace">Keyspace overview</a></p></section>
   <section class="tile"><h2>role</h2><p class="big mono">{{template "stat" .Role}}</p></section>
 </div>
 <div class="sparks">{{range .Sparks}}
-  <figure class="spark"><figcaption><span>{{.Label}}</span><span class="muted mono">peak {{.Max}}</span></figcaption>
-    <svg viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Label}}, last 5 minutes, peak {{.Max}}" preserveAspectRatio="none">{{if .Points}}<polyline class="spark-line" points="{{.Points}}"/>{{end}}</svg>
-  </figure>{{end}}
+  {{template "spark" .}}{{end}}
 </div>
 <section class="heat"><h2>Shard activity <span class="muted">ops in the last second; outline = waited on lock</span></h2>
   <svg viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="2" fill-opacity="{{.Opacity}}"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
@@ -24,3 +23,7 @@
 </section>{{end}}
 
 {{define "stat"}}{{if .Dash}}<span role="img" aria-label="not available">—</span>{{else}}{{.}}{{end}}{{end}}
+
+{{define "spark"}}<figure class="spark"><figcaption><span>{{.Label}}</span><span class="muted mono">peak {{.Max}}</span></figcaption>
+    <svg viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Label}}, {{.Span}}, peak {{.Max}}" preserveAspectRatio="none"{{if .Chart}} data-chart="{{.Chart}}"{{end}}>{{if .Points}}<polyline class="spark-line" points="{{.Points}}"/>{{end}}</svg>
+  </figure>{{end}}
