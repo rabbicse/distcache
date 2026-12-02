@@ -5,6 +5,9 @@
   {{else if eq .Viewer "hash"}}{{template "viewer-hash" .Hash}}
   {{else if eq .Viewer "list"}}{{template "viewer-list" .List}}
   {{else if eq .Viewer "set"}}{{template "viewer-set" .Set}}
+  {{else if eq .Viewer "zset"}}{{template "viewer-zset" .Zset}}
+  {{else if eq .Viewer "stream"}}{{template "viewer-stream" .Stream}}
+  {{else if eq .Viewer "hll"}}{{template "viewer-hll" .HLL}}
   {{else}}<div class="viewer viewer-soon" data-viewer="{{.Viewer}}"><p class="muted">The {{.Viewer}} viewer coming soon; use the console to inspect this key.</p></div>{{end}}
 </section>{{end}}
 
@@ -55,4 +58,31 @@
   {{range .Rows}}<tr><td class="data set-member">{{.Member}}</td></tr>
   {{end}}</tbody></table>
   {{if not .Note}}{{template "pager" .}}{{end}}
+</div>{{end}}
+
+
+{{define "viewer-zset"}}<div class="viewer" data-viewer="zset">
+  <div class="chart-wrap">{{template "hbars" .Chart}}</div>
+  {{if .Geo}}<details class="map-tab" open><summary>Map</summary><div class="chart-wrap">{{template "scatter" .Map}}</div></details>{{end}}
+  <table class="key-table"><thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col">Score</th>{{if .Geo}}<th scope="col">Longitude</th><th scope="col">Latitude</th>{{end}}</tr></thead><tbody>
+  {{range .Rows}}<tr><td>{{.Rank}}</td><td class="data zset-member">{{.Member}}</td><td class="zset-score">{{.Score}}</td>{{if $.Geo}}<td>{{if .HasPos}}{{.Lon}}{{end}}</td><td>{{if .HasPos}}{{.Lat}}{{end}}</td>{{end}}</tr>
+  {{end}}</tbody></table>
+  {{template "pager" .}}
+</div>{{end}}
+
+{{define "viewer-stream"}}<div class="viewer" data-viewer="stream">
+  <div class="chart-wrap">{{template "timeline" .Timeline}}</div>
+  <table class="key-table"><thead><tr><th scope="col">ID</th><th scope="col">Fields</th></tr></thead><tbody>
+  {{range .Rows}}<tr><td class="mono stream-id">{{.ID}}</td><td class="data">{{range .Fields}}<span class="chip">{{.Name}}={{.Value}}</span> {{end}}</td></tr>
+  {{end}}</tbody></table>
+  <nav class="pager" aria-label="Pages">{{if .First}}<a class="first" href="{{.First}}">First page</a>{{end}}{{if .Next}}<a class="next" href="{{.Next}}">Next</a>{{end}}</nav>
+  <section class="groups"><h3>Consumer groups</h3>
+  {{if .Groups}}<table class="key-table"><thead><tr><th scope="col">Group</th><th scope="col">Consumers</th><th scope="col">Pending</th><th scope="col">Last delivered ID</th><th scope="col">Lag</th></tr></thead><tbody>
+  {{range .Groups}}<tr><td class="data">{{.Name}}</td><td>{{.Consumers}}</td><td class="group-pending">{{.Pending}}</td><td class="mono">{{.LastID}}</td><td>{{.Lag}}</td></tr>
+  {{end}}</tbody></table>{{else}}<p class="muted">No consumer groups.</p>{{end}}</section>
+</div>{{end}}
+
+{{define "viewer-hll"}}<div class="viewer" data-viewer="hll">
+  <div class="key-card"><dl><div><dt>PFCOUNT</dt><dd class="pfcount">{{.Count}}</dd></div></dl></div>
+  <p class="muted">A HyperLogLog estimates the number of distinct elements added; it cannot list them.</p>
 </div>{{end}}

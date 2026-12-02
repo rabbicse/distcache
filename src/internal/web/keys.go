@@ -4,9 +4,8 @@
 //
 // Key names travel in URLs as base64url without padding (the k parameter), so
 // any byte string round-trips. Names and values reach HTML only through
-// html/template; binary data is shown as hex. Viewers for the remaining types
-// (zset, stream, geo, HLL) plug in at fillViewer and until then render the
-// header card with a placeholder.
+// html/template; binary data is shown as hex. The zset, stream, geo and HLL
+// viewers live in keys_views.go and plug in at fillViewer.
 package web
 
 import (
@@ -322,12 +321,26 @@ type keyView struct {
 	Hash   *hashView
 	List   *listView
 	Set    *setView
+	Zset   *zsetView
+	Stream *streamView
+	HLL    *hllView
 }
 
 // keyQuery carries the paging parameters of a key page request.
 type keyQuery struct {
 	Key, Cursor, View string
-	Page              int
+	// After is the stream ID a stream page starts after; empty for the first page.
+	After string
+	Page  int
+}
+
+// hrefAfter builds a link to the same stream key starting after id.
+func (q keyQuery) hrefAfter(id string) string {
+	v := url.Values{"k": {encodeKey(q.Key)}}
+	if id != "" {
+		v.Set("after", id)
+	}
+	return "/key?" + v.Encode()
 }
 
 // href builds a link to the same key with the given paging parameters.
@@ -361,6 +374,13 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	q := keyQuery{Key: key, Cursor: qs.Get("cursor"), View: qs.Get("view"), Page: 1}
 	if q.Cursor == "" {
 		q.Cursor = "0"
+	}
+	if after := qs.Get("after"); after != "" {
+		if !streamAfterRe.MatchString(after) {
+			c.renderError(w, http.StatusBadRequest, "Invalid stream ID")
+			return
+		}
+		q.After = after
 	}
 	if n, err := strconv.Atoi(qs.Get("page")); err == nil && n > 1 {
 		q.Page = n
@@ -396,20 +416,33 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	c.render(w, http.StatusOK, "layout.html", p)
 }
 
-// fillViewer loads the type-specific part of the key page. New viewers
-// (zset, stream, geo, HLL) add a case here and a template under key.html;
-// other types keep the placeholder.
+// fillViewer loads the type-specific part of the key page. A new viewer adds
+// a case here and a template under key.html. A string holding a HyperLogLog
+// switches kv.Viewer to "hll".
 func fillViewer(s *session, kv *keyView, q keyQuery) error {
 	var err error
 	switch kv.Header.Type {
 	case "string":
-		kv.Str, err = loadString(s, kv.Header, q)
+		var hll bool
+		if hll, err = isHLL(s, kv.Header.Key); err == nil && hll {
+			if kv.HLL, err = loadHLL(s, kv.Header.Key); err == nil && kv.HLL != nil {
+				kv.Viewer = "hll"
+				return nil
+			}
+		}
+		if err == nil {
+			kv.Str, err = loadString(s, kv.Header, q)
+		}
 	case "hash":
 		kv.Hash, err = loadHash(s, kv.Header, q)
 	case "list":
 		kv.List, err = loadList(s, kv.Header, q)
 	case "set":
 		kv.Set, err = loadSet(s, kv.Header, q)
+	case "zset":
+		kv.Zset, err = loadZset(s, kv.Header, q)
+	case "stream":
+		kv.Stream, err = loadStream(s, kv.Header, q)
 	}
 	return err
 }

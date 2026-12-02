@@ -238,7 +238,7 @@ func TestKeys_EachTypeRenders(t *testing.T) {
 		{"hash", "hash", []string{"f1", "v1", `data-chart="hash value length"`}},
 		{"list", "list", []string{"items 1 to 3 of 3", `data-chart="list position"`, ">y<"}},
 		{"set", "set", []string{"m1", "Random sample"}},
-		{"zset", "zset", []string{"viewer coming"}},
+		{"zset", "zset", []string{`data-chart="zset-bars"`}},
 	}
 	for _, tc := range tests {
 		code, body := e.get("/key?k="+encodeKey(tc.key), nil)
