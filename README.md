@@ -15,19 +15,23 @@
 
 ---
 
-Redis runs every command on one thread. DistCache splits the keyspace into
-256 shards, each with its own lock, and runs commands on different shards at
-the same time. Behaviour and replies follow Redis 8.4: 247 commands, Lua
-scripting, functions, transactions, pub/sub, streams, persistence and
-replication.
+> **Not single-threaded.** Redis executes every command on one main thread
+> (its `io-threads` only parallelise network I/O). DistCache executes
+> commands on all cores at once: the keyspace is split into 256 shards, each
+> with its own lock, and commands on different shards run in parallel.
+
+Behaviour and replies follow Redis 8.4: 247 commands, Lua scripting,
+functions, transactions, pub/sub, streams, persistence and replication.
 
 ## Why DistCache
 
 - **Drop-in.** `redis-cli`, go-redis, Jedis, redis-py and ioredis connect
   as they would to Redis. Replies are checked against a real Redis 8.4 in
   differential tests.
-- **Multi-core.** A command locks only the shards its keys live on.
-  Commands on other keys keep running.
+- **Multi-threaded command execution.** A command locks only the shards its
+  keys live on, so commands on other keys run at the same time on other
+  cores, and reads run in parallel even on the same shard. Writes to one hot
+  key still take turns, and Lua scripts lock every shard.
 - **One slow command does not stall everyone.** While one client ran a
   long `SINTERCARD` in a loop, Redis served about 1,000 `GET`s per second
   to the others. DistCache kept serving about 186,000.

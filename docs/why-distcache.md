@@ -8,6 +8,33 @@ fit, where Redis still is, and how to try one in place of the other.
 All numbers come from [benchmarks.md](benchmarks.md), which gives the
 machine, method and raw output for each.
 
+## The big difference: DistCache is not single-threaded
+
+> **Redis executes commands on one thread. DistCache executes them on every
+> core at the same time.**
+
+In Redis, one main thread runs every command, one after another. Since
+Redis 6 the `io-threads` option spreads reading requests, parsing them and
+writing replies over several threads, but the commands themselves still run
+one at a time on the main thread. A Redis server uses about one core for
+its work, however many it has, and a slow command makes every other client
+wait.
+
+DistCache gives each connection its own goroutine, and Go runs those
+goroutines on all cores. The keyspace is split into 256 shards, each with
+its own read/write lock, and a command locks only the shards its keys are
+on. So:
+
+- commands on keys in different shards run at the same time, on different
+  cores;
+- reads run at the same time even on the same shard;
+- a slow command holds up only the clients that need its shards.
+
+Two limits apply. Writes to the same shard (above all, to one hot key) still
+take turns. And a Lua script locks every shard while it runs, so scripts
+behave as they do in Redis. The rest of this page shows what the design
+gains and where it does not help.
+
 ## In short
 
 Choose DistCache when:
