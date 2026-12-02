@@ -1,7 +1,7 @@
 # Web console
 
 The console is built into the server binary and lives in
-[internal/web](../../internal/web): Go `html/template` pages with htmx, embedded
+[src/internal/web](../../src/internal/web): Go `html/template` pages with htmx, embedded
 with `go:embed`. There is no separate front-end project and nothing to build
 here.
 

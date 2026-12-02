@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the release archives for every supported platform into dist/.
 #
-#   scripts/release.sh            # version taken from internal/server/server.go
+#   scripts/release.sh            # version taken from src/internal/server/server.go
 #   VERSION=1.2.0 scripts/release.sh
 #   TARGETS="linux/amd64 windows/amd64" scripts/release.sh
 #
@@ -16,7 +16,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-SOURCE_VERSION="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' internal/server/server.go | head -n 1)"
+SOURCE_VERSION="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
 VERSION="${VERSION:-$SOURCE_VERSION}"
 VERSION="${VERSION#v}"
 if [ -z "$VERSION" ]; then
@@ -25,7 +25,7 @@ if [ -z "$VERSION" ]; then
 fi
 TARGETS="${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64}"
 DIST="$ROOT/dist"
-LDFLAGS="-s -w -X github.com/rabbicse/distcache/internal/server.Version=$VERSION"
+LDFLAGS="-s -w -X github.com/rabbicse/distcache/src/internal/server.Version=$VERSION"
 
 rm -rf "$DIST"
 mkdir -p "$DIST"
@@ -41,7 +41,7 @@ for target in $TARGETS; do
   mkdir -p "$stage"
   for bin in distcache-server distcache-bench; do
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-      go build -trimpath -ldflags "$LDFLAGS" -o "$stage/$bin$ext" "./cmd/$bin"
+      go build -trimpath -ldflags "$LDFLAGS" -o "$stage/$bin$ext" "./src/cmd/$bin"
   done
   cp LICENSE NOTICE README.md deploy/distcache.conf "$stage/"
   if [ "$os" = linux ]; then

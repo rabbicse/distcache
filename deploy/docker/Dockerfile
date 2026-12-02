@@ -14,11 +14,10 @@ ARG TARGETARCH
 ARG VERSION=
 WORKDIR /src
 COPY go.mod ./
-COPY cmd ./cmd
-COPY internal ./internal
+COPY src ./src
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/internal/server.Version=$VERSION}" \
-      -o /out/distcache-server ./cmd/distcache-server \
+      -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/server.Version=$VERSION}" \
+      -o /out/distcache-server ./src/cmd/distcache-server \
     && mkdir /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot

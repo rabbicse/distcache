@@ -1,0 +1,503 @@
+// Package server implements the DistCache network server: connection
+// handling, the command dispatcher and every Redis command family.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/config"
+	"github.com/rabbicse/distcache/src/internal/logger"
+	"github.com/rabbicse/distcache/src/internal/storage"
+)
+
+// Version is the DistCache version. It is a variable so release builds can
+// set it with -ldflags "-X .../internal/server.Version=x.y.z" (see
+// scripts/release.sh).
+var Version = "1.0.0"
+
+// RedisVersion is the Redis version whose command set and replies DistCache
+// implements (reported to clients).
+const RedisVersion = "8.4.0"
+
+type stats struct {
+	commands          atomic.Int64
+	connections       atomic.Int64
+	rejected          atomic.Int64
+	expiredKeys       atomic.Int64
+	evictedKeys       atomic.Int64
+	keyspaceHits      atomic.Int64
+	keyspaceMisses    atomic.Int64
+	netInput          atomic.Int64
+	netOutput         atomic.Int64
+	pubsubMessages    atomic.Int64
+	errorReplies      atomic.Int64
+	totalBlocking     atomic.Int64
+	opsSamples        [16]int64
+	opsSampleIdx      int
+	lastOpsCount      int64
+	instantaneousOps  atomic.Int64
+	expiredStalePerc  atomic.Int64
+	totalReadsProc    atomic.Int64
+	totalWritesProc   atomic.Int64
+	syncFull          atomic.Int64
+	syncPartialOK     atomic.Int64
+	syncPartialErr    atomic.Int64
+	evictedClients    atomic.Int64
+	unexpectedErrors  atomic.Int64
+	dirtySinceSave    atomic.Int64
+	lastSaveTime      atomic.Int64
+	lastBgsaveOK      atomic.Bool
+	lastBgsaveSeconds atomic.Int64
+	aofRewrites       atomic.Int64
+	lastAofRewriteOK  atomic.Bool
+}
+
+// Server is a DistCache instance.
+type Server struct {
+	cfg      *config.Config
+	keyspace *storage.Keyspace // sharded data; callers hold shard locks
+	log      *slog.Logger
+	commands map[string]*Command
+
+	lnMu      sync.Mutex // guards listeners
+	listeners []net.Listener
+
+	// expireHook is onKeyExpired as a function value, built once so a
+	// command's database handle does not allocate a closure.
+	expireHook storage.ExpireHook
+
+	// unixTime is the wall clock in seconds, refreshed by the cron. Client
+	// idle tracking reads it instead of the system clock on every command.
+	unixTime atomic.Int64
+
+	clientsMu sync.RWMutex // guards clients
+	clients   map[int64]*Client
+	nextID    atomic.Int64
+
+	stats       stats
+	pubsub      *pubsubHub
+	blocker     *blocker
+	watches     *watchRegistry
+	propagator  *propagator
+	replication *replication
+	scripts     *scriptEngine
+	slowlog     *slowlog
+
+	monitorsMu sync.RWMutex // guards monitors
+	monitors   map[*Client]struct{}
+	monitorN   atomic.Int32
+
+	runID        string
+	startTime    time.Time
+	loading      atomic.Bool
+	bgsave       atomic.Bool
+	aofRewriting atomic.Bool
+	closing      atomic.Bool
+	pauseMu      sync.RWMutex
+	pauseEnd     atomic.Int64
+	pauseAll     atomic.Bool
+
+	// execGate is read-held by every client command while it executes;
+	// shutdown write-locks it to wait for in-flight commands before the final
+	// save, so no write is acknowledged after the save point.
+	execGate sync.RWMutex
+	// execStopped is set while shutdown waits for or holds execGate: client
+	// commands are refused (their connection closes without a reply) and
+	// blocked clients give up.
+	execStopped atomic.Bool
+	shutdownMu  sync.Mutex // serialises shutdown attempts (SHUTDOWN may abort)
+
+	done     chan struct{}
+	doneOnce sync.Once
+	wg       sync.WaitGroup
+	ready    chan struct{}
+	addr     atomic.Value // string
+}
+
+// New creates a server from a configuration.
+func New(cfg *config.Config, log *slog.Logger) *Server {
+	if log == nil {
+		log = logger.Discard()
+	}
+	ks := storage.New(cfg.Shards, cfg.Databases)
+	ks.LFULogFactor.Store(cfg.LFULogFactor.Load())
+	ks.LFUDecayTime.Store(cfg.LFUDecayTime.Load())
+	var id [20]byte
+	_, _ = rand.Read(id[:])
+	s := &Server{
+		cfg:       cfg,
+		keyspace:  ks,
+		log:       log,
+		clients:   make(map[int64]*Client),
+		monitors:  make(map[*Client]struct{}),
+		runID:     hex.EncodeToString(id[:]),
+		startTime: time.Now(),
+		done:      make(chan struct{}),
+		ready:     make(chan struct{}),
+	}
+	s.unixTime.Store(time.Now().Unix())
+	s.expireHook = s.onKeyExpired
+	s.stats.lastSaveTime.Store(time.Now().Unix())
+	s.stats.lastBgsaveOK.Store(true)
+	s.stats.lastAofRewriteOK.Store(true)
+	s.pubsub = newPubsubHub()
+	s.blocker = newBlocker()
+	s.watches = newWatchRegistry()
+	s.slowlog = newSlowlog()
+	s.propagator = newPropagator(s)
+	s.replication = newReplication(s)
+	s.scripts = newScriptEngine(s)
+	s.registerCommands()
+	return s
+}
+
+// SetClock replaces the data-path clock used for expiry, TTLs, LRU/LFU and
+// stream IDs. Call it before Start; it delegates to the keyspace so there is
+// a single source of truth. Wall-clock observability (client ages, slowlog,
+// uptime, latency) keeps using real time.
+func (s *Server) SetClock(now func() time.Time) { s.keyspace.SetClock(now) }
+
+// Now returns the current data-path time (see SetClock).
+func (s *Server) Now() time.Time { return s.keyspace.Now() }
+
+// Config returns the live configuration.
+func (s *Server) Config() *config.Config { return s.cfg }
+
+// Keyspace exposes the dataset (tests, embedding).
+func (s *Server) Keyspace() *storage.Keyspace { return s.keyspace }
+
+// Addr returns the first listening address once Start has bound it.
+func (s *Server) Addr() string {
+	if v, ok := s.addr.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+// Ready is closed once the server accepts connections.
+func (s *Server) Ready() <-chan struct{} { return s.ready }
+
+// Start loads persisted data, binds listeners and serves until Shutdown.
+func (s *Server) Start() error {
+	if err := s.loadData(); err != nil {
+		return err
+	}
+	if s.cfg.AppendOnly.Load() {
+		if err := s.propagator.openAOF(); err != nil {
+			return fmt.Errorf("open AOF: %w", err)
+		}
+	}
+	var lns []net.Listener
+	for _, b := range s.cfg.Bind {
+		if b == "*" {
+			b = "0.0.0.0"
+		}
+		if b == "-::*" || b == "::*" {
+			b = "::"
+		}
+		addr := net.JoinHostPort(b, strconv.Itoa(s.cfg.Port))
+		lc := net.ListenConfig{KeepAlive: time.Duration(s.cfg.TCPKeepAlive.Load()) * time.Second}
+		ln, err := lc.Listen(context.Background(), "tcp", addr)
+		if err != nil {
+			for _, l := range lns {
+				_ = l.Close() // best-effort: cleanup after failure or teardown
+			}
+			return err
+		}
+		lns = append(lns, ln)
+	}
+	if s.cfg.UnixSocket != "" {
+		_ = os.Remove(s.cfg.UnixSocket)
+		ln, err := net.Listen("unix", s.cfg.UnixSocket)
+		if err != nil {
+			return err
+		}
+		lns = append(lns, ln)
+	}
+	if len(lns) == 0 {
+		return errors.New("no listeners configured")
+	}
+	s.lnMu.Lock()
+	s.listeners = lns
+	s.lnMu.Unlock()
+	s.addr.Store(lns[0].Addr().String())
+	if s.cfg.PidFile != "" {
+		_ = os.WriteFile(s.cfg.PidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644)
+	}
+	s.log.Info("DistCache ready to accept connections", "version", Version, "addr", s.Addr(),
+		"shards", s.keyspace.NumShards(), "databases", s.keyspace.NumDB)
+	s.wg.Add(1)
+	go s.cron()
+	if ro := s.cfg.ReplicaOf; ro != "" {
+		var host, port string
+		if _, err := fmt.Sscan(ro, &host, &port); err == nil {
+			s.replication.startReplica(host, port)
+		}
+	}
+	close(s.ready)
+	errCh := make(chan error, len(lns))
+	for _, ln := range lns {
+		ln := ln
+		go func() { errCh <- s.acceptLoop(ln) }()
+	}
+	var firstErr error
+	for range lns {
+		if err := <-errCh; err != nil && firstErr == nil && !s.closing.Load() {
+			firstErr = err
+		}
+	}
+	s.wg.Wait()
+	return firstErr
+}
+
+func (s *Server) acceptLoop(ln net.Listener) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if s.closing.Load() {
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			return err
+		}
+		s.stats.connections.Add(1)
+		if s.rejectProtected(conn) {
+			continue
+		}
+		s.clientsMu.RLock()
+		n := int64(len(s.clients))
+		s.clientsMu.RUnlock()
+		if n >= s.cfg.MaxClients.Load() {
+			s.stats.rejected.Add(1)
+			_, _ = conn.Write([]byte("-ERR max number of clients reached\r\n"))
+			_ = conn.Close() // best-effort: cleanup after failure or teardown
+			continue
+		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		cl := s.newClient(conn)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.serveClient(cl)
+		}()
+	}
+}
+
+// Shutdown stops accepting connections, optionally saves, and closes all
+// clients.
+func (s *Server) Shutdown(save bool) error { return s.shutdown(save, false) }
+
+// shutdown stops command execution, waits for in-flight commands, saves when
+// save is set, then flushes and closes the AOF and closes every connection,
+// so every acknowledged write is persisted. With abortOnSaveErr (SHUTDOWN) a
+// failed save resumes execution and returns the error instead.
+func (s *Server) shutdown(save, abortOnSaveErr bool) error {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.closing.Load() {
+		return nil
+	}
+	s.stopExecution()
+	defer s.execGate.Unlock()
+	var err error
+	if save {
+		if e := s.saveSync(); e != nil {
+			s.log.Warn("error saving on shutdown", "err", e)
+			if abortOnSaveErr {
+				s.execStopped.Store(false)
+				return e
+			}
+			err = e
+		}
+	}
+	s.doneOnce.Do(func() {
+		s.closing.Store(true)
+		s.lnMu.Lock()
+		for _, ln := range s.listeners {
+			_ = ln.Close() // best-effort: cleanup after failure or teardown
+		}
+		s.lnMu.Unlock()
+		s.replication.stop()
+		s.propagator.closeAOF()
+		close(s.done)
+		s.clientsMu.RLock()
+		for _, c := range s.clients {
+			_ = c.conn.Close() // best-effort: teardown
+		}
+		s.clientsMu.RUnlock()
+		if s.cfg.UnixSocket != "" {
+			_ = os.Remove(s.cfg.UnixSocket)
+		}
+		if s.cfg.PidFile != "" {
+			_ = os.Remove(s.cfg.PidFile)
+		}
+		s.log.Info("DistCache is now ready to exit, bye bye...")
+	})
+	return err
+}
+
+// stopExecution refuses new client commands and returns once every in-flight
+// one has finished, holding execGate for writing. Blocked clients are woken
+// to give up and running scripts are killed, so neither can stall shutdown.
+func (s *Server) stopExecution() {
+	s.execStopped.Store(true)
+	locked := make(chan struct{})
+	go func() {
+		s.execGate.Lock()
+		close(locked)
+	}()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		s.blocker.signalAll()
+		s.scripts.killAll()
+		select {
+		case <-locked:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// beginCommand admits one client command, holding execGate for reading until
+// endCommand. It returns false once shutdown has stopped execution.
+func (s *Server) beginCommand() bool {
+	s.execGate.RLock()
+	if s.execStopped.Load() {
+		s.execGate.RUnlock()
+		return false
+	}
+	return true
+}
+
+// endCommand ends a command admitted by beginCommand.
+func (s *Server) endCommand() { s.execGate.RUnlock() }
+
+// cron runs periodic tasks: clock update, active expiry, stats, auto-save,
+// client timeouts and replication heartbeats.
+func (s *Server) cron() {
+	defer s.wg.Done()
+	hz := s.cfg.Hz.Load()
+	tick := time.NewTicker(time.Second / time.Duration(hz))
+	defer tick.Stop()
+	var loops int64
+	shardCursor := 0
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-tick.C:
+		}
+		loops++
+		now := time.Now()
+		s.unixTime.Store(now.Unix())
+		dataNow := s.Now()
+		s.keyspace.Clock.Store(uint32(dataNow.Unix()))
+		s.keyspace.SetTime(dataNow)
+		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
+		s.keyspace.LFUDecayTime.Store(s.cfg.LFUDecayTime.Load())
+		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() {
+			shardCursor = s.activeExpireCycle(shardCursor)
+		}
+		curHz := s.cfg.Hz.Load()
+		if curHz != hz && curHz > 0 {
+			hz = curHz
+			tick.Reset(time.Second / time.Duration(hz))
+		}
+		every := hz / 10
+		if every < 1 {
+			every = 1
+		}
+		if loops%every == 0 { // ~100ms
+			s.sampleOps()
+			s.checkClientTimeouts(now)
+		}
+		if loops%hz == 0 { // ~1s
+			s.checkSaveRules(now)
+			s.replication.cron()
+			s.propagator.cron()
+			if s.cfg.MaxMemory.Load() > 0 && !s.replication.isReplica() {
+				s.performEvictions()
+			}
+		}
+	}
+}
+
+func (s *Server) sampleOps() {
+	cur := s.stats.commands.Load()
+	d := cur - s.stats.lastOpsCount
+	s.stats.lastOpsCount = cur
+	s.stats.opsSamples[s.stats.opsSampleIdx%len(s.stats.opsSamples)] = d
+	s.stats.opsSampleIdx++
+	var sum int64
+	for _, v := range s.stats.opsSamples {
+		sum += v
+	}
+	n := int64(len(s.stats.opsSamples))
+	if int64(s.stats.opsSampleIdx) < n {
+		n = int64(s.stats.opsSampleIdx)
+	}
+	if n > 0 {
+		s.stats.instantaneousOps.Store(sum * 10 / n)
+	}
+}
+
+func (s *Server) checkClientTimeouts(now time.Time) {
+	to := s.cfg.Timeout.Load()
+	if to <= 0 {
+		return
+	}
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	for _, c := range s.clients {
+		if c.isMaster || c.isReplica || c.inPubSub() || c.blockedNow.Load() {
+			continue
+		}
+		if now.Unix()-c.lastInteraction.Load() > to {
+			_ = c.conn.Close() // best-effort: teardown
+		}
+	}
+}
+
+func (s *Server) checkSaveRules(now time.Time) {
+	if s.bgsave.Load() || s.aofRewriting.Load() {
+		return
+	}
+	dirty := s.stats.dirtySinceSave.Load()
+	if dirty == 0 {
+		return
+	}
+	elapsed := now.Unix() - s.stats.lastSaveTime.Load()
+	s.cfg.GetString(func(c *config.Config) string {
+		for _, r := range c.Save {
+			if elapsed >= r[0] && dirty >= r[1] {
+				go func() { _ = s.bgSave() }()
+				break
+			}
+		}
+		return ""
+	})
+}
+
+func (s *Server) clientCount() int {
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	return len(s.clients)
+}

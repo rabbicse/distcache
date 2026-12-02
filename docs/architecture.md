@@ -73,7 +73,7 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant G as serveClient goroutine<br/>(client.go)
-    participant R as RESP reader<br/>(internal/resp)
+    participant R as RESP reader<br/>(src/internal/resp)
     participant D as processCommand<br/>(dispatch.go)
     participant K as Shards<br/>(storage/keyspace.go)
     participant H as Handler<br/>(cmd_*.go)
@@ -226,7 +226,7 @@ There is no TLS on the Redis port and there are no per-user permissions yet.
 
 ## 8. Web console
 
-`internal/web` holds a built-in console: login against `requirepass`, a live
+`src/internal/web` holds a built-in console: login against `requirepass`, a live
 dashboard fed by server-sent events, and a command console. It talks to the
 server through an in-process session (`server.Session`), so its commands
 take the same path as any client's. The package is complete enough to test
@@ -238,18 +238,18 @@ is in [superpowers/specs/2026-11-10-web-console-design.md](superpowers/specs/202
 
 | Layer | Package / file |
 |---|---|
-| Entry points | `cmd/distcache-server`, `cmd/distcache-bench` |
-| Config (live, atomics), logging | `internal/config`, `internal/logger` |
-| Wire protocol | `internal/resp` |
-| Connection, dispatch, commands | `internal/server` (`client.go`, `dispatch.go`, `commands.go`, `cmd_*.go`) |
-| Keyspace, eviction, codec | `internal/storage` |
-| Data structures | `internal/ds` (list, hash, set, zset, stream, HLL, geo, glob) |
-| Scripting | `internal/lua`, `internal/server/scripting.go` |
-| Test helpers | `internal/testutil`, `test/e2e` |
+| Entry points | `src/cmd/distcache-server`, `src/cmd/distcache-bench` |
+| Config (live, atomics), logging | `src/internal/config`, `src/internal/logger` |
+| Wire protocol | `src/internal/resp` |
+| Connection, dispatch, commands | `src/internal/server` (`client.go`, `dispatch.go`, `commands.go`, `cmd_*.go`) |
+| Keyspace, eviction, codec | `src/internal/storage` |
+| Data structures | `src/internal/ds` (list, hash, set, zset, stream, HLL, geo, glob) |
+| Scripting | `src/internal/lua`, `src/internal/server/scripting.go` |
+| Test helpers | `src/internal/testutil`, `src/test/e2e` |
 | Client examples | `examples/` (Go, Java, Python, Node) |
-| Web console | `internal/web` (templates and static files embedded in the binary) |
+| Web console | `src/internal/web` (templates and static files embedded in the binary) |
 | Packaging | `deploy/docker`, `deploy/kubernetes`, `deploy/systemd`, `deploy/distcache.conf`, `scripts/release.sh` |
-| Benchmarks, generated docs | `scripts/bench.sh`, `scripts/bench-slow-command.sh`, `scripts/gencommands` |
+| Benchmarks, generated docs | `scripts/bench.sh`, `scripts/bench-slow-command.sh`, `src/cmd/gencommands` |
 
 ## 10. Where this is heading
 

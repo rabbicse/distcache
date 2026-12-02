@@ -1,0 +1,538 @@
+// Ordered propagation of write effects to the AOF, backlog and replicas.
+
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/storage"
+)
+
+// propagator turns executed write commands into a single ordered RESP
+// stream that feeds the append-only file, the replication backlog and every
+// connected replica. It is invoked while the writer still holds its shard
+// locks, so commands touching the same key are always logged in execution
+// order.
+type propagator struct {
+	server *Server
+	mu     sync.Mutex
+
+	lastDB int
+	offset int64 // master_repl_offset
+
+	backlog  *backlog
+	replicas map[*replicaConn]struct{}
+
+	aofFile   *os.File
+	aofBuf    []byte
+	aofSignal chan struct{}
+	aofErr    error
+	// aofErrMsg mirrors aofErr for the lock-free MISCONF check on the
+	// command path; nil while the AOF is healthy.
+	aofErrMsg atomic.Pointer[string]
+	aofSize   int64
+	lastFsync time.Time
+	rewrite   *bytes.Buffer
+	// everActive is set, and never cleared, the first time the stream gets a
+	// consumer (the AOF, a rewrite or the replication backlog). Until then
+	// propagate returns without taking mu, so a server used purely as a
+	// cache does not serialize its writes on this lock. It is set under mu
+	// at the snapshot point that starts the consumer, while writers are
+	// excluded from the shards being captured: a write therefore either
+	// lands in that snapshot or sees the flag.
+	everActive atomic.Bool
+
+	writerOnce sync.Once
+	writerDone chan struct{}
+}
+
+func newPropagator(s *Server) *propagator {
+	return &propagator{server: s, lastDB: -1, replicas: map[*replicaConn]struct{}{},
+		aofSignal: make(chan struct{}, 1), writerDone: make(chan struct{})}
+}
+
+func (p *propagator) active() bool {
+	return p.aofFile != nil || p.backlog != nil || p.rewrite != nil
+}
+
+var (
+	bMulti = []byte("MULTI")
+	bExec  = []byte("EXEC")
+)
+
+// propagate encodes and distributes commands. wrap forces MULTI/EXEC.
+func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
+	if len(cmds) == 0 || !p.everActive.Load() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.active() {
+		return
+	}
+	var buf []byte
+	if len(cmds) > 1 {
+		wrap = true
+	}
+	if wrap {
+		// The SELECT must precede MULTI.
+		if cmds[0].db != p.lastDB {
+			buf = resp.AppendCommand(buf, []byte("SELECT"), []byte(strconv.Itoa(cmds[0].db)))
+			p.lastDB = cmds[0].db
+		}
+		buf = resp.AppendCommand(buf, bMulti)
+	}
+	for _, c := range cmds {
+		if c.db != p.lastDB {
+			buf = resp.AppendCommand(buf, []byte("SELECT"), []byte(strconv.Itoa(c.db)))
+			p.lastDB = c.db
+		}
+		buf = resp.AppendCommand(buf, c.args...)
+	}
+	if wrap {
+		buf = resp.AppendCommand(buf, bExec)
+	}
+	p.feedLocked(buf)
+}
+
+// feedRaw forwards bytes received from our master verbatim (replica side),
+// tracking SELECTs so the database context stays consistent.
+func (p *propagator) feedRaw(buf []byte, selectDB int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if selectDB >= 0 {
+		p.lastDB = selectDB
+	}
+	if !p.active() {
+		p.offset += int64(len(buf))
+		return
+	}
+	p.feedLocked(buf)
+}
+
+func (p *propagator) feedLocked(buf []byte) {
+	p.offset += int64(len(buf))
+	if p.aofFile != nil {
+		p.writeAOF(buf)
+	}
+	if p.rewrite != nil {
+		p.rewrite.Write(buf)
+	}
+	if p.backlog != nil {
+		p.backlog.write(buf)
+		for r := range p.replicas {
+			r.enqueue(buf)
+		}
+	}
+}
+
+// ---- AOF ----
+
+func (p *propagator) aofPath() string {
+	return filepath.Join(p.server.cfg.Dir, p.server.cfg.AppendFilename)
+}
+
+func (p *propagator) openAOF() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aofFile != nil {
+		return nil
+	}
+	f, err := os.OpenFile(p.aofPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	st, _ := f.Stat()
+	if st != nil {
+		p.aofSize = st.Size()
+	}
+	p.everActive.Store(true)
+	p.aofFile = f
+	p.lastDB = -1
+	p.writerOnce.Do(func() { go p.aofWriter() })
+	return nil
+}
+
+func (p *propagator) writeAOF(buf []byte) {
+	if p.server.cfg.AppendFsync == "always" {
+		if len(p.aofBuf) > 0 {
+			p.flushAOFLocked()
+		}
+		n, err := p.aofFile.Write(buf)
+		if err == nil {
+			err = p.aofFile.Sync()
+		}
+		p.aofSize += int64(n)
+		p.setAOFErrLocked(err)
+		return
+	}
+	p.aofBuf = append(p.aofBuf, buf...)
+	select {
+	case p.aofSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (p *propagator) flushAOFLocked() {
+	if p.aofFile == nil || len(p.aofBuf) == 0 {
+		return
+	}
+	n, err := p.aofFile.Write(p.aofBuf)
+	p.aofSize += int64(n)
+	if err != nil {
+		// Cleared only once a later write is fsynced (setAOFErrLocked(nil)).
+		p.setAOFErrLocked(err)
+	} else if p.server.cfg.AppendFsync == "no" {
+		p.setAOFErrLocked(nil)
+	}
+	if cap(p.aofBuf) > 4<<20 {
+		p.aofBuf = nil
+	} else {
+		p.aofBuf = p.aofBuf[:0]
+	}
+}
+
+// aofWriter performs group commit: buffered commands are written as soon as
+// possible (sub-millisecond) and fsynced every second for "everysec".
+func (p *propagator) aofWriter() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-p.server.done:
+			return
+		case <-p.aofSignal:
+			p.mu.Lock()
+			p.flushAOFLocked()
+			p.mu.Unlock()
+		case <-t.C:
+			p.mu.Lock()
+			p.flushAOFLocked()
+			f := p.aofFile
+			fsync := p.server.cfg.AppendFsync == "everysec"
+			p.mu.Unlock()
+			if f != nil && fsync {
+				err := f.Sync()
+				p.mu.Lock()
+				// Clear a recorded error only if nothing failed to reach f.
+				if p.aofFile == f && (err != nil || len(p.aofBuf) == 0) {
+					p.setAOFErrLocked(err)
+				}
+				p.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (p *propagator) cron() {}
+
+func (p *propagator) closeAOF() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aofFile != nil {
+		p.flushAOFLocked()
+		if err := errors.Join(p.aofFile.Sync(), p.aofFile.Close()); err != nil {
+			p.server.log.Warn("closing the AOF failed", "err", err)
+		}
+		p.aofFile = nil
+	}
+	// With the AOF off its write state no longer gates writes.
+	p.setAOFErrLocked(nil)
+}
+
+// setAOFErrLocked records the outcome of an AOF write or fsync: an error
+// makes write commands fail with MISCONF until a later write reaches the disk,
+// like Redis' aof_last_write_status. p.mu must be held.
+func (p *propagator) setAOFErrLocked(err error) {
+	if err == nil {
+		if p.aofErr != nil {
+			p.server.log.Info("AOF write error state cleared")
+		}
+		p.aofErr = nil
+		p.aofErrMsg.Store(nil)
+		return
+	}
+	if p.aofErr == nil {
+		p.server.log.Warn("error writing to the AOF file", "err", err)
+	}
+	p.aofErr = err
+	msg := err.Error()
+	p.aofErrMsg.Store(&msg)
+}
+
+// aofWriteError returns the last AOF write or fsync error message, or "" when
+// the AOF is healthy. It is lock-free for the command path.
+func (p *propagator) aofWriteError() string {
+	if m := p.aofErrMsg.Load(); m != nil {
+		return *m
+	}
+	return ""
+}
+
+func (p *propagator) aofStats() (size int64, enabled bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.aofSize, p.aofFile != nil, p.aofErr
+}
+
+// rewriteAOF builds a compact AOF: a point-in-time snapshot preamble
+// followed by the commands executed while it was being written.
+func (s *Server) rewriteAOF() error {
+	if !s.aofRewriting.CompareAndSwap(false, true) {
+		return errors.New("Background append only file rewriting already in progress")
+	}
+	defer s.aofRewriting.Store(false)
+	p := s.propagator
+	dir := s.cfg.Dir
+	tmp := filepath.Join(dir, fmt.Sprintf("temp-rewriteaof-%d.aof", time.Now().UnixNano()))
+	f, err := os.Create(tmp)
+	if err != nil {
+		s.stats.lastAofRewriteOK.Store(false)
+		return err
+	}
+	s.keyspace.BeginSnapshot(func() {
+		p.mu.Lock()
+		p.everActive.Store(true)
+		p.rewrite = &bytes.Buffer{}
+		p.lastDB = -1
+		p.mu.Unlock()
+	})
+	enc := storage.NewEncoder(f)
+	for i := 0; i < s.keyspace.NumShards(); i++ {
+		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })
+	}
+	s.keyspace.EndSnapshot()
+	for _, code := range s.scripts.libraryCodes() {
+		enc.WriteAux("function", []byte(code))
+	}
+	err = enc.Close()
+	if err == nil {
+		// Drain the rewrite buffer in steps to keep the final switch short.
+		for {
+			p.mu.Lock()
+			if p.rewrite.Len() < 1<<20 {
+				_, err = f.Write(p.rewrite.Bytes())
+				if err == nil {
+					err = f.Sync()
+				}
+				if err == nil {
+					err = p.swapAOFLocked(f, tmp)
+				}
+				p.rewrite = nil
+				p.mu.Unlock()
+				break
+			}
+			chunk := append([]byte(nil), p.rewrite.Bytes()...)
+			p.rewrite.Reset()
+			p.mu.Unlock()
+			if _, err = f.Write(chunk); err != nil {
+				p.mu.Lock()
+				p.rewrite = nil
+				p.mu.Unlock()
+				break
+			}
+		}
+	} else {
+		p.mu.Lock()
+		p.rewrite = nil
+		p.mu.Unlock()
+	}
+	if err != nil {
+		_ = f.Close()      // best-effort: cleanup after failure or teardown
+		_ = os.Remove(tmp) // best-effort: cleanup after failure or teardown
+		s.stats.lastAofRewriteOK.Store(false)
+		s.log.Warn("AOF rewrite failed", "err", err)
+		return err
+	}
+	if !s.cfg.AppendOnly.Load() {
+		// Rewrite requested while AOF is off: keep the file but stop logging.
+		p.mu.Lock()
+		if f := p.aofFile; f != nil {
+			p.aofFile = nil
+			if cerr := f.Close(); cerr != nil {
+				s.log.Warn("closing AOF after rewrite failed", "err", cerr)
+			}
+		}
+		p.mu.Unlock()
+	}
+	s.stats.aofRewrites.Add(1)
+	s.stats.lastAofRewriteOK.Store(true)
+	s.log.Info("Background AOF rewrite finished successfully")
+	return nil
+}
+
+// swapAOFLocked installs the finished rewrite tmp (written through f) as the
+// AOF. Every handle on either file is closed before the rename, which Windows
+// requires, and the AOF is reopened for appending afterwards. p.mu is held
+// throughout, so no write can land between the two files: the bytes still
+// buffered for the old file are already part of the rewrite.
+func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
+	if err := f.Close(); err != nil {
+		return err
+	}
+	hadOld := p.aofFile != nil
+	if hadOld {
+		p.flushAOFLocked()
+		if err := p.aofFile.Close(); err != nil {
+			p.server.log.Warn("closing the old AOF failed", "err", err)
+		}
+		p.aofFile = nil
+	}
+	path := p.aofPath()
+	renameErr := os.Rename(tmp, path)
+	if renameErr == nil {
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			p.server.log.Warn("fsync of the AOF directory failed", "err", err)
+		}
+	} else if !hadOld {
+		return renameErr
+	}
+	// After a failed rename the old file is reopened, so logging carries on
+	// where it was.
+	nf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		p.setAOFErrLocked(err)
+		p.server.log.Warn("reopening the AOF failed, AOF logging stopped", "err", err)
+		return errors.Join(renameErr, err)
+	}
+	p.everActive.Store(true)
+	p.aofFile = nf
+	if st, err := nf.Stat(); err == nil {
+		p.aofSize = st.Size()
+	}
+	if renameErr == nil {
+		p.setAOFErrLocked(nil) // the new file was written and fsynced
+	}
+	p.writerOnce.Do(func() { go p.aofWriter() })
+	return renameErr
+}
+
+// loadAOF replays the append-only file.
+func (s *Server) loadAOF(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = f.Close() }() // best-effort: read-only file
+	cr := &posReader{r: f}
+	br := bufio.NewReaderSize(cr, 1<<16)
+	peek, _ := br.Peek(6)
+	keys := 0
+	if string(peek) == "DCSNAP" {
+		err := storage.DecodeWithAux(br, func(db int, key string, v any, exp int64) error {
+			s.loadKey(db, key, v, exp)
+			keys++
+			return nil
+		}, s.loadAux)
+		if err != nil {
+			return fmt.Errorf("bad AOF preamble: %w", err)
+		}
+	}
+	// The loader replays the server's own log, so it counts as authenticated;
+	// otherwise requirepass would make every replayed command fail with NOAUTH.
+	fake := &Client{s: s, isMaster: true, proto: 2, authed: true, user: "default"}
+	fake.writer = resp.NewWriter(nil, 2)
+	fake.name.Store("aof-loader")
+	fake.setLastCmd("")
+	r := resp.NewReader(br, 1<<16)
+	r.MaxBulkLen = resp.Unlimited
+	r.MaxMultiBulk = resp.Unlimited
+	// pos is the file offset of the next unparsed byte. r normally wraps br
+	// itself (bufio returns a large enough reader unchanged), in which case
+	// its buffer must not be counted twice.
+	pos := func() int64 {
+		n := cr.n - int64(br.Buffered())
+		if r.Underlying() != br {
+			n -= int64(r.Buffered())
+		}
+		return n
+	}
+	cmds := 0
+	refused := 0
+	var firstRefusal string
+	var inMulti bool
+	lastGood := pos()    // end of the last complete command
+	var multiStart int64 // offset of the MULTI that opened the current block
+	for {
+		args, err := r.ReadCommand()
+		if err == io.EOF && pos() == lastGood {
+			break
+		}
+		if err != nil {
+			// Any EOF past lastGood, even inside a "*N" or "$N" header, is a
+			// tail cut by a crash.
+			if err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("bad AOF format: %w", err)
+			}
+			s.log.Warn("AOF truncated, discarding incomplete tail", "valid_bytes", lastGood)
+			break
+		}
+		start := lastGood
+		lastGood = pos()
+		if len(args) == 0 {
+			continue
+		}
+		name := string(bytes.ToLower(args[0]))
+		switch name {
+		case "multi":
+			inMulti = true
+			multiStart = start
+		case "exec":
+			inMulti = false
+		}
+		s.processCommand(fake, args)
+		// The log holds only commands that succeeded once, so an error reply
+		// here means data is being dropped. Never let that pass silently.
+		if reply := fake.writer.Bytes(); len(reply) > 0 && reply[0] == '-' {
+			if refused == 0 {
+				firstRefusal = string(bytes.TrimRight(reply, "\r\n"))
+			}
+			refused++
+		}
+		fake.writer.Reset()
+		cmds++
+	}
+	if refused > 0 {
+		s.log.Error("AOF replay: commands were refused and their writes are missing from the dataset",
+			"refused", refused, "first_error", firstRefusal)
+	}
+	if inMulti {
+		// Unterminated transaction: discard it, like Redis does, and drop it
+		// from the file so later appends are not swallowed into it.
+		fake.multi = nil
+		s.log.Warn("AOF ends inside MULTI, reverting the incomplete transaction", "valid_bytes", multiStart)
+		lastGood = multiStart
+	}
+	if st, err := f.Stat(); err == nil && st.Size() > lastGood {
+		if err := os.Truncate(path, lastGood); err != nil {
+			return fmt.Errorf("truncating AOF tail: %w", err)
+		}
+	}
+	s.log.Info("DB loaded from append only file", "preamble_keys", keys, "commands", cmds)
+	return nil
+}
+
+type posReader struct {
+	r io.Reader
+	n int64
+}
+
+func (p *posReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.n += int64(n)
+	return n, err
+}

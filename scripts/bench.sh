@@ -30,8 +30,8 @@ trap cleanup EXIT
 
 mkdir -p bin bench/results
 if [ "${BENCH_PREBUILT:-0}" != 1 ]; then
-  go build -o bin/distcache-server ./cmd/distcache-server
-  go build -o bin/distcache-bench ./cmd/distcache-bench
+  go build -o bin/distcache-server ./src/cmd/distcache-server
+  go build -o bin/distcache-bench ./src/cmd/distcache-bench
 fi
 GOVER="$(go version 2>/dev/null || echo "${BENCH_GO_VERSION:-unknown} (prebuilt binaries)")"
 

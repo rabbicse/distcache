@@ -29,7 +29,7 @@ DistCache is a Redis-compatible in-memory server written in Go. It targets Redis
 | ACL | Partial: a single `default` user backed by `requirepass` |
 | LATENCY, MODULE | Partial: canned replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes manifests, systemd unit | Implemented; Windows is a preview |
-| Web console (login, dashboard, command console) | Built under `internal/web`, not started by the server yet |
+| Web console (login, dashboard, command console) | Built under `src/internal/web`, not started by the server yet |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Redis 8.x additions (vector sets, JSON, Query Engine, time series, probabilistic types) | Planned, except HGETDEL/HGETEX/HSETEX which exist |
 | Redis Cluster-compatible cluster mode, FAILOVER | Planned |
@@ -48,7 +48,7 @@ make build
 Or run without building:
 
 ```sh
-go run ./cmd/distcache-server --port 6380
+go run ./src/cmd/distcache-server --port 6380
 ```
 
 Talk to it with any Redis client, for example `redis-cli`:
@@ -113,7 +113,7 @@ Commands lock only the shards their keys hash to (in ascending order), so comman
 
 ## Compatibility
 
-DistCache speaks RESP2 and RESP3 and is compared reply-for-reply against a real Redis 8.4 in differential tests. It implements 247 of Redis 8.4's 259 core commands and none of the 154 module commands (JSON, search, time series, probabilistic types, vector sets). Intentional differences are listed in `testutil.KnownDivergences` ([internal/testutil/differential.go](internal/testutil/differential.go)); bugs found so far are tracked in [internal/server/redis84_divergence_test.go](internal/server/redis84_divergence_test.go). The DCSNAP snapshot format is not RDB: RDB files and DUMP payloads are not interchangeable with Redis, and DistCache replicates only with DistCache. The full comparison is in [docs/redis-compatibility.md](docs/redis-compatibility.md).
+DistCache speaks RESP2 and RESP3 and is compared reply-for-reply against a real Redis 8.4 in differential tests. It implements 247 of Redis 8.4's 259 core commands and none of the 154 module commands (JSON, search, time series, probabilistic types, vector sets). Intentional differences are listed in `testutil.KnownDivergences` ([src/internal/testutil/differential.go](src/internal/testutil/differential.go)); bugs found so far are tracked in [src/internal/server/redis84_divergence_test.go](src/internal/server/redis84_divergence_test.go). The DCSNAP snapshot format is not RDB: RDB files and DUMP payloads are not interchangeable with Redis, and DistCache replicates only with DistCache. The full comparison is in [docs/redis-compatibility.md](docs/redis-compatibility.md).
 
 ## Performance
 
@@ -135,19 +135,19 @@ So DistCache is not faster than Redis overall yet; its advantage today is that c
 
 ```sh
 make test       # unit and integration tests with -race
-make test-e2e   # end-to-end tests (separate module in test/e2e)
+make test-e2e   # end-to-end tests (separate module in src/test/e2e)
 make test-all
 ```
 
-Differential tests start a real `redis-server` if one is on PATH; set `DISTCACHE_SKIP_REDIS=1` to skip them. `internal/testutil` boots in-process servers for tests.
+Differential tests start a real `redis-server` if one is on PATH; set `DISTCACHE_SKIP_REDIS=1` to skip them. `src/internal/testutil` boots in-process servers for tests.
 
 ## Project layout
 
 ```
 cmd/            distcache-server, distcache-bench
-internal/       config, logger, resp, server, storage, ds, lua, web, testutil
+src/internal/       config, logger, resp, server, storage, ds, lua, web, testutil
 examples/       client examples (Go, Java, Python, Node)
-test/e2e/       end-to-end tests (own Go module)
+src/test/e2e/       end-to-end tests (own Go module)
 deploy/         distcache.conf, docker/ (Dockerfile, Compose), kubernetes/ (kustomize), systemd/
 scripts/        release.sh, bench.sh, bench-slow-command.sh, gencommands
 bench/results/  benchmark results

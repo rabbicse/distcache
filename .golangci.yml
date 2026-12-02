@@ -52,5 +52,5 @@ linters:
         text: "^field crc is unused"
       # Existing code assigns a loop variable that is not read afterwards.
       - linters: [ineffassign]
-        path: internal/server/cmd_hll_geo\.go
+        path: src/internal/server/cmd_hll_geo\.go
         text: "ineffectual assignment to i"

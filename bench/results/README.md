@@ -33,7 +33,7 @@ host:
 
 ```sh
 mkdir -p /tmp/dc-linux-bin
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/dc-linux-bin/ ./cmd/...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/dc-linux-bin/ ./src/cmd/...
 docker run --rm -v "$PWD":/work -v /tmp/dc-linux-bin:/work/bin -w /work \
   -e BENCH_PREBUILT=1 -e BENCH_GO_VERSION=go1.27.3 -e BENCH_HOST=docker-linux-arm64-m1 \
   redis:8.4 bash scripts/bench.sh

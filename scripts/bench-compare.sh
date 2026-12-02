@@ -43,7 +43,9 @@ if [ "$#" -lt 2 ]; then
 fi
 
 build() { # source-dir output-dir
-  (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$2/distcache-server" ./cmd/distcache-server)
+  local pkg=./src/cmd/distcache-server
+  [ -d "$1/src/cmd" ] || pkg=./cmd/distcache-server # refs from before the src/ layout
+  (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$2/distcache-server" "$pkg")
 }
 
 labels=()
@@ -66,7 +68,7 @@ for spec in "$@"; do
   echo "built $label ($ref)" >&2
 done
 mkdir -p "$WORK/bench"
-(cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/bench/distcache-bench" ./cmd/distcache-bench)
+(cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/bench/distcache-bench" ./src/cmd/distcache-bench)
 
 cat >"$WORK/inner.sh" <<'INNER'
 #!/usr/bin/env bash

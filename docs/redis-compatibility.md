@@ -113,7 +113,7 @@ Subcommands that reply with an error:
 
 ```sh
 docker run -d --rm --name redis84 -p 6391:6379 redis:8.4
-REDIS_SERVER_ADDR=127.0.0.1:6391 go test ./internal/... -run 'Differential|Redis84' -v
+REDIS_SERVER_ADDR=127.0.0.1:6391 go test ./src/internal/... -run 'Differential|Redis84' -v
 ```
 
 Each `…Differential` test runs one script, step by step, on DistCache and on

@@ -103,7 +103,7 @@ written.
 | Unix socket | works | `unixsocket` |
 | RESP2 and RESP3 | works | `HELLO 3` |
 | Load tool | works | `distcache-bench`, with pipelining and percentile latencies |
-| Web console | built, not on | Login, live dashboard and a command console exist under `internal/web`. The key browser, the Pub/Sub page and the switch that starts it are still to do. |
+| Web console | built, not on | Login, live dashboard and a command console exist under `src/internal/web`. The key browser, the Pub/Sub page and the switch that starts it are still to do. |
 | Prometheus metrics | planned | |
 
 ## Packaging

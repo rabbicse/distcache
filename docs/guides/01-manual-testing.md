@@ -154,8 +154,8 @@ If `redis-server` is on your PATH, the report also includes Redis numbers for co
 ```sh
 make test        # unit and integration tests, with the race detector
 make test-e2e    # end-to-end: restart, SIGKILL recovery, replication, go-redis client
-make cover       # coverage report (internal/server is gated at 80%)
-REDIS_SERVER_ADDR=127.0.0.1:6391 go test ./internal/server -run Redis84   # compare replies against a real Redis 8.4
+make cover       # coverage report (src/internal/server is gated at 80%)
+REDIS_SERVER_ADDR=127.0.0.1:6391 go test ./src/internal/server -run Redis84   # compare replies against a real Redis 8.4
 ```
 
 ## Known differences from Redis 8.4

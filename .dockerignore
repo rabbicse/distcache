@@ -8,7 +8,7 @@ dist
 bench
 docs
 examples
-test
+src/test
 web
 coverage.*
 **/*.dcs
