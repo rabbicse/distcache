@@ -44,6 +44,10 @@ func PolicyName(p int32) string { return policyNames[p] }
 type Config struct {
 	mu sync.RWMutex
 
+	// set records parameters given by a config file or command-line flag
+	// (guarded by mu).
+	set map[string]bool
+
 	// Startup / string values (guarded by mu).
 	Bind            []string
 	Port            int
@@ -230,6 +234,14 @@ func NotifyFlagsString(f int64) string {
 	return b.String()
 }
 
+// DefaultWebPort is the default web console port, kept apart from the Redis
+// port 6379.
+const DefaultWebPort = 7380
+
+// ErrWebPortConflict is returned by Validate when an explicit web-port equals
+// port.
+var ErrWebPortConflict = errors.New("web-port and port must differ")
+
 // Default returns a configuration with Redis-equivalent defaults.
 func Default() *Config {
 	c := &Config{
@@ -245,6 +257,7 @@ func Default() *Config {
 		LogLevel:          "notice",
 		Databases:         16,
 		Shards:            256,
+		WebPort:           DefaultWebPort,
 		WebBind:           "127.0.0.1",
 		WebTLS:            "auto",
 		WebSessionTimeout: 30 * time.Minute,
@@ -632,7 +645,42 @@ func (c *Config) Set(name, value string, startup bool) error {
 		}
 		return fmt.Errorf("CONFIG SET failed (possibly related to argument '%s') - %v", name, err)
 	}
+	if startup {
+		if c.set == nil {
+			c.set = make(map[string]bool)
+		}
+		c.set[name] = true
+		c.set[rewriteCanonical(name)] = true
+	}
 	return nil
+}
+
+// IsSet reports whether name (or the alias that maps to it) was set by a
+// config file or command-line flag. Defaults and CONFIG SET do not count.
+func (c *Config) IsSet(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.set[strings.ToLower(name)]
+}
+
+// Validate runs cross-field checks after parsing. It fails when an explicit
+// web-port equals port.
+func (c *Config) Validate() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.WebPort != 0 && c.WebPort == c.Port && c.set["web-port"] {
+		return fmt.Errorf("web-port %d is the same as port %d; pick another web-port, or 0 to turn the console off: %w",
+			c.WebPort, c.Port, ErrWebPortConflict)
+	}
+	return nil
+}
+
+// WebPortCollides reports the soft case of a web-port equal to port: the port
+// was moved but web-port was left at its default.
+func (c *Config) WebPortCollides() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.WebPort != 0 && c.WebPort == c.Port && !c.set["web-port"]
 }
 
 // EnableDebugCommand returns enable-debug-command: "no", "yes" or "local"
