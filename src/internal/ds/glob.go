@@ -1,5 +1,5 @@
 // Package ds contains the data structures backing DistCache value types:
-// lists, sorted sets (skiplist), streams, HyperLogLog, geohash and glob
+// lists, sorted sets (B+tree), streams, HyperLogLog, geohash and glob
 // matching. They are not safe for concurrent use; the keyspace serialises
 // access through shard locks.
 package ds

@@ -287,11 +287,3 @@ func TestIsNaN(t *testing.T) {
 		t.Error("IsNaN wrong")
 	}
 }
-
-func TestRandomLevel_Bounds(t *testing.T) {
-	for range 10000 {
-		if l := randomLevel(); l < 1 || l > zslMaxLevel {
-			t.Fatalf("level %d out of [1,%d]", l, zslMaxLevel)
-		}
-	}
-}

@@ -60,7 +60,13 @@ func cmdHSet(c *Ctx) {
 	}
 	var added int64
 	for i := 2; i < len(c.Args); i += 2 {
-		if h.Set(c.Arg(i), c.Args[i+1], c.DB.Now) {
+		// Replace converts the field without allocating; only a new field
+		// needs a string of its own.
+		found, fresh := h.Replace(string(c.Args[i]), c.Args[i+1], c.DB.Now)
+		if !found {
+			fresh = h.Set(c.Arg(i), c.Args[i+1], c.DB.Now)
+		}
+		if fresh {
 			added++
 		}
 	}
@@ -295,8 +301,15 @@ func cmdHRandField(c *Ctx) {
 			c.W.WriteNull()
 			return
 		}
+		// Fields come in a fixed order, so draw one at random.
 		var pick string
-		h.ForEach(c.DB.Now, func(f string, _ []byte) bool { pick = f; return false })
+		n := 0
+		h.ForEach(c.DB.Now, func(f string, _ []byte) bool {
+			if n++; rand.IntN(n) == 0 {
+				pick = f
+			}
+			return true
+		})
 		c.W.WriteBulkString(pick)
 		return
 	}

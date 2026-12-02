@@ -89,18 +89,23 @@ func cmdZAdd(c *Ctx) {
 	i := 2
 loop:
 	for ; i < len(c.Args); i++ {
-		switch strings.ToLower(c.Arg(i)) {
-		case "nx":
+		// Options are short words; the first score ends them. Is compares
+		// without allocating, unlike lower-casing a copy.
+		if a := c.Args[i]; len(a) == 0 || len(a) > len("incr") || !isASCIILetter(a[0]) {
+			break
+		}
+		switch {
+		case c.Is(i, "nx"):
 			nx = true
-		case "xx":
+		case c.Is(i, "xx"):
 			xx = true
-		case "gt":
+		case c.Is(i, "gt"):
 			gt = true
-		case "lt":
+		case c.Is(i, "lt"):
 			lt = true
-		case "ch":
+		case c.Is(i, "ch"):
 			ch = true
-		case "incr":
+		case c.Is(i, "incr"):
 			incr = true
 		default:
 			break loop
@@ -152,9 +157,11 @@ loop:
 	var lastScore float64
 	aborted := false
 	for j := range scores {
-		member := string(rest[2*j+1])
+		// The member is converted to a string only when it is new: looking
+		// it up and re-scoring it keep the copy the set already holds.
+		member := rest[2*j+1]
 		score := scores[j]
-		cur, exists := z.Score(member)
+		cur, exists := z.Score(string(member))
 		if exists {
 			if nx {
 				aborted = true
@@ -176,7 +183,7 @@ loop:
 			}
 			lastScore = score
 			if score != cur {
-				z.Add(member, score)
+				z.Rescore(string(member), score)
 				changed++
 			}
 		} else {
@@ -184,7 +191,7 @@ loop:
 				aborted = true
 				continue
 			}
-			z.Add(member, score)
+			z.Add(string(member), score)
 			added++
 			lastScore = score
 		}
@@ -210,6 +217,9 @@ loop:
 		c.W.WriteInt(added)
 	}
 }
+
+// isASCIILetter reports whether ch is an ASCII letter.
+func isASCIILetter(ch byte) bool { return (ch|0x20) >= 'a' && (ch|0x20) <= 'z' }
 
 func cmdZIncrBy(c *Ctx) {
 	incr, ok := parseFloat(c.Args[2])

@@ -35,7 +35,9 @@ func cmdSAdd(c *Ctx) {
 	}
 	var n int64
 	for _, m := range c.Args[2:] {
-		if s.Add(string(m)) {
+		// Has converts the member without allocating; only a new member
+		// needs a string of its own.
+		if !s.Has(string(m)) && s.Add(string(m)) {
 			n++
 		}
 	}

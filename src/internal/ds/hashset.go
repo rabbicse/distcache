@@ -2,26 +2,110 @@
 
 package ds
 
+import (
+	"maps"
+	"slices"
+)
+
 // HashFieldOverhead and SetMemberOverhead are estimated per-entry overheads.
 const (
 	HashFieldOverhead = 48
 	SetMemberOverhead = 40
 )
 
+// hashSmallMax is the most fields a hash finds by scanning their hashes;
+// past that it builds an index map.
+const hashSmallMax = 128
+
 // Hash is a field/value map with optional per-field expiration (Redis 7.4
 // HEXPIRE family).
+//
+// Fields and values live in two parallel slices. A small hash keeps them in
+// insertion order and finds a field by scanning an array of field hashes,
+// like a Redis listpack; most hashes are small, and this costs a few
+// allocations instead of a map. A large one indexes the slices with a map
+// and fills a removed field's slot with the last field. Either way a field
+// that is set again keeps its stored name, so updating it allocates nothing.
 type Hash struct {
-	m     map[string][]byte
-	exp   map[string]int64 // field -> absolute unix ms
-	bytes int64
+	fields []string
+	values [][]byte
+	hashes []uint32         // small hashes only: memberHash of each field
+	index  map[string]int   // large hashes only: field -> position
+	exp    map[string]int64 // field -> absolute unix ms
+	bytes  int64
 }
 
 // NewHash returns an empty hash.
-func NewHash() *Hash { return &Hash{m: make(map[string][]byte)} }
+func NewHash() *Hash { return &Hash{} }
 
 // Bytes returns the estimated memory usage.
 func (h *Hash) Bytes() int64 {
-	return h.bytes + int64(len(h.m))*HashFieldOverhead + int64(len(h.exp))*24
+	return h.bytes + int64(len(h.fields))*HashFieldOverhead + int64(len(h.exp))*24
+}
+
+// find returns the position of field f, or -1.
+func (h *Hash) find(f string) int {
+	if h.index != nil {
+		if i, ok := h.index[f]; ok {
+			return i
+		}
+		return -1
+	}
+	x := memberHash(f)
+	for i, y := range h.hashes {
+		if y == x && h.fields[i] == f {
+			return i
+		}
+	}
+	return -1
+}
+
+// add appends a field the hash does not have.
+func (h *Hash) add(f string, v []byte) {
+	h.fields = append(h.fields, f)
+	h.values = append(h.values, v)
+	h.bytes += int64(len(f) + len(v))
+	if h.index != nil {
+		h.index[f] = len(h.fields) - 1
+		return
+	}
+	h.hashes = append(h.hashes, memberHash(f))
+	if len(h.fields) > hashSmallMax {
+		h.index = make(map[string]int, len(h.fields))
+		for i, name := range h.fields {
+			h.index[name] = i
+		}
+		h.hashes = nil
+	}
+}
+
+// removeAt deletes the field at position i.
+func (h *Hash) removeAt(i int) {
+	f := h.fields[i]
+	h.bytes -= int64(len(f) + len(h.values[i]))
+	if h.exp != nil {
+		delete(h.exp, f)
+	}
+	if h.index == nil {
+		h.fields = slices.Delete(h.fields, i, i+1)
+		h.values = slices.Delete(h.values, i, i+1)
+		h.hashes = slices.Delete(h.hashes, i, i+1)
+		return
+	}
+	delete(h.index, f)
+	last := len(h.fields) - 1
+	if i != last {
+		h.fields[i], h.values[i] = h.fields[last], h.values[last]
+		h.index[h.fields[i]] = i
+	}
+	h.fields[last], h.values[last] = "", nil
+	h.fields, h.values = h.fields[:last], h.values[:last]
+}
+
+// setAt replaces the value at position i.
+func (h *Hash) setAt(i int, v []byte) {
+	h.bytes += int64(len(v) - len(h.values[i]))
+	h.values[i] = v
 }
 
 func (h *Hash) expired(f string, now int64) bool {
@@ -34,57 +118,62 @@ func (h *Hash) expired(f string, now int64) bool {
 
 // Get returns the value of field f unless missing or expired.
 func (h *Hash) Get(f string, now int64) ([]byte, bool) {
-	v, ok := h.m[f]
-	if !ok || h.expired(f, now) {
+	i := h.find(f)
+	if i < 0 || h.expired(f, now) {
 		return nil, false
 	}
-	return v, true
+	return h.values[i], true
 }
 
 // Set stores f=v, clearing any field TTL. Returns true when f is new.
 func (h *Hash) Set(f string, v []byte, now int64) bool {
-	old, ok := h.m[f]
-	if ok && h.expired(f, now) {
-		ok = false
+	if found, fresh := h.Replace(f, v, now); found {
+		return fresh
 	}
-	if _, had := h.m[f]; had {
-		h.bytes -= int64(len(f) + len(old))
+	h.add(f, v)
+	return true
+}
+
+// Replace is Set for a field the hash already has: it stores v, clears the
+// field's TTL and reports found, and fresh when the field had expired (so
+// it counts as new). It keeps the stored field name rather than f, so the
+// caller may pass a temporary string. It changes nothing when f is missing.
+func (h *Hash) Replace(f string, v []byte, now int64) (found, fresh bool) {
+	i := h.find(f)
+	if i < 0 {
+		return false, false
 	}
-	h.m[f] = v
-	h.bytes += int64(len(f) + len(v))
+	fresh = h.expired(f, now)
+	h.setAt(i, v)
 	if h.exp != nil {
 		delete(h.exp, f)
 	}
-	return !ok
+	return true, fresh
 }
 
 // SetKeepTTL stores f=v keeping any existing field TTL.
 func (h *Hash) SetKeepTTL(f string, v []byte) {
-	if old, had := h.m[f]; had {
-		h.bytes -= int64(len(f) + len(old))
+	if i := h.find(f); i >= 0 {
+		h.setAt(i, v)
+		return
 	}
-	h.m[f] = v
-	h.bytes += int64(len(f) + len(v))
+	h.add(f, v)
 }
 
 // Del removes f. Returns true if it existed (and was not expired).
 func (h *Hash) Del(f string, now int64) bool {
-	v, ok := h.m[f]
-	if !ok {
+	i := h.find(f)
+	if i < 0 {
 		return false
 	}
 	live := !h.expired(f, now)
-	delete(h.m, f)
-	h.bytes -= int64(len(f) + len(v))
-	if h.exp != nil {
-		delete(h.exp, f)
-	}
+	h.removeAt(i)
 	return live
 }
 
 // Len returns the number of live fields.
 func (h *Hash) Len(now int64) int {
-	n := len(h.m)
+	n := len(h.fields)
 	for _, t := range h.exp {
 		if t <= now {
 			n--
@@ -94,30 +183,32 @@ func (h *Hash) Len(now int64) int {
 }
 
 // RawLen returns the number of stored fields including expired ones.
-func (h *Hash) RawLen() int { return len(h.m) }
+func (h *Hash) RawLen() int { return len(h.fields) }
 
 // Purge removes expired fields and returns how many were removed.
 func (h *Hash) Purge(now int64) int {
 	n := 0
 	for f, t := range h.exp {
 		if t <= now {
-			v := h.m[f]
-			delete(h.m, f)
-			delete(h.exp, f)
-			h.bytes -= int64(len(f) + len(v))
+			if i := h.find(f); i >= 0 {
+				h.removeAt(i)
+			} else {
+				delete(h.exp, f)
+			}
 			n++
 		}
 	}
 	return n
 }
 
-// ForEach iterates live fields; stop by returning false.
+// ForEach iterates live fields; stop by returning false. A small hash
+// yields its fields in insertion order, as Redis does for a listpack.
 func (h *Hash) ForEach(now int64, fn func(f string, v []byte) bool) {
-	for f, v := range h.m {
+	for i, f := range h.fields {
 		if h.expired(f, now) {
 			continue
 		}
-		if !fn(f, v) {
+		if !fn(f, h.values[i]) {
 			return
 		}
 	}
@@ -126,7 +217,7 @@ func (h *Hash) ForEach(now int64, fn func(f string, v []byte) bool) {
 // TTL returns the field's absolute expiry (ms), 0 if none, and whether the
 // field exists.
 func (h *Hash) TTL(f string, now int64) (int64, bool) {
-	if _, ok := h.m[f]; !ok || h.expired(f, now) {
+	if h.find(f) < 0 || h.expired(f, now) {
 		return 0, false
 	}
 	if h.exp == nil {
@@ -168,15 +259,20 @@ func (h *Hash) MinTTL() int64 {
 
 // Clone returns a deep copy.
 func (h *Hash) Clone() *Hash {
-	n := &Hash{m: make(map[string][]byte, len(h.m)), bytes: h.bytes}
-	for f, v := range h.m {
-		n.m[f] = append([]byte(nil), v...)
+	n := &Hash{
+		fields: slices.Clone(h.fields),
+		values: make([][]byte, len(h.values)),
+		hashes: slices.Clone(h.hashes),
+		bytes:  h.bytes,
+	}
+	for i, v := range h.values {
+		n.values[i] = append([]byte(nil), v...)
+	}
+	if h.index != nil {
+		n.index = maps.Clone(h.index)
 	}
 	if h.exp != nil {
-		n.exp = make(map[string]int64, len(h.exp))
-		for f, t := range h.exp {
-			n.exp[f] = t
-		}
+		n.exp = maps.Clone(h.exp)
 	}
 	return n
 }
