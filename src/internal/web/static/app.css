@@ -153,3 +153,4 @@ select:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px; 
 .chart-wrap { margin: 8px 0 14px; overflow-x: auto; }
 .pager { display: flex; gap: 16px; align-items: center; margin-top: 14px; }
 .chip { display: inline-block; padding: 1px 8px; margin: 0 4px 4px 0; border: 1px solid var(--border); border-radius: 6px; }
+.empty-name { color: var(--muted); font-style: italic; }

@@ -149,7 +149,7 @@ func TestKeys_LargeValuesArePaged(t *testing.T) {
 
 func TestKeys_OddKeyNamesRoundTrip(t *testing.T) {
 	e := newConsoleEnv(t)
-	names := []string{"a/b", "x?y#z", "sp ace", "ключ", "\xff\xfe", `"\xff\xfe"`}
+	names := []string{"", "a/b", "x?y#z", "sp ace", "ключ", "\xff\xfe", `"\xff\xfe"`}
 	for _, n := range names {
 		e.must(t, "SET", n, "value-of-"+encodeKey(n))
 	}
@@ -163,6 +163,9 @@ func TestKeys_OddKeyNamesRoundTrip(t *testing.T) {
 		if code != http.StatusOK || !strings.Contains(body, "value-of-"+encodeKey(n)) {
 			t.Fatalf("key %q: status %d, value missing", n, code)
 		}
+	}
+	if !strings.Contains(list, `<span class="empty-name">(empty)</span>`) {
+		t.Fatal("empty key has no visible label")
 	}
 	if k, err := decodeKey(encodeKey("\xff\x00/+")); err != nil || k != "\xff\x00/+" {
 		t.Fatalf("round trip: %q %v", k, err)
@@ -254,6 +257,41 @@ func TestKeys_EachTypeRenders(t *testing.T) {
 	_, body := e.get("/key?k="+encodeKey("str")+"&view=hex", nil)
 	if !strings.Contains(body, `data-mode="hex"`) || !strings.Contains(body, "68 65 6c 6c 6f") {
 		t.Fatal("view=hex did not force hex")
+	}
+}
+
+func TestKeys_BigCollectionsAreSampled(t *testing.T) {
+	e := newConsoleEnv(t)
+	fill := func(cmd, key string, n int, pair bool) {
+		for lo := 0; lo < n; lo += 1000 {
+			args := []string{cmd, key}
+			for i := lo; i < min(lo+1000, n); i++ {
+				args = append(args, "e"+strconv.Itoa(1000000+i))
+				if pair {
+					args = append(args, "v")
+				}
+			}
+			e.must(t, args...)
+		}
+	}
+	fill("HSET", "bighash", maxPagedElements+1, true)
+	fill("SADD", "bigset", maxPagedElements+1, false)
+	fill("HSET", "edgehash", maxPagedElements, true)
+	for _, tc := range []struct{ key, cell string }{{"bighash", "hash-field"}, {"bigset", "set-member"}} {
+		_, body := e.get("/key?k="+encodeKey(tc.key), nil)
+		if !strings.Contains(body, "random sample of 100") || !strings.Contains(body, "10001 entries") {
+			t.Fatalf("%s: no sample note", tc.key)
+		}
+		if n := strings.Count(body, `<td class="data `+tc.cell+`">`); n != 100 {
+			t.Fatalf("%s: %d rows, want 100", tc.key, n)
+		}
+		if strings.Contains(body, `class="next"`) || strings.Contains(body, "Random sample</h3>") {
+			t.Fatalf("%s: paging link or duplicate sample shown", tc.key)
+		}
+	}
+	_, body := e.get("/key?k="+encodeKey("edgehash"), nil)
+	if strings.Contains(body, "random sample") || !strings.Contains(body, `class="next"`) {
+		t.Fatal("hash at the limit should page normally")
 	}
 }
 

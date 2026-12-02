@@ -9,7 +9,7 @@
 </section>{{end}}
 
 {{define "keyheader"}}<div class="key-card">
-  <h2 class="mono key-name">{{.Name}}</h2>
+  <h2 class="mono key-name">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</h2>
   <dl>
     <div><dt>Type</dt><dd><span class="badge {{.TypeClass}}">{{.Header.Type}}</span></dd></div>
     <div><dt>Encoding</dt><dd>{{.Header.Encoding}}</dd></div>
@@ -31,11 +31,12 @@
 {{define "jsonnode"}}{{if .IsContainer}}<details{{if .Open}} open{{end}}><summary>{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}{{if eq .Kind "object"}}object{{else}}array{{end}} <span class="muted">({{.Count}})</span></summary><ul>{{range .Children}}<li>{{template "jsonnode" .}}</li>{{end}}</ul></details>{{else}}{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}<span class="jv j-{{.Kind}}">{{.Text}}</span>{{end}}{{end}}
 
 {{define "viewer-hash"}}<div class="viewer" data-viewer="hash">
+  {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
   <div class="chart-wrap">{{template "hbars" .Chart}}</div>
   <table class="key-table"><thead><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead><tbody>
   {{range .Rows}}<tr><td class="data hash-field">{{.Field}}</td><td class="data">{{.Value}}</td></tr>
   {{end}}</tbody></table>
-  {{template "pager" .}}
+  {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
 {{define "viewer-list"}}<div class="viewer" data-viewer="list">
@@ -48,9 +49,10 @@
 </div>{{end}}
 
 {{define "viewer-set"}}<div class="viewer" data-viewer="set">
+  {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
   {{if .Sample}}<section class="sample"><h3>Random sample</h3><p class="mono">{{range .Sample}}<span class="chip">{{.Member}}</span> {{end}}</p></section>{{end}}
   <table class="key-table"><thead><tr><th scope="col">Member</th></tr></thead><tbody>
   {{range .Rows}}<tr><td class="data set-member">{{.Member}}</td></tr>
   {{end}}</tbody></table>
-  {{template "pager" .}}
+  {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}

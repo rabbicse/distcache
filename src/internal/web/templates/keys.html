@@ -11,7 +11,7 @@
   {{if not .Rows}}{{if not .Next}}<p class="muted">No keys match.</p>{{end}}{{end}}
 </section>{{end}}
 
-{{define "keyrows"}}{{range .Rows}}<tr><td class="data"><a href="{{.Href}}">{{.Name}}</a></td><td><span class="badge {{.TypeClass}}">{{.Type}}</span></td><td>{{.TTL}}</td><td>{{.Mem}}</td></tr>
+{{define "keyrows"}}{{range .Rows}}<tr><td class="data"><a href="{{.Href}}">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</a></td><td><span class="badge {{.TypeClass}}">{{.Type}}</span></td><td>{{.TTL}}</td><td>{{.Mem}}</td></tr>
 {{end}}{{if .Next}}<tr id="more-keys"><td colspan="4"><a href="{{.Next}}" hx-get="{{.Next}}" hx-target="#more-keys" hx-swap="outerHTML">Load more</a></td></tr>{{end}}{{end}}
 
 {{define "keyrows-fragment"}}{{template "keyrows" .Keys}}{{end}}

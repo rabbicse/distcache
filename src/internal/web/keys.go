@@ -44,6 +44,12 @@ const (
 	hashChartWidth = 480
 	// setSampleSize is the SRANDMEMBER sample shown on the first set page.
 	setSampleSize = "20"
+	// maxPagedElements is the largest hash or set paged through HSCAN/SSCAN.
+	// The server answers those commands with the whole collection, so above
+	// this size the page shows a random sample instead of paging.
+	maxPagedElements = 10000
+	// bigSampleSize is the sample size shown for a collection above that limit.
+	bigSampleSize = 100
 )
 
 // scanTypes are the type names SCAN TYPE accepts from the filter form.
@@ -181,6 +187,16 @@ func formatTTL(ms int64) string {
 // keyRow is one line of the key list.
 type keyRow struct {
 	Name, Href, Type, TypeClass, TTL, Mem string
+	// Empty marks a blank name, shown as a placeholder label.
+	Empty bool
+}
+
+// isBlankName reports whether a key name has nothing visible to show.
+func isBlankName(k string) bool { return strings.TrimSpace(k) == "" }
+
+// sampleNote explains a random sample shown in place of paging.
+func sampleNote(count int64) string {
+	return fmt.Sprintf("This collection has %d entries, too many to page here; this is a random sample of %d. Use the console (HSCAN, SSCAN, HGET and friends) for specific entries.", count, bigSampleSize)
 }
 
 // keysView is the data of the key list page and its rows fragment.
@@ -253,7 +269,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 // keyRow loads the list columns for one key; the bool is false when the key
 // vanished since SCAN returned it.
 func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
-	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k)}
+	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k)}
 	v, err := s.doOK("TYPE", k)
 	if err != nil {
 		return row, false, err
@@ -296,8 +312,10 @@ type keyView struct {
 	Header keyHeader
 	// Name is the displayable key name; TypeClass the badge colour class.
 	Name, TypeClass string
-	TTLText         string
-	CountLabel      string
+	// Empty marks a blank key name, shown as a placeholder label.
+	Empty      bool
+	TTLText    string
+	CountLabel string
 	// Viewer names the viewer template and fills data-viewer.
 	Viewer string
 	Str    *stringView
@@ -336,7 +354,7 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := r.URL.Query()
 	key, err := decodeKey(qs.Get("k"))
-	if err != nil || qs.Get("k") == "" {
+	if err != nil || !qs.Has("k") {
 		c.renderError(w, http.StatusBadRequest, "Invalid key parameter")
 		return
 	}
@@ -362,7 +380,7 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kv := &keyView{
-		Header: h, Name: displayName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
+		Header: h, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
 		TTLText: formatTTL(h.TTLms), CountLabel: "Elements",
 	}
 	if h.Type == "string" {
@@ -553,6 +571,8 @@ type hashRow struct {
 
 // hashView is the hash viewer: a table plus a value-length chart.
 type hashView struct {
+	// Note is set when a random sample replaces paging.
+	Note  string
 	Rows  []hashRow
 	Chart barsView
 	pager
@@ -597,13 +617,53 @@ func scanPage(s *session, cmd string, unit int, q keyQuery) (elems []resp.Value,
 	return elems, p, nil
 }
 
+// flattenPairs turns RESP3 [field, value] pair arrays into a flat field,
+// value list; RESP2 replies are already flat.
+func flattenPairs(in []resp.Value) []resp.Value {
+	var out []resp.Value
+	for _, e := range in {
+		if e.Type == '*' {
+			out = append(out, e.Elems...)
+		} else {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// sortPairs sorts a flat field, value list by field.
+func sortPairs(flat []resp.Value) {
+	n := len(flat) / 2
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int { return bytes.Compare(flat[2*a].Str, flat[2*b].Str) })
+	out := make([]resp.Value, 0, 2*n)
+	for _, i := range idx {
+		out = append(out, flat[2*i], flat[2*i+1])
+	}
+	copy(flat, out)
+}
+
 // loadHash reads one page of fields.
 func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
-	elems, p, err := scanPage(s, "HSCAN", 2, q)
-	if err != nil {
-		return nil, err
+	var elems []resp.Value
+	hv := &hashView{}
+	if h.Count > maxPagedElements {
+		v, err := s.doOK("HRANDFIELD", h.Key, strconv.Itoa(bigSampleSize), "WITHVALUES")
+		if err != nil {
+			return nil, err
+		}
+		elems = flattenPairs(v.Elems)
+		sortPairs(elems)
+		hv.Note = sampleNote(h.Count)
+	} else {
+		var err error
+		if elems, hv.pager, err = scanPage(s, "HSCAN", 2, q); err != nil {
+			return nil, err
+		}
 	}
-	hv := &hashView{pager: p}
 	var items []barItem
 	for i := 0; i+1 < len(elems); i += 2 {
 		f := displayName(string(elems[i].Str))
@@ -675,6 +735,8 @@ type setRow struct {
 
 // setView is the set viewer: a member table, plus a random sample on page 1.
 type setView struct {
+	// Note is set when a random sample replaces paging.
+	Note   string
 	Rows   []setRow
 	Sample []setRow
 	pager
@@ -682,16 +744,27 @@ type setView struct {
 
 // loadSet reads one page of members.
 func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
-	elems, p, err := scanPage(s, "SSCAN", 1, q)
-	if err != nil {
-		return nil, err
+	sv := &setView{}
+	var elems []resp.Value
+	if h.Count > maxPagedElements {
+		v, err := s.doOK("SRANDMEMBER", h.Key, strconv.Itoa(bigSampleSize))
+		if err != nil {
+			return nil, err
+		}
+		elems = v.Elems
+		slices.SortFunc(elems, func(a, b resp.Value) int { return bytes.Compare(a.Str, b.Str) })
+		sv.Note = sampleNote(h.Count)
+	} else {
+		var err error
+		if elems, sv.pager, err = scanPage(s, "SSCAN", 1, q); err != nil {
+			return nil, err
+		}
 	}
-	sv := &setView{pager: p}
 	for _, e := range elems {
 		text, bin := cellText(e)
 		sv.Rows = append(sv.Rows, setRow{Member: text, Binary: bin})
 	}
-	if q.Cursor == "0" && q.Page == 1 {
+	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
 		v, err := s.doOK("SRANDMEMBER", h.Key, setSampleSize)
 		if err != nil {
 			return nil, err
