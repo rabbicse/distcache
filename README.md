@@ -100,6 +100,8 @@ See [the distcache-cli guide](docs/guides/04-cli.md).
 The server also starts a web console, on port 7380 by default, separate
 from the Redis port. Open <http://localhost:7380> on the same machine.
 
+![DistCache web console demo](docs/assets/screenshots/demo.gif)
+
 ![Dashboard: operations per second, memory, clients, hit rate and per-shard activity](docs/assets/screenshots/dashboard.png)
 
 ![Keyspace: keys and memory by type, key prefixes and expiry](docs/assets/screenshots/keyspace.png)
@@ -275,7 +277,7 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 ## Project layout
 
 ```
-src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md)
+src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md), democapture (records the console demo)
 src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
 examples/         client examples: Go, Java, Python, Node
@@ -313,7 +315,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 and 3 written)
-7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide, demo recording and later projects (operation explorer, editing, public demo mode) next
+7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide and demo recording done; later projects (operation explorer, editing, public demo mode) next
 
 ## Credits
 
