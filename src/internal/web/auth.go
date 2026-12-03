@@ -100,6 +100,8 @@ type session struct {
 
 	dataMu sync.Mutex      // serialises data.Exec
 	data   *server.Session // nil when the console has no server (tests)
+	// exKeys are the explorer keys this session's runs touched; guarded by dataMu.
+	exKeys map[exKeyRef]struct{}
 
 	// selectedDB is the database the browser chose, by a SELECT on either
 	// session or the keyspace selector; data pages always run on it.
@@ -347,7 +349,7 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 // sessions that were never reused (see evictionVictimLocked).
 func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, exTag: newExploreTag()}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
 	if c.srv != nil {
 		s.console, s.data = c.newServerSession(), c.newServerSession()
 	}
@@ -357,10 +359,33 @@ func (c *Console) newSession(user string, passwordless bool) *session {
 		evicted = c.evictionVictimLocked()
 		delete(c.sessions, evicted.id)
 	}
+	s.exTag = c.freeExploreTagLocked(evicted)
 	c.sessions[s.id] = s
 	c.authMu.Unlock()
 	closeSession(evicted)
 	return s
+}
+
+// freeExploreTagLocked draws an explorer tag that no live session holds, nor
+// the session being evicted (its keys are unlinked after this returns, which
+// must not hit the new session's keys). Caller holds authMu.
+func (c *Console) freeExploreTagLocked(evicted *session) string {
+	for {
+		tag := exploreTagFn()
+		if evicted != nil && evicted.exTag == tag {
+			continue
+		}
+		clash := false
+		for _, o := range c.sessions {
+			if o.exTag == tag {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			return tag
+		}
+	}
 }
 
 // newServerSession opens an in-process server session for a browser session.
@@ -404,6 +429,9 @@ func closeSession(s *session) {
 		s.console.Close()
 	}
 	if s.data != nil {
+		s.dataMu.Lock()
+		unlinkTracked(s, s.data)
+		s.dataMu.Unlock()
 		s.data.Close()
 	}
 }
