@@ -329,3 +329,36 @@ func TestDiffBinaryAndGeo(t *testing.T) {
 		t.Error("identical geo not empty")
 	}
 }
+
+func TestSnapshotAndDiffFieldTTL(t *testing.T) {
+	db := snapDB(t)
+	snap := func() keySnap {
+		t.Helper()
+		s, err := snapshotKey(db, "h", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	mustExec(t, db, "HSET", "h", "a", "1", "b", "2")
+	before := snap()
+	if len(before.FieldTTL) != 0 {
+		t.Fatalf("no TTLs expected: %+v", before.FieldTTL)
+	}
+	mustExec(t, db, "HEXPIRE", "h", "100", "FIELDS", "1", "a")
+	after := snap()
+	if ms, ok := after.FieldTTL["a"]; !ok || ms <= 0 || len(after.FieldTTL) != 1 {
+		t.Fatalf("FieldTTL = %+v", after.FieldTTL)
+	}
+	d := diffSnap(before, after)
+	if d.Empty() || len(d.Items) != 1 || d.Items[0].Label != "a ttl" || d.Items[0].Old != "none" || d.Items[0].Mark != markChanged {
+		t.Errorf("diff: %+v", d)
+	}
+	if !diffSnap(after, after).Empty() {
+		t.Error("identical field TTLs not empty")
+	}
+	mustExec(t, db, "HPERSIST", "h", "FIELDS", "1", "a")
+	if d := diffSnap(after, snap()); d.Empty() {
+		t.Error("HPERSIST shows no change")
+	}
+}

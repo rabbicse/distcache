@@ -77,6 +77,9 @@ type keySnap struct {
 	Str []byte
 	// Fields is a hash sorted by field.
 	Fields []snapPair
+	// FieldTTL maps hash fields that have a time to live to its remaining
+	// milliseconds; fields without one are absent.
+	FieldTTL map[string]int64
 	// Elems is a list in order.
 	Elems []string
 	// Members is a set, sorted.
@@ -198,6 +201,31 @@ func snapHash(db *server.Session, s *keySnap) error {
 	}
 	if n := capBytes(len(s.Fields), func(i int) int { return len(s.Fields[i].Field) + len(s.Fields[i].Value) }); n < len(s.Fields) {
 		s.Fields, s.Truncated = s.Fields[:n], true
+	}
+	return snapFieldTTL(db, s)
+}
+
+// snapFieldTTL fills FieldTTL with the remaining time to live of the hash
+// fields that have one.
+func snapFieldTTL(db *server.Session, s *keySnap) error {
+	if len(s.Fields) == 0 {
+		return nil
+	}
+	args := []string{"HPTTL", s.Key, "FIELDS", strconv.Itoa(len(s.Fields))}
+	for _, p := range s.Fields {
+		args = append(args, p.Field)
+	}
+	v, err := snapExec(db, args...)
+	if err != nil || len(v.Elems) != len(s.Fields) {
+		return err
+	}
+	for i, e := range v.Elems {
+		if e.Int >= 0 {
+			if s.FieldTTL == nil {
+				s.FieldTTL = map[string]int64{}
+			}
+			s.FieldTTL[s.Fields[i].Field] = e.Int
+		}
 	}
 	return nil
 }
@@ -531,6 +559,17 @@ func (d *keyDiff) diffHash(before, after keySnap) string {
 			d.Items = append(d.Items, diffItem{Label: showText(p.Field), Old: showText(p.Value), Mark: markRemoved})
 		}
 	}
+	ttls := 0
+	for _, p := range after.Fields {
+		if _, ok := old[p.Field]; !ok {
+			continue
+		}
+		ob, nb := fieldTTL(before, p.Field), fieldTTL(after, p.Field)
+		if ttlDiffers(ob, nb) {
+			ttls++
+			d.Items = append(d.Items, diffItem{Label: showText(p.Field) + " ttl", Old: showTTL(ob), New: showTTL(nb), Mark: markChanged})
+		}
+	}
 	sum := countSummary(added, removed, "field")
 	if changed > 0 {
 		if sum != "" {
@@ -538,7 +577,22 @@ func (d *keyDiff) diffHash(before, after keySnap) string {
 		}
 		sum += fmt.Sprintf("%d changed", changed)
 	}
+	if ttls > 0 {
+		if sum != "" {
+			sum += ", "
+		}
+		sum += fmt.Sprintf("%d field ttl changed", ttls)
+	}
 	return sum
+}
+
+// fieldTTL returns the remaining milliseconds of a hash field's expiry in a
+// snapshot, -1 when it has none.
+func fieldTTL(s keySnap, field string) int64 {
+	if ms, ok := s.FieldTTL[field]; ok {
+		return ms
+	}
+	return -1
 }
 
 // diffList compares lists with a longest-common-subsequence match, so a push

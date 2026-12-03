@@ -101,3 +101,32 @@ func TestCatalog_FamilyCoverage_StringsKeys(t *testing.T) {
 		t.Fatalf("only %d commands listed", total)
 	}
 }
+
+func TestDemos_HashList(t *testing.T) {
+	runFamilyDemos(t, "hash", "list")
+}
+
+func TestCatalog_FamilyCoverage_HashList(t *testing.T) {
+	e := newConsoleEnv(t)
+	db := e.c.srv.NewSession()
+	defer db.Close()
+	total := 0
+	for _, g := range []string{"hash", "list"} {
+		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range v.Elems {
+			total++
+			op, ok := lookupOp(string(n.Str))
+			if !ok {
+				t.Errorf("%s has no catalogue entry", n.Str)
+			} else if op.Family != g {
+				t.Errorf("%s is in family %s, want %s", n.Str, op.Family, g)
+			}
+		}
+	}
+	if total < 50 {
+		t.Fatalf("only %d commands listed", total)
+	}
+}
