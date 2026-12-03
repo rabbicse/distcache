@@ -184,6 +184,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)
 	c.mux.HandleFunc("POST /explore/run", c.handleExploreRun)
+	c.mux.HandleFunc("POST /explore/ref", c.handleExploreRef)
 	c.mux.HandleFunc("POST /explore/reset", c.handleExploreReset)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)

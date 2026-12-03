@@ -39,6 +39,17 @@
     <button type="submit" class="secondary">Reset explorer keys</button>
   </form>
   <div id="explore-result" aria-live="polite"></div>
+  {{else}}
+  {{if gt (len .Tabs) 1}}<nav class="explore-tabs" aria-label="Examples">{{range .Tabs}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#explore-panel"{{if .Active}} aria-current="true"{{end}}>{{.Title}}</a>{{end}}</nav>{{end}}
+  {{range .Lines}}<div class="explore-step mono">{{.Text}} <a href="{{.Href}}">Open in Console</a></div>{{end}}
+  {{if .Runnable}}<form class="explore-run" hx-post="/explore/ref" hx-target="#explore-result" hx-swap="innerHTML" method="post" action="/explore/ref">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <input type="hidden" name="ex" value="{{.Ex}}">
+    <div class="explore-actions"><button type="submit">Run</button></div>
+  </form>
+  <div id="explore-result" aria-live="polite"></div>{{end}}
+  {{if .PubSub}}<p><a href="/pubsub">Try it on the Pub/Sub page</a></p>{{end}}
   {{end}}
 </article>{{end}}
 

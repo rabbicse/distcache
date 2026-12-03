@@ -51,6 +51,18 @@ type exPanel struct {
 	Last   string
 	Locked bool
 	CSRF   string
+	// Lines are the example's commands of a reference, console or Pub/Sub
+	// card, each with its Open in Console link.
+	Lines []exRefLine
+	// Runnable is true when the reference card has a Run button.
+	Runnable bool
+	// PubSub is true for cards that link to the Pub/Sub page.
+	PubSub bool
+}
+
+// exRefLine is one command of a non-demo card.
+type exRefLine struct {
+	Text, Href string
 }
 
 // exploreView is the page data of /explore.
@@ -110,8 +122,9 @@ func buildPanel(op *opEntry, ex int, s *session) *exPanel {
 		ex = 0
 	}
 	p := &exPanel{Name: op.Name, Summary: op.Summary, Syntax: op.Syntax, Demo: op.Kind == kindDemo, Ex: ex, CSRF: s.csrf}
-	if !p.Demo || len(op.Examples) == 0 {
+	if len(op.Examples) == 0 {
 		p.Demo = false
+		p.PubSub = op.Kind == kindPubSub
 		return p
 	}
 	for i, e := range op.Examples {
@@ -122,6 +135,16 @@ func buildPanel(op *opEntry, ex int, s *session) *exPanel {
 		p.Tabs = append(p.Tabs, exTab{Title: title, Href: opHref(op.Name, i), Active: i == ex})
 	}
 	e := op.Examples[ex]
+	if !p.Demo {
+		p.PubSub = op.Kind == kindPubSub
+		for _, st := range e.Steps {
+			p.Lines = append(p.Lines, exRefLine{Text: st.Line, Href: consoleHref(st.Line)})
+		}
+		if op.Kind == kindReference {
+			_, p.Runnable = refStepsRunnable(e)
+		}
+		return p
+	}
 	for _, l := range e.Setup {
 		p.Setup = append(p.Setup, expandLine(l, s.exTag))
 	}
