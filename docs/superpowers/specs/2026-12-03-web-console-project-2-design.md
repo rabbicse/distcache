@@ -42,7 +42,9 @@ server implements about 250 commands.
   are enough.
 
 **Anti-goals: failure even if it works**
-- The explorer reads or changes any key outside its own namespace.
+- The explorer changes or deletes any key outside its own namespace. (Read
+  commands such as SCAN or RANDOMKEY may show other key names, as the
+  Console already can; the guard is about never altering real data.)
 - Explorer keys pile up in a real database.
 - A demo shows a result that is wrong, empty, or unchanged when the command
   is meant to change something.
@@ -67,15 +69,16 @@ server implements about 250 commands.
 - `GET /explore/op?name=<command>[&ex=<n>]` renders one operation's panel
   (fragment for htmx, full page when loaded directly) so every operation has
   a shareable link. Unknown names → 404 page with the filter prefilled.
-- Families and summaries come from the server's command table via
-  `COMMAND DOCS` (name, summary, group), as the console's completion already
-  does. Syntax lines and examples come from the explorer catalogue.
+- Families come from the server's command table via `COMMAND DOCS`
+  (name, group). The server's summaries are only a redis.io link today, so
+  the catalogue carries its own one-line summary, syntax line and examples
+  *(my call)*.
 
 ### 4.2 Catalogue
 A Go catalogue in `src/internal/web`, split by family into files
 (`explore_catalog_<family>.go`) *(my call)*. Each entry:
 
-- `Name`, `Syntax` (one line, Redis notation), `Kind`: `demo`, `reference`,
+- `Name`, `Summary` (one line), `Syntax` (one line, Redis notation), `Kind`: `demo`, `reference`,
   `console` (open in Console, not run here) or `pubsub` (points to the
   Pub/Sub page).
 - `Examples` (1–3), each with a `Title`, `Setup` (commands that build the
@@ -103,10 +106,10 @@ the operation, the example index and the (possibly edited) last step:
 3. **Before**: snapshot every watched key (§4.5).
 4. **Run** the steps; the last one is the user's edited line, parsed with
    the console's parser and checked with the console's deny rules.
-   Blocking commands have their timeout capped at 1 s; fixtures make them
-   return at once.
+   A blocking command whose timeout is 0 or over 1 s is refused with a
+   message; fixtures use short timeouts and make them return at once.
 5. **After**: snapshot again, diff, render reply + before/after.
-6. **Expire**: every key in the namespace gets a 15-minute TTL *(my call)*,
+6. **Expire**: every explorer key of the session gets a 15-minute TTL *(my call)*,
    set after the after-snapshot so TTL demos (PERSIST, EXPIRE) show truly.
 
 The whole sequence runs under the data session's lock, so it is atomic with
@@ -132,9 +135,11 @@ step that failed.
   PSYNC, REPLCONF, MODULE) is `console`: its card shows the syntax and an
   "Open in Console" link that pre-fills the line without running it.
 - SUBSCRIBE-family commands are `pubsub` and link to the Pub/Sub page.
-- A **Reset** button deletes all of this session's explorer keys; when the
-  browser session ends (logout, expiry, eviction) its explorer keys are
-  deleted best-effort with `SCAN MATCH ex:<tag>:*` + `UNLINK`.
+- The session remembers every explorer key it touched (database + name:
+  setup keys, watched keys and the keys `COMMAND GETKEYS` reports for each
+  step). A **Reset** button unlinks them all; when the browser session ends
+  (logout, expiry, eviction) they are unlinked best-effort. No keyspace
+  scan is needed. *(my call)*
 - On a read-only replica, demos show "This server is a read-only replica;
   demos need writes" and reference cards still work.
 - Explorer writes go through the normal command path, so they reach the AOF
