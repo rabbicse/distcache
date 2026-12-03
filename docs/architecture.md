@@ -226,13 +226,20 @@ There is no TLS on the Redis port and there are no per-user permissions yet.
 
 ## 8. Web console
 
-`src/internal/web` holds a built-in console: login against `requirepass`, a live
-dashboard fed by server-sent events, and a command console. It talks to the
-server through an in-process session (`server.Session`), so its commands
-take the same path as any client's. The package is complete enough to test
-but `distcache-server` does not start it yet; the key browser, the Pub/Sub
-page and the start-up switch (`web-port`) are the remaining tasks. The design
-is in [superpowers/specs/2026-11-10-web-console-design.md](superpowers/specs/2026-11-10-web-console-design.md).
+`src/internal/web` holds a built-in console, started by `distcache-server` on
+`web-port` (default 7380, `0` turns it off) once the server is ready and closed
+before the final save on shutdown. Its pages are a dashboard fed by
+server-sent events, a key browser with per-type viewers, keyspace charts, a
+command console and a Pub/Sub page. All charts are SVG drawn by `html/template`.
+It talks to the server through an in-process session (`server.Session`), so its
+commands take the same path as any client's, and it never reads the keyspace
+directly. Access is checked per request: with `requirepass` set a browser logs
+in, without one only a same-machine browser is served and everyone else gets a
+403. HTTPS uses a generated self-signed certificate or your own. See
+[guides/02-web-console.md](guides/02-web-console.md) for use, and the designs in
+[superpowers/specs/2026-11-10-web-console-design.md](superpowers/specs/2026-11-10-web-console-design.md)
+and
+[superpowers/specs/2026-12-02-web-console-project-1-design.md](superpowers/specs/2026-12-02-web-console-project-1-design.md).
 
 ## 9. Code map
 

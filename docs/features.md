@@ -104,7 +104,7 @@ written.
 | RESP2 and RESP3 | works | `HELLO 3` |
 | Command-line client | works | `distcache-cli`: `redis-cli` 8.4 options and reply formats, interactive mode with help, hints and history, `--pipe`, `--scan`, `--bigkeys`, `--memkeys`, `--keystats`, `--latency*`, `--stat`. No cluster or TLS modes. See [guides/04-cli.md](guides/04-cli.md) |
 | Load tool | works | `distcache-bench`, with pipelining and percentile latencies |
-| Web console | built, not on | Login, live dashboard and a command console exist under `src/internal/web`. The key browser, the Pub/Sub page and the switch that starts it are still to do. |
+| Web console | works, on by default | Port 7380, loopback only unless `web-bind` says otherwise: dashboard, key browser with per-type viewers, keyspace charts, command console and Pub/Sub. Without `requirepass` it answers only browsers on the same machine; HTTPS with a generated or your own certificate. `--web-port 0` turns it off. See [guides/02-web-console.md](guides/02-web-console.md) |
 | Prometheus metrics | planned | |
 
 ## Packaging
