@@ -5,6 +5,13 @@
 //
 //	democapture -chrome <path> -url http://127.0.0.1:7390 -out <dir>
 //
+// With -shot it instead loads -url, waits until the JavaScript expression
+// -wait is true and saves one screenshot. scripts/screenshots.sh uses it for
+// live pages, which Chrome's own --screenshot would capture as soon as the
+// document loads, before any streamed data arrives:
+//
+//	democapture -chrome <path> -url <page> -wait <expr> -shot <file.png>
+//
 // It needs a running server with the console's sample data loaded.
 package main
 
@@ -30,7 +37,14 @@ type options struct {
 	out           string
 	fps           int
 	width, height int
+	// shot, when set, is the PNG file for single-screenshot mode, taken once
+	// the JavaScript expression wait is true.
+	shot string
+	wait string
 }
+
+// shotTimeout bounds how long single-screenshot mode waits for -wait.
+const shotTimeout = 30 * time.Second
 
 func main() {
 	var o options
@@ -40,6 +54,8 @@ func main() {
 	flag.IntVar(&o.fps, "fps", 8, "frames per second")
 	flag.IntVar(&o.width, "width", 1280, "viewport width")
 	flag.IntVar(&o.height, "height", 800, "viewport height")
+	flag.StringVar(&o.shot, "shot", "", "take one screenshot of -url into this PNG file instead of recording")
+	flag.StringVar(&o.wait, "wait", "true", "with -shot: JavaScript expression that must be true before the screenshot")
 	flag.Parse()
 	if o.chrome == "" {
 		fmt.Fprintln(os.Stderr, "democapture: -chrome is required")
@@ -59,12 +75,14 @@ func main() {
 // (SIGINT or SIGTERM), which closes the DevTools connection and so ends the
 // storyboard.
 func run(ctx context.Context, o options) error {
-	if err := os.MkdirAll(o.out, 0o755); err != nil {
-		return err
-	}
-	old, _ := filepath.Glob(filepath.Join(o.out, "frame_*.png"))
-	for _, f := range old {
-		os.Remove(f)
+	if o.shot == "" {
+		if err := os.MkdirAll(o.out, 0o755); err != nil {
+			return err
+		}
+		old, _ := filepath.Glob(filepath.Join(o.out, "frame_*.png"))
+		for _, f := range old {
+			os.Remove(f)
+		}
 	}
 	ch, err := startChrome(ctx, o.chrome, o.width, o.height)
 	if err != nil {
@@ -98,6 +116,9 @@ func run(ctx context.Context, o options) error {
 	if _, err := pg.call("Page.bringToFront", map[string]any{}); err != nil {
 		return err
 	}
+	if o.shot != "" {
+		return shoot(pg, o)
+	}
 	// Load the first page before recording so the clip does not open on a blank frame.
 	if err := pg.navigate(o.base + "/"); err != nil {
 		return err
@@ -121,6 +142,23 @@ func run(ctx context.Context, o options) error {
 	fmt.Printf("wrote %d frames (%.1f s) to %s; %d of them repeat the previous image because a capture did not answer\n",
 		frames, float64(frames)/float64(o.fps), o.out, stale)
 	return nil
+}
+
+// shoot loads o.base, waits until o.wait is true and writes one screenshot
+// to o.shot. Unlike a recording it is not paced, so the capture may take as
+// long as shotTimeout (a large window on a busy machine is slow to encode).
+func shoot(pg *page, o options) error {
+	if err := pg.navigate(o.base); err != nil {
+		return err
+	}
+	if err := pg.waitFor(o.wait, o.wait, shotTimeout); err != nil {
+		return err
+	}
+	png, err := pg.capture(shotTimeout)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(o.shot, png, 0o644)
 }
 
 // maxStall is how long captures may go unanswered before the run fails.

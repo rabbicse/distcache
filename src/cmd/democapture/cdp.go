@@ -330,9 +330,14 @@ func (p *page) clickNavigating(sel string) error {
 	return p.waitNavigated()
 }
 
-// screenshot returns the page as PNG bytes.
-func (p *page) screenshot() ([]byte, error) {
-	raw, err := p.callTimeout("Page.captureScreenshot", map[string]any{"format": "png"}, 250*time.Millisecond)
+// screenshot returns the page as PNG bytes, giving Chrome 250 ms to answer
+// so the recorder keeps its frame rate.
+func (p *page) screenshot() ([]byte, error) { return p.capture(250 * time.Millisecond) }
+
+// capture returns the page as PNG bytes, or errCaptureTimeout when Chrome
+// does not answer within timeout.
+func (p *page) capture(timeout time.Duration) ([]byte, error) {
+	raw, err := p.callTimeout("Page.captureScreenshot", map[string]any{"format": "png"}, timeout)
 	if errors.Is(err, errTimeout) {
 		return nil, errCaptureTimeout
 	}
