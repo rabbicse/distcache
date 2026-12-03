@@ -1,5 +1,5 @@
 // Pub/Sub page: the active channels with their subscriber counts (GET
-// /pubsub), a publish form (POST /pubsub/publish, run on the browser
+// /pubsub, refreshed through GET /pubsub/channels), a publish form (POST /pubsub/publish, run on the browser's data
 // session), and a live subscription stream (GET /events/pubsub).
 //
 // Each stream opens its own server.Session, because a subscribed RESP
@@ -182,6 +182,15 @@ func (c *Console) handlePubSub(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	c.fillChannels(s, v)
+	p := page{Title: "Pub/Sub", Active: "pubsub", Insecure: c.insecure(), PubSub: v}
+	p.setSession(s)
+	c.render(w, status, "layout.html", p)
+}
+
+// fillChannels loads the active-channel table into v, turning a failure into
+// the table's inline error.
+func (c *Console) fillChannels(s *session, v *pubsubView) {
 	switch err := loadChannels(s, v); {
 	case errors.Is(err, errNoSession):
 		v.ListError = "The console has no server attached."
@@ -189,13 +198,19 @@ func (c *Console) handlePubSub(w http.ResponseWriter, r *http.Request) {
 		c.log.Warn("web pubsub channels", "err", err)
 		v.ListError = "Could not read the active channels."
 	}
-	p := page{Title: "Pub/Sub", Active: "pubsub", Insecure: c.insecure(), PubSub: v}
-	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
-	c.render(w, status, "layout.html", p)
+}
+
+// handleChannels renders the active-channel table alone; the page polls it
+// (hx-trigger "load delay:1s, every 5s") so the list keeps up with
+// subscriptions made after the page loaded, including the page's own stream.
+func (c *Console) handleChannels(w http.ResponseWriter, r *http.Request) {
+	v := &pubsubView{}
+	c.fillChannels(sessionOf(r), v)
+	c.renderFragment(w, "pubsub-channels", v)
 }
 
 // loadChannels fills the active-channel table from PUBSUB CHANNELS, NUMSUB
-// and NUMPAT on the browser session.
+// and NUMPAT on the browser's data session.
 func loadChannels(s *session, v *pubsubView) error {
 	list, err := s.doOK("PUBSUB", "CHANNELS")
 	if err != nil {
@@ -235,7 +250,7 @@ func loadChannels(s *session, v *pubsubView) error {
 	return nil
 }
 
-// handlePublish runs PUBLISH on the browser session and returns the receiver
+// handlePublish runs PUBLISH on the browser's data session and returns the receiver
 // count as a fragment. Errors are shown inline (status 200, so htmx swaps).
 func (c *Console) handlePublish(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
@@ -247,7 +262,7 @@ func (c *Console) handlePublish(w http.ResponseWriter, r *http.Request) {
 	ch, msg := r.PostFormValue("channel"), r.PostFormValue("message")
 	v := publishView{Channel: displayName(ch)}
 	switch {
-	case s.db == nil:
+	case s.data == nil:
 		v.Error = "console has no server attached"
 	case ch == "":
 		v.Error = "enter a channel"

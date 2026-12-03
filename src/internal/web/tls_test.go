@@ -1,3 +1,7 @@
+// Tests for the console's TLS setup: the web-tls mode table, provided and
+// self-signed certificates (generation, reuse, regeneration, file modes), the
+// TLS 1.2 floor and the periodic warning for plain HTTP beyond loopback.
+
 package web
 
 import (

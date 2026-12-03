@@ -1,3 +1,7 @@
+// Tests for configuration parsing: command-line pairs and config files with
+// includes, runtime CONFIG SET validation, CONFIG REWRITE round trips, the
+// web-* parameters and the web-port/port start-up check.
+
 package config
 
 import (

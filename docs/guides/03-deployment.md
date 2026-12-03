@@ -116,6 +116,19 @@ Arguments after the image name replace the default command, so pass `--dir
 non-loopback address. That is fine while the port is published only on
 `127.0.0.1`. Set a password before you publish it more widely.
 
+The web console listens on loopback inside the container, so it is not
+reachable from the host by default. To use it, bind it to all container
+addresses, set a password and publish port 7380 on the host's loopback only:
+
+```sh
+docker run -d --name distcache -p 127.0.0.1:6379:6379 -p 127.0.0.1:7380:7380 \
+  -v distcache-data:/data distcache:dev --dir /data --appendonly yes \
+  --web-bind 0.0.0.0 --requirepass "$PASSWORD"
+```
+
+It then serves HTTPS with a generated certificate (the browser will warn). See
+[the web console guide](02-web-console.md).
+
 For several CPU architectures in one image:
 
 ```sh

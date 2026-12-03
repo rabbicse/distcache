@@ -510,3 +510,36 @@ func TestPubSub_SSEFrameEscapesCR(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestPubSub_ChannelListRefreshes(t *testing.T) {
+	e := newConsoleEnv(t)
+	_, body := e.get("/pubsub", nil)
+	for _, want := range []string{`hx-get="/pubsub/channels"`, `hx-trigger="load delay:1s, every 5s"`, `hx-swap="innerHTML"`, "No channel has subscribers."} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("page lacks %s", want)
+		}
+	}
+	sub := e.srv.NewSession()
+	t.Cleanup(sub.Close)
+	if _, err := sub.Exec("SUBSCRIBE", "late"); err != nil {
+		t.Fatal(err)
+	}
+	code, frag := e.get("/pubsub/channels", map[string]string{"HX-Request": "true"})
+	if code != http.StatusOK {
+		t.Fatalf("/pubsub/channels: status %d", code)
+	}
+	if strings.Contains(frag, "<html") || !strings.Contains(frag, `data-channel="late"`) || !strings.Contains(frag, "Active channels") {
+		t.Fatalf("/pubsub/channels fragment: %s", frag)
+	}
+}
+
+func TestPubSub_TargetChipsSeparated(t *testing.T) {
+	e := newConsoleEnv(t)
+	_, body := e.get("/pubsub?ch=orders,alerts&pat="+url.QueryEscape("news.*"), nil)
+	if strings.Contains(body, `</span><span class="chip`) {
+		t.Fatalf("subscription chips run together: %s", body)
+	}
+	if !strings.Contains(body, `>orders</span> <span class="chip`) {
+		t.Fatalf("chips lack a separator: %s", body)
+	}
+}

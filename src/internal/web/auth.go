@@ -21,6 +21,7 @@
 // concurrent requests cannot exceed 5 password checks per window. In addition,
 // more than 100 failures across all clients within 1 minute rejects every
 // login attempt for 1 minute (logged once at warn).
+
 package web
 
 import (
@@ -75,21 +76,41 @@ const (
 	defaultUser = "default"
 )
 
-// session is one logged-in browser. id, csrf, user, created and passwordless
-// are fixed at creation; lastSeen is guarded by Console.authMu.
+// session is one logged-in browser. id, csrf, user, created, passwordless,
+// console and data are fixed at creation; lastSeen and reused are guarded by
+// Console.authMu.
+//
+// A browser session owns two in-process server sessions. console runs what
+// the user types in the console, so it carries the user's MULTI, WATCH and
+// blocking commands. data runs every read and write of the other pages
+// (keys, keyspace, dashboard memory control, Pub/Sub listing and publish),
+// so an open transaction or a blocking command in the console neither breaks
+// those pages nor receives their commands. Both follow selectedDB, the
+// database the browser chose; see do and Console.handleKeyspaceDB.
 type session struct {
 	id, csrf, user string
 	created        time.Time
 	lastSeen       time.Time
+	reused         bool // seen on a request after the one that created it
 	passwordless   bool // created without login because no password was set
 
-	mu sync.Mutex      // serialises every db.Exec; server.Session is single-goroutine
-	db *server.Session // nil when the console has no server (tests)
+	mu      sync.Mutex      // serialises console.Exec; server.Session is single-goroutine
+	console *server.Session // nil when the console has no server (tests)
+
+	dataMu sync.Mutex      // serialises data.Exec
+	data   *server.Session // nil when the console has no server (tests)
+
+	// selectedDB is the database the browser chose, by a SELECT on either
+	// session or the keyspace selector; data pages always run on it.
+	selectedDB atomic.Int32
+	// consoleDB mirrors the console session's database after each command,
+	// so pages can tell when the console did not follow selectedDB.
+	consoleDB atomic.Int32
 
 	history       []string     // console history, newest first; guarded by mu
 	streams       atomic.Int32 // open dashboard SSE streams on this session
 	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
-	inMulti       bool         // an open MULTI on db; guarded by mu
+	inMulti       bool         // an open MULTI on console; guarded by mu
 	queued        int          // commands queued in that MULTI; guarded by mu
 }
 
@@ -320,27 +341,19 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 	})
 }
 
-// newSession creates and stores a session, evicting the least recently seen
-// one when the cap is reached.
-func (c *Console) newSession(user string) *session {
+// newSession creates and stores a browser session with its console and data
+// server sessions. When the cap is reached it evicts one session, preferring
+// sessions that were never reused (see evictionVictimLocked).
+func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
 	if c.srv != nil {
-		s.db = c.srv.NewSession()
-		// RESP3 lets the console show maps, doubles and booleans natively. A
-		// failure only degrades display to RESP2 shapes, so it is not fatal.
-		if _, err := s.db.Exec("HELLO", "3"); err != nil {
-			c.log.Warn("web session HELLO 3", "err", err)
-		}
+		s.console, s.data = c.newServerSession(), c.newServerSession()
 	}
 	var evicted *session
 	c.authMu.Lock()
 	if len(c.sessions) >= maxSessions {
-		for _, o := range c.sessions {
-			if evicted == nil || o.lastSeen.Before(evicted.lastSeen) {
-				evicted = o
-			}
-		}
+		evicted = c.evictionVictimLocked()
 		delete(c.sessions, evicted.id)
 	}
 	c.sessions[s.id] = s
@@ -349,44 +362,112 @@ func (c *Console) newSession(user string) *session {
 	return s
 }
 
-// closeSession releases the session's internal client. Close may run while
+// newServerSession opens an in-process server session for a browser session.
+// RESP3 lets the console show maps, doubles and booleans natively. A HELLO
+// failure only degrades display to RESP2 shapes, so it is not fatal.
+func (c *Console) newServerSession() *server.Session {
+	db := c.srv.NewSession()
+	if _, err := db.Exec("HELLO", "3"); err != nil {
+		c.log.Warn("web session HELLO 3", "err", err)
+	}
+	return db
+}
+
+// evictionVictimLocked picks the session to drop when the cap is reached: the
+// least recently seen session that was never reused, or, when every session
+// was reused, the least recently seen of all. A burst of fresh one-request
+// sessions therefore cannot push out a browser that is in use. Caller holds
+// authMu and the map is not empty.
+func (c *Console) evictionVictimLocked() *session {
+	var victim *session
+	for _, o := range c.sessions {
+		switch {
+		case victim == nil:
+			victim = o
+		case victim.reused && !o.reused:
+			victim = o
+		case victim.reused == o.reused && o.lastSeen.Before(victim.lastSeen):
+			victim = o
+		}
+	}
+	return victim
+}
+
+// closeSession releases the session's server sessions. Close may run while
 // another goroutine is inside Exec; server.Session allows that.
 func closeSession(s *session) {
-	if s != nil && s.db != nil {
-		s.db.Close()
+	if s == nil {
+		return
+	}
+	if s.console != nil {
+		s.console.Close()
+	}
+	if s.data != nil {
+		s.data.Close()
 	}
 }
 
+// expired reports whether s ran past its idle timeout or absolute lifetime.
 func (c *Console) expired(s *session, now time.Time) bool {
 	return now.Sub(s.lastSeen) > c.cfg.WebSessionTimeout || now.Sub(s.created) > absoluteSessionLifetime
 }
 
-// sessionByID returns the live session with id, refreshing its idle timer,
-// or nil when absent or expired (an expired session is deleted).
-func (c *Console) sessionByID(id string) *session {
+// ended reports whether s may no longer be used: it expired, or it is a
+// passwordless session and a password has been set since (spec section 5.1:
+// those sessions are ended when a password appears).
+func (c *Console) ended(s *session, now time.Time) bool {
+	return c.expired(s, now) || (s.passwordless && c.cfg.RequirePass() != "")
+}
+
+// sessionByID returns the live session with id, refreshing its idle timer
+// and marking it reused, or nil when absent or ended (an ended session is
+// deleted).
+func (c *Console) sessionByID(id string) *session { return c.lookupSession(id, true) }
+
+// lookupSession is sessionByID with a choice: touch false leaves the idle
+// timer and the reused mark alone, for requests that are not user activity.
+func (c *Console) lookupSession(id string, touch bool) *session {
 	now := c.now()
 	c.authMu.Lock()
 	s := c.sessions[id]
-	if s != nil && c.expired(s, now) {
+	if s != nil && c.ended(s, now) {
 		delete(c.sessions, id)
 		c.authMu.Unlock()
 		closeSession(s)
 		return nil
 	}
-	if s != nil {
-		s.lastSeen = now
+	if s != nil && touch {
+		s.lastSeen, s.reused = now, true
 	}
 	c.authMu.Unlock()
 	return s
 }
 
 // sessionFrom returns the request's session, or nil when absent or expired.
+// Only a request that is user activity refreshes the idle timer; a passive
+// one (see passiveRoute) does not.
 func (c *Console) sessionFrom(r *http.Request) *session {
 	ck, err := c.cookie(r, sessionCookie)
 	if err != nil || ck.Value == "" {
 		return nil
 	}
-	return c.sessionByID(ck.Value)
+	return c.lookupSession(ck.Value, !c.isPassive(r))
+}
+
+// passiveRoute registers a handler for a background poll the page makes by
+// itself. Such a request is authenticated and checked like any other but does
+// not count as activity, so an idle tab cannot keep its session alive; once
+// the session has ended it is answered like any expired request, and with no
+// session it never mints one.
+func (c *Console) passiveRoute(pattern string, h http.HandlerFunc) {
+	c.passive[pattern] = true
+	c.mux.HandleFunc(pattern, h)
+}
+
+// isPassive reports whether r is routed to a passiveRoute handler.
+func (c *Console) isPassive(r *http.Request) bool {
+	_, pattern := c.mux.Handler(r)
+	return c.passive[pattern]
 }
 
 func (c *Console) deleteSession(id string) {
@@ -397,16 +478,22 @@ func (c *Console) deleteSession(id string) {
 	closeSession(s)
 }
 
-// requireAuth is the session/CSRF middleware. /static/ passes through. With a
-// password set, /login passes through and everything else needs a session
-// from login; a passwordless session dies when a password appears. Without a
-// password, browsers on this machine get an automatic passwordless session
+// requireAuth is the session/CSRF middleware. /static/ passes through. A
+// request another site made the browser send is refused before anything else
+// (see fromOtherSite). With a password set, /login passes through and
+// everything else needs a session from login; a passwordless session dies
+// when a password appears. Without a password, browsers on this machine get
+// an automatic passwordless session (except for a path that does not exist)
 // and everyone else the 403 page (see isLocal). Every state-changing method
 // needs the session's CSRF token.
 func (c *Console) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if fromOtherSite(r) {
+			c.refuseOtherSite(w, r)
 			return
 		}
 		s := c.sessionFrom(r)
@@ -430,18 +517,20 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if s == nil {
-				s = c.newSession(defaultUser)
-				s.passwordless = true
+				if c.isPassive(r) {
+					c.refuseUnauthenticated(w, r) // a poll must not mint a session
+					return
+				}
+				if c.unrouted(r) {
+					c.notFound(w, r) // a stray path must not mint a session
+					return
+				}
+				s = c.newSession(defaultUser, true)
 				c.setCookie(w, r, sessionCookie, s.id, 0)
 			}
 		}
 		if s == nil {
-			if r.Header.Get("HX-Request") == "true" {
-				w.Header().Set("HX-Redirect", "/login")
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			c.refuseUnauthenticated(w, r)
 			return
 		}
 		if !safeMethod(r.Method) {
@@ -459,6 +548,54 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// refuseUnauthenticated sends a request without a session to the login page:
+// an htmx request through HX-Redirect (which also ends its polling), anything
+// else by redirect.
+func (c *Console) refuseUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", "/login")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// fromOtherSite reports whether the browser marked r as made on behalf of
+// another site (Sec-Fetch-Site cross-site or same-site): an image, form or
+// link on some other page, or on another port of this host. Such requests
+// never create a session and never run commands, so a hostile page can
+// neither evict the operator's session by minting new ones nor load the
+// server through the console. same-origin, none (typed address, bookmark)
+// and an absent header (older browsers, curl) are served as usual.
+func fromOtherSite(r *http.Request) bool {
+	switch strings.ToLower(r.Header.Get("Sec-Fetch-Site")) {
+	case "cross-site", "same-site":
+		return true
+	}
+	return false
+}
+
+// refuseOtherSite answers a request from another site. A top-level navigation
+// (someone followed a link) gets a static page with a same-origin link to the
+// console; anything else an empty 403.
+func (c *Console) refuseOtherSite(w http.ResponseWriter, r *http.Request) {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate") && (dest == "" || strings.EqualFold(dest, "document")) {
+		c.render(w, http.StatusOK, "othersite.html", page{Title: "Open the DistCache console", Insecure: c.insecure()})
+		return
+	}
+	w.WriteHeader(http.StatusForbidden)
+}
+
+// unrouted reports whether r matches no console route, so the mux would
+// answer it with the 404 page.
+func (c *Console) unrouted(r *http.Request) bool {
+	_, pattern := c.mux.Handler(r)
+	return pattern == "/"
+}
+
+// safeMethod reports whether m is a method that must not change state, so it
+// needs no CSRF token.
 func safeMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
@@ -536,7 +673,7 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if ck, err := c.cookie(r, sessionCookie); err == nil {
 		c.deleteSession(ck.Value)
 	}
-	s := c.newSession(defaultUser)
+	s := c.newSession(defaultUser, false)
 	c.setCookie(w, r, sessionCookie, s.id, 0)
 	c.setCookie(w, r, loginCookie, "", -1)
 	c.log.Info("web login ok", "user", auditUser, "ip", ip.String())
@@ -655,13 +792,13 @@ func (c *Console) evictOldestLockoutLocked() {
 	delete(c.lockouts, victim)
 }
 
-// sweep deletes expired sessions and lockout entries that no longer matter.
+// sweep deletes ended sessions and lockout entries that no longer matter.
 func (c *Console) sweep() {
 	now := c.now()
 	var dead []*session
 	c.authMu.Lock()
 	for id, s := range c.sessions {
-		if c.expired(s, now) {
+		if c.ended(s, now) {
 			delete(c.sessions, id)
 			dead = append(dead, s)
 		}

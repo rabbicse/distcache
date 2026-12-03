@@ -1,6 +1,7 @@
 // This file resolves the console's TLS mode (spec section 5): it decides
 // between plain HTTP and HTTPS, loads operator-provided certificates, and
 // creates, persists and renews a self-signed certificate otherwise.
+
 package web
 
 import (

@@ -215,6 +215,11 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	return v, nil
 }
 
+// DB returns the index of the database the session has selected, after any
+// SELECT it ran directly or inside an executed transaction. Like Exec, it
+// must not run concurrently with Exec on the same session.
+func (ss *Session) DB() int { return ss.c.db }
+
 // SetPushLimit sets how many bytes of unread push frames the session may
 // hold before it is dropped with ErrSessionOverflow (default 8 MiB); n <= 0
 // restores the default. Set it before subscribing.

@@ -1,8 +1,10 @@
 // This file implements the interactive command console: command-line
 // parsing with redis-cli quoting, the deny list for commands that cannot work
-// over a stateless HTTP exchange, execution on the browser session's
-// in-process client, command-name autocomplete from COMMAND DOCS, and the
-// sample-data seed.
+// over a stateless HTTP exchange, execution on the browser session's console
+// server session (separate from the data pages' session, see session in
+// auth.go), command-name autocomplete from COMMAND DOCS, and the sample-data
+// seed.
+
 package web
 
 import (
@@ -57,7 +59,8 @@ var deniedCommands = map[string]string{
 }
 
 // maxBlockSeconds caps blocking timeouts: the session lock is held for the
-// whole wait, so a long block would freeze the browser session.
+// whole wait, so a long block would freeze the console (the other pages run
+// on the data session and are not affected).
 const maxBlockSeconds = 30
 
 // timeoutSeconds extracts, per blocking command, the wait in seconds.
@@ -238,7 +241,8 @@ func (c *Console) writeEntry(w http.ResponseWriter, s *session, e replyEntry) {
 	c.renderFragment(w, "reply", e)
 }
 
-// handleExec runs the command in form field "cmd" on the browser session.
+// handleExec runs the command in form field "cmd" on the browser session's
+// console server session.
 func (c *Console) handleExec(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
 	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBytes)
@@ -263,13 +267,13 @@ func (c *Console) handleExec(w http.ResponseWriter, r *http.Request) {
 		c.writeEntry(w, s, errorEntry(shown, fmt.Sprintf("%s is not allowed in the console: %s", strings.ToUpper(args[0]), reason)))
 		return
 	}
-	if s.db == nil {
+	if s.console == nil {
 		c.writeEntry(w, s, errorEntry(shown, "console has no server attached"))
 		return
 	}
 	keys := c.srv.CommandKeyCount(args)
 	s.mu.Lock()
-	v, err := s.db.Exec(args...)
+	v, err := s.runConsole(args)
 	s.pushHistory(shown)
 	s.trackMulti(args[0], v, err)
 	s.mu.Unlock()
@@ -288,6 +292,23 @@ func (c *Console) handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 		c.writeEntry(w, s, replyEntry{Cmd: shown, Reply: view, Hist: shown})
 	}
+}
+
+// runConsole executes args on the console session. After a SELECT that ran,
+// or any command that changed the console's database (a SELECT run by EXEC),
+// that database becomes the browser's selection, so the data pages follow it.
+// A SELECT queued inside MULTI has not run and changes nothing. The caller
+// holds s.mu.
+func (s *session) runConsole(args []string) (resp.Value, error) {
+	before := s.console.DB()
+	v, err := s.console.Exec(args...)
+	after := s.console.DB()
+	selected := err == nil && v.Type == '+' && !s.inMulti && strings.EqualFold(args[0], "SELECT")
+	if after != before || selected {
+		s.selectedDB.Store(int32(after))
+		s.consoleDB.Store(int32(after))
+	}
+	return v, err
 }
 
 // redactLine returns line as shown and stored: commands that carry
@@ -372,7 +393,8 @@ func (s *session) historyCopy() []string {
 func (c *Console) handleConsolePage(w http.ResponseWriter, r *http.Request) {
 	p := page{Title: "Console", Active: "console", Insecure: c.insecure(), Samples: sampleGroups}
 	if s := sessionOf(r); s != nil {
-		p.CSRF, p.HXHeaders, p.History = s.csrf, hxHeaders(s.csrf), s.historyCopy()
+		p.setSession(s)
+		p.History = s.historyCopy()
 	}
 	c.render(w, http.StatusOK, "layout.html", p)
 }
@@ -382,7 +404,7 @@ func (c *Console) handleConsolePage(w http.ResponseWriter, r *http.Request) {
 func (c *Console) handleSeed(w http.ResponseWriter, r *http.Request) {
 	const label = "Load sample data"
 	s := sessionOf(r)
-	if s.db == nil {
+	if s.console == nil {
 		c.writeEntry(w, s, errorEntry(label, "console has no server attached"))
 		return
 	}
@@ -391,7 +413,7 @@ func (c *Console) handleSeed(w http.ResponseWriter, r *http.Request) {
 	if s.inMulti {
 		entry = errorEntry("", "a transaction is open on this session; run EXEC or DISCARD before loading sample data")
 	} else {
-		entry = seedSamples(s.db)
+		entry = seedSamples(s.console)
 	}
 	s.mu.Unlock()
 	if entry.Reply.Kind != "error" {

@@ -1,3 +1,7 @@
+// Tests for console authentication: login and logout, cookies, CSRF, the
+// per-client and global login lockouts, client address resolution behind
+// trusted proxies, session expiry and the janitor, and the audit log.
+
 package web
 
 import (
@@ -627,5 +631,47 @@ func TestAuth_LoginOriginScheme(t *testing.T) {
 				t.Errorf("got %d, want ok=%v", rec.Code, tc.wantOK)
 			}
 		})
+	}
+}
+
+// pollGet issues an htmx background poll of /pubsub/channels.
+func pollGet(c *Console, ck *http.Cookie) *httptest.ResponseRecorder {
+	return authedGet(c, "/pubsub/channels", ck, map[string]string{"HX-Request": "true"})
+}
+
+// A background poll must not count as activity: polling past the idle
+// timeout leaves the session expired, and answers like any expired request.
+func TestAuth_BackgroundPollDoesNotKeepSessionAlive(t *testing.T) {
+	c, clk, _ := newAuthConsole(t, nil)
+	ck := loginCookieOK(t, c)
+	step := c.cfg.WebSessionTimeout / 4
+	for range 6 { // 1.5 timeouts of polling every quarter timeout
+		clk.advance(step)
+		pollGet(c, ck)
+	}
+	rec := pollGet(c, ck)
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("HX-Redirect") != "/login" {
+		t.Fatalf("poll after timeout: got %d %q, want 401 with HX-Redirect /login", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
+	if rec := authedGet(c, "/keys", ck, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("page after polling: got %d %q, want 303 /login", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+// A poll within the timeout is still served, and a normal request still
+// refreshes the idle timer.
+func TestAuth_PollServedAndPageRefreshes(t *testing.T) {
+	c, clk, _ := newAuthConsole(t, nil)
+	ck := loginCookieOK(t, c)
+	clk.advance(c.cfg.WebSessionTimeout - time.Minute)
+	if rec := pollGet(c, ck); rec.Code != http.StatusOK {
+		t.Fatalf("poll within timeout: got %d, want 200", rec.Code)
+	}
+	if rec := authedGet(c, "/", ck, nil); rec.Code != http.StatusOK {
+		t.Fatalf("page: got %d, want 200", rec.Code)
+	}
+	clk.advance(c.cfg.WebSessionTimeout - time.Minute)
+	if rec := authedGet(c, "/", ck, nil); rec.Code != http.StatusOK {
+		t.Fatalf("page after refresh: got %d, want 200 (a normal request must refresh lastSeen)", rec.Code)
 	}
 }

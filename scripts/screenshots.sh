@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Regenerates the web console screenshots in docs/assets/screenshots.
+# Prerequisite: Google Chrome or Chromium (set CHROME to its path if it is
+# not in the default place). The live Pub/Sub page is captured with
+# src/cmd/democapture, the rest with Chrome's --screenshot. Builds and starts
+# a throwaway server on ports 6390 and 7390, so those ports must be free.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/demo-env.sh"
+demo_start
+
+OUT="$ROOT/docs/assets/screenshots"
+mkdir -p "$OUT"
+
+# The Pub/Sub page is captured by democapture, which waits for live messages;
+# Chrome's --screenshot would capture it before the first one arrives.
+(cd "$ROOT" && go build -o "$BIN/democapture" ./src/cmd/democapture)
+
+# Messages for the Pub/Sub page, alternating between a channel and a
+# pattern-matched channel, published until the cleanup stops this loop.
+(
+  n=0
+  while :; do
+    n=$((n + 1))
+    if [ $((n % 2)) -eq 1 ]; then
+      "$BIN/distcache-cli" -p $RESP_PORT PUBLISH news "headline $n: cache warmed" >/dev/null 2>&1 || true
+    else
+      "$BIN/distcache-cli" -p $RESP_PORT PUBLISH orders.eu "{\"order\":$n,\"status\":\"shipped\"}" >/dev/null 2>&1 || true
+    fi
+    sleep 0.4
+  done
+) &
+DEMO_PIDS+=($!)
+
+# shot <file> <url>: one 1440x900 screenshot with a fresh Chrome profile,
+# taken as soon as the document has loaded; data streamed in afterwards is
+# not in it. --timeout only caps that wait (--virtual-time-budget would never
+# finish while a page keeps an event stream open).
+shot() {
+  rm -f "$OUT/$1.png"
+  "$CHROME" --headless=new --disable-gpu --hide-scrollbars --window-size=1440,900 \
+    --user-data-dir="$TMP/chrome-$1" --timeout=7000 \
+    --screenshot="$OUT/$1.png" "$2" >/dev/null 2>&1
+  [ -s "$OUT/$1.png" ] || { echo "screenshot $1 was not written" >&2; return 1; }
+}
+
+shot dashboard "$BASE/"
+shot keyspace "$BASE/keyspace"
+shot zset "$(demo_key_url sample:zset)"
+shot stream "$(demo_key_url sample:stream)"
+shot geo "$(demo_key_url sample:geo)"
+shot console "$BASE/console"
+
+# The Pub/Sub shot is taller, so the live log and the Active channels box
+# below it both fit. It waits until the log holds six messages and the box,
+# refreshed after the stream subscribed, lists the channel; it fails rather
+# than cut the page off if the page grew taller than the window first.
+rm -f "$OUT/pubsub.png"
+"$BIN/democapture" -chrome "$CHROME" -width 1440 -height 1500 \
+  -url "$BASE/pubsub?ch=news&pat=orders.*" -shot "$OUT/pubsub.png" \
+  -wait "document.querySelectorAll('#pubsub-log li').length >= 6 && !!document.querySelector('tr[data-channel=\"news\"]') && document.documentElement.scrollHeight <= window.innerHeight"
+[ -s "$OUT/pubsub.png" ] || { echo "screenshot pubsub was not written" >&2; exit 1; }
+
+ls -l "$OUT"/*.png

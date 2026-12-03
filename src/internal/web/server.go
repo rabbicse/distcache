@@ -57,6 +57,9 @@ type Console struct {
 	tmpl *template.Template
 	mux  *http.ServeMux // routes; handler wraps it with the middleware chain
 	h    http.Handler
+	// passive holds the mux patterns of passiveRoute handlers; written only
+	// during New.
+	passive map[string]bool
 
 	// now is the clock for session expiry and lockout; tests inject one.
 	now func() time.Time
@@ -116,6 +119,7 @@ type page struct {
 	Message   string
 	CSRF      string        // session CSRF token (login form token on the login page)
 	HXHeaders string        // hx-headers JSON carrying CSRF
+	Logout    bool          // show Logout: the session came from a password login
 	Samples   []sampleGroup // console sample panel
 	History   []string      // console history, newest first
 	Tiles     tilesView     // dashboard tiles
@@ -124,6 +128,13 @@ type page struct {
 	Key       *keyView      // key page
 	Keyspace  *keyspaceView // keyspace overview
 	PubSub    *pubsubView   // Pub/Sub page
+}
+
+// setSession fills the page fields that come from the browser session: the
+// CSRF token, the htmx headers carrying it and whether Logout is offered (a
+// passwordless session has nothing to log out of).
+func (p *page) setSession(s *session) {
+	p.CSRF, p.HXHeaders, p.Logout = s.csrf, hxHeaders(s.csrf), !s.passwordless
 }
 
 // New builds the console handler and parses templates. It does not listen.
@@ -149,7 +160,7 @@ func New(o Options) (*Console, error) {
 		return nil, fmt.Errorf("embed static: %w", err)
 	}
 	c := &Console{
-		srv: o.Server, cfg: o.Config, log: log, tmpl: tmpl, mux: http.NewServeMux(),
+		srv: o.Server, cfg: o.Config, log: log, tmpl: tmpl, mux: http.NewServeMux(), passive: make(map[string]bool),
 		now: time.Now, trusted: trusted,
 		sessions: make(map[string]*session), lockouts: make(map[netip.Prefix]*lockout),
 		newTicker: defaultTicker,
@@ -172,6 +183,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
 	c.mux.HandleFunc("GET /console/complete", c.handleComplete)
 	c.mux.HandleFunc("GET /pubsub", c.handlePubSub)
+	c.passiveRoute("GET /pubsub/channels", c.handleChannels)
 	c.mux.HandleFunc("POST /pubsub/publish", c.handlePublish)
 	c.mux.HandleFunc("GET /events/pubsub", c.handlePubSubStream)
 	c.mux.HandleFunc("GET /login", c.handleLoginGet)

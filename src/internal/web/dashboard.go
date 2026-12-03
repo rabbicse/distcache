@@ -2,6 +2,7 @@
 // with a bounded history ring, the view model behind the live tiles,
 // sparklines and shard heatmap, the SSE stream that pushes the rendered tiles
 // to the browser, and the maxmemory/policy control.
+
 package web
 
 import (
@@ -290,6 +291,9 @@ func (v stat) Dash() bool { return v == noValue }
 
 // tilesView is the data for tiles.html.
 type tilesView struct {
+	// HasLatency is set when the server reports latency percentiles; without
+	// them the latency tile is left out rather than shown empty.
+	HasLatency                         bool
 	OpsPerSec, P50, P99                stat
 	MemUsed                            stat
 	MemMax, MemPct                     string
@@ -305,7 +309,8 @@ type tilesView struct {
 // buildTiles derives the tiles from the sampler history; with no samples it
 // returns placeholders.
 func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
-	t := tilesView{OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
+	t := tilesView{HasLatency: lat.P50 != "" || lat.P99 != "",
+		OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
 		MemUsed: noValue, MemMax: noValue, Clients: noValue, HitRate: noValue,
 		Evicted: noValue, Expired: noValue, Keys: noValue, Role: noValue, MeterW: meterW}
 	if len(samples) == 0 {
@@ -440,25 +445,24 @@ type memoryView struct {
 	OK        bool
 }
 
-// memoryControl reads the current maxmemory and policy through the session.
+// memoryControl reads the current maxmemory and policy through the data
+// session.
 func (c *Console) memoryControl(s *session) memoryView {
 	v := memoryView{MaxMemory: "0", Policy: "noeviction", Policies: evictionPolicies}
-	if s.db == nil {
-		return v
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if m := configValue(s.db, "maxmemory"); m != "" {
-		v.MaxMemory = m
-	}
-	if p := configValue(s.db, "maxmemory-policy"); p != "" {
-		v.Policy = p
-	}
+	_ = s.withData(func(db *server.Session) error {
+		if m := configValue(db, "maxmemory"); m != "" {
+			v.MaxMemory = m
+		}
+		if p := configValue(db, "maxmemory-policy"); p != "" {
+			v.Policy = p
+		}
+		return nil
+	})
 	return v
 }
 
 // configValue returns one CONFIG GET value, or "" on any failure. The caller
-// holds the session lock.
+// holds the data session lock.
 func configValue(db *server.Session, name string) string {
 	r, err := db.Exec("CONFIG", "GET", name)
 	if err != nil {
@@ -478,7 +482,7 @@ func configValue(db *server.Session, name string) string {
 func (c *Console) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	p := page{Title: "Dashboard", Active: "dashboard", Insecure: c.insecure()}
 	if s := sessionOf(r); s != nil {
-		p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+		p.setSession(s)
 		mv := c.memoryControl(s)
 		p.Memory = &mv
 	}
@@ -499,7 +503,7 @@ func (c *Console) handleMemory(w http.ResponseWriter, r *http.Request) {
 	size := strings.TrimSpace(r.PostFormValue("maxmemory"))
 	policy := r.PostFormValue("policy")
 	switch {
-	case s.db == nil:
+	case s.data == nil:
 		c.writeMemory(w, s, "console has no server attached")
 	case size == "" || len(size) > maxSizeArg || strings.ContainsAny(size, " \t\r\n"):
 		c.writeMemory(w, s, "maxmemory must be a size such as 512mb, 4gb or 0")
@@ -510,30 +514,38 @@ func (c *Console) handleMemory(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// applyMemory runs both CONFIG SET commands, maxmemory first so an invalid
-// size leaves the policy untouched. It returns an error message or "". Every
-// attempt, rejected or not, is audited.
+// applyMemory runs both CONFIG SET commands on the data session, maxmemory
+// first so an invalid size leaves the policy untouched. It returns an error
+// message or "". Every attempt, rejected or not, is audited.
 func (c *Console) applyMemory(r *http.Request, s *session, size, policy string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, kv := range [][2]string{{"maxmemory", size}, {"maxmemory-policy", policy}} {
-		msg := c.setConfig(r, s, kv[0], kv[1])
-		if msg == "" {
-			continue
+	var out string
+	err := s.withData(func(db *server.Session) error {
+		for i, kv := range [][2]string{{"maxmemory", size}, {"maxmemory-policy", policy}} {
+			msg := c.setConfig(r, s, db, kv[0], kv[1])
+			if msg == "" {
+				continue
+			}
+			if i > 0 {
+				out = fmt.Sprintf("maxmemory set to %s; policy not changed: %s", size, msg)
+			} else {
+				out = msg
+			}
+			return nil
 		}
-		if i > 0 {
-			return fmt.Sprintf("maxmemory set to %s; policy not changed: %s", size, msg)
-		}
-		return msg
+		return nil
+	})
+	if err != nil {
+		c.log.Warn("web setting", "err", err)
+		return "internal error applying the setting"
 	}
-	return ""
+	return out
 }
 
-// setConfig runs one CONFIG SET and audits the outcome. The caller holds the
-// session lock.
-func (c *Console) setConfig(r *http.Request, s *session, name, value string) string {
+// setConfig runs one CONFIG SET on db and audits the outcome. The caller
+// holds the data session lock.
+func (c *Console) setConfig(r *http.Request, s *session, db *server.Session, name, value string) string {
 	ip := clientIP(r, c.trusted).String()
-	v, err := s.db.Exec("CONFIG", "SET", name, value)
+	v, err := db.Exec("CONFIG", "SET", name, value)
 	if err != nil {
 		c.log.Warn("web setting", "user", s.user, "ip", ip, "setting", name, "value", value, "result", "error", "err", err)
 		return "internal error applying the setting"
@@ -546,6 +558,8 @@ func (c *Console) setConfig(r *http.Request, s *session, name, value string) str
 	return ""
 }
 
+// writeMemory renders the memory-control fragment with the outcome of an
+// apply: errMsg, or "Saved." when it is empty.
 func (c *Console) writeMemory(w http.ResponseWriter, s *session, errMsg string) {
 	v := c.memoryControl(s)
 	v.Error, v.OK = errMsg, errMsg == ""
@@ -578,13 +592,14 @@ func sseFrame(event string, html []byte) []byte {
 	return out.Bytes()
 }
 
-// sessionLive reports whether s is still the registered, unexpired session.
-// Unlike sessionByID it does not refresh the idle timer, so an open stream
-// does not keep a session alive.
+// sessionLive reports whether s is still the registered session and has not
+// ended: not expired, and not a passwordless session after a password was
+// set. Unlike sessionByID it does not refresh the idle timer, so an open
+// stream does not keep a session alive.
 func (c *Console) sessionLive(s *session) bool {
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
-	return c.sessions[s.id] == s && !c.expired(s, c.now())
+	return c.sessions[s.id] == s && !c.ended(s, c.now())
 }
 
 // streamWrite writes b and flushes under a write deadline, then clears the

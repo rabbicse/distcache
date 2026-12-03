@@ -5,6 +5,7 @@
     <button type="submit">Switch</button>
   </form>
   <form class="key-filter" method="get" action="/keyspace"><button type="submit">Refresh</button></form>
+  {{if .ConsoleBehind}}<p class="muted" role="status" data-console-db="{{.ConsoleDB}}">The console stays on db{{.ConsoleDB}}: it had an open transaction or a running command when you switched, so it was left alone. Run SELECT {{.DB}} in the console to follow.</p>{{end}}
   {{if .Empty}}<p class="muted">Database db{{.DB}} is empty.</p>{{else}}
   <p class="muted">{{.Note}}</p>
   <h2>Keys by type</h2>

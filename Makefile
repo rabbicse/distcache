@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands help
+.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif help
 
 help:
-	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands"
+	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -75,3 +75,10 @@ dist:
 # Regenerate docs/commands.md from the command table.
 docs-commands:
 	go run ./src/cmd/gencommands > docs/commands.md
+
+# Web console screenshots and the README demo GIF (need Chrome; the GIF needs ffmpeg).
+screenshots:
+	scripts/screenshots.sh
+
+demo-gif:
+	scripts/demo-gif.sh

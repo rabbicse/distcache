@@ -100,9 +100,16 @@ See [the distcache-cli guide](docs/guides/04-cli.md).
 The server also starts a web console, on port 7380 by default, separate
 from the Redis port. Open <http://localhost:7380> on the same machine.
 
+![DistCache web console demo](docs/assets/screenshots/demo.gif)
+
 ![Dashboard: operations per second, memory, clients, hit rate and per-shard activity](docs/assets/screenshots/dashboard.png)
 
-![Console: run any command, with sample data and example commands for each type](docs/assets/screenshots/console.png)
+![Keyspace: keys and memory by type, key prefixes and expiry](docs/assets/screenshots/keyspace.png)
+
+![Sorted-set viewer: a bar for each member's score](docs/assets/screenshots/zset.png)
+
+The [web console guide](docs/guides/02-web-console.md) has these and the
+other pages (stream, geo map, command console, pub/sub).
 
 - Without `requirepass`, the console answers only browsers on the same
   machine. With a password, everyone logs in with it.
@@ -111,6 +118,7 @@ from the Redis port. Open <http://localhost:7380> on the same machine.
   (sorted-set scores, stream timeline, geo map, hash value sizes), a
   keyspace overview (types, memory, prefixes, expiry), a command console
   with sample data, and live pub/sub with a message-rate chart.
+- Access rules, HTTPS and reverse-proxy setup are in [the web console guide](docs/guides/02-web-console.md).
 
 ## Performance
 
@@ -269,7 +277,7 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 ## Project layout
 
 ```
-src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md)
+src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md), democapture (records the console demo)
 src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
 examples/         client examples: Go, Java, Python, Node
@@ -291,6 +299,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
 | [docs/testing.md](docs/testing.md) | The five test suites and how to run them |
+| [docs/guides/02-web-console.md](docs/guides/02-web-console.md) | The web console: access rules, TLS, reverse proxy, page tour |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
 | [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
 | [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
@@ -305,8 +314,8 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 3. Redis Cluster-compatible cluster mode
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
-6. Numbered technical guides (1 and 3 written)
-7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide, demo recording and later projects (operation explorer, editing, public demo mode) next
+6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
+7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide and demo recording done; later projects (operation explorer, editing, public demo mode) next
 
 ## Credits
 

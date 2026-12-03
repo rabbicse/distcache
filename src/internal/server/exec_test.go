@@ -1,3 +1,8 @@
+// Tests for in-process sessions (exec.go): replies, state kept across calls
+// (SELECT, MULTI, watches, subscriptions), blocking-command timeouts, push
+// delivery and its buffer limit, Close releasing everything, and command key
+// counting for the web console's audit log.
+
 package server
 
 import (
@@ -413,4 +418,26 @@ func TestXReadGroup_GroupNamedStreamsConcurrentWriters(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestExec_SessionDBFollowsSelect(t *testing.T) {
+	s := newExecServer(t)
+	ss := s.NewSession()
+	defer ss.Close()
+	if got := ss.DB(); got != 0 {
+		t.Fatalf("new session DB() = %d, want 0", got)
+	}
+	mustExec(t, ss, "SELECT", "3")
+	if got := ss.DB(); got != 3 {
+		t.Fatalf("after SELECT 3, DB() = %d, want 3", got)
+	}
+	mustExec(t, ss, "MULTI")
+	mustExec(t, ss, "SELECT", "5")
+	if got := ss.DB(); got != 3 {
+		t.Fatalf("queued SELECT changed DB() to %d", got)
+	}
+	mustExec(t, ss, "EXEC")
+	if got := ss.DB(); got != 5 {
+		t.Fatalf("after EXEC, DB() = %d, want 5", got)
+	}
 }
