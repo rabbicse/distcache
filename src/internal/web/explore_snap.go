@@ -46,11 +46,18 @@ type snapEntry struct {
 	Fields []snapPair
 }
 
+// snapConsumer is one consumer of a group with its pending-entry count.
+type snapConsumer struct {
+	Name    string
+	Pending int64
+}
+
 // snapGroup is one consumer group of a stream.
 type snapGroup struct {
 	Name, LastID string
 	Pending      int64
-	Consumers    []string
+	// Consumers are sorted by name.
+	Consumers []snapConsumer
 }
 
 // snapGeo is the position of one member of a geo index.
@@ -86,6 +93,20 @@ type keySnap struct {
 	Geo []snapGeo
 	// Truncated is set when a cap cut the value short.
 	Truncated bool
+}
+
+// capBytes returns how many leading items of a collection fit in the
+// snapMaxBytes value budget, where size gives the bytes of item i. The first
+// item that would overflow, and everything after it, is dropped.
+func capBytes(n int, size func(i int) int) int {
+	total := 0
+	for i := 0; i < n; i++ {
+		total += size(i)
+		if total > snapMaxBytes {
+			return i
+		}
+	}
+	return n
 }
 
 // snapExec runs one command and turns an error reply into an error.
@@ -175,6 +196,9 @@ func snapHash(db *server.Session, s *keySnap) error {
 	if len(s.Fields) > snapMaxElems {
 		s.Fields, s.Truncated = s.Fields[:snapMaxElems], true
 	}
+	if n := capBytes(len(s.Fields), func(i int) int { return len(s.Fields[i].Field) + len(s.Fields[i].Value) }); n < len(s.Fields) {
+		s.Fields, s.Truncated = s.Fields[:n], true
+	}
 	return nil
 }
 
@@ -189,6 +213,9 @@ func snapList(db *server.Session, s *keySnap) error {
 	}
 	if len(s.Elems) > snapMaxElems {
 		s.Elems, s.Truncated = s.Elems[:snapMaxElems], true
+	}
+	if n := capBytes(len(s.Elems), func(i int) int { return len(s.Elems[i]) }); n < len(s.Elems) {
+		s.Elems, s.Truncated = s.Elems[:n], true
 	}
 	return nil
 }
@@ -206,6 +233,9 @@ func snapSet(db *server.Session, s *keySnap) error {
 	slices.Sort(s.Members)
 	if len(s.Members) > snapMaxElems {
 		s.Members, s.Truncated = s.Members[:snapMaxElems], true
+	}
+	if n := capBytes(len(s.Members), func(i int) int { return len(s.Members[i]) }); n < len(s.Members) {
+		s.Members, s.Truncated = s.Members[:n], true
 	}
 	return nil
 }
@@ -227,6 +257,9 @@ func snapZset(db *server.Session, s *keySnap, view string) error {
 	}
 	if len(s.Scored) > snapMaxElems {
 		s.Scored, s.Truncated = s.Scored[:snapMaxElems], true
+	}
+	if n := capBytes(len(s.Scored), func(i int) int { return len(s.Scored[i].Member) }); n < len(s.Scored) {
+		s.Scored, s.Truncated = s.Scored[:n], true
 	}
 	if view != "geo" || len(s.Scored) == 0 {
 		return nil
@@ -272,6 +305,15 @@ func snapStream(db *server.Session, s *keySnap) error {
 	if len(s.Entries) > snapMaxElems {
 		s.Entries, s.Truncated = s.Entries[:snapMaxElems], true
 	}
+	if n := capBytes(len(s.Entries), func(i int) int {
+		total := len(s.Entries[i].ID)
+		for _, f := range s.Entries[i].Fields {
+			total += len(f.Field) + len(f.Value)
+		}
+		return total
+	}); n < len(s.Entries) {
+		s.Entries, s.Truncated = s.Entries[:n], true
+	}
 	g, err := snapExec(db, "XINFO", "GROUPS", s.Key)
 	if err != nil {
 		return err
@@ -284,9 +326,10 @@ func snapStream(db *server.Session, s *keySnap) error {
 			return err
 		}
 		for _, ce := range c.Elems {
-			grp.Consumers = append(grp.Consumers, string(replyMap(ce)["name"].Str))
+			cm := replyMap(ce)
+			grp.Consumers = append(grp.Consumers, snapConsumer{string(cm["name"].Str), cm["pending"].Int})
 		}
-		slices.Sort(grp.Consumers)
+		slices.SortFunc(grp.Consumers, func(a, b snapConsumer) int { return strings.Compare(a.Name, b.Name) })
 		s.Groups = append(s.Groups, grp)
 	}
 	return nil
@@ -306,6 +349,9 @@ type keyDiff struct {
 	Items []diffItem
 	// Summary is a short human description of the change.
 	Summary string
+	// Truncated is true when either snapshot was cut by a cap, so the
+	// comparison covers only the captured part.
+	Truncated bool
 }
 
 // Empty reports whether nothing changed.
@@ -384,7 +430,7 @@ func showTTL(ms int64) string {
 
 // diffSnap compares the snapshots of one key taken before and after a command.
 func diffSnap(before, after keySnap) keyDiff {
-	d := keyDiff{Key: after.Key}
+	d := keyDiff{Key: after.Key, Truncated: before.Truncated || after.Truncated}
 	if d.Key == "" {
 		d.Key = before.Key
 	}
@@ -420,7 +466,11 @@ func diffSnap(before, after keySnap) keyDiff {
 	case "set":
 		sum = d.diffSet(before, after)
 	case "zset":
-		sum = d.diffZset(before, after)
+		if len(before.Geo) > 0 || len(after.Geo) > 0 {
+			sum = d.diffGeo(before, after)
+		} else {
+			sum = d.diffZset(before, after)
+		}
 	case "stream":
 		sum = d.diffStream(before, after)
 	}
@@ -469,16 +519,16 @@ func (d *keyDiff) diffHash(before, after keySnap) string {
 		switch {
 		case !ok:
 			added++
-			d.Items = append(d.Items, diffItem{Label: p.Field, New: showText(p.Value), Mark: markAdded})
+			d.Items = append(d.Items, diffItem{Label: showText(p.Field), New: showText(p.Value), Mark: markAdded})
 		case ov != p.Value:
 			changed++
-			d.Items = append(d.Items, diffItem{Label: p.Field, Old: showText(ov), New: showText(p.Value), Mark: markChanged})
+			d.Items = append(d.Items, diffItem{Label: showText(p.Field), Old: showText(ov), New: showText(p.Value), Mark: markChanged})
 		}
 	}
 	for _, p := range before.Fields {
 		if !seen[p.Field] {
 			removed++
-			d.Items = append(d.Items, diffItem{Label: p.Field, Old: showText(p.Value), Mark: markRemoved})
+			d.Items = append(d.Items, diffItem{Label: showText(p.Field), Old: showText(p.Value), Mark: markRemoved})
 		}
 	}
 	sum := countSummary(added, removed, "field")
@@ -593,6 +643,43 @@ func (d *keyDiff) diffZset(before, after keySnap) string {
 	return strings.Join(moves, "; ")
 }
 
+// geoText formats a position for a diff cell.
+func geoText(lon, lat float64) string { return fmt.Sprintf("%.5f, %.5f", lon, lat) }
+
+// diffGeo compares geo indexes by position instead of by raw geohash score.
+func (d *keyDiff) diffGeo(before, after keySnap) string {
+	old := map[string]snapGeo{}
+	for _, g := range before.Geo {
+		old[g.Member] = g
+	}
+	seen := map[string]bool{}
+	var added, removed int
+	var moved []string
+	for _, g := range after.Geo {
+		seen[g.Member] = true
+		name := showText(g.Member)
+		o, ok := old[g.Member]
+		switch {
+		case !ok:
+			added++
+			d.Items = append(d.Items, diffItem{Label: name, New: geoText(g.Lon, g.Lat), Mark: markAdded})
+		case geoText(o.Lon, o.Lat) != geoText(g.Lon, g.Lat):
+			moved = append(moved, name+" moved")
+			d.Items = append(d.Items, diffItem{Label: name, Old: geoText(o.Lon, o.Lat), New: geoText(g.Lon, g.Lat), Mark: markChanged})
+		}
+	}
+	for _, g := range before.Geo {
+		if !seen[g.Member] {
+			removed++
+			d.Items = append(d.Items, diffItem{Label: showText(g.Member), Old: geoText(g.Lon, g.Lat), Mark: markRemoved})
+		}
+	}
+	if cs := countSummary(added, removed, "member"); cs != "" {
+		moved = append(moved, cs)
+	}
+	return strings.Join(moved, "; ")
+}
+
 // entryText renders a stream entry's fields for a diff cell.
 func entryText(e snapEntry) string {
 	parts := make([]string, len(e.Fields))
@@ -604,7 +691,11 @@ func entryText(e snapEntry) string {
 
 // groupText renders a consumer group for a diff cell.
 func groupText(g snapGroup) string {
-	return fmt.Sprintf("last %s, pending %d, consumers [%s]", g.LastID, g.Pending, strings.Join(g.Consumers, " "))
+	cons := make([]string, len(g.Consumers))
+	for i, c := range g.Consumers {
+		cons[i] = fmt.Sprintf("%s:%d", showText(c.Name), c.Pending)
+	}
+	return fmt.Sprintf("last %s, pending %d, consumers [%s]", g.LastID, g.Pending, strings.Join(cons, " "))
 }
 
 // diffStream compares stream entries by ID and consumer groups by name.
@@ -636,7 +727,7 @@ func (d *keyDiff) diffStream(before, after keySnap) string {
 	var gchanged int
 	for _, g := range after.Groups {
 		gseen[g.Name] = true
-		label := "group " + g.Name
+		label := "group " + showText(g.Name)
 		og, ok := oldGroup[g.Name]
 		switch {
 		case !ok:
@@ -650,7 +741,7 @@ func (d *keyDiff) diffStream(before, after keySnap) string {
 	for _, g := range before.Groups {
 		if !gseen[g.Name] {
 			gchanged++
-			d.Items = append(d.Items, diffItem{Label: "group " + g.Name, Old: groupText(g), Mark: markRemoved})
+			d.Items = append(d.Items, diffItem{Label: "group " + showText(g.Name), Old: groupText(g), Mark: markRemoved})
 		}
 	}
 	sum := countSummary(added, removed, "entry")

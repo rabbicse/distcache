@@ -81,8 +81,15 @@ func TestSnapshotTypes(t *testing.T) {
 			t.Fatalf("%+v", s)
 		}
 		if len(s.Groups) != 1 || s.Groups[0].Name != "grp" || s.Groups[0].Pending != 1 ||
-			s.Groups[0].LastID != "1-1" || strings.Join(s.Groups[0].Consumers, ",") != "c1" {
+			s.Groups[0].LastID != "1-1" || len(s.Groups[0].Consumers) != 1 || s.Groups[0].Consumers[0] != (snapConsumer{"c1", 1}) {
 			t.Errorf("%+v", s.Groups)
+		}
+	})
+	t.Run("hll-looking string", func(t *testing.T) {
+		mustExec(t, db, "SET", "fakehll", "HYLLnot really")
+		s := snap("fakehll", "")
+		if s.Type != "string" || s.Count != 0 || string(s.Str) != "HYLLnot really" {
+			t.Errorf("%+v", s)
 		}
 	})
 	t.Run("hll", func(t *testing.T) {
@@ -124,6 +131,18 @@ func TestSnapshotTypes(t *testing.T) {
 		s := snap("big", "")
 		if len(s.Elems) != snapMaxElems || !s.Truncated {
 			t.Errorf("%d elems, truncated %v", len(s.Elems), s.Truncated)
+		}
+		hargs := []string{"HSET", "bigh"}
+		for i := 0; i < 250; i++ {
+			hargs = append(hargs, fmt.Sprintf("f%03d", i), "v")
+		}
+		mustExec(t, db, hargs...)
+		if s := snap("bigh", ""); len(s.Fields) != snapMaxElems || !s.Truncated {
+			t.Errorf("hash: %d fields, truncated %v", len(s.Fields), s.Truncated)
+		}
+		mustExec(t, db, "RPUSH", "bigl", strings.Repeat("y", 40000), strings.Repeat("y", 40000))
+		if s := snap("bigl", ""); len(s.Elems) != 1 || !s.Truncated {
+			t.Errorf("list bytes: %d elems, truncated %v", len(s.Elems), s.Truncated)
 		}
 		mustExec(t, db, "SET", "bigstr", strings.Repeat("x", snapMaxBytes+10))
 		if s := snap("bigstr", ""); len(s.Str) != snapMaxBytes || !s.Truncated {
@@ -254,5 +273,59 @@ func TestDiffSnap(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.check(t, diffSnap(tc.before, tc.after)) })
+	}
+}
+
+func TestSnapshotStreamGroupsDiff(t *testing.T) {
+	db := snapDB(t)
+	mustExec(t, db, "XADD", "x", "1-1", "f", "v")
+	mustExec(t, db, "XADD", "x", "2-1", "f", "w")
+	mustExec(t, db, "XGROUP", "CREATE", "x", "g", "0")
+	mustExec(t, db, "XREADGROUP", "GROUP", "g", "c1", "COUNT", "2", "STREAMS", "x", ">")
+	mustExec(t, db, "XGROUP", "CREATECONSUMER", "x", "g", "c2")
+	snap := func() keySnap {
+		t.Helper()
+		s, err := snapshotKey(db, "x", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	step := func(name string, args ...string) {
+		t.Helper()
+		before := snap()
+		mustExec(t, db, args...)
+		if d := diffSnap(before, snap()); d.Empty() {
+			t.Errorf("%s: empty diff", name)
+		}
+	}
+	step("XCLAIM between consumers", "XCLAIM", "x", "g", "c2", "0", "1-1")
+	step("XACK", "XACK", "x", "g", "1-1")
+	step("CREATECONSUMER", "XGROUP", "CREATECONSUMER", "x", "g", "c3")
+}
+
+func TestDiffBinaryAndGeo(t *testing.T) {
+	bin := "\xff\x00"
+	before := keySnap{Key: "k", Exists: true, Type: "hash", TTL: -1, Fields: []snapPair{{bin, "a"}}}
+	after := keySnap{Key: "k", Exists: true, Type: "hash", TTL: -1, Fields: []snapPair{{bin, bin}}, Truncated: true}
+	d := diffSnap(before, after)
+	if len(d.Items) != 1 || d.Items[0].Label != "ff00" || d.Items[0].New != "ff00" || d.Items[0].Old != "a" || !d.Truncated {
+		t.Errorf("hash: %+v", d)
+	}
+	sb := keySnap{Key: "k", Exists: true, Type: "string", TTL: -1, Str: []byte(bin)}
+	sa := keySnap{Key: "k", Exists: true, Type: "string", TTL: -1, Str: []byte("\xfe")}
+	if d := diffSnap(sb, sa); len(d.Items) != 1 || d.Items[0].Old != "ff00" || d.Items[0].New != "fe" {
+		t.Errorf("string: %+v", d)
+	}
+	geo := func(lon float64) keySnap {
+		return keySnap{Key: "k", Exists: true, Type: "zset", TTL: -1, Geo: []snapGeo{{"Dhaka", lon, 23.8}},
+			Scored: []snapScored{{"Dhaka", lon * 1e14}}}
+	}
+	gd := diffSnap(geo(90.4), geo(91.4))
+	if gd.Summary != "Dhaka moved" || len(gd.Items) != 1 || gd.Items[0].Old != "90.40000, 23.80000" {
+		t.Errorf("geo: %+v", gd)
+	}
+	if !diffSnap(geo(90.4), geo(90.4)).Empty() {
+		t.Error("identical geo not empty")
 	}
 }
