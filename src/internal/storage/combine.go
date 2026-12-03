@@ -3,6 +3,8 @@
 
 package storage
 
+import "time"
+
 // A hot key makes every command on its shard wait for the same lock. With a
 // plain mutex, each release has to wake the next owner and get it scheduled,
 // and the lock stays idle for that whole wake-up: on one hot key the lock
@@ -19,9 +21,12 @@ package storage
 // A combiner hands its role to the oldest waiting request after combineMax
 // commands, so its own client is not held up indefinitely under a steady
 // stream from the others. It releases the lock when it does, and the new
-// combiner takes it again: anything waiting for the lock itself (a command
-// over several shards, a reader, LockAll for a snapshot or FLUSHALL) gets it
-// in between instead of waiting for the stream to stop.
+// combiner takes it again, so the stream never holds the lock for good:
+// anything waiting for the lock itself (a command over several shards, a
+// reader, LockAll for a snapshot or FLUSHALL) gets a chance at it at each
+// hand-over. The new combiner may still win that race, but a writer that
+// keeps losing for a millisecond puts the mutex in starvation mode, which
+// hands it the lock next; a waiting reader is let in at the next release.
 
 // Op is a command that runs while its shard's write lock is held.
 type Op interface {
@@ -33,6 +38,10 @@ type Op interface {
 // combineMax is how many commands a combiner runs before it hands its role
 // on; it bounds the delay combining adds to the combiner's own client.
 const combineMax = 64
+
+// handOverHook, set only by tests, runs at each hand-over between releasing
+// the lock and waking the new combiner.
+var handOverHook func(sh *Shard)
 
 // Wake-up reasons sent on Request.wake.
 const (
@@ -89,9 +98,18 @@ func (sh *Shard) submit(r *Request) {
 				// The stack was empty: this goroutine combines.
 				sh.lock(true)
 				sh.combine(r, sh.combining.Swap(&busy))
-			} else if <-r.wake == wakeCombine {
+				return
+			}
+			// Time spent queued counts as waiting for the lock, as it would
+			// have been without combining.
+			start := time.Now()
+			why := <-r.wake
+			sh.lockWait.Add(int64(time.Since(start)))
+			if why == wakeCombine {
+				list := r.list
+				r.list = nil // not kept reachable from a reused Request
 				sh.lock(true)
-				sh.combine(r, r.list)
+				sh.combine(r, list)
 			}
 			return
 		}
@@ -127,6 +145,9 @@ func (sh *Shard) combine(self, list *Request) {
 				}
 				r.list = rest
 				sh.mu.Unlock()
+				if handOverHook != nil {
+					handOverHook(sh)
+				}
 				r.wake <- wakeCombine
 				return
 			}

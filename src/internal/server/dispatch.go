@@ -304,6 +304,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		if len(idx) == 1 {
 			// A write to one shard that cannot block may run on that shard's
 			// combiner when the shard is busy; see storage.Keyspace.Combine.
+			// It skips the blocking loop below: handlers call Ctx.Block only
+			// when canBlock is set, which excludes it from this path.
 			s.keyspace.CountOps(idx)
 			ctx.keysLocked = true
 			if c.combineReq == nil {
@@ -395,7 +397,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.keyspace.ReleaseSnapshots()
 		}
 	}
-	dur := time.Since(start)
+	end := ctx.ranAt
+	if end.IsZero() {
+		end = time.Now()
+	}
+	dur := end.Sub(start)
 	cmd.Calls.Add(1)
 	cmd.Usec.Add(dur.Microseconds())
 	s.stats.commands.Add(1)
@@ -704,4 +710,5 @@ func (c *Ctx) withKeys(keys []string, write bool, fn func()) {
 func (ctx *Ctx) RunLocked() {
 	ctx.server.runHandler(ctx)
 	ctx.server.flushUnit(ctx)
+	ctx.ranAt = time.Now()
 }
