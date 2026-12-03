@@ -3,7 +3,7 @@
 DistCache starts a web console next to the Redis port. It is a set of pages
 served by the server itself (htmx and the pages are embedded in the binary,
 nothing to install) for looking at a running server: live numbers, a browser for
-keys and their values, a command box and a Pub/Sub viewer. Every command it
+keys and their values, an operation explorer, a command box and a Pub/Sub viewer. Every command it
 runs goes through the same code path as a command from any client.
 
 It is on by default, on port **7380**, and by default it listens on
@@ -191,7 +191,7 @@ generated certificate, saved in `/data`. See the
 
 ## 6. A tour of the pages
 
-The top bar links Dashboard, Keys, Keyspace, Console and Pub/Sub. A Logout
+The top bar links Dashboard, Keys, Keyspace, Explore, Console and Pub/Sub. A Logout
 button is shown when a password is set; without one there is no login to end.
 
 The console page and the other pages use two separate connections to the
@@ -261,6 +261,75 @@ The database selector switches every page to another database. The console
 follows too, unless a transaction is open in it or a command is still
 running there; then it stays on its database and the page says so (run
 `SELECT` in the console to follow).
+
+### Explore (`/explore`)
+
+![Explore: ZINCRBY on a sorted set, with the key before and after the run](../assets/screenshots/explore.png)
+
+A catalogue of the commands, grouped by family, with a filter box. Pick one
+to see what it does. The catalogue covers every command in `COMMAND LIST`
+except those the server does not implement (`FAILOVER`). Each command's
+panel has a summary, a syntax line and one to three examples, and each
+panel has an address of its own (`/explore/op?name=ZINCRBY`) you can link
+to. There are two kinds of entry.
+
+**Demos** cover commands that work on data: strings, bitmaps, hashes, lists,
+sets, sorted sets, streams, geo, HyperLogLog, generic key commands,
+transactions and scripts that use keys. A demo shows its setup commands,
+then the steps. The last step is a text box you can edit, so you can try
+other arguments. Run builds the example's small sample data, shows the
+affected keys before, runs the steps, and shows the keys after, with the
+change marked: a one-line summary (for example `bob: 250 -> 350, rank 2 ->
+1`), the added, removed and changed elements, and the reply next to it. A
+demo that deliberately changes nothing (such as `ZADD NX` on an existing
+member) says so.
+
+You can change the arguments of the last step, not the command: replacing
+it with another command is refused. A blocking command needs a timeout
+above 0 and at most one second. A step that calls a script (`EVAL`,
+`EVALSHA`, `FCALL` and their read-only forms) is locked: its box is read
+only, because the explorer cannot tell which keys a script touches. Edit
+scripts in the Console instead. Some steps run on a second, temporary
+connection, which is how a `WATCH` demo shows another client writing the
+key; the page marks them "(second client)".
+
+**Reference cards** cover server, connection, cluster, pub/sub and admin
+commands, where before and after means little: a summary, the syntax and
+examples. Read-only examples (`INFO`, `TIME`, `PING`, `CONFIG GET`,
+`CLIENT LIST`, `SLOWLOG GET`, `MEMORY STATS`, `PUBSUB CHANNELS` and the
+like, plus `PUBLISH`) have a Run button that shows the reply in place.
+Commands that change server state (`FLUSHALL`, `CONFIG SET`, `SAVE`,
+`SHUTDOWN`, `REPLICAOF`, `ACL` changes and so on) are never run here: each
+example line has an Open in Console link that puts it in the Console's
+command box, typed but not run. The subscribe commands point to the Pub/Sub
+page.
+
+**Where the keys live.** A demo only works on keys named
+`ex:<tag>:<name>`, where `<tag>` is four random hex characters chosen for
+your browser session, so two people exploring the same server do not meet.
+Before a run, the explorer asks the server which keys the step touches
+(`COMMAND GETKEYS`); if any is outside your namespace the run is refused
+and nothing executes. Commands with no keys are allowed. Commands that read
+the keyspace, such as `SCAN` or `KEYS`, are limited to your namespace in
+their demos, but an edited step could still show other key names, as the
+Console can; the guard is about never changing data that is not the
+explorer's.
+
+**Clean-up.** After each run every explorer key your session has used gets
+a 15-minute expiry (`PEXPIRE`), set after the after-view is taken so TTL
+demos such as `PERSIST` and `EXPIRE` show their real effect. The Reset
+explorer keys button deletes all of them at once. When your browser session
+ends (logout, timeout or eviction), the explorer deletes its keys on a
+best-effort basis. The session remembers the keys it touched, so none of this
+scans the keyspace.
+
+**Writes are real writes.** Demos run through the normal command path on
+your session's selected database, so they reach the append-only file, the
+replication stream and replicas, and show up in `INFO` and keyspace
+notifications like any other write. On a read-only replica demos are
+refused with a message ("This server is a read-only replica; the explorer
+cannot change data here."); reference cards still work. The sample keys
+are tiny and the snapshot of a key is capped at 200 elements and 64 KiB.
 
 ### Console (`/console`)
 

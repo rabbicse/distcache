@@ -229,7 +229,9 @@ There is no TLS on the Redis port and there are no per-user permissions yet.
 `src/internal/web` holds a built-in console, started by `distcache-server` on
 `web-port` (default 7380, `0` turns it off) once the server is ready and closed
 before the final save on shutdown. Its pages are a dashboard fed by
-server-sent events, a key browser with per-type viewers, keyspace charts, a
+server-sent events, a key browser with per-type viewers, keyspace charts, an
+operation explorer (a catalogue of demos and reference cards that run in a
+per-session `ex:<tag>:` key namespace and show keys before and after), a
 command console and a Pub/Sub page. All charts are SVG drawn by `html/template`.
 It talks to the server through in-process sessions (`server.Session`), so its
 commands take the same path as any client's, and it never reads the keyspace
@@ -273,7 +275,7 @@ and
 | 4 | Hardening | partly done: protected mode, protected configs, the `DEBUG` gate. Planned: ACL users, TLS, automatic AOF rewrite, `FAILOVER` |
 | 5 | Client examples (Go, Java, Python, Node) and a WebSocket gateway for browsers | examples written; gateway planned |
 | 6 | Numbered technical guides | Guides 1 (manual testing), 2 (web console), 3 (deployment) and 4 (CLI) written |
-| 7 | Built-in web console (htmx, embedded in the binary) | Started by the server on port 7380; dashboard, key browser, keyspace, command console and pub/sub done |
+| 7 | Built-in web console (htmx, embedded in the binary) | Started by the server on port 7380; dashboard, key browser, keyspace, operation explorer, command console and pub/sub done |
 
 Today every write passes through one propagator mutex (`propagator.mu`). That
 is the main contention point sub-project 2 removes; the numbers it has to

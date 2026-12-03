@@ -12,6 +12,10 @@
 //
 //	democapture -chrome <path> -url <page> -wait <expr> -shot <file.png>
 //
+// -click names a CSS selector to click after the page loads and before the
+// wait, so a page can be captured after an action, such as the Explore page
+// after a demo run.
+//
 // It needs a running server with the console's sample data loaded.
 package main
 
@@ -41,6 +45,9 @@ type options struct {
 	// the JavaScript expression wait is true.
 	shot string
 	wait string
+	// click, when set, is a CSS selector clicked after the page loads and
+	// before the wait expression is checked.
+	click string
 }
 
 // shotTimeout bounds how long single-screenshot mode waits for -wait.
@@ -56,6 +63,7 @@ func main() {
 	flag.IntVar(&o.height, "height", 800, "viewport height")
 	flag.StringVar(&o.shot, "shot", "", "take one screenshot of -url into this PNG file instead of recording")
 	flag.StringVar(&o.wait, "wait", "true", "with -shot: JavaScript expression that must be true before the screenshot")
+	flag.StringVar(&o.click, "click", "", "with -shot: CSS selector to click after the page loads, before waiting")
 	flag.Parse()
 	if o.chrome == "" {
 		fmt.Fprintln(os.Stderr, "democapture: -chrome is required")
@@ -150,6 +158,11 @@ func run(ctx context.Context, o options) error {
 func shoot(pg *page, o options) error {
 	if err := pg.navigate(o.base); err != nil {
 		return err
+	}
+	if o.click != "" {
+		if err := pg.click(o.click); err != nil {
+			return err
+		}
 	}
 	if err := pg.waitFor(o.wait, o.wait, shotTimeout); err != nil {
 		return err
@@ -345,7 +358,32 @@ func storyboard(pg *page, base string) error {
 	}
 	pause(1500 * time.Millisecond)
 
-	// 4. Keyspace.
+	// 4. Explore: pick ZINCRBY, run it and hold on the before and after bars.
+	if err := pg.clickNavigating(`nav a[href="/explore"]`); err != nil {
+		return err
+	}
+	if err := pg.typeInto("#explore-q", "ZINCRBY", 60*time.Millisecond); err != nil {
+		return err
+	}
+	if err := pg.waitFor("the ZINCRBY entry", `!!document.querySelector('#explore-list a[href*="name=ZINCRBY"]')`, 10*time.Second); err != nil {
+		return err
+	}
+	if err := pg.click(`#explore-list a[href*="name=ZINCRBY"]`); err != nil {
+		return err
+	}
+	if err := pg.waitSelector(`#explore-panel form.explore-run button[type="submit"]`); err != nil {
+		return err
+	}
+	pause(700 * time.Millisecond)
+	if err := pg.click(`#explore-panel form.explore-run button[type="submit"]`); err != nil {
+		return err
+	}
+	if err := pg.waitFor("the before and after views", `document.querySelectorAll('#explore-result .explore-side').length >= 2`, 10*time.Second); err != nil {
+		return err
+	}
+	pause(2500 * time.Millisecond)
+
+	// 5. Keyspace.
 	if err := pg.clickNavigating(`nav a[href="/keyspace"]`); err != nil {
 		return err
 	}

@@ -2,7 +2,8 @@
 # Regenerates the web console screenshots in docs/assets/screenshots.
 # Prerequisite: Google Chrome or Chromium (set CHROME to its path if it is
 # not in the default place). The live Pub/Sub page is captured with
-# src/cmd/democapture, the rest with Chrome's --screenshot. Builds and starts
+# src/cmd/democapture, the rest with Chrome's --screenshot. The Explore page is also captured with
+# democapture, which clicks Run first. Builds and starts
 # a throwaway server on ports 6390 and 7390, so those ports must be free.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/demo-env.sh"
@@ -59,5 +60,14 @@ rm -f "$OUT/pubsub.png"
   -url "$BASE/pubsub?ch=news&pat=orders.*" -shot "$OUT/pubsub.png" \
   -wait "document.querySelectorAll('#pubsub-log li').length >= 6 && !!document.querySelector('tr[data-channel=\"news\"]') && document.documentElement.scrollHeight <= window.innerHeight"
 [ -s "$OUT/pubsub.png" ] || { echo "screenshot pubsub was not written" >&2; exit 1; }
+
+# The Explore shot is the ZINCRBY demo after a run: democapture clicks Run
+# and waits for the before and after views, so the changed bar is marked.
+rm -f "$OUT/explore.png"
+"$BIN/democapture" -chrome "$CHROME" -width 1440 -height 1100 \
+  -url "$BASE/explore/op?name=ZINCRBY" \
+  -click '#explore-panel form.explore-run button[type="submit"]' -shot "$OUT/explore.png" \
+  -wait "document.querySelectorAll('#explore-result .explore-side').length >= 2"
+[ -s "$OUT/explore.png" ] || { echo "screenshot explore was not written" >&2; exit 1; }
 
 ls -l "$OUT"/*.png
