@@ -7,6 +7,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/demo-env.sh"
 command -v ffmpeg >/dev/null || { echo "ffmpeg not found" >&2; exit 1; }
 DEMO_SEED=late
+# Fewer load connections than the screenshots use, so the recording Chrome keeps up.
+DEMO_CLIENTS=8
 demo_start
 
 # The recording clicks "Load sample data" itself. Once the sample keys exist,

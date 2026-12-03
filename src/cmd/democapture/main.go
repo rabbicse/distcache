@@ -9,14 +9,17 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -42,15 +45,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "democapture: -chrome is required")
 		os.Exit(2)
 	}
-	if err := run(o); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, o)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "democapture:", err)
 		os.Exit(1)
 	}
 }
 
 // run starts Chrome, plays the storyboard while recording, and always stops
-// Chrome and removes its profile before returning.
-func run(o options) error {
+// Chrome and removes its profile before returning, also when ctx is cancelled
+// (SIGINT or SIGTERM), which closes the DevTools connection and so ends the
+// storyboard.
+func run(ctx context.Context, o options) error {
 	if err := os.MkdirAll(o.out, 0o755); err != nil {
 		return err
 	}
@@ -58,12 +66,12 @@ func run(o options) error {
 	for _, f := range old {
 		os.Remove(f)
 	}
-	ch, err := startChrome(o.chrome, o.width, o.height)
+	ch, err := startChrome(ctx, o.chrome, o.width, o.height)
 	if err != nil {
 		return err
 	}
 	defer ch.stop()
-	wsURL, err := ch.pageURL()
+	wsURL, err := ch.pageURL(ctx)
 	if err != nil {
 		return err
 	}
@@ -72,6 +80,13 @@ func run(o options) error {
 		return err
 	}
 	defer pg.ws.close()
+	go func() {
+		select {
+		case <-ctx.Done():
+			pg.ws.close()
+		case <-pg.done:
+		}
+	}()
 	if _, err := pg.call("Emulation.setDeviceMetricsOverride", map[string]any{
 		"width": o.width, "height": o.height, "deviceScaleFactor": 1, "mobile": false,
 	}); err != nil {
@@ -90,22 +105,33 @@ func run(o options) error {
 
 	rec := startRecording(pg, o)
 	playErr := storyboard(pg, o.base)
-	frames, recErr := rec.stop()
+	frames, stale, recErr := rec.stop()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if playErr != nil {
 		return playErr
 	}
 	if recErr != nil {
 		return recErr
 	}
-	fmt.Printf("wrote %d frames (%.1f s) to %s\n", frames, float64(frames)/float64(o.fps), o.out)
+	if frames == 0 {
+		return errors.New("no frames were captured")
+	}
+	fmt.Printf("wrote %d frames (%.1f s) to %s; %d of them repeat the previous image because a capture did not answer\n",
+		frames, float64(frames)/float64(o.fps), o.out, stale)
 	return nil
 }
+
+// maxStall is how long captures may go unanswered before the run fails.
+const maxStall = 4 * time.Second
 
 // recorder captures screenshots in a loop and writes one file per frame slot.
 type recorder struct {
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 	frames int
+	stale  int // frame slots filled with an image that was already used
 	err    error
 }
 
@@ -121,21 +147,32 @@ func startRecording(pg *page, o options) *recorder {
 		interval := time.Second / time.Duration(o.fps)
 		var png []byte
 		failures := 0
+		var timeoutSince time.Time // start of the current run of capture timeouts
 		for {
 			select {
 			case <-r.stopCh:
 				return
 			default:
 			}
+			fresh := false
 			shot, err := pg.screenshot()
 			switch {
 			case err == nil:
 				failures = 0
+				timeoutSince = time.Time{}
 				png = shot
+				fresh = true
 			case errors.Is(err, errCaptureTimeout):
 				// Chrome does not answer a capture while an idle page produces no
-				// new frame, so the page has not changed: keep the last image.
+				// new frame, so the page has not changed: keep the last image. A
+				// long unbroken run means Chrome is stuck, which is a failure.
 				failures = 0
+				if timeoutSince.IsZero() {
+					timeoutSince = time.Now()
+				} else if time.Since(timeoutSince) > maxStall {
+					r.err = fmt.Errorf("Chrome did not answer a screenshot for %v", maxStall)
+					return
+				}
 			default:
 				// Other failures happen while the page swaps documents; the
 				// previous image holds the slot. Give up after a run of them.
@@ -156,6 +193,10 @@ func startRecording(pg *page, o options) *recorder {
 			}
 			for r.frames < upTo {
 				r.frames++
+				if !fresh {
+					r.stale++
+				}
+				fresh = false
 				name := filepath.Join(o.out, fmt.Sprintf("frame_%04d.png", r.frames))
 				if err := os.WriteFile(name, png, 0o644); err != nil {
 					r.err = err
@@ -171,11 +212,12 @@ func startRecording(pg *page, o options) *recorder {
 	return r
 }
 
-// stop ends the capture loop and returns the frame count and any error.
-func (r *recorder) stop() (int, error) {
+// stop ends the capture loop and returns the frame count, how many frames
+// repeat an earlier image, and any error.
+func (r *recorder) stop() (frames, stale int, err error) {
 	close(r.stopCh)
 	r.wg.Wait()
-	return r.frames, r.err
+	return r.frames, r.stale, r.err
 }
 
 // keyLink returns the selector of the link to a key in the key table; key
@@ -215,7 +257,7 @@ func storyboard(pg *page, base string) error {
 	if err := pg.waitSelector(".tiles .tile"); err != nil {
 		return err
 	}
-	pause(3500 * time.Millisecond)
+	pause(2500 * time.Millisecond)
 
 	// 2. Console: sample data, then two commands.
 	if err := pg.clickNavigating(`nav a[href="/console"]`); err != nil {
@@ -228,10 +270,10 @@ func storyboard(pg *page, base string) error {
 		return err
 	}
 	pause(700 * time.Millisecond)
-	if err := runCommand(pg, "ZRANGE sample:zset 0 -1 WITHSCORES", 1500*time.Millisecond); err != nil {
+	if err := runCommand(pg, "ZRANGE sample:zset 0 -1 WITHSCORES", 1200*time.Millisecond); err != nil {
 		return err
 	}
-	if err := runCommand(pg, "GEODIST sample:geo Dhaka Chittagong km", time.Second); err != nil {
+	if err := runCommand(pg, "GEODIST sample:geo Dhaka Chittagong km", 800*time.Millisecond); err != nil {
 		return err
 	}
 
@@ -255,7 +297,7 @@ func storyboard(pg *page, base string) error {
 	if err := pg.clickNavigating(keyLink("sample:zset")); err != nil {
 		return err
 	}
-	pause(2 * time.Second)
+	pause(1500 * time.Millisecond)
 	filtered := base + "/keys?pattern=" + url.QueryEscape("sample:*")
 	if err := pg.navigate(filtered); err != nil {
 		return err
@@ -263,12 +305,12 @@ func storyboard(pg *page, base string) error {
 	if err := pg.clickNavigating(keyLink("sample:geo")); err != nil {
 		return err
 	}
-	pause(2 * time.Second)
+	pause(1500 * time.Millisecond)
 
 	// 4. Keyspace.
 	if err := pg.clickNavigating(`nav a[href="/keyspace"]`); err != nil {
 		return err
 	}
-	pause(2 * time.Second)
+	pause(1500 * time.Millisecond)
 	return nil
 }

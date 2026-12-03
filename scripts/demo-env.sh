@@ -7,6 +7,7 @@
 #
 # Sets: ROOT, TMP, BIN, BASE (console URL), CHROME, DEMO_PIDS.
 # Functions: demo_start, demo_seed, demo_topup, demo_exec, demo_key_url.
+# DEMO_CLIENTS sets the load tool's connections (default 50).
 # DEMO_SEED=late makes demo_start skip loading the sample data, for a caller
 # that loads it itself (the demo GIF clicks "Load sample data").
 
@@ -108,8 +109,9 @@ demo_start() {
 
   [ "${DEMO_SEED:-now}" = "now" ] && demo_seed
 
-  "$BIN/distcache-bench" -p $RESP_PORT -c 50 -P 16 -n 5000000 -t set,get -r 100000 \
+  "$BIN/distcache-bench" -p $RESP_PORT -c "${DEMO_CLIENTS:-50}" -P 16 -n 100000000 -t set,get -r 100000 \
     >"$TMP/bench.log" 2>&1 &
   DEMO_PIDS+=($!)
-  sleep 2
+  # (-n is large so the load outlasts the recording.) Let the dashboard collect history: its sparklines fill one point a second.
+  sleep 25
 }

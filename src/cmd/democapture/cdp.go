@@ -38,7 +38,7 @@ type chrome struct {
 
 // startChrome launches Chrome with a temporary profile and waits for the
 // DevTools URL on its stderr. On failure it cleans up after itself.
-func startChrome(path string, width, height int) (*chrome, error) {
+func startChrome(ctx context.Context, path string, width, height int) (*chrome, error) {
 	profile, err := os.MkdirTemp("", "democapture-chrome-")
 	if err != nil {
 		return nil, err
@@ -71,6 +71,9 @@ func startChrome(path string, width, height int) (*chrome, error) {
 	select {
 	case c.wsURL = <-found:
 		return c, nil
+	case <-ctx.Done():
+		c.stop()
+		return nil, ctx.Err()
 	case <-time.After(20 * time.Second):
 		c.stop()
 		return nil, errors.New("Chrome did not print a DevTools URL within 20 seconds")
@@ -87,12 +90,18 @@ func (c *chrome) stop() {
 }
 
 // pageURL asks Chrome's HTTP endpoint for the first page target's websocket URL.
-func (c *chrome) pageURL() (string, error) {
-	host := strings.TrimPrefix(c.wsURL, "ws://")
-	host = host[:strings.Index(host, "/")]
+func (c *chrome) pageURL(ctx context.Context) (string, error) {
+	host, _, ok := strings.Cut(strings.TrimPrefix(c.wsURL, "ws://"), "/")
+	if !ok || host == "" {
+		return "", fmt.Errorf("unexpected DevTools URL %q", c.wsURL)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
 	var lastErr error
 	for i := 0; i < 50; i++ {
-		resp, err := http.Get("http://" + host + "/json/list")
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		resp, err := client.Get("http://" + host + "/json/list")
 		if err == nil {
 			var targets []struct {
 				Type string `json:"type"`
@@ -197,6 +206,9 @@ func (p *page) callTimeout(method string, params any, timeout time.Duration) (js
 	case <-p.done:
 		return nil, io.ErrUnexpectedEOF
 	case <-ctx.Done():
+		p.mu.Lock()
+		delete(p.pending, id)
+		p.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", method, errTimeout)
 	}
 }
@@ -320,7 +332,7 @@ func (p *page) clickNavigating(sel string) error {
 
 // screenshot returns the page as PNG bytes.
 func (p *page) screenshot() ([]byte, error) {
-	raw, err := p.callTimeout("Page.captureScreenshot", map[string]any{"format": "png"}, 700*time.Millisecond)
+	raw, err := p.callTimeout("Page.captureScreenshot", map[string]any{"format": "png"}, 250*time.Millisecond)
 	if errors.Is(err, errTimeout) {
 		return nil, errCaptureTimeout
 	}

@@ -23,9 +23,11 @@ DEMO_PIDS+=($!)
 # --timeout (not --virtual-time-budget) because the live pages keep an event
 # stream open, which stops virtual time from ever finishing.
 shot() {
+  rm -f "$OUT/$1.png"
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --window-size=1440,900 \
     --user-data-dir="$TMP/chrome-$1" --timeout=7000 \
     --screenshot="$OUT/$1.png" "$2" >/dev/null 2>&1
+  [ -s "$OUT/$1.png" ] || { echo "screenshot $1 was not written" >&2; return 1; }
 }
 
 shot dashboard "$BASE/"
