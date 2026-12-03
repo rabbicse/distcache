@@ -422,7 +422,11 @@ func (c *Console) ended(s *session, now time.Time) bool {
 // sessionByID returns the live session with id, refreshing its idle timer
 // and marking it reused, or nil when absent or ended (an ended session is
 // deleted).
-func (c *Console) sessionByID(id string) *session {
+func (c *Console) sessionByID(id string) *session { return c.lookupSession(id, true) }
+
+// lookupSession is sessionByID with a choice: touch false leaves the idle
+// timer and the reused mark alone, for requests that are not user activity.
+func (c *Console) lookupSession(id string, touch bool) *session {
 	now := c.now()
 	c.authMu.Lock()
 	s := c.sessions[id]
@@ -432,7 +436,7 @@ func (c *Console) sessionByID(id string) *session {
 		closeSession(s)
 		return nil
 	}
-	if s != nil {
+	if s != nil && touch {
 		s.lastSeen, s.reused = now, true
 	}
 	c.authMu.Unlock()
@@ -440,12 +444,30 @@ func (c *Console) sessionByID(id string) *session {
 }
 
 // sessionFrom returns the request's session, or nil when absent or expired.
+// Only a request that is user activity refreshes the idle timer; a passive
+// one (see passiveRoute) does not.
 func (c *Console) sessionFrom(r *http.Request) *session {
 	ck, err := c.cookie(r, sessionCookie)
 	if err != nil || ck.Value == "" {
 		return nil
 	}
-	return c.sessionByID(ck.Value)
+	return c.lookupSession(ck.Value, !c.isPassive(r))
+}
+
+// passiveRoute registers a handler for a background poll the page makes by
+// itself. Such a request is authenticated and checked like any other but does
+// not count as activity, so an idle tab cannot keep its session alive; once
+// the session has ended it is answered like any expired request, and with no
+// session it never mints one.
+func (c *Console) passiveRoute(pattern string, h http.HandlerFunc) {
+	c.passive[pattern] = true
+	c.mux.HandleFunc(pattern, h)
+}
+
+// isPassive reports whether r is routed to a passiveRoute handler.
+func (c *Console) isPassive(r *http.Request) bool {
+	_, pattern := c.mux.Handler(r)
+	return c.passive[pattern]
 }
 
 func (c *Console) deleteSession(id string) {
@@ -495,6 +517,10 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if s == nil {
+				if c.isPassive(r) {
+					c.refuseUnauthenticated(w, r) // a poll must not mint a session
+					return
+				}
 				if c.unrouted(r) {
 					c.notFound(w, r) // a stray path must not mint a session
 					return
@@ -504,12 +530,7 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 			}
 		}
 		if s == nil {
-			if r.Header.Get("HX-Request") == "true" {
-				w.Header().Set("HX-Redirect", "/login")
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			c.refuseUnauthenticated(w, r)
 			return
 		}
 		if !safeMethod(r.Method) {
@@ -525,6 +546,18 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, s)))
 	})
+}
+
+// refuseUnauthenticated sends a request without a session to the login page:
+// an htmx request through HX-Redirect (which also ends its polling), anything
+// else by redirect.
+func (c *Console) refuseUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", "/login")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 // fromOtherSite reports whether the browser marked r as made on behalf of

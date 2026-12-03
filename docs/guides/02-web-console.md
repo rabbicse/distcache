@@ -284,7 +284,8 @@ holds up only the console, not the other pages.
 
 Subscribe to channels or patterns and watch messages arrive live, and publish
 a message. The Active channels box lists channels with subscribers and
-refreshes every five seconds. Notes:
+refreshes every five seconds; that refresh does not count as activity, so an
+idle Pub/Sub tab does not keep your session alive. Notes:
 
 - If more than 8 MiB of messages back up unread, the page's stream is dropped
   and the page shows "Stopped: messages arrived faster than this page could
