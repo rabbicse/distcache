@@ -1,0 +1,74 @@
+{{define "explore"}}<div class="explore">
+  <aside class="explore-nav" aria-label="Operations">
+    <form class="explore-filter" method="get" action="/explore" role="search">
+      <label class="sr-only" for="explore-q">Filter operations</label>
+      <input id="explore-q" type="search" name="q" value="{{.Q}}" placeholder="Filter commands" autocomplete="off" spellcheck="false"
+             hx-get="/explore/list" hx-trigger="input changed delay:200ms" hx-target="#explore-list" hx-swap="innerHTML">
+    </form>
+    <div id="explore-list">{{template "explore-list" .}}</div>
+  </aside>
+  <section class="explore-main">
+    <div id="explore-panel">{{if .Panel}}{{template "explore-panel" .Panel}}{{else if .Missing}}<p class="msg msg-error" role="alert">No operation named {{.Missing}}.</p>{{else}}<p class="muted">Pick a command on the left to see what it does and run a small example.</p>{{end}}</div>
+  </section>
+</div>{{end}}
+
+{{define "explore-list"}}{{range .Groups}}<section class="explore-family"><h2>{{.Title}}</h2>
+  <ul>{{range .Ops}}<li><a class="mono" href="{{.Href}}" hx-get="{{.Href}}" hx-target="#explore-panel" hx-push-url="true">{{.Name}}</a> <span class="muted">{{.Summary}}</span></li>{{end}}</ul>
+</section>{{else}}<p class="muted">No operations match.</p>{{end}}{{end}}
+
+{{define "explore-panel"}}<article class="explore-op" data-op="{{.Name}}">
+  <h2 class="mono">{{.Name}}</h2>
+  <p>{{.Summary}}</p>
+  <pre class="mono explore-syntax">{{.Syntax}}</pre>
+  {{if .Demo}}
+  {{if gt (len .Tabs) 1}}<nav class="explore-tabs" aria-label="Examples">{{range .Tabs}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#explore-panel"{{if .Active}} aria-current="true"{{end}}>{{.Title}}</a>{{end}}</nav>{{end}}
+  {{if .Setup}}<details class="explore-setup"><summary>Setup ({{len .Setup}})</summary>
+    <ol class="mono">{{range .Setup}}<li>{{.}}</li>{{end}}</ol></details>{{end}}
+  <form class="explore-run" hx-post="/explore/run" hx-target="#explore-result" hx-swap="innerHTML" method="post" action="/explore/run">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <input type="hidden" name="ex" value="{{.Ex}}">
+    {{range .Steps}}<div class="explore-step mono">{{.Line}}{{if .Other}} <span class="muted">(second client)</span>{{end}}</div>{{end}}
+    <label class="explore-last"><span class="sr-only">Final step</span>
+      <input class="mono" type="text" name="line" value="{{.Last}}" spellcheck="false" autocomplete="off"{{if .Locked}} readonly aria-readonly="true"{{end}}></label>
+    {{if .Locked}}<p class="muted">Script steps cannot be edited here; use the Console.</p>{{end}}
+    <div class="explore-actions"><button type="submit">Run</button></div>
+  </form>
+  <form class="explore-reset" hx-post="/explore/reset" hx-target="#explore-result" hx-swap="innerHTML" method="post" action="/explore/reset">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="secondary">Reset explorer keys</button>
+  </form>
+  <div id="explore-result" aria-live="polite"></div>
+  {{end}}
+</article>{{end}}
+
+{{define "explore-msg"}}<p class="msg {{.Class}}" role="alert">{{.Text}}</p>{{end}}
+
+{{define "explore-result"}}<div class="explore-result">
+  {{range .Steps}}<div class="entry"><div class="entry-cmd mono">{{.Line}}{{if .Other}} <span class="muted">(second client)</span>{{end}}</div>{{template "node" .Reply}}</div>{{end}}
+  {{if .Failed}}<p class="msg msg-error" role="alert">The example stopped: {{.Failed}}</p>{{end}}
+  {{range .Keys}}<section class="explore-key">
+    <h3 class="mono">{{.Key}}</h3>
+    <p class="explore-summary">{{.Summary}}{{if .Truncated}} <span class="muted diff-truncated">{{.TruncatedNote}}</span>{{end}}</p>
+    {{if .Items}}<ul class="diff-list">{{range .Items}}<li class="{{.Mark}}"><span class="mono">{{.Label}}</span>{{if .Old}} <del>{{.Old}}</del>{{end}}{{if .New}} <ins>{{.New}}</ins>{{end}}</li>{{end}}</ul>{{end}}
+    <div class="explore-pair">
+      <div class="explore-side" data-side="before"><h4>Before: <span class="mono">{{.Before.Key}}</span></h4>{{template "explore-side" .Before}}</div>
+      <div class="explore-side" data-side="after"><h4>After: <span class="mono">{{.After.Key}}</span></h4>{{template "explore-side" .After}}</div>
+    </div>
+  </section>{{end}}
+</div>{{end}}
+
+{{define "explore-side"}}{{if not .Exists}}<p class="muted">(no key)</p>{{else}}
+<p class="explore-meta"><span class="badge {{.TypeClass}}">{{.Type}}</span> <span class="muted">{{.Encoding}} · TTL {{.TTL}}</span></p>
+{{if eq .Kind "text"}}<pre class="value mono {{.Mark}}{{if .Binary}} reply-binary{{end}}">{{.Text}}</pre>
+{{else if eq .Kind "json"}}<div class="json-tree {{.Mark}}">{{template "jsonnode" .Tree}}</div>
+{{else if eq .Kind "bits"}}<div class="bit-grid mono {{.Mark}}" role="img" aria-label="bit grid">{{range .Bits}}<span class="bit-byte">{{range .Cells}}<span class="bit{{if .On}} bit-on{{end}}{{if .Changed}} bit-changed{{end}}">{{if .On}}1{{else}}0{{end}}</span>{{end}}</span>{{end}}</div>
+{{else if eq .Kind "hll"}}<div class="key-card"><dl><div><dt>PFCOUNT</dt><dd class="pfcount {{.Mark}}">{{.Count}}</dd></div></dl></div>
+{{else if eq .Kind "table"}}
+{{if .Bars}}<div class="chart-wrap">{{template "hbars" .Bars}}</div>{{end}}
+{{if .Map}}<div class="chart-wrap">{{template "scatter" .Map}}</div>{{end}}
+{{if .Line}}<div class="chart-wrap">{{template "timeline" .Line}}</div>{{end}}
+{{range .Tables}}{{if .Title}}<h5>{{.Title}}</h5>{{end}}<table class="key-table"><thead><tr>{{range .Cols}}<th scope="col">{{.}}</th>{{end}}</tr></thead><tbody>
+{{range .Rows}}<tr class="{{.Mark}}">{{range .Cells}}<td class="data">{{.}}</td>{{end}}</tr>
+{{end}}</tbody></table>{{end}}
+{{end}}{{end}}{{end}}

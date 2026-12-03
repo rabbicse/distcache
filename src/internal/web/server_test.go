@@ -88,18 +88,18 @@ func TestServer_StaticAssetsEmbedded(t *testing.T) {
 func TestServer_PagesRenderNav(t *testing.T) {
 	e := newConsoleEnv(t)
 	c, ck := e.c, e.ck
-	for _, p := range []string{"/", "/keys", "/keyspace", "/console", "/pubsub"} {
+	for _, p := range []string{"/", "/keys", "/keyspace", "/explore", "/console", "/pubsub"} {
 		rec := authedGet(c, p, ck, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: got status %d, want 200", p, rec.Code)
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"Dashboard", "Keys", "Keyspace", "Console", "Pub/Sub", "Logout", "logo-mark.svg"} {
+		for _, want := range []string{"Dashboard", "Keys", "Keyspace", "Explore", "Console", "Pub/Sub", "Logout", "logo-mark.svg"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: body missing %q", p, want)
 			}
 		}
-		for _, href := range []string{"/", "/keys", "/keyspace", "/console", "/pubsub"} {
+		for _, href := range []string{"/", "/keys", "/keyspace", "/explore", "/console", "/pubsub"} {
 			if !strings.Contains(body, `<a href="`+href+`"`) {
 				t.Errorf("%s: nav missing link to %s", p, href)
 			}

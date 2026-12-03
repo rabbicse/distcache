@@ -128,6 +128,8 @@ type page struct {
 	Key       *keyView      // key page
 	Keyspace  *keyspaceView // keyspace overview
 	PubSub    *pubsubView   // Pub/Sub page
+	Explore   *exploreView  // Explore page
+	Line      string        // console input pre-fill (GET /console?line=)
 }
 
 // setSession fills the page fields that come from the browser session: the
@@ -178,6 +180,11 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /key", c.handleKey)
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
+	c.mux.HandleFunc("GET /explore", c.handleExplore)
+	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
+	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)
+	c.mux.HandleFunc("POST /explore/run", c.handleExploreRun)
+	c.mux.HandleFunc("POST /explore/reset", c.handleExploreReset)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)

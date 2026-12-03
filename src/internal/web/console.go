@@ -391,7 +391,7 @@ func (s *session) historyCopy() []string {
 
 // handleConsolePage renders the console page with samples and history.
 func (c *Console) handleConsolePage(w http.ResponseWriter, r *http.Request) {
-	p := page{Title: "Console", Active: "console", Insecure: c.insecure(), Samples: sampleGroups}
+	p := page{Title: "Console", Active: "console", Insecure: c.insecure(), Samples: sampleGroups, Line: r.URL.Query().Get("line")}
 	if s := sessionOf(r); s != nil {
 		p.setSession(s)
 		p.History = s.historyCopy()
