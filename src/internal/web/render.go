@@ -1,6 +1,7 @@
 // This file converts RESP replies into a view model for the reply.html
 // fragment: kind-tagged text, hex for binary payloads, and size caps so one
 // large reply cannot flood the browser.
+
 package web
 
 import (

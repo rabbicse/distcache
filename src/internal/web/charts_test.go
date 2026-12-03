@@ -1,3 +1,7 @@
+// Tests for the server-rendered SVG charts: bar scaling, degenerate and
+// non-finite inputs, scatter clamping, escaping of hostile labels, the fixed
+// per-type colours and label shortening.
+
 package web
 
 import (

@@ -7,6 +7,7 @@
 // any byte string round-trips. Names and values reach HTML only through
 // html/template; binary data is shown as hex. The zset, stream, geo and HLL
 // viewers live in keys_views.go and plug in at fillViewer.
+
 package web
 
 import (
@@ -287,7 +288,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next}}.Encode()
 	}
 	p := page{Title: "Keys", Active: "keys", Insecure: c.insecure(), Keys: kv}
-	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+	p.setSession(s)
 	name := "layout.html"
 	if r.Header.Get("HX-Request") != "" {
 		name = "keyrows-fragment"
@@ -442,7 +443,7 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := page{Title: "Key", Active: "keys", Insecure: c.insecure(), Key: kv}
-	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+	p.setSession(s)
 	c.render(w, http.StatusOK, "layout.html", p)
 }
 

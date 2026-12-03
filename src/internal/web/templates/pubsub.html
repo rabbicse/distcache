@@ -23,7 +23,7 @@
   {{if .Stream}}<section class="panel pubsub-live" hx-ext="sse" sse-connect="{{.Stream}}" sse-close="stopped">
     <h2>Live messages</h2>
     <div sse-swap="stopped"></div>
-    <p class="pubsub-targets">{{range .Targets}}<span class="chip mono" data-kind="{{.Kind}}">{{if eq .Kind "pattern"}}<span class="muted">pattern</span> {{end}}{{.Name}}</span>{{end}}</p>
+    <p class="pubsub-targets">{{range $i, $t := .Targets}}{{if $i}} {{end}}<span class="chip mono" data-kind="{{$t.Kind}}">{{if eq $t.Kind "pattern"}}<span class="muted">pattern</span> {{end}}{{$t.Name}}</span>{{end}}</p>
     <div class="pubsub-rate" sse-swap="rate">{{template "pubsub-rate" .Rate}}</div>
     <div class="pubsub-tools">
       <button type="button" id="pubsub-pause" aria-pressed="false">Pause</button>
@@ -32,17 +32,17 @@
     </div>
     <ol id="pubsub-log" class="pubsub-log" sse-swap="message" hx-swap="afterbegin" data-max="{{.MaxRows}}" aria-label="Received messages, newest first"></ol>
   </section>{{else}}<p class="muted">Subscribe to channels or patterns to watch messages live.</p>{{end}}
-  <section class="panel">
-    <h2>Active channels <span class="muted" data-numpat="{{.NumPat}}">{{.NumPat}} pattern subscriptions</span></h2>
+  <section class="panel" hx-get="/pubsub/channels" hx-trigger="load delay:1s, every 5s" hx-swap="innerHTML">{{template "pubsub-channels" .}}</section>
+</section>{{end}}
+
+{{define "pubsub-channels"}}<h2>Active channels <span class="muted" data-numpat="{{.NumPat}}">{{.NumPat}} pattern subscriptions</span></h2>
     {{if .ListError}}<p class="form-error" role="alert">{{.ListError}}</p>{{else if .Channels}}
     <table class="key-table">
       <thead><tr><th scope="col">Channel</th><th scope="col">Subscribers</th></tr></thead>
       <tbody>{{range .Channels}}<tr data-channel="{{.Raw}}"><td class="data">{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td><td data-subs="{{.Subs}}">{{.Subs}}</td></tr>{{end}}</tbody>
     </table>
     {{if .MoreChannels}}<p class="muted">and {{.MoreChannels}} more</p>{{end}}
-    {{else}}<p class="muted">No channel has subscribers.</p>{{end}}
-  </section>
-</section>{{end}}
+    {{else}}<p class="muted">No channel has subscribers.</p>{{end}}{{end}}
 
 {{define "pubsub-rate"}}<p class="muted"><span class="mono" data-total="{{.Total}}">{{.Total}}</span> messages in the last minute{{if .Skipped}}; <span data-skipped="{{.Skipped}}">{{.Skipped}}</span> in the last second arrived too fast to show{{end}}</p>
 {{template "spark" .Spark}}{{end}}

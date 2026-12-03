@@ -1,3 +1,7 @@
+// Tests for the console's HTTP server: security headers, embedded static
+// assets, navigation, panic recovery, unknown routes and the listener
+// lifecycle.
+
 package web
 
 import (

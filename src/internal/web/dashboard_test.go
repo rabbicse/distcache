@@ -1,9 +1,16 @@
+// Tests for the dashboard: the statistics sampler and its ring, the tiles
+// (including the latency tile shown only when the server reports
+// percentiles), the heatmap, the SSE stream and its limits and lifetime, and
+// the maxmemory/policy control.
+
 package web
 
 import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -133,9 +140,29 @@ func TestDashboard_PageRendersTiles(t *testing.T) {
 	e := newConsoleEnv(t)
 	rec := authedGet(e.c, "/", e.ck, nil)
 	body := rec.Body.String()
-	for _, want := range []string{"ops/s", "p50", "p99", "hit rate", `sse-connect="/events/stats"`, `sse-swap="tiles"`, `name="maxmemory"`, `value="volatile-ttl"`, "—"} {
+	for _, want := range []string{"ops/s", "hit rate", `sse-connect="/events/stats"`, `sse-swap="tiles"`, `name="maxmemory"`, `value="volatile-ttl"`, "—"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
+		}
+	}
+}
+
+func TestDashboard_LatencyTileOnlyWithPercentiles(t *testing.T) {
+	e := newConsoleEnv(t)
+	snap := e.srv.Stats()
+	e.c.sampler.add(snap, latency{})
+	body := authedGet(e.c, "/", e.ck, nil).Body.String()
+	if strings.Contains(body, "<h2>latency</h2>") {
+		t.Error("page shows a latency tile although the server reports no percentiles")
+	}
+	if frame := string(e.c.renderFrame([]server.StatsSnapshot{snap}, latency{})); strings.Contains(frame, "latency") {
+		t.Errorf("SSE frame shows a latency tile without percentiles: %s", frame)
+	}
+	e.c.sampler.add(snap, latency{P50: "1.0 µs", P99: "4.0 µs"})
+	body = authedGet(e.c, "/", e.ck, nil).Body.String()
+	for _, want := range []string{"<h2>latency</h2>", "1.0 µs", "4.0 µs"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page with percentiles lacks %q", want)
 		}
 	}
 }
@@ -351,5 +378,59 @@ func TestDashboard_HeatTopShards(t *testing.T) {
 	h := buildHeat(cur, &prev)
 	if len(h.Top) != topShards || h.Top[0].Shard != 3 || h.Top[1].Shard != 7 {
 		t.Fatalf("got top %+v, want shards 3 then 7, %d rows", h.Top[:2], topShards)
+	}
+}
+
+func TestDashboard_StreamsEndWhenPasswordSet(t *testing.T) {
+	cfg := config.Default()
+	srv := server.New(cfg, nil)
+	c, err := New(Options{Server: srv, Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.keepalive = 20 * time.Millisecond
+	ts := httptest.NewServer(c.Handler())
+	t.Cleanup(ts.Close)
+	home, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = home.Body.Close()
+	ck := findCookie(home.Cookies(), sessionCookie)
+	if ck == nil {
+		t.Fatal("no passwordless session cookie")
+	}
+	var bodies []io.Reader
+	for _, path := range []string{"/events/stats", "/events/pubsub?ch=news"} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(ck)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
+		bodies = append(bodies, resp.Body)
+	}
+	if err := cfg.Set("requirepass", "pw", true); err != nil {
+		t.Fatal(err)
+	}
+	for i, body := range bodies {
+		done := make(chan struct{})
+		go func() {
+			_, _ = bufio.NewReader(body).WriteTo(discard{})
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("stream %d still open after a password was set", i)
+		}
 	}
 }

@@ -1,3 +1,8 @@
+// Tests for the interactive console: command-line parsing, reply rendering
+// and escaping, the deny list and blocking caps, per-session history and its
+// redaction, MULTI tracking, autocomplete, the audit log and the sample-data
+// seed. consoleEnv, shared by the page tests, is defined here.
+
 package web
 
 import (

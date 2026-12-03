@@ -1,3 +1,7 @@
+// Tests for the minimal WebSocket client the capture tool uses to drive the
+// browser over the DevTools protocol: client frames are masked and survive an
+// encode/decode round trip at every payload-length encoding.
+
 package main
 
 import (

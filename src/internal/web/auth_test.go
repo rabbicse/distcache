@@ -1,3 +1,7 @@
+// Tests for console authentication: login and logout, cookies, CSRF, the
+// per-client and global login lockouts, client address resolution behind
+// trusted proxies, session expiry and the janitor, and the audit log.
+
 package web
 
 import (

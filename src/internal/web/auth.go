@@ -21,6 +21,7 @@
 // concurrent requests cannot exceed 5 password checks per window. In addition,
 // more than 100 failures across all clients within 1 minute rejects every
 // login attempt for 1 minute (logged once at warn).
+
 package web
 
 import (

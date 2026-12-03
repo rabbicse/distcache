@@ -1,3 +1,8 @@
+// Tests for in-process sessions (exec.go): replies, state kept across calls
+// (SELECT, MULTI, watches, subscriptions), blocking-command timeouts, push
+// delivery and its buffer limit, Close releasing everything, and command key
+// counting for the web console's audit log.
+
 package server
 
 import (

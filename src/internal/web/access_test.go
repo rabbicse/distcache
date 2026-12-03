@@ -1,6 +1,7 @@
 // This file tests the console access rule: without a password the console
 // answers only browsers on the same machine, and a password always requires
 // login.
+
 package web
 
 import (
@@ -320,5 +321,22 @@ func TestAccess_FreshSessionFloodKeepsReusedSession(t *testing.T) {
 	rec := accessGet(c, "/", "127.0.0.1:5000", nil, ck)
 	if rec.Code != http.StatusOK || findCookie(rec.Result().Cookies(), sessionCookie) != nil {
 		t.Fatalf("the reused session was evicted: got %d, new cookie %v", rec.Code, findCookie(rec.Result().Cookies(), sessionCookie))
+	}
+}
+
+func TestAccess_LogoutOnlyWithPassword(t *testing.T) {
+	c := newOpenConsole(t, nil)
+	for _, path := range []string{"/", "/console", "/pubsub"} {
+		rec := accessGet(c, path, "127.0.0.1:5000", nil, nil)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `action="/logout"`) {
+			t.Errorf("passwordless %s: got %d, Logout shown=%v", path, rec.Code, strings.Contains(rec.Body.String(), `action="/logout"`))
+		}
+	}
+	e := newConsoleEnv(t)
+	e.must(t, "SET", "k", "v")
+	for _, path := range []string{"/", "/console", "/keys", "/keyspace", "/pubsub", "/key?k=" + encodeKey("k")} {
+		if _, body := e.get(path, nil); !strings.Contains(body, `action="/logout"`) {
+			t.Errorf("password session %s: no Logout button", path)
+		}
 	}
 }

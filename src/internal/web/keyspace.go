@@ -5,6 +5,7 @@
 // loaded; a large database is scaled up and marked as an estimate. Every read
 // goes through the browser session's data session, and key names reach HTML only through
 // html/template.
+
 package web
 
 import (
@@ -394,7 +395,7 @@ func (c *Console) handleKeyspace(w http.ResponseWriter, r *http.Request) {
 	if cdb := int(s.consoleDB.Load()); cdb != cur {
 		p.Keyspace.ConsoleDB, p.Keyspace.ConsoleBehind = cdb, true
 	}
-	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+	p.setSession(s)
 	p.Keyspace.CSRF = s.csrf
 	c.render(w, http.StatusOK, "layout.html", p)
 }

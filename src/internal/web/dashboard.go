@@ -2,6 +2,7 @@
 // with a bounded history ring, the view model behind the live tiles,
 // sparklines and shard heatmap, the SSE stream that pushes the rendered tiles
 // to the browser, and the maxmemory/policy control.
+
 package web
 
 import (
@@ -290,6 +291,9 @@ func (v stat) Dash() bool { return v == noValue }
 
 // tilesView is the data for tiles.html.
 type tilesView struct {
+	// HasLatency is set when the server reports latency percentiles; without
+	// them the latency tile is left out rather than shown empty.
+	HasLatency                         bool
 	OpsPerSec, P50, P99                stat
 	MemUsed                            stat
 	MemMax, MemPct                     string
@@ -305,7 +309,8 @@ type tilesView struct {
 // buildTiles derives the tiles from the sampler history; with no samples it
 // returns placeholders.
 func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
-	t := tilesView{OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
+	t := tilesView{HasLatency: lat.P50 != "" || lat.P99 != "",
+		OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
 		MemUsed: noValue, MemMax: noValue, Clients: noValue, HitRate: noValue,
 		Evicted: noValue, Expired: noValue, Keys: noValue, Role: noValue, MeterW: meterW}
 	if len(samples) == 0 {
@@ -477,7 +482,7 @@ func configValue(db *server.Session, name string) string {
 func (c *Console) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	p := page{Title: "Dashboard", Active: "dashboard", Insecure: c.insecure()}
 	if s := sessionOf(r); s != nil {
-		p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
+		p.setSession(s)
 		mv := c.memoryControl(s)
 		p.Memory = &mv
 	}

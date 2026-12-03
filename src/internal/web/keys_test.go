@@ -1,3 +1,7 @@
+// Tests for the key browser: SCAN paging over the key list, type filters,
+// paging and sampling of large values, odd and hostile key names, the key
+// header card and the per-type viewers.
+
 package web
 
 import (

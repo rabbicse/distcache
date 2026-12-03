@@ -4,6 +4,7 @@
 // server session (separate from the data pages' session, see session in
 // auth.go), command-name autocomplete from COMMAND DOCS, and the sample-data
 // seed.
+
 package web
 
 import (
@@ -391,7 +392,8 @@ func (s *session) historyCopy() []string {
 func (c *Console) handleConsolePage(w http.ResponseWriter, r *http.Request) {
 	p := page{Title: "Console", Active: "console", Insecure: c.insecure(), Samples: sampleGroups}
 	if s := sessionOf(r); s != nil {
-		p.CSRF, p.HXHeaders, p.History = s.csrf, hxHeaders(s.csrf), s.historyCopy()
+		p.setSession(s)
+		p.History = s.historyCopy()
 	}
 	c.render(w, http.StatusOK, "layout.html", p)
 }

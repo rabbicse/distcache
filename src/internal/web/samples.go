@@ -1,6 +1,7 @@
 // This file holds the console's static sample-command catalogue and the
 // seed script behind the "Load sample data" button. Every key is prefixed
 // "sample:" so the seed can detect an earlier load and refuse to overwrite.
+
 package web
 
 // sampleKeyPrefix namespaces every key the samples and the seed touch.
