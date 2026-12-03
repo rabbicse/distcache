@@ -91,8 +91,9 @@ type session struct {
 	id, csrf, user string
 	created        time.Time
 	lastSeen       time.Time
-	reused         bool // seen on a request after the one that created it
-	passwordless   bool // created without login because no password was set
+	reused         bool   // seen on a request after the one that created it
+	passwordless   bool   // created without login because no password was set
+	exTag          string // explorer key namespace tag, random per session
 
 	mu      sync.Mutex      // serialises console.Exec; server.Session is single-goroutine
 	console *server.Session // nil when the console has no server (tests)
@@ -346,7 +347,7 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 // sessions that were never reused (see evictionVictimLocked).
 func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, exTag: newExploreTag()}
 	if c.srv != nil {
 		s.console, s.data = c.newServerSession(), c.newServerSession()
 	}

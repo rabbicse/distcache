@@ -20,6 +20,7 @@ var serverCmdScript = concat(serverCmdIntrospectionScript, serverCmdAdminScript)
 var serverCmdIntrospectionScript = []testutil.Step{
 	testutil.S(`*["a"]`, "COMMAND", "GETKEYS", "SET", "a", "b"),
 	testutil.S(`*["a", "b"]`, "COMMAND", "GETKEYS", "MSET", "a", "1", "b", "2"),
+	testutil.S(`*["k", "dst"]`, "COMMAND", "GETKEYS", "SORT", "k", "STORE", "dst"),
 	testutil.S("-ERR The command has no key arguments", "COMMAND", "GETKEYS", "PING"),
 	testutil.S("-ERR Invalid command specified", "COMMAND", "GETKEYS", "nosuch"),
 	testutil.S("-ERR Invalid number of arguments specified for command", "COMMAND", "GETKEYS", "GET"),
