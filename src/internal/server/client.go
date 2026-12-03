@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
 const (
@@ -79,6 +80,9 @@ type Client struct {
 	// spareCtx is a cleared command context that the client's next
 	// top-level command reuses instead of allocating one; see call.
 	spareCtx *Ctx
+	// combineReq carries this client's commands through a busy shard's
+	// combining stack (storage.Keyspace.Combine); created on first use.
+	combineReq *storage.Request
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {

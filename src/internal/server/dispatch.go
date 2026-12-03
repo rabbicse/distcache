@@ -297,13 +297,28 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 		var idx []int
 		var shardBuf [8]int
-		hasLocks := false
-		if lockAll {
+		hasLocks, combined := false, false
+		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 {
+			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
+		}
+		if len(idx) == 1 {
+			// A write to one shard that cannot block may run on that shard's
+			// combiner when the shard is busy; see storage.Keyspace.Combine.
+			s.keyspace.CountOps(idx)
+			ctx.keysLocked = true
+			if c.combineReq == nil {
+				c.combineReq = storage.NewRequest()
+			}
+			s.keyspace.Combine(idx[0], c.combineReq, ctx)
+			combined = true
+		} else if lockAll {
 			s.keyspace.LockAll(lockWrite)
 			ctx.allLocks = true
 			hasLocks = true
 		} else if len(keys) > 0 {
-			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
+			if idx == nil {
+				idx = s.keyspace.ShardSet(keys, shardBuf[:0])
+			}
 			s.keyspace.Lock(idx, lockWrite)
 			// Counted once per command, not per blocking retry. LockAll
 			// commands are deliberately not counted per shard: 256 atomic
@@ -323,7 +338,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				s.blocker.unregister(waiter)
 			}
 		}()
-		for {
+		for !combined {
 			s.runHandler(ctx)
 			if !ctx.blocked {
 				break
@@ -366,7 +381,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			ctx.propSet = false
 			ctx.unit = &executionUnit{db: -1}
 		}
-		s.flushUnit(ctx)
+		if !combined {
+			s.flushUnit(ctx)
+		}
 		if hasLocks {
 			if lockAll {
 				s.keyspace.UnlockAll(lockWrite)
@@ -679,4 +696,12 @@ func (c *Ctx) withKeys(keys []string, write bool, fn func()) {
 	c.server.keyspace.Lock(idx, write)
 	defer c.server.keyspace.Unlock(idx, write)
 	fn()
+}
+
+// RunLocked runs a command whose single shard's write lock is held, for
+// storage.Keyspace.Combine: the handler, then its propagation while the lock
+// is still held.
+func (ctx *Ctx) RunLocked() {
+	ctx.server.runHandler(ctx)
+	ctx.server.flushUnit(ctx)
 }
