@@ -75,21 +75,41 @@ const (
 	defaultUser = "default"
 )
 
-// session is one logged-in browser. id, csrf, user, created and passwordless
-// are fixed at creation; lastSeen is guarded by Console.authMu.
+// session is one logged-in browser. id, csrf, user, created, passwordless,
+// console and data are fixed at creation; lastSeen and reused are guarded by
+// Console.authMu.
+//
+// A browser session owns two in-process server sessions. console runs what
+// the user types in the console, so it carries the user's MULTI, WATCH and
+// blocking commands. data runs every read and write of the other pages
+// (keys, keyspace, dashboard memory control, Pub/Sub listing and publish),
+// so an open transaction or a blocking command in the console neither breaks
+// those pages nor receives their commands. Both follow selectedDB, the
+// database the browser chose; see do and Console.handleKeyspaceDB.
 type session struct {
 	id, csrf, user string
 	created        time.Time
 	lastSeen       time.Time
+	reused         bool // seen on a request after the one that created it
 	passwordless   bool // created without login because no password was set
 
-	mu sync.Mutex      // serialises every db.Exec; server.Session is single-goroutine
-	db *server.Session // nil when the console has no server (tests)
+	mu      sync.Mutex      // serialises console.Exec; server.Session is single-goroutine
+	console *server.Session // nil when the console has no server (tests)
+
+	dataMu sync.Mutex      // serialises data.Exec
+	data   *server.Session // nil when the console has no server (tests)
+
+	// selectedDB is the database the browser chose, by a SELECT on either
+	// session or the keyspace selector; data pages always run on it.
+	selectedDB atomic.Int32
+	// consoleDB mirrors the console session's database after each command,
+	// so pages can tell when the console did not follow selectedDB.
+	consoleDB atomic.Int32
 
 	history       []string     // console history, newest first; guarded by mu
 	streams       atomic.Int32 // open dashboard SSE streams on this session
 	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
-	inMulti       bool         // an open MULTI on db; guarded by mu
+	inMulti       bool         // an open MULTI on console; guarded by mu
 	queued        int          // commands queued in that MULTI; guarded by mu
 }
 
@@ -320,27 +340,19 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 	})
 }
 
-// newSession creates and stores a session, evicting the least recently seen
-// one when the cap is reached.
-func (c *Console) newSession(user string) *session {
+// newSession creates and stores a browser session with its console and data
+// server sessions. When the cap is reached it evicts one session, preferring
+// sessions that were never reused (see evictionVictimLocked).
+func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
 	if c.srv != nil {
-		s.db = c.srv.NewSession()
-		// RESP3 lets the console show maps, doubles and booleans natively. A
-		// failure only degrades display to RESP2 shapes, so it is not fatal.
-		if _, err := s.db.Exec("HELLO", "3"); err != nil {
-			c.log.Warn("web session HELLO 3", "err", err)
-		}
+		s.console, s.data = c.newServerSession(), c.newServerSession()
 	}
 	var evicted *session
 	c.authMu.Lock()
 	if len(c.sessions) >= maxSessions {
-		for _, o := range c.sessions {
-			if evicted == nil || o.lastSeen.Before(evicted.lastSeen) {
-				evicted = o
-			}
-		}
+		evicted = c.evictionVictimLocked()
 		delete(c.sessions, evicted.id)
 	}
 	c.sessions[s.id] = s
@@ -349,32 +361,78 @@ func (c *Console) newSession(user string) *session {
 	return s
 }
 
-// closeSession releases the session's internal client. Close may run while
+// newServerSession opens an in-process server session for a browser session.
+// RESP3 lets the console show maps, doubles and booleans natively. A HELLO
+// failure only degrades display to RESP2 shapes, so it is not fatal.
+func (c *Console) newServerSession() *server.Session {
+	db := c.srv.NewSession()
+	if _, err := db.Exec("HELLO", "3"); err != nil {
+		c.log.Warn("web session HELLO 3", "err", err)
+	}
+	return db
+}
+
+// evictionVictimLocked picks the session to drop when the cap is reached: the
+// least recently seen session that was never reused, or, when every session
+// was reused, the least recently seen of all. A burst of fresh one-request
+// sessions therefore cannot push out a browser that is in use. Caller holds
+// authMu and the map is not empty.
+func (c *Console) evictionVictimLocked() *session {
+	var victim *session
+	for _, o := range c.sessions {
+		switch {
+		case victim == nil:
+			victim = o
+		case victim.reused && !o.reused:
+			victim = o
+		case victim.reused == o.reused && o.lastSeen.Before(victim.lastSeen):
+			victim = o
+		}
+	}
+	return victim
+}
+
+// closeSession releases the session's server sessions. Close may run while
 // another goroutine is inside Exec; server.Session allows that.
 func closeSession(s *session) {
-	if s != nil && s.db != nil {
-		s.db.Close()
+	if s == nil {
+		return
+	}
+	if s.console != nil {
+		s.console.Close()
+	}
+	if s.data != nil {
+		s.data.Close()
 	}
 }
 
+// expired reports whether s ran past its idle timeout or absolute lifetime.
 func (c *Console) expired(s *session, now time.Time) bool {
 	return now.Sub(s.lastSeen) > c.cfg.WebSessionTimeout || now.Sub(s.created) > absoluteSessionLifetime
 }
 
-// sessionByID returns the live session with id, refreshing its idle timer,
-// or nil when absent or expired (an expired session is deleted).
+// ended reports whether s may no longer be used: it expired, or it is a
+// passwordless session and a password has been set since (spec section 5.1:
+// those sessions are ended when a password appears).
+func (c *Console) ended(s *session, now time.Time) bool {
+	return c.expired(s, now) || (s.passwordless && c.cfg.RequirePass() != "")
+}
+
+// sessionByID returns the live session with id, refreshing its idle timer
+// and marking it reused, or nil when absent or ended (an ended session is
+// deleted).
 func (c *Console) sessionByID(id string) *session {
 	now := c.now()
 	c.authMu.Lock()
 	s := c.sessions[id]
-	if s != nil && c.expired(s, now) {
+	if s != nil && c.ended(s, now) {
 		delete(c.sessions, id)
 		c.authMu.Unlock()
 		closeSession(s)
 		return nil
 	}
 	if s != nil {
-		s.lastSeen = now
+		s.lastSeen, s.reused = now, true
 	}
 	c.authMu.Unlock()
 	return s
@@ -430,8 +488,7 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if s == nil {
-				s = c.newSession(defaultUser)
-				s.passwordless = true
+				s = c.newSession(defaultUser, true)
 				c.setCookie(w, r, sessionCookie, s.id, 0)
 			}
 		}
@@ -536,7 +593,7 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if ck, err := c.cookie(r, sessionCookie); err == nil {
 		c.deleteSession(ck.Value)
 	}
-	s := c.newSession(defaultUser)
+	s := c.newSession(defaultUser, false)
 	c.setCookie(w, r, sessionCookie, s.id, 0)
 	c.setCookie(w, r, loginCookie, "", -1)
 	c.log.Info("web login ok", "user", auditUser, "ip", ip.String())
@@ -655,13 +712,13 @@ func (c *Console) evictOldestLockoutLocked() {
 	delete(c.lockouts, victim)
 }
 
-// sweep deletes expired sessions and lockout entries that no longer matter.
+// sweep deletes ended sessions and lockout entries that no longer matter.
 func (c *Console) sweep() {
 	now := c.now()
 	var dead []*session
 	c.authMu.Lock()
 	for id, s := range c.sessions {
-		if c.expired(s, now) {
+		if c.ended(s, now) {
 			delete(c.sessions, id)
 			dead = append(dead, s)
 		}

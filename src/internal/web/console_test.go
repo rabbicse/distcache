@@ -220,7 +220,7 @@ func TestConsole_HistoryPerSession(t *testing.T) {
 	if h[0] != "ECHO 104" || h[99] != "ECHO 5" {
 		t.Fatalf("got first %q last %q, want newest first", h[0], h[99])
 	}
-	other := e.c.newSession("default")
+	other := e.c.newSession("default", false)
 	other.mu.Lock()
 	n := len(other.history)
 	other.mu.Unlock()
@@ -270,7 +270,7 @@ func TestConsole_AuditLogsCommandNameNotArgs(t *testing.T) {
 func TestConsole_BinaryRenderedAsHex(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.exec(t, `SET b "\xff\x00"`)
-	v, err := e.s.db.Exec("GET", "b")
+	v, err := e.s.console.Exec("GET", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,11 +340,11 @@ func TestConsole_SamplesAreValidCommands(t *testing.T) {
 				if reason, bad := denyReason(args); bad {
 					t.Fatalf("sample is denied: %s", reason)
 				}
-				info, err := e.s.db.Exec("COMMAND", "INFO", args[0])
+				info, err := e.s.console.Exec("COMMAND", "INFO", args[0])
 				if err != nil || len(info.Elems) != 1 || info.Elems[0].Null {
 					t.Fatalf("command %q not in table: %+v %v", args[0], info, err)
 				}
-				v, err := e.s.db.Exec(args...)
+				v, err := e.s.console.Exec(args...)
 				if err != nil {
 					t.Fatalf("exec: %v", err)
 				}
@@ -363,19 +363,19 @@ func TestConsole_SeedRefusesWhenSamplesExist(t *testing.T) {
 		t.Fatalf("first seed: %s", first)
 	}
 	for _, typ := range []string{"string", "hash", "list", "set", "zset", "stream"} {
-		v, err := e.s.db.Exec("EXISTS", "sample:"+typ)
+		v, err := e.s.console.Exec("EXISTS", "sample:"+typ)
 		if err != nil || v.Int != 1 {
 			t.Errorf("sample:%s missing after seed: %+v %v", typ, v, err)
 		}
 	}
-	if _, err := e.s.db.Exec("SET", "sample:extra", "x"); err != nil {
+	if _, err := e.s.console.Exec("SET", "sample:extra", "x"); err != nil {
 		t.Fatal(err)
 	}
 	second := e.post(t, "/console/seed", nil).Body.String()
 	if !strings.Contains(second, "reply-error") || !strings.Contains(second, "already") {
 		t.Fatalf("second seed: %s, want refusal", second)
 	}
-	n, err := e.s.db.Exec("DBSIZE")
+	n, err := e.s.console.Exec("DBSIZE")
 	if err != nil {
 		t.Fatal(err)
 	}

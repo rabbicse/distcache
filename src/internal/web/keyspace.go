@@ -3,7 +3,7 @@
 // a database selector (POST /keyspace/db) and per-database key counts. The
 // sample is bounded in keys and time and is taken only when the page is
 // loaded; a large database is scaled up and marked as an estimate. Every read
-// goes through the browser session, and key names reach HTML only through
+// goes through the browser session's data session, and key names reach HTML only through
 // html/template.
 package web
 
@@ -225,6 +225,11 @@ type legendItem struct {
 type keyspaceView struct {
 	// DB is the database of the browser session.
 	DB int
+	// ConsoleBehind is set when the console session is on another database,
+	// ConsoleDB: it was busy or inside a transaction when the selector
+	// switched, so it was left alone.
+	ConsoleBehind bool
+	ConsoleDB     int
 	// CSRF is the session token for the database selector form.
 	CSRF  string
 	DBs   []dbOption
@@ -369,7 +374,7 @@ func legend(items []barItem) []legendItem {
 // handleKeyspace serves the keyspace overview.
 func (c *Console) handleKeyspace(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
-	if s == nil || s.db == nil {
+	if s == nil || s.data == nil {
 		c.renderError(w, http.StatusServiceUnavailable, "No server session")
 		return
 	}
@@ -386,16 +391,23 @@ func (c *Console) handleKeyspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := page{Title: "Keyspace", Active: "keyspace", Insecure: c.insecure(), Keyspace: buildKeyspace(smp, dbs, cur)}
+	if cdb := int(s.consoleDB.Load()); cdb != cur {
+		p.Keyspace.ConsoleDB, p.Keyspace.ConsoleBehind = cdb, true
+	}
 	p.CSRF, p.HXHeaders = s.csrf, hxHeaders(s.csrf)
 	p.Keyspace.CSRF = s.csrf
 	c.render(w, http.StatusOK, "layout.html", p)
 }
 
 // handleKeyspaceDB switches the browser session to another database. The
-// console shares the session, so its commands follow the switch.
+// data session always follows. The console session follows only when it is
+// idle and has no open transaction: a SELECT sent during MULTI would be
+// queued into the user's transaction, and a blocking console command holds
+// the console lock. Otherwise the console is left alone and the keyspace
+// page says so (see keyspaceView.ConsoleBehind).
 func (c *Console) handleKeyspaceDB(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
-	if s == nil || s.db == nil {
+	if s == nil || s.data == nil {
 		c.renderError(w, http.StatusServiceUnavailable, "No server session")
 		return
 	}
@@ -412,6 +424,15 @@ func (c *Console) handleKeyspaceDB(w http.ResponseWriter, r *http.Request) {
 	if v, err := s.do("SELECT", db); err != nil || v.Type == '-' {
 		c.renderError(w, http.StatusBadRequest, "No such database")
 		return
+	}
+	n, _ := strconv.Atoi(db) // isDigits and the length check keep it in range
+	if s.mu.TryLock() {
+		if !s.inMulti && s.console.DB() != n {
+			if v, err := s.console.Exec("SELECT", db); err == nil && v.Type == '+' {
+				s.consoleDB.Store(int32(n))
+			}
+		}
+		s.mu.Unlock()
 	}
 	http.Redirect(w, r, "/keyspace", http.StatusSeeOther)
 }

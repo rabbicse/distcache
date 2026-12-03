@@ -1,6 +1,7 @@
 // Key browser: the paged key list (GET /keys), the key page (GET /key) with
 // its header card, and the string, hash, list and set viewers. Every read goes
-// through the browser session's server.Session, never the keyspace directly.
+// through the browser session's data server.Session, never the keyspace
+// directly.
 //
 // Key names travel in URLs as base64url without padding (the k parameter), so
 // any byte string round-trips. Names and values reach HTML only through
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/server"
 )
 
 const (
@@ -57,15 +59,43 @@ var scanTypes = []string{"string", "hash", "list", "set", "zset", "stream"}
 // errNoSession reports a request with no usable server session.
 var errNoSession = errors.New("web: no server session")
 
-// do runs one command on the browser session. It holds s.mu for the whole
-// Exec because the console's command runner shares the session.
+// do runs one command on the browser session's data session (never the
+// console's, see session), first selecting the browser's database when the
+// data session is on another one.
 func (s *session) do(args ...string) (resp.Value, error) {
-	if s.db == nil {
-		return resp.Value{}, errNoSession
+	var v resp.Value
+	err := s.withData(func(db *server.Session) error {
+		var err error
+		v, err = db.Exec(args...)
+		return err
+	})
+	return v, err
+}
+
+// withData runs fn on the data session under its lock, after selecting the
+// browser's database. A database change made by fn (a SELECT) becomes the
+// browser's selection, as a SELECT in the console does.
+func (s *session) withData(fn func(db *server.Session) error) error {
+	if s.data == nil {
+		return errNoSession
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.db.Exec(args...)
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	if want := int(s.selectedDB.Load()); s.data.DB() != want {
+		v, err := s.data.Exec("SELECT", strconv.Itoa(want))
+		if err != nil {
+			return err
+		}
+		if v.Type == '-' || v.Type == '!' {
+			return fmt.Errorf("SELECT %d: %s", want, v.Str)
+		}
+	}
+	before := s.data.DB()
+	err := fn(s.data)
+	if after := s.data.DB(); after != before {
+		s.selectedDB.Store(int32(after))
+	}
+	return err
 }
 
 // doOK is do with error replies turned into Go errors.
@@ -210,7 +240,7 @@ type keysView struct {
 // handleKeys serves the key list, or only the rows when htmx asks.
 func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
-	if s == nil || s.db == nil {
+	if s == nil || s.data == nil {
 		c.renderError(w, http.StatusServiceUnavailable, "No server session")
 		return
 	}
@@ -361,7 +391,7 @@ func (q keyQuery) href(cursor string, page int, view string) string {
 // handleKey serves the key page.
 func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
-	if s == nil || s.db == nil {
+	if s == nil || s.data == nil {
 		c.renderError(w, http.StatusServiceUnavailable, "No server session")
 		return
 	}

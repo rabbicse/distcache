@@ -1,5 +1,5 @@
 // Pub/Sub page: the active channels with their subscriber counts (GET
-// /pubsub), a publish form (POST /pubsub/publish, run on the browser
+// /pubsub), a publish form (POST /pubsub/publish, run on the browser's data
 // session), and a live subscription stream (GET /events/pubsub).
 //
 // Each stream opens its own server.Session, because a subscribed RESP
@@ -195,7 +195,7 @@ func (c *Console) handlePubSub(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadChannels fills the active-channel table from PUBSUB CHANNELS, NUMSUB
-// and NUMPAT on the browser session.
+// and NUMPAT on the browser's data session.
 func loadChannels(s *session, v *pubsubView) error {
 	list, err := s.doOK("PUBSUB", "CHANNELS")
 	if err != nil {
@@ -235,7 +235,7 @@ func loadChannels(s *session, v *pubsubView) error {
 	return nil
 }
 
-// handlePublish runs PUBLISH on the browser session and returns the receiver
+// handlePublish runs PUBLISH on the browser's data session and returns the receiver
 // count as a fragment. Errors are shown inline (status 200, so htmx swaps).
 func (c *Console) handlePublish(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
@@ -247,7 +247,7 @@ func (c *Console) handlePublish(w http.ResponseWriter, r *http.Request) {
 	ch, msg := r.PostFormValue("channel"), r.PostFormValue("message")
 	v := publishView{Channel: displayName(ch)}
 	switch {
-	case s.db == nil:
+	case s.data == nil:
 		v.Error = "console has no server attached"
 	case ch == "":
 		v.Error = "enter a channel"
