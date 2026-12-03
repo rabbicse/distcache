@@ -200,7 +200,8 @@ blocking command in the console does not affect the key browser, the
 keyspace charts, the dashboard's memory control or the Pub/Sub page, and
 their commands never end up in your transaction. Both connections use the
 database you picked last: a `SELECT` in the console moves the other pages
-to that database too.
+to that database too. A `SELECT` queued inside `MULTI` has not run, so it
+changes nothing until `EXEC` runs it.
 
 ### Dashboard (`/`)
 

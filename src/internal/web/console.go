@@ -294,15 +294,16 @@ func (c *Console) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// runConsole executes args on the console session. After a successful
-// SELECT, or any command that changed the console's database (a SELECT run by
-// EXEC), that database becomes the browser's selection, so the data pages
-// follow it. The caller holds s.mu.
+// runConsole executes args on the console session. After a SELECT that ran,
+// or any command that changed the console's database (a SELECT run by EXEC),
+// that database becomes the browser's selection, so the data pages follow it.
+// A SELECT queued inside MULTI has not run and changes nothing. The caller
+// holds s.mu.
 func (s *session) runConsole(args []string) (resp.Value, error) {
 	before := s.console.DB()
 	v, err := s.console.Exec(args...)
 	after := s.console.DB()
-	selected := err == nil && v.Type == '+' && strings.EqualFold(args[0], "SELECT")
+	selected := err == nil && v.Type == '+' && !s.inMulti && strings.EqualFold(args[0], "SELECT")
 	if after != before || selected {
 		s.selectedDB.Store(int32(after))
 		s.consoleDB.Store(int32(after))

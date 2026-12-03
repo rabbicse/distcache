@@ -148,3 +148,46 @@ func TestDataSession_ClosedWithBrowserSession(t *testing.T) {
 		t.Fatalf("NUMSUB probe = %d after the browser session ended, want 0", n)
 	}
 }
+
+// A SELECT queued inside a console MULTI never ran, so it must not move the
+// data pages' database, neither when queued nor after DISCARD.
+func TestDataSession_QueuedSelectKeepsSelection(t *testing.T) {
+	e := newConsoleEnv(t)
+	e.must(t, "SELECT", "2")
+	e.must(t, "SET", "in2", "v")
+	e.must(t, "SELECT", "0")
+	e.exec(t, "MULTI")
+	if rec := e.post(t, "/keyspace/db", url.Values{"db": {"2"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /keyspace/db: status %d", rec.Code)
+	}
+	if out := e.exec(t, "SELECT 5"); !strings.Contains(out, "QUEUED") {
+		t.Fatalf("SELECT 5 was not queued: %s", out)
+	}
+	wantDB2 := func(when string) {
+		t.Helper()
+		if _, body := e.get("/keyspace", nil); !strings.Contains(body, `<option value="2" selected>`) {
+			t.Fatalf("keyspace left db2 %s: %s", when, body)
+		}
+		if got := e.s.data.DB(); got != 2 {
+			t.Fatalf("data session on db%d %s, want db2", got, when)
+		}
+	}
+	wantDB2("after the queued SELECT")
+	e.exec(t, "DISCARD")
+	wantDB2("after DISCARD")
+}
+
+// A SELECT the console runs outside MULTI moves the data pages along.
+func TestDataSession_PlainSelectMovesDataPages(t *testing.T) {
+	e := newConsoleEnv(t)
+	e.must(t, "SELECT", "3")
+	e.must(t, "SET", "in3", "v")
+	e.must(t, "SELECT", "0")
+	e.exec(t, "SELECT 3")
+	if _, body := e.get("/keyspace", nil); !strings.Contains(body, `<option value="3" selected>`) {
+		t.Fatalf("keyspace did not follow SELECT 3: %s", body)
+	}
+	if got := e.s.data.DB(); got != 3 {
+		t.Fatalf("data session on db%d, want db3", got)
+	}
+}
