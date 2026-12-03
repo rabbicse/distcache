@@ -455,16 +455,22 @@ func (c *Console) deleteSession(id string) {
 	closeSession(s)
 }
 
-// requireAuth is the session/CSRF middleware. /static/ passes through. With a
-// password set, /login passes through and everything else needs a session
-// from login; a passwordless session dies when a password appears. Without a
-// password, browsers on this machine get an automatic passwordless session
+// requireAuth is the session/CSRF middleware. /static/ passes through. A
+// request another site made the browser send is refused before anything else
+// (see fromOtherSite). With a password set, /login passes through and
+// everything else needs a session from login; a passwordless session dies
+// when a password appears. Without a password, browsers on this machine get
+// an automatic passwordless session (except for a path that does not exist)
 // and everyone else the 403 page (see isLocal). Every state-changing method
 // needs the session's CSRF token.
 func (c *Console) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if fromOtherSite(r) {
+			c.refuseOtherSite(w, r)
 			return
 		}
 		s := c.sessionFrom(r)
@@ -488,6 +494,10 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			if s == nil {
+				if c.unrouted(r) {
+					c.notFound(w, r) // a stray path must not mint a session
+					return
+				}
 				s = c.newSession(defaultUser, true)
 				c.setCookie(w, r, sessionCookie, s.id, 0)
 			}
@@ -516,6 +526,42 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// fromOtherSite reports whether the browser marked r as made on behalf of
+// another site (Sec-Fetch-Site cross-site or same-site): an image, form or
+// link on some other page, or on another port of this host. Such requests
+// never create a session and never run commands, so a hostile page can
+// neither evict the operator's session by minting new ones nor load the
+// server through the console. same-origin, none (typed address, bookmark)
+// and an absent header (older browsers, curl) are served as usual.
+func fromOtherSite(r *http.Request) bool {
+	switch strings.ToLower(r.Header.Get("Sec-Fetch-Site")) {
+	case "cross-site", "same-site":
+		return true
+	}
+	return false
+}
+
+// refuseOtherSite answers a request from another site. A top-level navigation
+// (someone followed a link) gets a static page with a same-origin link to the
+// console; anything else an empty 403.
+func (c *Console) refuseOtherSite(w http.ResponseWriter, r *http.Request) {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate") && (dest == "" || strings.EqualFold(dest, "document")) {
+		c.render(w, http.StatusOK, "othersite.html", page{Title: "Open the DistCache console", Insecure: c.insecure()})
+		return
+	}
+	w.WriteHeader(http.StatusForbidden)
+}
+
+// unrouted reports whether r matches no console route, so the mux would
+// answer it with the 404 page.
+func (c *Console) unrouted(r *http.Request) bool {
+	_, pattern := c.mux.Handler(r)
+	return pattern == "/"
+}
+
+// safeMethod reports whether m is a method that must not change state, so it
+// needs no CSRF token.
 func safeMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }

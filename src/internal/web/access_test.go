@@ -51,6 +51,8 @@ func accessGet(c *Console, path, remote string, hdr map[string]string, ck *http.
 	return rec
 }
 
+// wantForbidden fails unless rec is the 403 page refusing a browser on
+// another machine while no password is set.
 func wantForbidden(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if rec.Code != http.StatusForbidden {
@@ -202,5 +204,121 @@ func TestAccess_LoopbackTrustedProxyDoesNotFailOpen(t *testing.T) {
 	}
 	if rec := accessGet(c, "/", "127.0.0.1:5000", map[string]string{"X-Forwarded-For": "::1"}, nil); rec.Code != http.StatusOK {
 		t.Errorf("forwarded loopback: got %d, want 200", rec.Code)
+	}
+}
+
+// sessionCount returns how many browser sessions the console holds.
+func sessionCount(c *Console) int {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	return len(c.sessions)
+}
+
+func TestAccess_CrossSiteSubresourceRefused(t *testing.T) {
+	for _, pass := range []string{"", "pw"} {
+		c := newOpenConsole(t, func(cfg *config.Config) {
+			if err := cfg.Set("requirepass", pass, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+		for _, site := range []string{"cross-site", "same-site", "Cross-Site"} {
+			for _, path := range []string{"/", "/keys", "/keyspace", "/nope", "/login"} {
+				rec := accessGet(c, path, "127.0.0.1:5000", map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"}, nil)
+				if rec.Code != http.StatusForbidden || rec.Body.Len() != 0 {
+					t.Errorf("pass %q %s %s: got %d with %d body bytes, want an empty 403", pass, site, path, rec.Code, rec.Body.Len())
+				}
+				if ck := findCookie(rec.Result().Cookies(), sessionCookie); ck != nil {
+					t.Errorf("pass %q %s %s: set a session cookie", pass, site, path)
+				}
+			}
+		}
+		if n := sessionCount(c); n != 0 {
+			t.Errorf("pass %q: cross-site requests created %d sessions", pass, n)
+		}
+	}
+}
+
+func TestAccess_CrossSiteNavigationGetsLinkPage(t *testing.T) {
+	c := newOpenConsole(t, nil)
+	for _, site := range []string{"cross-site", "same-site"} {
+		rec := accessGet(c, "/keys?type=hash", "127.0.0.1:5000", map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "Open the DistCache console") || !strings.Contains(body, `href="/"`) {
+			t.Fatalf("%s navigation: got %d %s", site, rec.Code, body)
+		}
+		if strings.Contains(body, "<script") || strings.Contains(body, "style=") {
+			t.Errorf("%s navigation page is not CSP-clean: %s", site, body)
+		}
+		if rec.Header().Get("Content-Security-Policy") == "" {
+			t.Errorf("%s navigation page lacks the CSP header", site)
+		}
+		if ck := findCookie(rec.Result().Cookies(), sessionCookie); ck != nil {
+			t.Errorf("%s navigation set a session cookie", site)
+		}
+	}
+	if n := sessionCount(c); n != 0 {
+		t.Errorf("cross-site navigations created %d sessions", n)
+	}
+}
+
+func TestAccess_CrossSiteWithSessionRunsNothing(t *testing.T) {
+	e := newConsoleEnv(t)
+	e.must(t, "SET", "k", "v")
+	rec := authedGet(e.c, "/keys", e.ck, map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"})
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), encodeKey("k")) {
+		t.Fatalf("same-site request with a session cookie: got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAccess_SameOriginAndUnmarkedRequestsWork(t *testing.T) {
+	c := newOpenConsole(t, nil)
+	for _, hdr := range []map[string]string{
+		{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"},
+		{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+		nil,
+	} {
+		if rec := accessGet(c, "/", "127.0.0.1:5000", hdr, nil); rec.Code != http.StatusOK || findCookie(rec.Result().Cookies(), sessionCookie) == nil {
+			t.Errorf("%v: got %d, want 200 with a session", hdr, rec.Code)
+		}
+	}
+}
+
+func TestAccess_NotFoundCreatesNoSession(t *testing.T) {
+	c := newOpenConsole(t, nil)
+	for _, path := range []string{"/nope", "/favicon.ico", "/keys/extra"} {
+		rec := accessGet(c, path, "127.0.0.1:5000", nil, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", path, rec.Code)
+		}
+		if findCookie(rec.Result().Cookies(), sessionCookie) != nil {
+			t.Errorf("%s: 404 set a session cookie", path)
+		}
+	}
+	if rec := accessGet(c, "/static/app.css", "127.0.0.1:5000", nil, nil); rec.Code != http.StatusOK || findCookie(rec.Result().Cookies(), sessionCookie) != nil {
+		t.Errorf("/static/: got %d or a session cookie", rec.Code)
+	}
+	if n := sessionCount(c); n != 0 {
+		t.Errorf("404s and static assets created %d sessions", n)
+	}
+}
+
+func TestAccess_FreshSessionFloodKeepsReusedSession(t *testing.T) {
+	c := newOpenConsole(t, nil)
+	ck := findCookie(accessGet(c, "/", "127.0.0.1:5000", nil, nil).Result().Cookies(), sessionCookie)
+	if ck == nil {
+		t.Fatal("no session cookie")
+	}
+	if rec := accessGet(c, "/", "127.0.0.1:5000", nil, ck); rec.Code != http.StatusOK {
+		t.Fatalf("reuse: got %d", rec.Code)
+	}
+	for range maxSessions + 100 {
+		accessGet(c, "/", "127.0.0.1:5000", nil, nil)
+	}
+	if n := sessionCount(c); n != maxSessions {
+		t.Fatalf("got %d sessions, want the cap %d", n, maxSessions)
+	}
+	rec := accessGet(c, "/", "127.0.0.1:5000", nil, ck)
+	if rec.Code != http.StatusOK || findCookie(rec.Result().Cookies(), sessionCookie) != nil {
+		t.Fatalf("the reused session was evicted: got %d, new cookie %v", rec.Code, findCookie(rec.Result().Cookies(), sessionCookie))
 	}
 }
