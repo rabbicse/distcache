@@ -13,6 +13,10 @@ import (
 // Console instead of running as demos.
 var kindConsoleAllowed = map[string]bool{"MOVE": true, "SWAPDB": true, "FLUSHDB": true, "FLUSHALL": true}
 
+// scriptingCards names the scripting administration entries that are
+// reference cards instead of demos.
+var scriptingCards = map[string]bool{"SCRIPT": true, "FUNCTION": true}
+
 // runFamilyDemos checks every catalogue entry of the given families: the
 // entry text, the number of examples, and that each example runs unedited on
 // a fresh console session without refusal or failure, changes a watched key
@@ -36,6 +40,9 @@ func runFamilyDemos(t *testing.T, families ...string) {
 				}
 				if op.Kind != kindDemo {
 					if op.Kind == kindConsole && fam == "keyspace" && kindConsoleAllowed[op.Name] {
+						return
+					}
+					if fam == "scripting" && scriptingCards[op.Name] {
 						return
 					}
 					t.Fatalf("kind %s is not allowed in family %s", op.Kind, fam)
@@ -161,4 +168,11 @@ func TestCatalog_FamilyCoverage_Sets(t *testing.T) {
 	if total < 50 {
 		t.Fatalf("only %d commands listed", total)
 	}
+}
+
+// TestDemos_StreamsGeoTx runs every stream, geo, transaction and scripting
+// demo. The scripting family also holds the SCRIPT and FUNCTION console
+// entries, which are not demos.
+func TestDemos_StreamsGeoTx(t *testing.T) {
+	runFamilyDemos(t, "stream", "geo", "transaction", "scripting")
 }

@@ -40,7 +40,6 @@ func init() {
 		opCard("ACL", "server", con, "Manage users, permissions and the access log", "ACL LIST | ACL WHOAMI | ACL SETUSER name [rule ...] | ACL DELUSER name ...", "ACL WHOAMI"),
 		opCard("REPLICAOF", "server", con, "Make this server a replica of another, or promote it with NO ONE", "REPLICAOF host port | REPLICAOF NO ONE", "REPLICAOF NO ONE"),
 		opCard("SLAVEOF", "server", con, "Older name of REPLICAOF", "SLAVEOF host port | SLAVEOF NO ONE", "SLAVEOF NO ONE"),
-		opCard("FAILOVER", "server", con, "Coordinate a switch of master with a replica", "FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT ms]", "FAILOVER ABORT"),
 		opCard("SYNC", "server", con, "Internal command a replica uses to request a full copy", "SYNC", "SYNC"),
 		opCard("PSYNC", "server", con, "Internal command a replica uses to request a partial or full copy", "PSYNC replicationid offset", "PSYNC ? -1"),
 		opCard("REPLCONF", "server", con, "Internal command that configures a replication link", "REPLCONF option value [option value ...]", "REPLCONF listening-port 6380"),
