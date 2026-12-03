@@ -33,11 +33,14 @@ func newExploreTag() string {
 func exploreKey(tag, name string) string { return "ex:" + tag + ":" + name }
 
 // exploreArgs replaces every whole-argument $name placeholder with its
-// namespaced key and leaves other arguments unchanged.
+// namespaced key, a whole argument $* with the glob ex:<tag>:* that matches
+// only explorer keys, and leaves other arguments unchanged.
 func exploreArgs(args []string, tag string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		if placeholderRE.MatchString(a) {
+		if a == "$*" {
+			out[i] = exploreKey(tag, "*")
+		} else if placeholderRE.MatchString(a) {
 			out[i] = exploreKey(tag, a[1:])
 		} else {
 			out[i] = a

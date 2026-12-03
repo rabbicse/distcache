@@ -1,0 +1,103 @@
+// Shared demo checks for the Explore catalogue: runFamilyDemos runs every
+// example of a family through the runner, and the family tests of the demo
+// catalogue files use it.
+
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// kindConsoleAllowed names the keyspace entries that are handed to the
+// Console instead of running as demos.
+var kindConsoleAllowed = map[string]bool{"MOVE": true, "SWAPDB": true, "FLUSHDB": true, "FLUSHALL": true}
+
+// runFamilyDemos checks every catalogue entry of the given families: the
+// entry text, the number of examples, and that each example runs unedited on
+// a fresh console session without refusal or failure, changes a watched key
+// exactly when Changes says so, and does not end in an accidental error.
+func runFamilyDemos(t *testing.T, families ...string) {
+	t.Helper()
+	by := opsByFamily()
+	for _, fam := range families {
+		ops := by[fam]
+		if len(ops) == 0 {
+			t.Errorf("family %s has no entries", fam)
+		}
+		for _, op := range ops {
+			op := op
+			t.Run(fam+"/"+op.Name, func(t *testing.T) {
+				if strings.TrimSpace(op.Summary) == "" {
+					t.Error("empty summary")
+				}
+				if !strings.HasPrefix(strings.ToUpper(op.Syntax), op.Name) {
+					t.Errorf("syntax %q does not start with %s", op.Syntax, op.Name)
+				}
+				if op.Kind != kindDemo {
+					if op.Kind == kindConsole && fam == "keyspace" && kindConsoleAllowed[op.Name] {
+						return
+					}
+					t.Fatalf("kind %s is not allowed in family %s", op.Kind, fam)
+				}
+				if n := len(op.Examples); n < 1 || n > 3 {
+					t.Fatalf("%d examples, want 1 to 3", n)
+				}
+				for i, ex := range op.Examples {
+					e := newConsoleEnv(t)
+					res, err := e.c.runExample(e.s, op, i, "")
+					if err != nil {
+						t.Fatalf("example %d refused: %v", i, err)
+					}
+					if res.Failed != "" {
+						t.Fatalf("example %d failed: %s", i, res.Failed)
+					}
+					changed := false
+					for _, d := range res.Diffs {
+						if !d.Empty() {
+							changed = true
+						}
+					}
+					if changed != ex.Changes {
+						t.Errorf("example %d (%s): changed=%v, Changes=%v", i, ex.Title, changed, ex.Changes)
+					}
+					if n := len(res.Steps); n > 0 {
+						last := res.Steps[n-1].Reply
+						if last.Kind == "error" && !strings.Contains(strings.ToLower(ex.Title), "error") {
+							t.Errorf("example %d (%s) ends in an error reply: %s", i, ex.Title, last.Text)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestDemos_StringsKeys(t *testing.T) {
+	runFamilyDemos(t, "string", "bitmap", "hyperloglog", "keyspace")
+}
+
+func TestCatalog_FamilyCoverage_StringsKeys(t *testing.T) {
+	e := newConsoleEnv(t)
+	db := e.c.srv.NewSession()
+	defer db.Close()
+	total := 0
+	for _, g := range []string{"string", "bitmap", "hyperloglog", "keyspace"} {
+		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range v.Elems {
+			total++
+			op, ok := lookupOp(string(n.Str))
+			if !ok {
+				t.Errorf("%s has no catalogue entry", n.Str)
+			} else if op.Family != g {
+				t.Errorf("%s is in family %s, want %s", n.Str, op.Family, g)
+			}
+		}
+	}
+	if total < 60 {
+		t.Fatalf("only %d commands listed", total)
+	}
+}

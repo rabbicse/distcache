@@ -34,6 +34,9 @@ func TestExploreArgs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
+	if g := exploreArgs([]string{"KEYS", "$*", "$*x"}, "3f9a"); !reflect.DeepEqual(g, []string{"KEYS", "ex:3f9a:*", "$*x"}) {
+		t.Errorf("wildcard: got %v", g)
+	}
 	for _, a := range []string{"$", "$1", "a$b", "$Upper"} {
 		if g := exploreArgs([]string{a}, "3f9a"); g[0] != a {
 			t.Errorf("%q changed to %q", a, g[0])
