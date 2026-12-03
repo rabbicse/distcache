@@ -76,7 +76,7 @@ func init() {
 		demoEntry("ZMSCORE", zset, "Return the scores of several members; missing ones give nil", "ZMSCORE key member [member ...]",
 			demoExample("Two players and a stranger", false, strs("$board"), strs(boardSetup), "ZMSCORE $board alice bob zed")),
 		demoEntry("ZRANK", zset, "Return the rank of a member, lowest score first, starting at 0", "ZRANK key member [WITHSCORE]",
-			demoExample("Carol is third from the bottom", false, strs("$board"), strs(boardSetup), "ZRANK $board carol"),
+			demoExample("Carol is second from the bottom", false, strs("$board"), strs(boardSetup), "ZRANK $board carol"),
 			demoExample("WITHSCORE adds the score", false, strs("$board"), strs(boardSetup), "ZRANK $board carol WITHSCORE")),
 		demoEntry("ZREVRANK", zset, "Return the rank of a member, highest score first, starting at 0", "ZREVRANK key member [WITHSCORE]",
 			demoExample("Alice leads", false, strs("$board"), strs(boardSetup), "ZREVRANK $board alice"),
@@ -143,7 +143,7 @@ func init() {
 		demoEntry("ZINTERCARD", zset, "Count the members present in every sorted set, stopping early at a limit", "ZINTERCARD numkeys key [key ...] [LIMIT limit]",
 			demoExample("Count the shared players", false, strs("$r1", "$r2"), strs("ZADD $r1 1 a 2 b 3 c", "ZADD $r2 1 a 2 b 3 c"), "ZINTERCARD 2 $r1 $r2"),
 			demoExample("LIMIT stops counting early", false, strs("$r1", "$r2"), strs("ZADD $r1 1 a 2 b 3 c", "ZADD $r2 1 a 2 b 3 c"), "ZINTERCARD 2 $r1 $r2 LIMIT 2")),
-		demoEntry("ZSCAN", zset, "Walk the members of a sorted set in small steps with a cursor", "ZSCAN key cursor [MATCH pattern] [COUNT count]]",
+		demoEntry("ZSCAN", zset, "Walk the members of a sorted set in small steps with a cursor", "ZSCAN key cursor [MATCH pattern] [COUNT count]",
 			demoExample("Scan the leaderboard", false, strs("$board"), strs(boardSetup), "ZSCAN $board 0")),
 	)
 }
