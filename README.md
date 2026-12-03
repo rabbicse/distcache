@@ -102,7 +102,12 @@ from the Redis port. Open <http://localhost:7380> on the same machine.
 
 ![Dashboard: operations per second, memory, clients, hit rate and per-shard activity](docs/assets/screenshots/dashboard.png)
 
-![Console: run any command, with sample data and example commands for each type](docs/assets/screenshots/console.png)
+![Keyspace: keys and memory by type, key prefixes and expiry](docs/assets/screenshots/keyspace.png)
+
+![Sorted-set viewer: a bar for each member's score](docs/assets/screenshots/zset.png)
+
+The [web console guide](docs/guides/02-web-console.md) has these and the
+other pages (stream, geo map, command console, pub/sub).
 
 - Without `requirepass`, the console answers only browsers on the same
   machine. With a password, everyone logs in with it.

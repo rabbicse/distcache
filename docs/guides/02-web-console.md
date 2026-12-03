@@ -129,7 +129,7 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:7380;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
@@ -183,6 +183,8 @@ button.
 
 ### Dashboard (`/`)
 
+![Dashboard with live tiles, sparklines and the shard heat map](../assets/screenshots/dashboard.png)
+
 Live tiles pushed by server-sent events: operations per second, latency,
 memory (against `maxmemory` when set), clients, hit rate, evictions, expired
 keys, key count and the server's role, each with a five-minute sparkline,
@@ -205,6 +207,12 @@ row. Selecting a key opens a viewer for its type:
 - **geo and HyperLogLog:** a map of the points, and a card with the
   estimated cardinality.
 
+![Sorted set viewer: bars for each member's score and a table](../assets/screenshots/zset.png)
+
+![Stream viewer: timeline of entry times and the entries](../assets/screenshots/stream.png)
+
+![Geo key viewer: members by score and a map of the points](../assets/screenshots/geo.png)
+
 Collections show 100 elements per page. A collection of more than 10,000
 elements shows a sample of 100 elements instead of paging. Binary values are
 shown as hex. Key names in the page address are base64url, so any byte string
@@ -217,19 +225,26 @@ The table view is always there.
 
 ### Keyspace (`/keyspace`)
 
+![Keyspace overview: keys and memory by type, prefixes and expiry](../assets/screenshots/keyspace.png)
+
 Charts of a sample of keys, not of every key: how many of each type, how much
 memory each type uses, and when keys expire. Use it to see what is in a data set
 you do not know. Sampling keeps it cheap on a big database.
 
 ### Console (`/console`)
 
+![Console with the command box and sample commands for each type](../assets/screenshots/console.png)
+
 A command box. Type a command (a few, such as `SUBSCRIBE`, are refused), with the same quoting as `distcache-cli`, and
 see the reply formatted by type. The last 100 commands are kept per browser
 session and reachable with the arrow keys. `SUBSCRIBE`, `PSUBSCRIBE` and
 `SSUBSCRIBE` are refused with a pointer to the Pub/Sub page, and blocking
-commands wait for a capped time. The page lists example commands for each type.
+commands that wait are refused when their timeout is over 30 seconds or
+zero (wait forever), because a long wait would freeze the session. The page lists example commands for each type.
 
 ### Pub/Sub (`/pubsub`)
+
+![Pub/Sub page with a live message log and message rate chart](../assets/screenshots/pubsub.png)
 
 Subscribe to channels or patterns and watch messages arrive live, and publish
 a message. Notes:
