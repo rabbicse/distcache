@@ -60,6 +60,19 @@ There is no switch that serves the console to other machines without a
 password. `protected-mode no` does not open it either, which matters for the
 Docker image, where protected mode is off.
 
+Requests that another site makes your browser send are refused, with or
+without a password. When a page on another site, or on another port of this
+machine, links to the console, loads one of its addresses as an image or
+script, or posts a form to it, the browser marks the request with
+`Sec-Fetch-Site: cross-site` or `same-site`. The console never creates a
+session or runs a command for such a request. Following such a link shows a
+short page with a link that opens the console; anything else gets an empty
+403. Addresses you type, bookmarks and the console's own pages are not
+affected. An address that does not exist (404) does not create a session
+either. At most 1,024 browser sessions are kept; when the limit is reached,
+sessions that were used for a single request go first, so a burst of new
+sessions cannot push out one that is in use.
+
 Setting a password with `CONFIG SET requirepass` takes effect at once: sessions
 that were opened without a password end, and the next request shows the login
 page. Login uses the `default` user and the `requirepass` password. Failed
@@ -178,23 +191,35 @@ generated certificate, saved in `/data`. See the
 
 ## 6. A tour of the pages
 
-The top bar links Dashboard, Keys, Keyspace, Console and Pub/Sub, and a Logout
-button.
+The top bar links Dashboard, Keys, Keyspace, Console and Pub/Sub. A Logout
+button is shown when a password is set; without one there is no login to end.
+
+The console page and the other pages use two separate connections to the
+server for each browser session. A `MULTI` left open, a `WATCH` or a
+blocking command in the console does not affect the key browser, the
+keyspace charts, the dashboard's memory control or the Pub/Sub page, and
+their commands never end up in your transaction. Both connections use the
+database you picked last: a `SELECT` in the console moves the other pages
+to that database too.
 
 ### Dashboard (`/`)
 
 ![Dashboard with live tiles, sparklines and the shard heat map](../assets/screenshots/dashboard.png)
 
-Live tiles pushed by server-sent events: operations per second, latency,
-memory (against `maxmemory` when set), clients, hit rate, evictions, expired
-keys, key count and the server's role, each with a five-minute sparkline,
-plus a heat map of shard activity.
+Live tiles pushed by server-sent events: operations per second, memory
+(against `maxmemory` when set), clients, hit rate, evictions, expired keys,
+key count and the server's role, with five-minute sparklines for operations,
+memory and clients, plus a heat map of shard activity. A latency tile (p50
+and p99) appears only when `INFO latencystats` reports latency percentiles;
+DistCache does not report them yet, so it is normally hidden.
 
 ### Keys (`/keys`)
 
-A key browser. It scans the keyspace in pages of 200 with a "load more" button,
+A key browser. It scans the keyspace page by page with a "load more" button,
 filters by name pattern and by type, and shows type, TTL and memory use per
-row. Selecting a key opens a viewer for its type:
+row. One page is one `SCAN` call. DistCache's `SCAN` treats the `COUNT` hint
+(200 here) as a minimum and returns whole shards, so on a big database one
+page can hold thousands of keys. Selecting a key opens a viewer for its type:
 
 - **string:** as text, JSON or hex (values over 64 KiB are cut off);
 - **list:** elements by index, with a strip showing where the page sits in the list;
@@ -231,31 +256,44 @@ Charts of a sample of keys, not of every key: how many of each type, how much
 memory each type uses, and when keys expire. Use it to see what is in a data set
 you do not know. Sampling keeps it cheap on a big database.
 
+The database selector switches every page to another database. The console
+follows too, unless a transaction is open in it or a command is still
+running there; then it stays on its database and the page says so (run
+`SELECT` in the console to follow).
+
 ### Console (`/console`)
 
 ![Console with the command box and sample commands for each type](../assets/screenshots/console.png)
 
-A command box. Type a command (a few, such as `SUBSCRIBE`, are refused), with the same quoting as `distcache-cli`, and
-see the reply formatted by type. The last 100 commands are kept per browser
-session and reachable with the arrow keys. `SUBSCRIBE`, `PSUBSCRIBE` and
-`SSUBSCRIBE` are refused with a pointer to the Pub/Sub page, and blocking
-commands that wait are refused when their timeout is over 30 seconds or
-zero (wait forever), because a long wait would freeze the session. The page lists example commands for each type.
+A command box. Type a command with the same quoting as `distcache-cli` and see
+the reply formatted by type. The last 100 commands are kept per browser
+session and reachable with the arrow keys. The page lists example commands
+for each type.
+
+A few commands are refused. `SUBSCRIBE`, `PSUBSCRIBE` and `SSUBSCRIBE` get a
+pointer to the Pub/Sub page; commands that would take over the console's
+connection, such as `MONITOR`, `RESET` or `HELLO`, are refused outright; and
+blocking commands are refused when their timeout is zero (wait forever) or
+over 30 seconds, because the console waits for the reply. A shorter wait
+holds up only the console, not the other pages.
 
 ### Pub/Sub (`/pubsub`)
 
 ![Pub/Sub page with a live message log and message rate chart](../assets/screenshots/pubsub.png)
 
 Subscribe to channels or patterns and watch messages arrive live, and publish
-a message. Notes:
+a message. The Active channels box lists channels with subscribers and
+refreshes every five seconds. Notes:
 
 - If more than 8 MiB of messages back up unread, the page's stream is dropped
-  and the page shows a "too slow, disconnected" note. A single message larger
-  than 8 MiB can therefore not be shown. This is stricter than Redis's
+  and the page shows "Stopped: messages arrived faster than this page could
+  show them. Subscribe again to resume." A single message larger than 8 MiB
+  can therefore not be shown. This is stricter than Redis's
   `client-output-buffer-limit` for pub/sub clients.
-- When you subscribe to several channels at once, only the first
-  confirmation frame is displayed at subscribe time. Messages from all of
-  them still arrive.
+- When the stream starts, the page subscribes to the channels first and to
+  the patterns second. A message published while that is still in progress
+  can be missed; messages published after the page shows the live log
+  arrive.
 
 ## 7. Settings
 

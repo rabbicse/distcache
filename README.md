@@ -314,7 +314,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 3. Redis Cluster-compatible cluster mode
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
-6. Numbered technical guides (1 and 3 written)
+6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
 7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide and demo recording done; later projects (operation explorer, editing, public demo mode) next
 
 ## Credits

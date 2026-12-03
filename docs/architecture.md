@@ -231,11 +231,16 @@ There is no TLS on the Redis port and there are no per-user permissions yet.
 before the final save on shutdown. Its pages are a dashboard fed by
 server-sent events, a key browser with per-type viewers, keyspace charts, a
 command console and a Pub/Sub page. All charts are SVG drawn by `html/template`.
-It talks to the server through an in-process session (`server.Session`), so its
+It talks to the server through in-process sessions (`server.Session`), so its
 commands take the same path as any client's, and it never reads the keyspace
-directly. Access is checked per request: with `requirepass` set a browser logs
-in, without one only a same-machine browser is served and everyone else gets a
-403. HTTPS uses a generated self-signed certificate or your own. See
+directly. Each browser session has two: one for the command console, which
+carries the user's MULTI, WATCH and blocking commands, and one for every
+other page, so those never interfere; both follow the database the browser
+selected last. Access is checked per request: with `requirepass` set a
+browser logs in, without one only a same-machine browser is served and
+everyone else gets a 403. A request the browser marks as sent for another
+site (`Sec-Fetch-Site: cross-site` or `same-site`) never creates a session or
+runs a command. HTTPS uses a generated self-signed certificate or your own. See
 [guides/02-web-console.md](guides/02-web-console.md) for use, and the designs in
 [superpowers/specs/2026-11-10-web-console-design.md](superpowers/specs/2026-11-10-web-console-design.md)
 and
@@ -267,7 +272,7 @@ and
 | 3 | Redis Cluster–compatible cluster mode (16384 slots, MOVED/ASK, its own cluster bus) | planned |
 | 4 | Hardening | partly done: protected mode, protected configs, the `DEBUG` gate. Planned: ACL users, TLS, automatic AOF rewrite, `FAILOVER` |
 | 5 | Client examples (Go, Java, Python, Node) and a WebSocket gateway for browsers | examples written; gateway planned |
-| 6 | Numbered technical guides | Guide 1 (manual testing) and Guide 3 (deployment) written |
+| 6 | Numbered technical guides | Guides 1 (manual testing), 2 (web console), 3 (deployment) and 4 (CLI) written |
 | 7 | Built-in web console (htmx, embedded in the binary) | Started by the server on port 7380; dashboard, key browser, keyspace, command console and pub/sub done |
 
 Today every write passes through one propagator mutex (`propagator.mu`). That
