@@ -65,14 +65,80 @@ func TestRun_ZincrbyChanges(t *testing.T) {
 
 func TestRun_EditedOutsideNamespaceRefused(t *testing.T) {
 	e := newConsoleEnv(t)
-	op := zincrbyOp(t)
-	dataDo(t, e.s, "SET", "user:1", "x")
-	_, err := e.c.runExample(e.s, op, 0, "DEL user:1")
-	if err == nil {
-		t.Fatal("want refusal")
+	k := "ex:" + e.s.exTag + ":k"
+	cases := []struct{ name, setup, step, edit string }{
+		{"ZINCRBY", "ZADD $k 1 alice", "ZINCRBY $k 1 alice", "ZINCRBY user:1 10 alice"},
+		{"RENAME", "SET $k 1", "RENAME $k $k2", "RENAME " + k + " user:1"},
+		{"COPY", "SET $k 1", "COPY $k $k2", "COPY " + k + " user:1"},
+		{"SORT", "RPUSH $k 1 2", "SORT $k", "SORT " + k + " STORE user:1"},
 	}
-	if v := dataDo(t, e.s, "EXISTS", "user:1"); v.Int != 1 {
-		t.Error("user:1 deleted")
+	for _, c := range cases {
+		op := runOp(t, c.name, opExample{Setup: []string{c.setup}, Steps: []opStep{{Line: c.step}}, Watch: []string{"$k"}})
+		dataDo(t, e.s, "SET", "user:1", "x")
+		if _, err := e.c.runExample(e.s, op, 0, c.edit); !errors.Is(err, errOutsideNamespace) {
+			t.Errorf("%s: err = %v", c.name, err)
+		}
+		if v := dataDo(t, e.s, "GET", "user:1"); string(v.Str) != "x" {
+			t.Errorf("%s: user:1 = %q", c.name, v.Str)
+		}
+	}
+}
+
+func TestRun_NotDemoRefused(t *testing.T) {
+	e := newConsoleEnv(t)
+	resetOps(t)
+	registerOps(opEntry{Name: "FLUSHALL", Family: "keyspace", Kind: kindConsole,
+		Examples: []opExample{{Steps: []opStep{{Line: "FLUSHALL"}}}}})
+	op, _ := lookupOp("FLUSHALL")
+	dataDo(t, e.s, "SET", "keep", "1")
+	if _, err := e.c.runExample(e.s, op, 0, ""); !errors.Is(err, errNotDemo) {
+		t.Errorf("err = %v", err)
+	}
+	if v := dataDo(t, e.s, "EXISTS", "keep"); v.Int != 1 {
+		t.Error("keep deleted")
+	}
+}
+
+func TestRun_StepErrorDoesNotEndRun(t *testing.T) {
+	e := newConsoleEnv(t)
+	// A wrong-arity line is refused up front by the key check, so the error
+	// reply comes from a type clash instead.
+	op := runOp(t, "LPUSH", opExample{
+		Steps: []opStep{{Line: "SET $k 1"}, {Line: "LPUSH $k a"}, {Line: "GET $k"}},
+		Watch: []string{"$k"},
+	})
+	res, err := e.c.runExample(e.s, op, 0, "")
+	if err != nil || res.Failed != "" || len(res.Steps) != 3 {
+		t.Fatalf("err=%v failed=%q steps=%d", err, res.Failed, len(res.Steps))
+	}
+	if res.Steps[1].Reply.Kind != "error" || res.Steps[2].Reply.Text != "1" || len(res.Diffs) != 1 {
+		t.Errorf("steps=%+v", res.Steps)
+	}
+	// An error reply inside MULTI surfaces at EXEC and is recorded too.
+	m := runOp(t, "MULTI", opExample{
+		Steps: []opStep{{Line: "MULTI"}, {Line: "SET $k 1"}, {Line: "LPUSH $k a"}, {Line: "EXEC"}},
+		Watch: []string{"$k"},
+	})
+	res, err = e.c.runExample(e.s, m, 0, "")
+	if err != nil || res.Failed != "" || len(res.Steps) != 4 || res.Steps[3].Reply.Kind != "array" {
+		t.Errorf("multi: err=%v failed=%q steps=%+v", err, res.Failed, res.Steps)
+	}
+}
+
+func TestRun_RefreshesAllTrackedTTLs(t *testing.T) {
+	e := newConsoleEnv(t)
+	a := runOp(t, "ZINCRBY", opExample{Setup: []string{"ZADD $a 1 x"}, Steps: []opStep{{Line: "ZINCRBY $a 1 x"}}, Watch: []string{"$a"}})
+	if _, err := e.c.runExample(e.s, a, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	ka := "ex:" + e.s.exTag + ":a"
+	dataDo(t, e.s, "PEXPIRE", ka, "1000")
+	b := runOp(t, "SET", opExample{Steps: []opStep{{Line: "SET $b 1"}}, Watch: []string{"$b"}})
+	if _, err := e.c.runExample(e.s, b, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if v := dataDo(t, e.s, "PTTL", ka); v.Int <= 1000 || v.Int > 900000 {
+		t.Errorf("PTTL a = %d", v.Int)
 	}
 }
 

@@ -18,6 +18,8 @@ import (
 const exKeyTTLms = 900000
 
 var (
+	// errNotDemo refuses entries that are not demos.
+	errNotDemo = errors.New("this operation is not run here; open it in the Console")
 	// errReadOnlyReplica refuses runs on a server that is a replica.
 	errReadOnlyReplica = errors.New("This server is a read-only replica; the explorer cannot change data here.")
 	// errBlockingTimeout refuses blocking steps that could wait too long.
@@ -188,6 +190,9 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 	if ex < 0 || ex >= len(op.Examples) {
 		return res, errors.New("unknown example")
 	}
+	if op.Kind != kindDemo {
+		return res, errNotDemo
+	}
 	example := op.Examples[ex]
 	tag := s.exTag
 	err := s.withData(func(db *server.Session) error {
@@ -265,7 +270,7 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 			// The run may have ended in another database or an open MULTI.
 			_, _ = db.Exec("DISCARD")
 			_, _ = db.Exec("UNWATCH")
-			expireTracked(db, tracked, start)
+			expireTracked(db, s.exKeys, start)
 			selectDB(db, start)
 		}()
 
@@ -309,10 +314,6 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 			}
 			sr.Reply = viewOf(v)
 			res.Steps = append(res.Steps, sr)
-			if msg := replyError(v.Type, v.Str); msg != "" {
-				res.Failed = fmt.Sprintf("step %d: %s", i+1, msg)
-				break
-			}
 		}
 		_, _ = db.Exec("DISCARD")
 		_, _ = db.Exec("UNWATCH")
@@ -343,9 +344,9 @@ func selectDB(db *server.Session, n int) {
 	}
 }
 
-// expireTracked gives every tracked key the explorer TTL.
-func expireTracked(db *server.Session, refs []exKeyRef, restore int) {
-	for _, r := range refs {
+// expireTracked gives every key the session tracks the explorer TTL.
+func expireTracked(db *server.Session, refs map[exKeyRef]struct{}, restore int) {
+	for r := range refs {
 		selectDB(db, r.DB)
 		_, _ = db.Exec("PEXPIRE", r.Key, strconv.Itoa(exKeyTTLms))
 	}

@@ -102,6 +102,8 @@ type session struct {
 	data   *server.Session // nil when the console has no server (tests)
 	// exKeys are the explorer keys this session's runs touched; guarded by dataMu.
 	exKeys map[exKeyRef]struct{}
+	// newDB opens a temporary server session for cleanup; nil without a server.
+	newDB func() *server.Session
 
 	// selectedDB is the database the browser chose, by a SELECT on either
 	// session or the keyspace selector; data pages always run on it.
@@ -351,6 +353,7 @@ func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
 	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
 	if c.srv != nil {
+		s.newDB = c.srv.NewSession
 		s.console, s.data = c.newServerSession(), c.newServerSession()
 	}
 	var evicted *session
@@ -429,10 +432,16 @@ func closeSession(s *session) {
 		s.console.Close()
 	}
 	if s.data != nil {
-		s.dataMu.Lock()
-		unlinkTracked(s, s.data)
-		s.dataMu.Unlock()
+		// Close first so an Exec blocked on the data session is interrupted
+		// and releases dataMu, then unlink through a temporary session.
 		s.data.Close()
+		s.dataMu.Lock()
+		if s.newDB != nil && len(s.exKeys) > 0 {
+			tmp := s.newDB()
+			unlinkTracked(s, tmp)
+			tmp.Close()
+		}
+		s.dataMu.Unlock()
 	}
 }
 
