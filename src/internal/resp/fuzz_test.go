@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +111,8 @@ func FuzzReadValue(f *testing.F) {
 	for _, s := range valueSeeds {
 		f.Add([]byte(s))
 	}
+	f.Add([]byte(strings.Repeat("*1\r\n", 1001) + ":1\r\n")) // deeper than DefaultMaxDepth
+	f.Add([]byte(strings.Repeat("|0\r\n", 1001) + ":1\r\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		v, err := NewReader(bytes.NewReader(data), 0).ReadValue()
 		if err != nil {

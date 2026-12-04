@@ -281,3 +281,32 @@ func TestParseInt(t *testing.T) {
 		}
 	}
 }
+
+// TestReadValueDepthLimit checks that nesting up to DefaultMaxDepth parses and
+// one more level is a ProtocolError, for arrays and for attribute frames.
+func TestReadValueDepthLimit(t *testing.T) {
+	for _, frame := range []string{"*1\r\n", "|0\r\n"} {
+		if _, err := newTestReader(strings.Repeat(frame, DefaultMaxDepth) + ":1\r\n").ReadValue(); err != nil {
+			t.Errorf("%q x %d: %v", frame, DefaultMaxDepth, err)
+		}
+		_, err := newTestReader(strings.Repeat(frame, DefaultMaxDepth+1) + ":1\r\n").ReadValue()
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Msg != "too many nested levels" {
+			t.Errorf("%q x %d: got %v, want nesting ProtocolError", frame, DefaultMaxDepth+1, err)
+		}
+	}
+	r := newTestReader("*1\r\n*1\r\n:1\r\n")
+	r.MaxDepth = 1
+	if _, err := r.ReadValue(); err == nil {
+		t.Error("MaxDepth 1 accepted two levels")
+	}
+}
+
+// TestReadValueDeepInputNoStackOverflow feeds 8 million nested levels; the
+// reader must stop at the limit instead of recursing until the stack dies.
+func TestReadValueDeepInputNoStackOverflow(t *testing.T) {
+	in := strings.Repeat("*1\r\n", 8_000_000) + ":1\r\n"
+	if _, err := newTestReader(in).ReadValue(); err == nil {
+		t.Fatal("8M nested levels were accepted")
+	}
+}

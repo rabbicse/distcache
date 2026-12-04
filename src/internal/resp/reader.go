@@ -7,6 +7,7 @@ package resp
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +28,10 @@ func (e *ProtocolError) Error() string { return "Protocol error: " + e.Msg }
 const (
 	DefaultMaxBulkLen   = 512 * 1024 * 1024
 	DefaultMaxMultiBulk = 1024 * 1024
-	maxInlineLen        = 64 * 1024
+	// DefaultMaxDepth is the nesting limit ReadValue applies when
+	// Reader.MaxDepth is 0. Real replies nest a handful of levels.
+	DefaultMaxDepth = 1000
+	maxInlineLen    = 64 * 1024
 )
 
 // Reader reads RESP requests from a connection.
@@ -38,6 +42,10 @@ type Reader struct {
 	// MaxMultiBulk caps aggregate lengths. Internal readers of trusted data
 	// (Lua reply conversion, AOF loading, in-process sessions) raise it.
 	MaxMultiBulk int64
+	// MaxDepth caps how deeply ReadValue lets aggregates nest, so a hostile
+	// peer cannot overflow the stack. Zero means DefaultMaxDepth. Attribute
+	// frames count as a level.
+	MaxDepth int
 	// Unauthenticated applies Redis's limits for clients that still have to
 	// AUTH: at most unauthMultiBulk arguments of unauthBulkLen bytes each.
 	Unauthenticated bool
@@ -183,8 +191,15 @@ type Value struct {
 // ErrUnexpected is returned for unknown type markers.
 var ErrUnexpected = errors.New("resp: unexpected type marker")
 
-// ReadValue parses any RESP2/RESP3 value.
-func (r *Reader) ReadValue() (Value, error) {
+// ReadValue parses any RESP2/RESP3 value. Nesting deeper than MaxDepth fails
+// with a ProtocolError.
+func (r *Reader) ReadValue() (Value, error) { return r.readValue(0) }
+
+// readValue parses one value found depth levels below the top-level value.
+func (r *Reader) readValue(depth int) (Value, error) {
+	if depth > cmp.Or(r.MaxDepth, DefaultMaxDepth) {
+		return Value{}, &ProtocolError{"too many nested levels"}
+	}
 	t, err := r.br.ReadByte()
 	if err != nil {
 		return Value{}, err
@@ -244,14 +259,14 @@ func (r *Reader) ReadValue() (Value, error) {
 		// short stream cannot force a big up-front allocation.
 		v.Elems = make([]Value, 0, min(n, maxElemPrealloc))
 		for range n {
-			e, err := r.ReadValue()
+			e, err := r.readValue(depth + 1)
 			if err != nil {
 				return v, err
 			}
 			v.Elems = append(v.Elems, e)
 		}
 		if t == '|' { // attributes precede the real value; skip them
-			return r.ReadValue()
+			return r.readValue(depth + 1)
 		}
 	default:
 		return v, ErrUnexpected
