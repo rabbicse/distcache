@@ -36,7 +36,7 @@ by one, and running the comparison tests.
 | Blocking commands (`BLPOP`, `BZPOPMIN`, `XREAD BLOCK`, …) | yes | yes | |
 | Client-side caching (`CLIENT TRACKING`) | yes | no | Replies with an error |
 | Snapshots | RDB | own format | `SAVE`, `BGSAVE`; file `dump.dcs` |
-| Append-only file | yes | yes | Automatic rewrite is not implemented; run `BGREWRITEAOF` |
+| Append-only file | yes | yes | Automatic rewrite is not implemented; run `BGREWRITEAOF`. Starting with `appendonly yes`, no AOF file and a snapshot, DistCache loads the snapshot and writes an AOF from it before serving; Redis 8.4 ignores the RDB file then and starts empty |
 | `DUMP` / `RESTORE` | yes | yes | Payloads are not interchangeable with Redis |
 | Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works |
 | Automatic failover (Sentinel, `FAILOVER`) | yes | no | |
