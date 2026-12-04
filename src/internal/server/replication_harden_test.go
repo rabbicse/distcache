@@ -408,3 +408,25 @@ func TestReplicaFailedLoadDiscardsHistory(t *testing.T) {
 		t.Errorf("EXEC after the flush of a WATCHed key: got %s, want (nil-array)", got)
 	}
 }
+
+// TestReplicaSyncRemovesTempFileWhileLinkUp checks that the temp file of a
+// successful full sync is removed once the load finishes, not when the link
+// later drops: it holds a full copy of the dataset.
+func TestReplicaSyncRemovesTempFileWhileLinkUp(t *testing.T) {
+	_, dir, c := startLoggedServer(t)
+	snap := emptySnapshot(t)
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		_, _ = conn.Write([]byte("+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n" + string(snap)))
+		_, _ = io.Copy(io.Discard, br) // keep the link up until cleanup
+	})
+	replicaOf(t, c, fm.addr)
+	waitFor(t, "master_link_status:up", func() bool {
+		return strings.Contains(c.DoS("INFO", "replication"), "master_link_status:up")
+	})
+	if m := syncFiles(t, dir); len(m) != 0 {
+		t.Errorf("temp sync files while the link is up: got %v, want none", m)
+	}
+	if got := fm.psync.Load(); got != 1 {
+		t.Errorf("PSYNC count: got %d, want 1 (the link must still be up)", got)
+	}
+}

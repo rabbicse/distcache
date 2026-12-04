@@ -714,7 +714,6 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		if err != nil {
 			return err
 		}
-		defer func() { _ = os.Remove(path) }() // best-effort: also on a panic while loading
 		if err := r.loadFromMasterFile(path); err != nil {
 			return err
 		}
@@ -806,10 +805,14 @@ func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string,
 }
 
 // loadFromMasterFile replaces the dataset with the snapshot in the file at
-// path, decoding it with the validating snapshot decoder. If decoding fails
-// the replica is left with an empty dataset, as Redis does, and the error is
-// returned so linkLoop logs it and retries.
+// path, decoding it with the validating snapshot decoder, and removes the
+// file when it returns. If decoding fails the replica is left with an empty
+// dataset, as Redis does, and the error is returned so linkLoop logs it and
+// retries.
 func (r *replication) loadFromMasterFile(path string) error {
+	// The file holds a full copy of the dataset: remove it as soon as the
+	// load ends, whether it succeeds, fails or panics (after f is closed).
+	defer func() { _ = os.Remove(path) }() // best-effort: the temp file is no longer needed
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening full sync temp file: %w", err)
