@@ -102,6 +102,19 @@ func (c *Client) ReadSnapshot() ([]byte, error) {
 	return buf, nil
 }
 
+// ReadRaw reads exactly n bytes from the client's buffered reader (the one
+// Read and ReadSnapshot use), bypassing RESP parsing, with a 20 s deadline
+// that is cleared afterwards. It is for reading a replication stream.
+func (c *Client) ReadRaw(n int64) ([]byte, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }() // best-effort reset
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(c.r.Underlying(), buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
 // Do sends a command and reads its reply.
 func (c *Client) Do(args ...string) (resp.Value, error) {
 	if err := c.Send(args...); err != nil {
