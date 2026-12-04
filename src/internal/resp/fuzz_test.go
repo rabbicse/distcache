@@ -132,6 +132,7 @@ func FuzzReadCommand(f *testing.F) {
 	for _, s := range []string{
 		"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n", "GET \"a b\" c\r\n", "\r\n", "*0\r\n",
 		"*1\r\n$4\r\nPING\r\n", "*2\r\n$3\r\nGE", "*-1\r\n", "PING\r\n",
+		"\n", "   \r\n", "\r\nPING\r\n", // blank inline lines are skipped
 	} {
 		f.Add([]byte(s))
 	}
@@ -139,6 +140,9 @@ func FuzzReadCommand(f *testing.F) {
 		r := NewReader(bytes.NewReader(data), 0)
 		r.MaxBulkLen = 1 << 20 // keep fuzz allocations small
 		args, err := r.ReadCommand()
+		if err == nil && args != nil && len(args) == 0 {
+			t.Fatal("empty non-nil command: blank lines must return nil")
+		}
 		if err != nil || len(args) == 0 {
 			return
 		}

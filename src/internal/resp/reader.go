@@ -119,6 +119,10 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		if !ok {
 			return nil, &ProtocolError{"unbalanced quotes in request"}
 		}
+		if len(args) == 0 {
+			// A blank line is ignored, as Redis does.
+			return nil, nil
+		}
 		out := make([][]byte, len(args))
 		for i, a := range args {
 			out[i] = []byte(a)

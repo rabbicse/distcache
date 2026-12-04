@@ -44,6 +44,8 @@ func TestReadCommand_EmptyRequestsAndProtocolErrors(t *testing.T) {
 		wantEOF error
 	}{
 		{name: "empty line", in: "\r\n"},
+		{name: "bare newline", in: "\n"},
+		{name: "spaces only", in: "   \r\n"},
 		{name: "empty multibulk", in: "*0\r\n"},
 		{name: "negative multibulk", in: "*-1\r\n"},
 		{name: "bulk too large", in: "*1\r\n$5\r\nhello\r\n", max: 4, wantErr: "invalid bulk length"},
@@ -74,9 +76,10 @@ func TestReadCommand_EmptyRequestsAndProtocolErrors(t *testing.T) {
 					t.Fatalf("got err %v, want %v", err, tc.wantEOF)
 				}
 			default:
-				// Empty requests yield an empty (non-nil) slice, not nil.
-				if err != nil || len(args) != 0 {
-					t.Fatalf("got %q, %v, want no args, nil", args, err)
+				// Empty requests yield nil, so callers skip them with one
+				// check and never index args[0].
+				if err != nil || args != nil {
+					t.Fatalf("got %#v, %v, want nil, nil", args, err)
 				}
 			}
 		})

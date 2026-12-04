@@ -31,3 +31,7 @@ func (s *Server) DispatchFunc(argv [][]byte) func() {
 		c.writer.Reset()
 	}
 }
+
+// UnexpectedErrors returns how many handler or client-loop panics the server
+// has recovered from.
+func (s *Server) UnexpectedErrors() int64 { return s.stats.unexpectedErrors.Load() }

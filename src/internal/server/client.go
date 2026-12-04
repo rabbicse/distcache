@@ -235,7 +235,8 @@ func (s *Server) serveClient(c *Client) {
 			}
 			return
 		}
-		if args == nil {
+		if len(args) == 0 {
+			// Blank inline lines and "*0" carry no command.
 			continue
 		}
 		// Seconds are enough for idle time, so use the cron's cached clock.
