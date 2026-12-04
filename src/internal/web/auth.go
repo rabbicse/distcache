@@ -46,7 +46,7 @@ import (
 
 // remoteRefusal is the 403 message for a browser that is not on this machine
 // while no password is set.
-const remoteRefusal = "This console only answers browsers on the same machine until a password is set. Set requirepass (for example --requirepass <password>) and log in."
+const remoteRefusal = "This console only answers browsers on the same machine until a password is set. Set requirepass-file or DISTCACHE_PASSWORD_FILE and log in."
 
 // Cookie names, session lifetime and login lockout limits.
 const (

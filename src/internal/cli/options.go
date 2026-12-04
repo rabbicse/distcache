@@ -18,7 +18,7 @@ import (
 // Version is the distcache-cli version. Release builds stamp it with
 // -ldflags "-X github.com/rabbicse/distcache/src/internal/cli.Version=x.y.z";
 // it matches the server's version by default.
-var Version = "1.0.0"
+var Version = "2.0.0"
 
 // Options holds everything the command line selects.
 type Options struct {

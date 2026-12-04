@@ -15,7 +15,7 @@ import (
 	"github.com/rabbicse/distcache/src/internal/config"
 )
 
-const remoteMessage = "This console only answers browsers on the same machine until a password is set. Set requirepass (for example --requirepass &lt;password&gt;) and log in."
+const remoteMessage = "This console only answers browsers on the same machine until a password is set. Set requirepass-file or DISTCACHE_PASSWORD_FILE and log in."
 
 // newOpenConsole builds a console with no password; mutate may adjust the config.
 func newOpenConsole(t *testing.T, mutate func(*config.Config)) *Console {

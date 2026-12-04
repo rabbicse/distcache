@@ -38,7 +38,7 @@ PONG
 > INFO server
 # Server
 redis_version:...
-distcache_version:1.0.0
+distcache_version:2.0.0
 ```
 
 ## 3. Data types

@@ -40,7 +40,7 @@ arguments win. `deploy/distcache.conf` documents each setting.
 | Setting | Default | Why you care |
 |---|---|---|
 | `bind`, `port` | `0.0.0.0`, `6379` | Where clients connect. |
-| `requirepass` | unset | The password. Without one, protected mode serves only clients on the same machine. |
+| `requirepass`, `requirepass-file` | unset | The password, or the file that holds it (see [the security guide](05-security.md)). Without one, protected mode serves only clients on the same machine, and a server that is reachable from other hosts with protected mode off generates one. |
 | `protected-mode` | `yes` | Leave it on unless the network itself is the access control (a container port, a private subnet). |
 | `dir` | `.` | Where `dump.dcs` and `appendonly.aof` live. Put it on a persistent disk. |
 | `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. `everysec` can lose up to one second on a crash; `always` loses nothing and is slower. |
@@ -54,7 +54,7 @@ exits. Give it time to finish: a large data set can take tens of seconds.
 ## 3. Linux
 
 ```sh
-tar -xzf distcache-1.0.0-linux-amd64.tar.gz && cd distcache-1.0.0-linux-amd64
+tar -xzf distcache-2.0.0-linux-amd64.tar.gz && cd distcache-2.0.0-linux-amd64
 ./distcache-server distcache.conf            # foreground, Ctrl-C to stop
 ```
 
@@ -66,19 +66,26 @@ sudo install -m 0755 distcache-server /usr/local/bin/
 sudo install -d -o distcache -g distcache -m 0750 /var/lib/distcache
 sudo install -D -m 0640 -o root -g distcache distcache.conf /etc/distcache/distcache.conf
 sudo sed -i 's|^dir .*|dir /var/lib/distcache|' /etc/distcache/distcache.conf
+openssl rand -hex 32 | sudo install -m 0600 -o root -g root /dev/stdin /etc/distcache/password
 sudo install -m 0644 distcache.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now distcache
 journalctl -u distcache -f
 ```
 
-Set `requirepass` and `appendonly yes` in `/etc/distcache/distcache.conf`
-before you start it. The unit runs as an unprivileged user that can write
-only to `/var/lib/distcache`.
+Set `appendonly yes` in `/etc/distcache/distcache.conf` before you start it.
+The unit runs as an unprivileged user that can write only to
+`/var/lib/distcache`.
+
+The password lives in `/etc/distcache/password`. The unit's
+`LoadCredential=password:/etc/distcache/password` copies it into a private
+directory owned by the service user, and `DISTCACHE_PASSWORD_FILE=%d/password`
+points the server at it. The password is not on the command line or in the
+config file, and the unit sets `UMask=0077`.
 
 ## 4. macOS
 
 ```sh
-tar -xzf distcache-1.0.0-darwin-arm64.tar.gz && cd distcache-1.0.0-darwin-arm64
+tar -xzf distcache-2.0.0-darwin-arm64.tar.gz && cd distcache-2.0.0-darwin-arm64
 xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/dev/null   # downloaded binaries are not notarized
 ./distcache-server distcache.conf
 ```
@@ -88,7 +95,7 @@ xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/
 Unzip the archive, then in PowerShell:
 
 ```powershell
-cd distcache-1.0.0-windows-amd64
+cd distcache-2.0.0-windows-amd64
 .\distcache-server.exe distcache.conf --dir C:\distcache-data
 ```
 
@@ -102,9 +109,25 @@ Desktop or WSL 2 instead.
 
 ```sh
 make docker                                   # builds distcache:dev
-docker run -d --name distcache -p 127.0.0.1:6379:6379 -v distcache-data:/data \
-  distcache:dev --dir /data --appendonly yes --requirepass "$(openssl rand -base64 32)"
+docker run -d --name distcache -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+docker logs distcache                         # the generated password is here
 ```
+
+With no password configured, the server generates one at first start, prints
+it once to standard error (so it is in `docker logs`) and saves it in
+`/data/distcache.password`. It reuses the file on later starts. To choose the
+password yourself, mount it as a secret file (mode 0444 or 0400):
+
+```sh
+openssl rand -hex 32 > pw && chmod 444 pw
+docker run -d --name distcache -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+  -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev --dir /data --appendonly yes
+```
+
+The server reads `/run/secrets/distcache_password` with no flag. You can also
+point `DISTCACHE_PASSWORD_FILE` at another path. `DISTCACHE_PASSWORD` works
+but shows in `docker inspect`. To run with no password on purpose, set
+`DISTCACHE_ALLOW_NO_AUTH=yes`.
 
 The image is about 7 MB: the static binary on a distroless base, running as
 uid 65532 with `/data` as its only writable path. It has no shell and no
@@ -113,8 +136,8 @@ client; test it from the host or from another container.
 Arguments after the image name replace the default command, so pass `--dir
 /data` yourself, as above. With no arguments the container runs with
 `--protected-mode no`, because every client of a container arrives from a
-non-loopback address. That is fine while the port is published only on
-`127.0.0.1`. Set a password before you publish it more widely.
+non-loopback address. That is safe now: without a password the server
+generates one. Publish the port on `127.0.0.1` unless other hosts need it.
 
 The web console listens on loopback inside the container, so it is not
 reachable from the host by default. To use it, bind it to all container
@@ -122,8 +145,8 @@ addresses, set a password and publish port 7380 on the host's loopback only:
 
 ```sh
 docker run -d --name distcache -p 127.0.0.1:6379:6379 -p 127.0.0.1:7380:7380 \
-  -v distcache-data:/data distcache:dev --dir /data --appendonly yes \
-  --web-bind 0.0.0.0 --requirepass "$PASSWORD"
+  -v distcache-data:/data -v "$PWD/pw:/run/secrets/distcache_password:ro" \
+  distcache:dev --dir /data --appendonly yes --web-bind 0.0.0.0
 ```
 
 It then serves HTTPS with a generated certificate (the browser will warn). See
@@ -132,20 +155,24 @@ It then serves HTTPS with a generated certificate (the browser will warn). See
 For several CPU architectures in one image:
 
 ```sh
-make docker-multiarch IMAGE=registry.example.com/distcache:1.0.0 DOCKER_FLAGS=--push
+make docker-multiarch IMAGE=registry.example.com/distcache:2.0.0 DOCKER_FLAGS=--push
 ```
 
-Pushing a tag such as `v1.0.0` to GitHub runs `.github/workflows/release.yml`,
+Pushing a tag such as `v2.0.0` to GitHub runs `.github/workflows/release.yml`,
 which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
 
 ### Compose
 
 ```sh
-export DISTCACHE_PASSWORD="$(openssl rand -base64 32)"
+cd deploy/docker
+mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
 docker compose -f deploy/docker/docker-compose.yml up -d                      # one node on 127.0.0.1:6379
 docker compose -f deploy/docker/docker-compose.yml --profile replica up -d    # plus a read-only replica on :6380
 ```
 
+The password file is a Compose secret named `distcache_password`, mounted at
+`/run/secrets/distcache_password`. The replica also sets
+`DISTCACHE_MASTERAUTH_FILE` to that path. No password is in a command line.
 Both services keep their data in named volumes, run with a read-only root
 filesystem and get two minutes to shut down cleanly.
 
@@ -164,12 +191,16 @@ kubectl -n distcache rollout status statefulset/distcache
 ```
 
 The pod will not start until the `distcache-auth` Secret exists. That is on
-purpose: there is no way to deploy it without a password.
+purpose: there is no way to deploy it without a password. The Secret is
+mounted as a volume at `/run/secrets/distcache` (mode 0440, `fsGroup`
+65532), and the ConfigMap sets `requirepass-file
+/run/secrets/distcache/password`. Replicas also set `masterauth-file`. No
+password is in `args` or in an environment variable.
 
 Before you apply it, set three things:
 
 1. **The image.** `kustomization.yaml` points at
-   `ghcr.io/rabbicse/distcache:1.0.0`. Change `newName` and `newTag` to an
+   `ghcr.io/rabbicse/distcache:2.0.0`. Change `newName` and `newTag` to an
    image you have pushed.
 2. **Memory.** The container limit is 2 Gi, `GOMEMLIMIT` is 1800 MiB and
    `maxmemory` is 1 GB. Raise all three together and keep the same
@@ -200,15 +231,21 @@ write during that time. A replica is not promoted for you. If you need a
 primary that survives the loss of a node without waiting for the restart,
 DistCache is not ready for that yet (cluster mode is planned).
 
-Not in the manifests, and worth adding for your cluster: a NetworkPolicy
-that admits only your application's pods, a PodDisruptionBudget, and backups
-of the volume.
+The base includes a NetworkPolicy: only pods labelled
+`distcache-client: "true"` and the replica pods may reach port 6379. Label
+your application pods, and use a network plugin that enforces NetworkPolicy.
+Traffic is cleartext until TLS exists, so use a private network or a mesh.
+The pods do not mount a service-account token.
+
+Not in the manifests, and worth adding for your cluster: a
+PodDisruptionBudget and backups of the volume.
 
 ## 8. Checklist before production
 
-- [ ] `requirepass` is set to a long random value, and the port is reachable
-      only from the hosts that need it. DistCache has no TLS: use a private
-      network or a TLS-terminating proxy.
+- [ ] A password is set from a file or secret, not the command line, and the
+      port is reachable only from the hosts that need it. DistCache has no
+      TLS: use a private network or a TLS-terminating proxy. See
+      [the security guide](05-security.md).
 - [ ] `appendonly yes`, on a persistent disk. Schedule `BGREWRITEAOF` (for
       example nightly): the log is not compacted automatically.
 - [ ] `maxmemory` is set, with a policy that fits: `noeviction` for a

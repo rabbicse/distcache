@@ -25,6 +25,8 @@ All Go code lives under `src/`: binaries (`distcache-server`, `distcache-cli`, `
 
 Security defaults follow Redis: `protected-mode yes` (no password → loopback clients only), `enable-protected-configs no` (CONFIG SET cannot change `dir`/`dbfilename`), `enable-debug-command no`. `testutil.StartServerOpts` turns DEBUG on for tests and binds 127.0.0.1; the e2e suite passes `--enable-debug-command local`. A new test that needs a remote-looking client, or DEBUG off, must set that itself.
 
+Credentials come from `requirepass-file`/`masterauth-file` (read by `src/internal/secretfile`), the environment (`DISTCACHE_PASSWORD`, `DISTCACHE_PASSWORD_FILE`, `DISTCACHE_MASTERAUTH`, `DISTCACHE_MASTERAUTH_FILE`, `DISTCACHE_ALLOW_NO_AUTH`; `DISTCACHE_USERNAME` other than `default` is a startup error) or `/run/secrets/distcache_password`; precedence is default < config file < environment < arguments. A server with no password that is reachable from other hosts with protected mode off generates one (`<dir>/distcache.password`, 0600) unless `allow-no-auth yes`. So a test that starts a server on a non-loopback bind with protected mode off must bind 127.0.0.1 or set `allow-no-auth`, or it gets a generated password. Never log a secret that came from the environment, a file or generation. Docs: [docs/guides/05-security.md](docs/guides/05-security.md), [docs/threat-model.md](docs/threat-model.md), [SECURITY.md](SECURITY.md); fuzz targets run with `make fuzz`.
+
 ## Tests
 
 Six suites; [docs/testing.md](docs/testing.md) has the details.

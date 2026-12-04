@@ -85,7 +85,11 @@ written.
 
 | Facility | Status | Notes |
 |---|---|---|
-| Password | works | `requirepass`, `AUTH`, `HELLO … AUTH`; compared in constant time |
+| Password | works | `requirepass`, `AUTH`, `HELLO … AUTH`; compared in constant time. Also `requirepass-file`, `DISTCACHE_PASSWORD(_FILE)` and `/run/secrets/distcache_password` |
+| Generated password | works | A reachable server with no password and protected mode off generates one; `allow-no-auth yes` opts out |
+| Output buffer limits | works | `client-output-buffer-limit` for normal, replica and pubsub clients, by bytes |
+| AUTH pacing | works | Waits after 10 failures in 60 s from one source; `auth-throttle no` turns it off |
+| Value validation | works | `RESTORE`, snapshots, the AOF and replica full sync reject malformed values |
 | Protected mode | works | With no password, only clients on the same machine are served |
 | Limits before login | works | An unauthenticated client may send only small commands |
 | Protected settings | works | `dir` and `dbfilename` cannot be changed at runtime unless `enable-protected-configs` allows it |

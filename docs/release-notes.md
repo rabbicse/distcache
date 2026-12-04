@@ -1,0 +1,68 @@
+# Release notes
+
+## 2.0.0
+
+This release changes a default. A server that was reachable from other hosts
+with no password used to start open. It now generates a password, or refuses
+remote clients. Version 2.0.0 reports it by number.
+
+### Action needed
+
+Read the list for your setup.
+
+- **You ran the container image, or `--protected-mode no`, with no password.**
+  Clients now get `NOAUTH Authentication required.` At first start the server
+  prints a generated password to standard error once, saves it in
+  `<dir>/distcache.password` (mode 0600) and logs the path. Pick one:
+  1. Use the generated password: `docker logs <container>`, or read the file.
+     Clients send `AUTH <password>`.
+  2. Choose your own: set `requirepass-file` or `DISTCACHE_PASSWORD_FILE`,
+     or mount a secret at `/run/secrets/distcache_password`.
+  3. Keep the old behaviour: `allow-no-auth yes` or
+     `DISTCACHE_ALLOW_NO_AUTH=yes`. The server logs a warning at startup and
+     every 10 minutes.
+- **You run a replica of such a master.** The replica logs "master requires
+  authentication (set masterauth)". Set `masterauth-file` or
+  `DISTCACHE_MASTERAUTH_FILE` to the master's password.
+- **You start the server with a password on the command line.** It still
+  works, with a warning. Move it to `requirepass-file` or
+  `DISTCACHE_PASSWORD_FILE`.
+- **You set `tls-port`.** It used to be ignored without a message. The server
+  now refuses to start. TLS is not implemented yet; terminate it in a proxy
+  or keep the port on a private network.
+- **You change `requirepass`, `protected-mode` or the default user at
+  runtime.** `CONFIG SET requirepass ""` and `CONFIG SET protected-mode no`
+  are refused when they would let clients from other hosts connect without a
+  password. Start with `allow-no-auth yes` if you need that.
+- **Another account on the host reads your data files.** New snapshot, AOF
+  and temporary files are created with mode 0600. Existing files keep their
+  mode until they are rewritten. The server warns at startup about files that
+  group or others can read.
+- **You set `DISTCACHE_USERNAME` to anything but `default`.** The server
+  refuses to start. Named users arrive with ACL support.
+
+Nothing changes for a server that already has a password, or one that only
+listens on loopback, or one that runs with the default protected mode on
+(`0.0.0.0` bind, no password): local clients keep working and the server logs
+one warning line.
+
+### Also in this release
+
+- `client-output-buffer-limit` is enforced, by bytes, for normal, replica and
+  pubsub clients, with Redis's defaults. Client output counts in
+  `used_memory`. INFO gains `mem_clients_normal`, `mem_clients_slaves` and
+  `client_output_buffer_limit_disconnections`.
+- AUTH waits after repeated failures from one source. Replies are unchanged.
+  INFO gains `acl_access_denied_auth`.
+- A replica survives any bytes from its master: the full sync is bounded and
+  streamed to a file, and checked while loading.
+- `RESTORE`, snapshot loading and AOF loading validate values.
+- `distcache-cli` stops at 1000 levels of reply nesting instead of crashing.
+- New directives: `requirepass-file`, `masterauth-file`, `allow-no-auth`,
+  `auth-throttle`. `unixsocketperm` works.
+- Compose, Kubernetes and systemd files no longer put passwords on command
+  lines. Kubernetes adds a NetworkPolicy.
+- Differences from Redis introduced here are listed in
+  [docs/redis-compatibility.md](redis-compatibility.md).
+
+See the [security guide](guides/05-security.md) for details.

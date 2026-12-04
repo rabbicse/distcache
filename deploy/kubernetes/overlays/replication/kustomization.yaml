@@ -20,4 +20,4 @@ labels:
 images:
   - name: distcache
     newName: ghcr.io/rabbicse/distcache
-    newTag: "1.0.0"
+    newTag: "2.0.0"

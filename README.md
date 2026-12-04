@@ -82,7 +82,20 @@ With Docker (port 6379, data in `/data`, unprivileged user):
 ```sh
 make docker
 docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+docker logs <container>        # the generated password is printed once at first start
 ```
+
+With no password configured, the container generates one and saves it in
+`/data/distcache.password`. To choose your own, mount a secret file:
+
+```sh
+docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+  -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev
+```
+
+Clients then send `AUTH <password>` (`redis-cli -a`, or `REDISCLI_AUTH`).
+Upgrading from 1.x? Read the [2.0.0 release notes](docs/release-notes.md): the
+old image served anyone without a password.
 
 Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
 
@@ -263,13 +276,19 @@ As in Redis:
 
 - With `protected-mode yes` and no `requirepass`, only loopback and Unix
   socket clients are accepted. The Docker image passes
-  `--protected-mode no` because the published port is the access control
-  there; set `--requirepass` for anything beyond local use.
+  `--protected-mode no`; with no password it generates one (see
+  `docker logs`). `allow-no-auth yes` turns that off.
 - `dir`, `dbfilename` and `appendfilename` cannot be changed with
   `CONFIG SET` unless the server was started with
   `enable-protected-configs yes` (or `local`).
 - `DEBUG` is refused unless the server was started with
   `enable-debug-command yes` (or `local`).
+
+Beyond Redis: `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD_FILE`
+and Docker or Kubernetes secrets keep passwords off the command line, and
+`client-output-buffer-limit` is enforced. See
+[the security guide](docs/guides/05-security.md), the
+[threat model](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
 
 ## Deployment
 
@@ -322,6 +341,9 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/testing.md](docs/testing.md) | The five test suites and how to run them |
 | [docs/guides/02-web-console.md](docs/guides/02-web-console.md) | The web console: access rules, TLS, reverse proxy, page tour, including the operation explorer |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
+| [docs/guides/05-security.md](docs/guides/05-security.md) | Passwords, secrets, the generated password, output limits and a hardening checklist |
+| [docs/threat-model.md](docs/threat-model.md) | Who the server defends against, and the audit findings |
+| [docs/release-notes.md](docs/release-notes.md) | What changed in each release, and what to do on upgrade (2.0.0: action needed) |
 | [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
 | [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
 | [docs/code-review-2026-11-23.md](docs/code-review-2026-11-23.md) | The latest full code review and its open items |

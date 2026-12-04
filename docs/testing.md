@@ -27,6 +27,16 @@ go test ./src/test/functional -run TestLeaderboard -v
 cd src/test/e2e && go test -run TestSignalShutdown -v ./...
 ```
 
+## Fuzz tests
+
+Six fuzz targets feed malformed bytes to the code that reads untrusted input:
+`FuzzDecodeValue` and `FuzzDecode` (`src/internal/storage`: `RESTORE` payloads
+and snapshots), `FuzzLoadAOF` and `FuzzReplicaSync` (`src/internal/server`),
+and `FuzzReadValue` and `FuzzReadCommand` (`src/internal/resp`). Each must
+return an error or succeed, never panic. `make fuzz` runs each for
+`FUZZTIME` (set it, for example `make fuzz FUZZTIME=10m`). CI runs them in a
+`fuzz` job. Plain `go test` runs only their seed inputs.
+
 ## Writing tests
 
 **Integration tests** use [src/internal/testutil](../src/internal/testutil/client.go):

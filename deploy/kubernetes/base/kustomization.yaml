@@ -27,4 +27,4 @@ images:
   # Point this at the registry you pushed the image to.
   - name: distcache
     newName: ghcr.io/rabbicse/distcache
-    newTag: "1.0.0"
+    newTag: "2.0.0"

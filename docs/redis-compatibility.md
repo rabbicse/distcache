@@ -41,13 +41,37 @@ by one, and running the comparison tests.
 | Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works |
 | Automatic failover (Sentinel, `FAILOVER`) | yes | no | |
 | Cluster mode | yes | no | `CLUSTER` replies "cluster support disabled", as a standalone Redis does |
-| Password (`requirepass`, `AUTH`) | yes | yes | |
+| Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
+| `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes |
 | ACL users and permissions | yes | no | Only the `default` user; `ACL SETUSER` replies with an error |
 | Protected mode, protected configs, `enable-debug-command` | yes | yes | Same defaults as Redis |
 | TLS | yes | no | Use a TLS-terminating proxy or a private network |
 | Unix socket | yes | yes | |
 | Modules (`MODULE LOAD`) | yes | no | |
 | Command execution | one thread | all cores | Commands on different shards run in parallel |
+
+## Differences in security behaviour
+
+- `CONFIG SET requirepass ""` and `CONFIG SET protected-mode no` are refused
+  when they would let clients from other hosts connect without a password,
+  unless the server started with `allow-no-auth yes`.
+- `MONITOR` output uses the pubsub output limits. Redis counts `MONITOR`
+  clients as normal clients, which have no limit by default.
+- `AUTH` may reply more slowly after repeated failures from one source. The
+  reply bytes are the same. `auth-throttle no` turns this off.
+- A replica applies its own `proto-max-bulk-len` to the replication stream
+  from its master. Redis exempts the master link. The value is read once per
+  master connection.
+- A blocking command that arrives on the master link gets a null reply
+  instead of blocking, because the master never blocks.
+- `RESTORE` rejects a payload that holds an empty collection, and snapshot
+  loading skips empty collections.
+- `CONFIG RESETSTAT` keeps `acl_access_denied_auth`. Redis 8.4.8 does the
+  same (verified).
+- `tls-port` with a non-zero value is a startup error. Redis would listen
+  with TLS.
+- New directives with no Redis counterpart: `requirepass-file`,
+  `masterauth-file`, `allow-no-auth`, `auth-throttle`.
 
 ## Commands Redis has and DistCache lacks
 
