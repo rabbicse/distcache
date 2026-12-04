@@ -60,7 +60,10 @@ type Client struct {
 	isMaster  bool
 	isReplica bool
 	isMonitor bool
-	replica   *replicaConn
+	// monitorHidden keeps this client's commands out of MONITOR (set for
+	// the web console's own sessions).
+	monitorHidden atomic.Bool
+	replica       *replicaConn
 
 	created         time.Time
 	lastInteraction atomic.Int64

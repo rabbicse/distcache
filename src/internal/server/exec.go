@@ -332,26 +332,45 @@ func blockingZeroTimeout(s *Server, args [][]byte) bool {
 	return err == nil && f == 0
 }
 
-// CommandKeyCount returns how many key arguments args carries according to
-// the command table's key spec, without executing anything. It returns 0 for
-// an unknown command or a wrong arity.
-func (s *Server) CommandKeyCount(args []string) int {
+// SetMonitorHidden controls whether the commands this session runs are shown
+// to MONITOR clients. While hidden, nothing it runs is fed, MULTI/EXEC
+// included. It may be flipped between calls.
+func (ss *Session) SetMonitorHidden(hidden bool) {
+	ss.c.monitorHidden.Store(hidden)
+}
+
+// Monitors returns the number of clients currently in MONITOR mode.
+func (s *Server) Monitors() int {
+	return int(s.monitorN.Load())
+}
+
+// KeyPositions returns the indexes in args that are keys according to the
+// command table's key spec, without executing anything. It returns nil for an
+// unknown command or a wrong arity.
+func (s *Server) KeyPositions(args []string) []int {
 	if len(args) == 0 {
-		return 0
+		return nil
 	}
 	cmd := s.lookupCommand([]byte(args[0]))
 	if cmd == nil {
-		return 0
+		return nil
 	}
 	if (cmd.Arity > 0 && len(args) != cmd.Arity) || (cmd.Arity < 0 && len(args) < -cmd.Arity) {
-		return 0
+		return nil
 	}
 	argv := make([][]byte, len(args))
 	for i, a := range args {
 		argv[i] = []byte(a)
 	}
 	pos, _ := cmd.KeyPositions(argv)
-	return len(pos)
+	return pos
+}
+
+// CommandKeyCount returns how many key arguments args carries according to
+// the command table's key spec, without executing anything. It returns 0 for
+// an unknown command or a wrong arity.
+func (s *Server) CommandKeyCount(args []string) int {
+	return len(s.KeyPositions(args))
 }
 
 // CommandName returns the canonical name of a registered command, or "" when

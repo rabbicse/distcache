@@ -574,15 +574,53 @@ func (s *Server) onKeyExpired(db int, key string) {
 
 // ---- MONITOR ----
 
+// feedMonitors shows one command to the MONITOR clients the way Redis 8.4
+// does: nothing for replication links, hidden sessions, commands flagged
+// skip-monitor or admin, and the administrative CLIENT subcommands; AUTH and
+// HELLO ... AUTH credentials are replaced by "(redacted)" in the copy fed.
 func (s *Server) feedMonitors(c *Client, args [][]byte) {
-	if s.monitorN.Load() == 0 || c.isMaster {
+	if s.monitorN.Load() == 0 || c.isMaster || c.monitorHidden.Load() {
 		return
 	}
 	cmd := s.lookupCommand(args[0])
 	if cmd != nil && (cmd.Has(FlagSkipMonitor) || cmd.Has(FlagAdmin)) {
 		return
 	}
-	s.feedMonitorsRaw(c.db, c.addr, args, false)
+	if cmd != nil && cmd.Name == "client" && len(args) > 1 {
+		switch strings.ToLower(string(args[1])) {
+		case "list", "kill", "no-evict", "pause", "unpause":
+			return
+		}
+	}
+	s.feedMonitorsRaw(c.db, c.addr, redactForMonitor(cmd, args), false)
+}
+
+// redactForMonitor returns args with secrets masked for MONITOR. The slice
+// handed in is never modified: the command runs with its real arguments.
+func redactForMonitor(cmd *Command, args [][]byte) [][]byte {
+	if cmd == nil {
+		return args
+	}
+	redacted := []byte("(redacted)")
+	switch cmd.Name {
+	case "auth":
+		out := append([][]byte(nil), args...)
+		for i := 1; i < len(out); i++ {
+			out[i] = redacted
+		}
+		return out
+	case "hello":
+		for i := 1; i < len(args); i++ {
+			if strings.EqualFold(string(args[i]), "auth") {
+				out := append([][]byte(nil), args...)
+				for j := i + 1; j <= i+2 && j < len(out); j++ {
+					out[j] = redacted
+				}
+				return out
+			}
+		}
+	}
+	return args
 }
 
 func (s *Server) feedMonitorsRaw(db int, addr string, args [][]byte, lua bool) {
