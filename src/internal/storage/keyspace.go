@@ -134,6 +134,10 @@ type Shard struct {
 	pending bool
 	overlay map[int]map[string]*Entry
 
+	// combining is the stack of commands waiting for this shard's combiner:
+	// nil when no combiner runs, busy when one runs with nothing pending.
+	combining atomic.Pointer[Request]
+
 	// ops and lockWait are statistics updated atomically outside mu.
 	ops      atomic.Int64 // commands that locked this shard
 	lockWait atomic.Int64 // nanoseconds spent blocked acquiring mu

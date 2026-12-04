@@ -37,6 +37,11 @@ Later work on hash, set and sorted-set writes put DistCache ahead of Redis
 on that server for `HSET`, `SADD` and `ZADD` over many keys and `ZADD` to one
 key, and level on `SADD` to one key; see
 [Hash, set and sorted-set writes](#hash-set-and-sorted-set-writes-2026-12-03).
+Letting the holder of a busy shard lock run the writes queued behind it
+then took `ZADD` to one key from 1.19 to 1.48 times Redis, which leaves
+`SADD` to one key (0.97 times) as the only cell of that table where Redis is
+not behind; see
+[Combining writes on a busy shard](#combining-writes-on-a-busy-shard-2026-12-03).
 
 ## How it was measured
 
@@ -388,6 +393,69 @@ it spend a fifth of the CPU spinning. Going clearly past Redis there needs
 a different lock or having the lock holder run the commands others have
 queued, not faster data structures. Go's memory use stays 3 to 4 times
 Redis's on these loads (run 4 in the raw file).
+
+## Combining writes on a busy shard (2026-12-03)
+
+The same Linux box, setup and `scripts/bench-compare.sh` command as
+[Hash, set and sorted-set writes](#hash-set-and-sorted-set-writes-2026-12-03),
+three rounds per variant; the machine's load average was 0.23 just before
+the run. Raw output:
+[2026-12-03-linux-i7-4790-combining.md](../bench/results/2026-12-03-linux-i7-4790-combining.md).
+
+**Where the time went.** A CPU profile on the development Mac (8 cores, the
+server and load tool unpinned) of `ZADD` to one key (50 clients, 16 per
+batch) showed the command itself, tree insert and member lookup, at
+about 2% of the CPU. Most of the rest was goroutines parking on the shard
+lock and being woken again, and the scheduler's own lock taken by the
+yield-and-retry loop in front of it. With the yields removed, the work done
+under the lock came to about 1.2 µs per command, enough for about 800,000
+commands a second, yet the server ran about 260,000 and used 2.3 of 8
+cores: the lock was idle two thirds of the time, because every release had
+to wake the next owner and get it scheduled before the next command could
+start.
+
+**The change.** A write to a single shard that cannot block no longer waits
+for that shard's lock when the shard is busy. It pushes itself onto the
+shard's queue; the goroutine that finds the queue empty takes the lock and
+runs the queued commands back to back, in arrival order, waking each client
+as its command finishes. The wake-ups now overlap with the next command
+instead of standing between two of them. After 64 commands the combiner
+releases the lock and passes its role to the oldest waiting client, so
+commands over several shards, readers and whole-keyspace operations
+(`FLUSHALL`, snapshots, AOF rewrite) get the shard between batches, and no
+client waits for more than one batch of others. `MULTI`/`EXEC`, scripts,
+blocking commands, reads and commands over several shards keep the ordinary
+lock.
+
+Thousands of operations per second, median of three runs:
+
+| Load | Command | Before (master) | Combining | Redis 8.4.8 |
+|---|---|---:|---:|---:|
+| 50 clients, no pipelining | GET | 277 | 270 | 199 |
+| | SET | 250 | 247 | 189 |
+| 50 clients, 16 per batch | GET | 1622 | 1584 | 1140 |
+| | SET | 1218 | 1210 | 964 |
+| 500 clients, 16 per batch | GET | 1516 | 1532 | 1060 |
+| | SET | 1244 | 1211 | 882 |
+| Many keys, 16 per batch | HSET | 1025 | 1002 | 869 |
+| | SADD | 967 | 950 | 765 |
+| | ZADD | 750 | 769 | 584 |
+| One key, 16 per batch | SADD | 840 | 838 | 866 |
+| | ZADD | 338 | 419 | 284 |
+| One key, no pipelining | ZADD | 207 | 236 | 135 |
+
+- `ZADD` to one key: 24% faster with pipelining (338 to 419, from 1.19 to
+  1.48 times Redis) and 14% without (207 to 236, 1.75 times Redis).
+- Every other cell moved by 3% or less, within this setup's noise.
+- `SADD` to one key did not move (840 to 838) and stays level with Redis
+  (0.97 times). On the development Mac the same change made it about 20%
+faster, so
+  what holds it back on this server is not yet known.
+
+Also tried in this round, before combining, on the development Mac only: no yields at
+all before parking (`ZADD` to one key 17% faster, `SADD` to one key 5%
+slower) and spinning without ever parking (both slower: the spinning
+clients took the CPUs the lock holder needed). Neither was kept.
 
 ## Limits of these numbers
 

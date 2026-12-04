@@ -188,6 +188,11 @@ type Ctx struct {
 	blockDeadlineMs int64
 	errored         bool
 
+	// ranAt is when a command run through its shard's combiner finished
+	// (Ctx.RunLocked). Its duration ends there: the combiner goes on to run
+	// other clients' commands, which are not this one's time.
+	ranAt time.Time
+
 	// Storage for values every command needs, kept inside the context so a
 	// command costs one allocation for all of them: the database handle DB
 	// points to, the execution unit of a top-level command with room for
