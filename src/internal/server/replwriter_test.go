@@ -497,7 +497,7 @@ func TestReplBuffers_CountedOnce(t *testing.T) {
 		t.Fatal("window did not trim; the test needs a lagging replica")
 	}
 	total, lagging := p.replBuffers()
-	if total != end || lagging != end-(end-first) {
+	if total != end || lagging != first {
 		t.Fatalf("total %d lagging %d, want %d and %d", total, lagging, end, first)
 	}
 	a.sent.Store(end)

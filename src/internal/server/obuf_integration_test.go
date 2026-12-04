@@ -260,7 +260,7 @@ func TestReplicaOutputLimit(t *testing.T) {
 func TestSlowReplica_DroppedAtHardLimitOthersStream(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	ctl := testutil.MustDial(t, addr)
-	obufSetLimit(t, ctl, "replica 4mb 0 0")
+	obufSetLimit(t, ctl, "replica 8mb 0 0")
 	stalledConn(t, addr, "PSYNC", "?", "-1")
 	recs := []*streamRecorder{recordStream(t, addr), recordStream(t, addr)}
 	deadline := time.Now().Add(15 * time.Second)
@@ -271,25 +271,38 @@ func TestSlowReplica_DroppedAtHardLimitOthersStream(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// The readers consume while the writes go in, so only the stalled
-	// replica piles up. Every SET frame is the same size and there are 64 of
-	// them, so reading 64 frames' worth never waits for more than was written.
+	// replica piles up. Every SET frame is the same size, so reading 64 frames'
+	// worth never waits for more than the 96 writes provide.
+	// Those writes (24 MiB) put the stalled replica well over the 8 MiB
+	// limit, which leaves the readers room to lag under -race load.
 	payload := strings.Repeat("x", 256<<10)
 	frame := int64(len("*3\r\n$3\r\nSET\r\n$2\r\nk0\r\n$262144\r\n") + len(payload) + 2)
 	got := make([][]byte, len(recs))
+	errs := make([]error, len(recs))
 	var wg sync.WaitGroup
 	for i, r := range recs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for k := int64(1); k <= 64; k++ {
-				got[i] = append(got[i], r.ReadTo(t, r.Start+k*frame)...)
+			for k := 0; k < 64; k++ {
+				b, err := r.c.ReadRaw(frame)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				got[i] = append(got[i], b...)
 			}
 		}()
 	}
-	for i := 0; i < 64; i++ {
+	for i := 0; i < 96; i++ {
 		mustOK(t, ctl, "SET", "k"+strconv.Itoa(i%8), payload)
 	}
 	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("reader %d: %v", i, err)
+		}
+	}
 	for infoInt(t, ctl, "stats", "client_output_buffer_limit_disconnections") < 1 {
 		if time.Now().After(deadline) {
 			t.Fatal("stalled replica was never closed")
@@ -307,7 +320,11 @@ func TestSlowReplica_DroppedAtHardLimitOthersStream(t *testing.T) {
 	}
 	end := infoInt(t, ctl, "replication", "master_repl_offset")
 	for i, r := range recs {
-		got[i] = append(got[i], r.ReadTo(t, end)...)
+		b, err := r.c.ReadRaw(end - r.Start - int64(len(got[i])))
+		if err != nil {
+			t.Fatalf("reader %d tail: %v", i, err)
+		}
+		got[i] = append(got[i], b...)
 	}
 	if !bytes.Equal(got[0], got[1]) {
 		t.Fatal("the two readers received different streams")
