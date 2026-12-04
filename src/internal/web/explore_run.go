@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/src/internal/server"
 )
@@ -113,17 +115,68 @@ func checkSortPatterns(args []string, tag string) error {
 	return nil
 }
 
-// quoteLine joins args into a console line, quoting where needed.
+// quoteLine joins args into a console line, quoting where needed. Quoted
+// arguments use only the escapes parseCommandLine understands (\" \\ \n \r
+// \t \b \a and \xHH), so parseCommandLine(quoteLine(a)) returns a.
 func quoteLine(args []string) string {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		if a == "" || strings.ContainsAny(a, " \t\r\n\"'\\") || strconv.Quote(a) != `"`+a+`"` {
-			parts[i] = strconv.Quote(a)
+		if needsQuotes(a) {
+			parts[i] = quoteArg(a)
 		} else {
 			parts[i] = a
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// needsQuotes reports whether a cannot be written bare in a console line.
+func needsQuotes(a string) bool {
+	if a == "" {
+		return true
+	}
+	for _, r := range a {
+		if r == utf8.RuneError || r == ' ' || r == '"' || r == '\'' || r == '\\' || !unicode.IsPrint(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// quoteArg writes a as a double-quoted console argument. Printable UTF-8 is
+// kept as is; every other byte becomes \xHH or a named escape.
+func quoteArg(a string) string {
+	var sb strings.Builder
+	sb.WriteByte('"')
+	for i := 0; i < len(a); {
+		r, n := utf8.DecodeRuneInString(a[i:])
+		switch {
+		case r == utf8.RuneError && n <= 1:
+			fmt.Fprintf(&sb, "\\x%02x", a[i])
+		case r == '"' || r == '\\':
+			sb.WriteByte('\\')
+			sb.WriteRune(r)
+		case r == '\n':
+			sb.WriteString(`\n`)
+		case r == '\r':
+			sb.WriteString(`\r`)
+		case r == '\t':
+			sb.WriteString(`\t`)
+		case r == '\b':
+			sb.WriteString(`\b`)
+		case r == '\a':
+			sb.WriteString(`\a`)
+		case unicode.IsPrint(r) || r == ' ':
+			sb.WriteString(a[i : i+n])
+		default:
+			for _, b := range []byte(a[i : i+n]) {
+				fmt.Fprintf(&sb, "\\x%02x", b)
+			}
+		}
+		i += n
+	}
+	sb.WriteByte('"')
+	return sb.String()
 }
 
 // vet checks one expanded command line: deny list, SORT patterns and key

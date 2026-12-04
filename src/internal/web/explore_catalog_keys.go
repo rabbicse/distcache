@@ -62,6 +62,11 @@ func init() {
 			demoExample("Idle time of a fresh key", false, strs("$k"), strs("SET $k v"), "OBJECT IDLETIME $k")),
 		demoEntry("DUMP", ks, "Serialize the value of a key", "DUMP key",
 			demoExample("Dump a string", false, strs("$k"), strs("SET $k hello"), "DUMP $k")),
+		// The payload is a DCSNAP DUMP of the string "hello" (see
+		// storage/codec.go): type 0x00, length 0x05, "hello", version 0x01,
+		// then a CRC64 (ECMA) of everything before it, little endian. Change
+		// one byte and RESTORE answers "payload version or checksum are wrong";
+		// TestDemos_StringsKeys fails if the format changes and this goes stale.
 		demoEntry("RESTORE", ks, "Create a key from a serialized value made by DUMP", "RESTORE key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]",
 			demoExample("Restore a dumped string", true, strs("$k"), nil, "RESTORE $k 0 \"\\x00\\x05hello\\x01\\x00\\x24\\xdb\\x0b\\xdd\\xd2\\x5f\\x60\\xce\"")),
 		demoEntry("SORT", ks, "Sort a list, set or sorted set, optionally by external keys, with paging and storing", "SORT key [BY pattern] [LIMIT offset count] [GET pattern ...] [ASC | DESC] [ALPHA] [STORE destination]",

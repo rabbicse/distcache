@@ -19,7 +19,8 @@ var scriptingCards = map[string]bool{"SCRIPT": true, "FUNCTION": true}
 
 // runFamilyDemos checks every catalogue entry of the given families: the
 // entry text, the number of examples, and that each example runs unedited on
-// a fresh console session without refusal or failure, changes a watched key
+// a fresh console session without refusal or failure (unedited, and again
+// with the panel's last line posted as the edited line, as the browser does), changes a watched key
 // exactly when Changes says so, and does not end in an accidental error.
 func runFamilyDemos(t *testing.T, families ...string) {
 	t.Helper()
@@ -73,6 +74,19 @@ func runFamilyDemos(t *testing.T, families ...string) {
 						if last.Kind == "error" && !strings.Contains(strings.ToLower(ex.Title), "error") {
 							t.Errorf("example %d (%s) ends in an error reply: %s", i, ex.Title, last.Text)
 						}
+					}
+					// The browser always posts the panel's editable last step.
+					e2 := newConsoleEnv(t)
+					panel := buildPanel(op, i, e2.s)
+					res2, err := e2.c.runExample(e2.s, op, i, panel.Last)
+					if err != nil {
+						t.Fatalf("example %d refused with its panel line %q: %v", i, panel.Last, err)
+					}
+					if res2.Failed != "" {
+						t.Fatalf("example %d failed with its panel line %q: %s", i, panel.Last, res2.Failed)
+					}
+					if n, n2 := len(res.Steps), len(res2.Steps); n > 0 && n2 > 0 && res.Steps[n-1].Reply.Kind != res2.Steps[n2-1].Reply.Kind {
+						t.Errorf("example %d: panel line replies %s, unedited replies %s", i, res2.Steps[n2-1].Reply.Kind, res.Steps[n-1].Reply.Kind)
 					}
 				}
 			})

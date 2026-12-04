@@ -5,6 +5,8 @@ package web
 
 import (
 	"errors"
+	"math/rand"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -395,5 +397,36 @@ func TestNewSessionRerollsTag(t *testing.T) {
 	s2 := e.c.newSession("u2", false)
 	if s2.exTag != "beef" {
 		t.Errorf("tag = %q", s2.exTag)
+	}
+}
+
+// TestQuoteLine_RoundTrip checks that parseCommandLine reads back whatever
+// quoteLine writes, for arbitrary byte strings.
+func TestQuoteLine_RoundTrip(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	specials := []byte("\v\f\x00\x7f\xff\xc3\xa9 \t\r\n\"'\\$*abc")
+	for n := 0; n < 3000; n++ {
+		args := make([]string, 1+rng.Intn(4))
+		for i := range args {
+			b := make([]byte, rng.Intn(12))
+			for j := range b {
+				if rng.Intn(3) == 0 {
+					b[j] = byte(rng.Intn(256))
+				} else {
+					b[j] = specials[rng.Intn(len(specials))]
+				}
+			}
+			args[i] = string(b)
+		}
+		line := quoteLine(args)
+		got, err := parseCommandLine(line)
+		if err != nil || !reflect.DeepEqual(got, args) {
+			t.Fatalf("args %q: line %q parsed to %q, %v", args, line, got, err)
+		}
+	}
+	for _, a := range []string{"\v", "\f", "é", " ", "\xff", "\x00"} {
+		if got, err := parseCommandLine(quoteLine([]string{a})); err != nil || len(got) != 1 || got[0] != a {
+			t.Errorf("%q round-tripped to %q, %v", a, got, err)
+		}
 	}
 }
