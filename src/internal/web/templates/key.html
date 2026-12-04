@@ -1,6 +1,7 @@
 {{define "key"}}<section class="key-page">
   <p><a href="/keys">&larr; All keys</a></p>
   {{template "keyheader" .}}
+  <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
   {{if eq .Viewer "string"}}{{template "viewer-string" .Str}}
   {{else if eq .Viewer "hash"}}{{template "viewer-hash" .Hash}}
   {{else if eq .Viewer "list"}}{{template "viewer-list" .List}}
@@ -29,6 +30,14 @@
   {{if eq .Mode "json"}}<div class="json-tree">{{template "jsonnode" .Tree}}</div>
   {{else}}<pre class="value">{{.Text}}</pre>{{end}}
   <p><a href="{{.ToggleHref}}">{{.ToggleLabel}}</a></p>
+  {{if .Editable}}<div class="key-actions" data-edit-scope>
+    <button type="button" class="secondary" data-edit-open>Edit value</button>
+    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="string-set"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="6" class="mono" aria-label="New value">
+{{.Raw}}</textarea>
+      <button type="submit">Save</button> {{template "edit-cancel"}}</form>
+  </div>
+  {{else if .EditNote}}<p class="muted">{{.EditNote}}{{if .ConsoleLink}} &mdash; use <a href="{{.ConsoleLink}}">Open in console</a>{{end}}</p>{{end}}
 </div>{{end}}
 
 {{define "jsonnode"}}{{if .IsContainer}}<details{{if .Open}} open{{end}}><summary>{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}{{if eq .Kind "object"}}object{{else}}array{{end}} <span class="muted">({{.Count}})</span></summary><ul>{{range .Children}}<li>{{template "jsonnode" .}}</li>{{end}}</ul></details>{{else}}{{if .HasName}}<span class="jk">{{.Name}}</span>: {{end}}<span class="jv j-{{.Kind}}">{{.Text}}</span>{{end}}{{end}}
@@ -36,27 +45,58 @@
 {{define "viewer-hash"}}<div class="viewer" data-viewer="hash">
   {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
   <div class="chart-wrap">{{template "hbars" .Chart}}</div>
-  <table class="key-table"><thead><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead><tbody>
-  {{range .Rows}}<tr><td class="data hash-field">{{.Field}}</td><td class="data">{{.Value}}</td></tr>
+  <table class="key-table"><thead><tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  {{range .Rows}}<tr data-edit-scope><td class="data hash-field">{{.Field}}</td><td class="data"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}
+    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-set"><input type="hidden" name="field" value="{{.FieldRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="2" class="mono" aria-label="New value">
+{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{end}}{{if .CanDelete}}
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
   {{end}}</tbody></table>
+  <details class="key-actions add-form"><summary>Add field</summary>
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-add">
+      <label>Field <input name="field" class="mono" required></label>
+      <label>Value <input name="value" class="mono"></label>
+      <button type="submit">Save</button></form>
+  </details>
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
 {{define "viewer-list"}}<div class="viewer" data-viewer="list">
   <p class="muted">{{.Range}}</p>
   <div class="chart-wrap">{{template "stacked" .Strip}}</div>
-  <table class="key-table"><thead><tr><th scope="col">Index</th><th scope="col">Value</th></tr></thead><tbody>
-  {{range .Rows}}<tr><td>{{.Index}}</td><td class="data list-value">{{.Value}}</td></tr>
+  <table class="key-table"><thead><tr><th scope="col">Index</th><th scope="col">Value</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  {{range .Rows}}<tr data-edit-scope><td>{{.Index}}</td><td class="data list-value"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}
+    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-set"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="2" class="mono" aria-label="New value">
+{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{end}}
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form></td></tr>
   {{end}}</tbody></table>
+  <details class="key-actions add-form"><summary>Push value</summary>
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-push">
+      <label>End <select name="end"><option value="tail">tail</option><option value="head">head</option></select></label>
+      <label>Value <input name="value" class="mono"></label>
+      <button type="submit">Save</button></form>
+  </details>
   {{template "pager" .}}
 </div>{{end}}
 
 {{define "viewer-set"}}<div class="viewer" data-viewer="set">
   {{if .Note}}<p class="muted sample-note">{{.Note}}</p>{{end}}
   {{if .Sample}}<section class="sample"><h3>Random sample</h3><p class="mono">{{range .Sample}}<span class="chip">{{.Member}}</span> {{end}}</p></section>{{end}}
-  <table class="key-table"><thead><tr><th scope="col">Member</th></tr></thead><tbody>
-  {{range .Rows}}<tr><td class="data set-member">{{.Member}}</td></tr>
+  <table class="key-table"><thead><tr><th scope="col">Member</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  {{range .Rows}}<tr data-edit-scope><td class="data set-member"><span class="cell-view">{{.Member}}</span>{{if .CanEdit}}
+    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-rename"><input type="hidden" name="member" value="{{.Raw}}">
+      <input name="newmember" class="mono" value="{{.Raw}}" aria-label="New member" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-del"><input type="hidden" name="member" value="{{.Raw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
   {{end}}</tbody></table>
+  <details class="key-actions add-form"><summary>Add member</summary>
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-add">
+      <label>Member <input name="member" class="mono" required></label>
+      <button type="submit">Save</button></form>
+  </details>
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 

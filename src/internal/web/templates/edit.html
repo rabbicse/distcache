@@ -1,0 +1,22 @@
+{{define "edit-confirm"}}<div class="edit-confirm" role="group" aria-label="Confirm change">
+  <p>This will run:</p>
+  <pre class="mono edit-commands">{{range .Commands}}{{.}}
+{{end}}</pre>
+  {{if .LastElement}}<p class="edit-warn">This removes the last element, so the key will be deleted.</p>{{end}}
+  {{if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
+  <form class="edit-actions" hx-post="/key/confirm" hx-target="#edit-panel" hx-swap="innerHTML">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <button type="submit">Confirm</button>
+    <button type="button" class="secondary" data-edit-cancel>Cancel</button>
+  </form>
+</div>{{end}}
+
+{{define "edit-message"}}<div class="edit-message" role="alert"><p>{{.Text}}</p></div>{{end}}
+
+{{define "edit-conflict"}}<div class="edit-message edit-conflict" role="alert"><p>{{.Text}}</p>{{if .Current}}<p>Current value: <code class="mono">{{.Current}}</code></p>{{end}}</div>{{end}}
+
+{{define "key-gone"}}<section class="key-page"><p>The key no longer exists. <a href="/keys">&larr; All keys</a></p></section>{{end}}
+
+{{define "edit-open"}}<button type="button" class="secondary" data-edit-open>Edit</button>{{end}}
+
+{{define "edit-cancel"}}<button type="button" class="secondary" data-edit-cancel>Cancel</button>{{end}}

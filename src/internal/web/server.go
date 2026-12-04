@@ -178,6 +178,8 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /settings/memory", c.handleMemory)
 	c.mux.HandleFunc("GET /keys", c.handleKeys)
 	c.mux.HandleFunc("GET /key", c.handleKey)
+	c.mux.HandleFunc("POST /key/edit", c.handleEditSave)
+	c.mux.HandleFunc("POST /key/confirm", c.handleEditConfirm)
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)

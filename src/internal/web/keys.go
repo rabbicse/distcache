@@ -22,9 +22,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/server"
+	"github.com/rabbicse/distcache/src/internal/web/edit"
 )
 
 const (
@@ -427,15 +429,27 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 		c.renderError(w, http.StatusBadRequest, "Invalid cursor")
 		return
 	}
+	kv, status, msg := c.buildKeyView(s, q)
+	if kv == nil {
+		c.renderError(w, status, msg)
+		return
+	}
+	p := page{Title: "Key", Active: "keys", Insecure: c.insecure(), Key: kv}
+	p.setSession(s)
+	c.render(w, http.StatusOK, "layout.html", p)
+}
+
+// buildKeyView loads the key page data for q. It returns a nil view with an
+// HTTP status and message when the key cannot be shown.
+func (c *Console) buildKeyView(s *session, q keyQuery) (*keyView, int, string) {
+	key := q.Key
 	h, ok, err := loadHeader(s, key)
 	if err != nil {
 		c.log.Warn("web key header", "err", err)
-		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
-		return
+		return nil, http.StatusInternalServerError, "Could not read the key"
 	}
 	if !ok {
-		c.renderError(w, http.StatusNotFound, "Key not found; it may have expired or been deleted")
-		return
+		return nil, http.StatusNotFound, "Key not found; it may have expired or been deleted"
 	}
 	kv := &keyView{
 		Header: h, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
@@ -446,12 +460,9 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := fillViewer(s, kv, q); err != nil {
 		c.log.Warn("web key viewer", "type", h.Type, "err", err)
-		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
-		return
+		return nil, http.StatusInternalServerError, "Could not read the key"
 	}
-	p := page{Title: "Key", Active: "keys", Insecure: c.insecure(), Key: kv}
-	p.setSession(s)
-	c.render(w, http.StatusOK, "layout.html", p)
+	return kv, http.StatusOK, ""
 }
 
 // fillViewer loads the type-specific part of the key page. A new viewer adds
@@ -576,6 +587,18 @@ type stringView struct {
 	Note string
 	// ToggleHref and ToggleLabel switch between hex and the automatic view.
 	ToggleHref, ToggleLabel string
+	// K is the encoded key name for edit forms and OldSum the checksum of
+	// the value as loaded, which Confirm checks.
+	K, OldSum string
+	// Raw is the whole value when Editable.
+	Raw string
+	// Editable is set when the whole value is loaded and is text; EditNote
+	// says why not otherwise.
+	Editable bool
+	EditNote string
+	// ConsoleLink opens GET key in the console when the value is too large
+	// to edit here.
+	ConsoleLink string
 }
 
 // loadString reads at most stringCap bytes of the value.
@@ -586,7 +609,17 @@ func loadString(s *session, h keyHeader, q keyQuery) (*stringView, error) {
 	}
 	b := v.Str
 	cut := h.Count > int64(len(b))
-	sv := &stringView{}
+	sv := &stringView{K: encodeKey(h.Key)}
+	switch {
+	case cut:
+		sv.EditNote = "too large to edit here"
+		sv.ConsoleLink = consoleLink([]string{"GET", h.Key})
+	case !formSafe(string(b)):
+		sv.EditNote = "not editable here: binary or carriage-return value"
+		sv.ConsoleLink = consoleLink([]string{"GET", h.Key})
+	default:
+		sv.Editable, sv.Raw, sv.OldSum = true, string(b), edit.Sum(b)
+	}
 	if cut {
 		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
 	}
@@ -638,6 +671,11 @@ type pager struct {
 type hashRow struct {
 	Field, Value string
 	Binary       bool
+	// FieldRaw and Raw are the field and value bytes for edit forms; OldSum
+	// is the checksum of the whole value. CanEdit and CanDelete say whether
+	// the row round-trips through a form.
+	FieldRaw, Raw, OldSum string
+	CanEdit, CanDelete    bool
 }
 
 // hashView is the hash viewer: a table plus a value-length chart.
@@ -646,6 +684,8 @@ type hashView struct {
 	Note  string
 	Rows  []hashRow
 	Chart barsView
+	// K is the encoded key name for edit forms.
+	K string
 	pager
 }
 
@@ -720,7 +760,7 @@ func sortPairs(flat []resp.Value) {
 // loadHash reads one page of fields.
 func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 	var elems []resp.Value
-	hv := &hashView{}
+	hv := &hashView{K: encodeKey(h.Key)}
 	if h.Count > maxPagedElements {
 		v, err := s.doOK("HRANDFIELD", h.Key, strconv.Itoa(bigSampleSize), "WITHVALUES")
 		if err != nil {
@@ -739,7 +779,12 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 	for i := 0; i+1 < len(elems); i += 2 {
 		f := displayName(string(elems[i].Str))
 		text, bin := cellText(elems[i+1])
-		hv.Rows = append(hv.Rows, hashRow{Field: f, Value: text, Binary: bin})
+		raw, field := string(elems[i+1].Str), string(elems[i].Str)
+		nameOK := formSafeName(field)
+		hv.Rows = append(hv.Rows, hashRow{
+			Field: f, Value: text, Binary: bin, FieldRaw: field, Raw: raw, OldSum: edit.Sum(elems[i+1].Str),
+			CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin),
+		})
 		items = append(items, barItem{
 			Label: f, Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
 			Value: float64(len(elems[i+1].Str)), Class: typeColor("hash"),
@@ -751,9 +796,14 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 
 // listRow is one element of the list viewer.
 type listRow struct {
+	// Index is the absolute position in the list.
 	Index  int
 	Value  string
 	Binary bool
+	// Raw is the element for the edit form and OldSum the checksum of the
+	// whole element; CanEdit says whether it round-trips through a form.
+	Raw, OldSum string
+	CanEdit     bool
 }
 
 // listView is the list viewer: a table and a strip locating the page in the list.
@@ -762,6 +812,8 @@ type listView struct {
 	Strip stackedView
 	pager
 	Range string
+	// K is the encoded key name for edit forms.
+	K string
 }
 
 // loadList reads one page of elements.
@@ -771,10 +823,13 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 	if err != nil {
 		return nil, err
 	}
-	lv := &listView{pager: pager{Page: q.Page}}
+	lv := &listView{pager: pager{Page: q.Page}, K: encodeKey(h.Key)}
 	for i, e := range v.Elems {
 		text, bin := cellText(e)
-		lv.Rows = append(lv.Rows, listRow{Index: start + i, Value: text, Binary: bin})
+		lv.Rows = append(lv.Rows, listRow{
+			Index: start + i, Value: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
+			CanEdit: editableText(string(e.Str), bin),
+		})
 	}
 	shown := int64(len(lv.Rows))
 	before := min(int64(start), h.Count)
@@ -802,6 +857,10 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 type setRow struct {
 	Member string
 	Binary bool
+	// Raw is the member for edit forms, OldSum its checksum, and CanEdit
+	// whether it round-trips through a form.
+	Raw, OldSum string
+	CanEdit     bool
 }
 
 // setView is the set viewer: a member table, plus a random sample on page 1.
@@ -810,12 +869,14 @@ type setView struct {
 	Note   string
 	Rows   []setRow
 	Sample []setRow
+	// K is the encoded key name for edit forms.
+	K string
 	pager
 }
 
 // loadSet reads one page of members.
 func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
-	sv := &setView{}
+	sv := &setView{K: encodeKey(h.Key)}
 	var elems []resp.Value
 	if h.Count > maxPagedElements {
 		v, err := s.doOK("SRANDMEMBER", h.Key, strconv.Itoa(bigSampleSize))
@@ -833,7 +894,10 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 	}
 	for _, e := range elems {
 		text, bin := cellText(e)
-		sv.Rows = append(sv.Rows, setRow{Member: text, Binary: bin})
+		sv.Rows = append(sv.Rows, setRow{
+			Member: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
+			CanEdit: formSafeName(string(e.Str)) && editableText(string(e.Str), bin),
+		})
 	}
 	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
 		v, err := s.doOK("SRANDMEMBER", h.Key, setSampleSize)
@@ -846,4 +910,23 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		}
 	}
 	return sv, nil
+}
+
+// editableText reports whether a cell value can be edited in a form: shown in
+// full (not cut for the table), not binary, and valid UTF-8 so it survives
+// the round trip through HTML.
+func editableText(raw string, binary bool) bool {
+	return !binary && formSafe(raw) && utf8.RuneCountInString(raw) <= cellRunes
+}
+
+// formSafe reports whether raw survives a round trip through an HTML form
+// field: printable UTF-8 without a carriage return, which browsers rewrite.
+func formSafe(raw string) bool {
+	return isPrintable([]byte(raw), false) && !strings.Contains(raw, "\r")
+}
+
+// formSafeName is formSafe for a field or member name, which must also be
+// non-empty and a single line (it travels in a hidden input).
+func formSafeName(name string) bool {
+	return name != "" && formSafe(name) && !strings.Contains(name, "\n")
 }

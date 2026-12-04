@@ -211,3 +211,21 @@ textarea:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px
 .bit-on { color: var(--text); background: var(--surface); }
 .bit-changed { outline: 2px solid #fbbf24; }
 @media (max-width: 800px) { .explore { grid-template-columns: minmax(0, 1fr); } }
+
+/* Key editing */
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.row-actions { white-space: nowrap; }
+.row-actions form.inline { display: inline; }
+.row-actions button, .edit-form button, .key-actions > button { padding: 4px 10px; }
+button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); font-weight: 400; }
+.edit-form textarea, .edit-add input { width: 100%; padding: 6px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.edit-add { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 8px; }
+.edit-add label { display: grid; gap: 2px; color: var(--muted); font-size: 0.85rem; }
+.key-actions { margin: 14px 0; }
+.edit-panel:empty { display: none; }
+.edit-panel { margin: 0 0 16px; }
+.edit-confirm, .edit-message { padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.edit-commands { margin: 6px 0; padding: 8px 10px; background: var(--bg); border-radius: 6px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.edit-warn { color: #fbbf24; }
+.edit-actions { display: flex; gap: 10px; }
