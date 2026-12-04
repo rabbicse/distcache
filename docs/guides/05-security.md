@@ -110,13 +110,20 @@ client-output-buffer-limit pubsub 33554432 8388608 60
   seconds is closed. The timer counts whole seconds, as Redis's does.
 - Replica connections use `replica`. Clients with subscriptions use `pubsub`.
   `MONITOR` clients use `pubsub` too (Redis counts them as normal).
+- A replica's usage is the number of bytes it is behind the end of the shared
+  replication stream. The server checks it about every 100 ms, so a stalled
+  replica can pass its limit by up to the write rate times 100 ms before it is
+  closed.
 - `pubsub-max-queued-messages` (default 100000) still caps the queue by
   count.
 - Queued output counts in `used_memory`. Output queued for normal and pubsub
   clients also counts against `maxmemory`, as in Redis, so a slow subscriber
   can make the server evict keys or refuse writes; replica output does not.
-  `INFO` shows `mem_clients_normal`, `mem_clients_slaves` and
-  `client_output_buffer_limit_disconnections`.
+  `INFO` shows `mem_clients_normal`, `mem_clients_slaves`,
+  `mem_total_replication_buffers` and
+  `client_output_buffer_limit_disconnections`. `mem_total_replication_buffers`
+  is all the replication stream still held. `mem_clients_slaves` counts only
+  the bytes beyond the backlog window, kept for replicas that are behind it.
 - A close is logged as a warning.
 
 ## 5. AUTH pacing

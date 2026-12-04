@@ -1,5 +1,26 @@
 # Release notes
 
+## Unreleased
+
+### Replication
+
+- All replicas now read one shared replication stream instead of each having
+  its own send buffer. The backlog is the retained window of that stream.
+  Each replica has its own writer, which sends with `writev` and joins small
+  writes.
+- The replica `client-output-buffer-limit` now acts on how far a replica is
+  behind the end of the shared stream. The server checks it about every
+  100 ms, so a stalled replica can pass its limit by up to the write rate
+  times 100 ms.
+- `INFO` has a new field, `mem_total_replication_buffers`. `mem_clients_slaves`
+  and a replica's output memory now count only the bytes beyond the backlog
+  window.
+- `repl-backlog-ttl` (default 3600) frees the backlog after that many seconds
+  with no replicas and gives the server a new replication ID. 0 keeps it
+  forever.
+- `repl-disable-tcp-nodelay` (default no) sets whether replica links use
+  Nagle's algorithm.
+
 ## 2.0.0
 
 This release changes a default. A server that was reachable from other hosts
