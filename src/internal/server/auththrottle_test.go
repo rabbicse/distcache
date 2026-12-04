@@ -241,3 +241,39 @@ func TestAuthThrottleLogSampled(t *testing.T) {
 		t.Fatalf("log missing %q:\n%s", want, out)
 	}
 }
+
+// pacedFixedThrottle returns a throttle on a clock that never moves, with
+// testSource already paced; its sleep returns ctx.Err() without waiting.
+func pacedFixedThrottle() *authThrottle {
+	th := newAuthThrottle(func() time.Time { return time.Unix(1_700_000_000, 0) })
+	th.sleep = func(ctx context.Context, d time.Duration) error { return ctx.Err() }
+	for i := 0; i < authFreeFailures; i++ {
+		th.fail(testSource, "default", "x")
+	}
+	return th
+}
+
+func TestAuthThrottleCancelledWaitsGiveTokensBack(t *testing.T) {
+	th := pacedFixedThrottle()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 1000; i++ {
+		if err := th.wait(ctx, testSource); err != context.Canceled {
+			t.Fatalf("cancelled wait %d: %v, want context.Canceled", i, err)
+		}
+	}
+	if d := th.reserve(testSource); d < 90*time.Millisecond || d > 110*time.Millisecond {
+		t.Fatalf("wait after 1000 cancelled attempts: %v, want about 100ms", d)
+	}
+}
+
+func TestAuthThrottleWaitCapped(t *testing.T) {
+	th := pacedFixedThrottle()
+	var d time.Duration
+	for i := 0; i < 10_000; i++ {
+		d = th.reserve(testSource)
+	}
+	if d > authWindow {
+		t.Fatalf("wait after 10000 queued attempts: %v, want at most %v", d, authWindow)
+	}
+}

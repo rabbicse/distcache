@@ -30,6 +30,9 @@ const (
 	authMaxSources = 65536
 	// authLogEvery is the shortest gap between two failure log lines.
 	authLogEvery = 10 * time.Second
+	// authMaxDebt is the most tokens a paced source may owe, so no single
+	// wait exceeds authWindow however many attempts are queued.
+	authMaxDebt = float64(authWindow/time.Second) * authRate
 )
 
 // unixSource is the source every Unix socket client shares. TCP sources are
@@ -87,7 +90,10 @@ type authSource struct {
 	bucket   bool
 	tokens   float64
 	tokensAt int64
-	elem     *list.Element // in authThrottle.order
+	// gen counts the buckets started for this source, so a token given back
+	// after a cancelled wait goes only to the bucket it came from.
+	gen  uint64
+	elem *list.Element // in authThrottle.order
 }
 
 // paced reports whether the source has authFreeFailures failures within
@@ -150,29 +156,46 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 // waiting for one when the bucket is empty. It returns ctx.Err() if ctx ends
 // first.
 func (t *authThrottle) wait(ctx context.Context, src netip.Prefix) error {
-	d := t.reserve(src)
+	d, gen := t.reserveGen(src)
 	if d <= 0 {
 		return nil
 	}
-	return t.sleep(ctx, d)
+	return t.sleepFor(ctx, src, d, gen)
+}
+
+// sleepFor waits d for a token reserved from bucket gen of src. When ctx
+// ends first, the token is given back, so attempts that are abandoned (a
+// client that disconnects mid-wait) do not lengthen later waits.
+func (t *authThrottle) sleepFor(ctx context.Context, src netip.Prefix, d time.Duration, gen uint64) error {
+	err := t.sleep(ctx, d)
+	if err != nil {
+		t.release(src, gen)
+	}
+	return err
 }
 
 // reserve takes src's next token and returns how long the caller must wait
-// before using it; 0 means at once. Attempts that arrive together queue up:
-// each reservation pushes the next one 1/authRate later. A reservation is
-// not given back when its wait is cancelled, so disconnecting does not buy
-// a faster retry.
+// before using it; 0 means at once. See reserveGen.
 func (t *authThrottle) reserve(src netip.Prefix) time.Duration {
+	d, _ := t.reserveGen(src)
+	return d
+}
+
+// reserveGen takes src's next token and returns the wait before using it (0
+// means at once) and the bucket generation it came from. Attempts that
+// arrive together queue up: each reservation pushes the next one 1/authRate
+// later, up to authMaxDebt, so a single wait never exceeds authWindow.
+func (t *authThrottle) reserveGen(src netip.Prefix) (time.Duration, uint64) {
 	now := t.now().UnixNano()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := t.sources[src]
 	if e == nil {
-		return 0
+		return 0, 0
 	}
 	if !e.paced(now) {
 		e.bucket = false
-		return 0
+		return 0, 0
 	}
 	if !e.bucket {
 		e.startBucket(now)
@@ -183,10 +206,28 @@ func (t *authThrottle) reserve(src netip.Prefix) time.Duration {
 	}
 	e.tokensAt = now
 	e.tokens--
-	if e.tokens >= 0 {
-		return 0
+	if e.tokens < -authMaxDebt {
+		e.tokens = -authMaxDebt
 	}
-	return time.Duration(-e.tokens / authRate * float64(time.Second))
+	if e.tokens >= 0 {
+		return 0, e.gen
+	}
+	return time.Duration(-e.tokens / authRate * float64(time.Second)), e.gen
+}
+
+// release gives back a token reserved from bucket gen of src whose wait was
+// cancelled. It does nothing when that bucket has since ended.
+func (t *authThrottle) release(src netip.Prefix, gen uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.sources[src]
+	if e == nil || !e.bucket || e.gen != gen {
+		return
+	}
+	e.tokens++
+	if e.tokens > 1 {
+		e.tokens = 1
+	}
 }
 
 // startBucket starts pacing the source with an empty bucket, so the first
@@ -195,6 +236,7 @@ func (e *authSource) startBucket(now int64) {
 	e.bucket = true
 	e.tokens = 0
 	e.tokensAt = now
+	e.gen++
 }
 
 // fail records a failed AUTH from src by user, connected from addr, and logs
@@ -301,7 +343,7 @@ func isAuthAttempt(args [][]byte) bool {
 // false means the client disconnected or the server is shutting down, and
 // the loop should end. Replies already queued are sent before waiting.
 func (s *Server) paceAuth(c *Client) bool {
-	d := s.authThrottle.reserve(c.authSrc)
+	d, gen := s.authThrottle.reserveGen(c.authSrc)
 	if d <= 0 {
 		return true
 	}
@@ -321,7 +363,7 @@ func (s *Server) paceAuth(c *Client) bool {
 		}
 		cancel()
 	}()
-	return s.authThrottle.sleep(ctx, d) == nil
+	return s.authThrottle.sleepFor(ctx, c.authSrc, d, gen) == nil
 }
 
 // authFailed counts a failed AUTH or HELLO AUTH by c for user in INFO

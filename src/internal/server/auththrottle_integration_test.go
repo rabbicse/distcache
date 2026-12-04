@@ -292,3 +292,27 @@ func TestAuthPacingEndsOnDisconnect(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestAuthFailuresSurviveResetStat checks acl_access_denied_auth is not
+// zeroed by CONFIG RESETSTAT, as in Redis 8.4.
+func TestAuthFailuresSurviveResetStat(t *testing.T) {
+	c := testutil.MustDial(t, startAuthServer(t))
+	for i := 0; i < 2; i++ {
+		if got := c.DoS("AUTH", "wrong"); got != wrongPass {
+			t.Fatalf("AUTH wrong = %q", got)
+		}
+	}
+	if got := c.DoS("AUTH", "secret"); got != "+OK" {
+		t.Fatalf("AUTH secret = %q", got)
+	}
+	if got := c.DoS("CONFIG", "RESETSTAT"); got != "+OK" {
+		t.Fatalf("CONFIG RESETSTAT = %q", got)
+	}
+	v, err := c.Do("INFO", "stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := infoField(string(v.Str), "acl_access_denied_auth"); got != "2" {
+		t.Fatalf("acl_access_denied_auth after RESETSTAT = %q, want 2", got)
+	}
+}

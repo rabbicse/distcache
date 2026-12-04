@@ -652,7 +652,7 @@ func (s *Server) resetStats() {
 	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
-	st.aclDeniedAuth.Store(0)
+	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
 		cmd.Usec.Store(0)
