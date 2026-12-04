@@ -86,6 +86,9 @@ type editConfirmView struct {
 	Whole bool
 	// DeletesKey warns that an expiry time in the past deletes the key.
 	DeletesKey bool
+	// Note is an extra line under the commands of a server action; it
+	// replaces the footer the key edits show.
+	Note string
 }
 
 // whereText names database db for the confirm panel.
@@ -280,8 +283,12 @@ func (c *Console) handleEditConfirm(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusUnprocessableEntity, "edit-message", editMessage{Text: renameExistsText})
 		return
 	}
-	if pp.plan.Key == "" { // a flush: back to the keyspace page, now empty
-		w.Header().Set("HX-Redirect", "/keyspace")
+	if pp.plan.Key == "" { // a flush or a server action: back to its page
+		to := serverPageFor(pp.plan.Kind)
+		if to == "" {
+			to = "/keyspace" // now empty
+		}
+		w.Header().Set("HX-Redirect", to)
 		c.renderFragment(w, "edit-message", editMessage{Text: "Done."})
 		return
 	}

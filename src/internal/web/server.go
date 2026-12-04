@@ -188,6 +188,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
 	c.mux.HandleFunc("POST /keyspace/flush", c.handleKeyspaceFlush)
+	c.mux.HandleFunc("POST /server/action", c.handleServerAction)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)
