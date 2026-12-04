@@ -105,7 +105,7 @@ func (s *Server) loadAux(name string, data []byte) error {
 func (s *Server) saveSync() error {
 	path := s.snapshotPath()
 	tmp := filepath.Join(s.cfg.Dir, fmt.Sprintf("temp-%d.dcs", time.Now().UnixNano()))
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, dataFileMode)
 	if err != nil {
 		s.stats.lastBgsaveOK.Store(false)
 		return err

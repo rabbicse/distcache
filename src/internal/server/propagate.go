@@ -149,7 +149,7 @@ func (p *propagator) openAOF() error {
 	if p.aofFile != nil {
 		return nil
 	}
-	f, err := os.OpenFile(p.aofPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(p.aofPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, dataFileMode)
 	if err != nil {
 		return err
 	}
@@ -296,7 +296,7 @@ func (s *Server) rewriteAOF() error {
 	p := s.propagator
 	dir := s.cfg.Dir
 	tmp := filepath.Join(dir, fmt.Sprintf("temp-rewriteaof-%d.aof", time.Now().UnixNano()))
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, dataFileMode)
 	if err != nil {
 		s.stats.lastAofRewriteOK.Store(false)
 		return err
@@ -400,7 +400,7 @@ func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
 	}
 	// After a failed rename the old file is reopened, so logging carries on
 	// where it was.
-	nf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	nf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, dataFileMode)
 	if err != nil {
 		p.setAOFErrLocked(err)
 		p.server.log.Warn("reopening the AOF failed, AOF logging stopped", "err", err)

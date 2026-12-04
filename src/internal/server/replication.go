@@ -757,7 +757,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 }
 
 // receiveFullSync reads a full-sync payload announced by the bulk header hdr
-// ("$<n>") from br into <dir>/temp-replsync-<pid>.dcs (mode 0600), copying in
+// ("$<n>") from br into <dir>/temp-replsync-<pid>.dcs (mode 0600, dataFileMode), copying in
 // 64 KiB chunks so nothing allocates the announced length. The length must
 // be in [0, maxFullSyncBytes]. It returns the file's path and the payload
 // length; on any error the file is removed.
@@ -770,7 +770,7 @@ func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string,
 		return "", 0, fmt.Errorf("bad full sync length: %q", hdr[1:])
 	}
 	path = filepath.Join(r.server.cfg.Dir, fmt.Sprintf("temp-replsync-%d.dcs", os.Getpid()))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, dataFileMode)
 	if err != nil {
 		return "", 0, fmt.Errorf("creating full sync temp file: %w", err)
 	}

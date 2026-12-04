@@ -231,6 +231,7 @@ func (s *Server) Start() error {
 	if err := s.prepareAuth(); err != nil {
 		return err
 	}
+	s.warnLooseFileModes()
 	if err := s.loadData(); err != nil {
 		return err
 	}
