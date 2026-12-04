@@ -5,6 +5,7 @@ package server_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
@@ -159,4 +160,30 @@ func TestConnectionCommands_ClientKillUnknownType(t *testing.T) {
 	testutil.RunScript(t, testutil.MustDial(t, addr), []testutil.Step{
 		testutil.S("-ERR Unknown client type 'foo'", "CLIENT", "KILL", "TYPE", "foo"),
 	})
+}
+
+// TestClientList_BlockedShowsCommand checks that CLIENT LIST names the
+// blocking command of a client that is still blocked in it.
+func TestClientList_BlockedShowsCommand(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	blocked, err := testutil.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close()
+	observer, err := testutil.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	if err := blocked.Send("BLPOP", "q", "0"); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if got := observer.DoS("CLIENT", "LIST"); strings.Contains(got, "cmd=blpop") && strings.Contains(got, "flags=b") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("CLIENT LIST never showed cmd=blpop flags=b: %s", observer.DoS("CLIENT", "LIST"))
 }

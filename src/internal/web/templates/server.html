@@ -11,6 +11,13 @@
     <input type="hidden" name="kind" value="slowlog-reset">
     <button type="submit" class="secondary">Reset</button>
   </form>
+  {{end}}{{if eq .Tab "clients"}}<form class="key-filter" action="/server/clients" method="get">
+    <input type="hidden" name="sort" value="{{.Filter.Sort}}">
+    <input type="hidden" name="dir" value="{{if .Filter.Desc}}desc{{else}}asc{{end}}">
+    <label>Filter <input class="mono" type="search" name="q" value="{{.Filter.Q}}" maxlength="200" placeholder="id, address, name, command, flags" spellcheck="false" autocomplete="off"
+      hx-get="/server/clients" hx-include="closest form" hx-trigger="input changed delay:300ms" hx-target=".server-body" hx-select=".server-body" hx-swap="outerHTML" hx-push-url="true"></label>
+    <button type="submit">Filter</button>
+  </form>
   {{end}}<div class="server-body"{{if .Stream}} hx-ext="sse" sse-connect="{{.Stream}}" sse-swap="update"{{end}}>{{.Body}}</div>
 </section>{{end}}
 
@@ -20,6 +27,16 @@
   <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td>{{.Time}}</td><td>{{.Duration}}</td><td class="mono slowlog-cmd">{{.Command}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td></tr>{{end}}</tbody>
 </table>{{end}}{{end}}
 
-{{define "server-clients-body"}}<p class="muted">The client list is coming soon.</p>{{end}}
+{{define "server-clients-body"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p class="muted">{{len .Rows}} of {{.Total}} network clients.</p>
+{{if not .Rows}}<p class="muted">No clients match.</p>{{else}}<table class="slowlog clients">
+  <thead><tr>{{range .Columns}}<th scope="col"><a href="{{.Href}}">{{.Title}}</a> {{.Mark}}</th>{{end}}<th scope="col"></th></tr></thead>
+  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td><td>{{.DB}}</td><td>{{.Age}}</td><td>{{.Idle}}</td><td class="mono">{{.Cmd}}</td><td class="mono">{{.Flags}}</td><td>{{.Mem}}</td>
+    <td><form hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="kind" value="client-kill"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">Kill</button></form></td></tr>{{end}}</tbody>
+</table>{{end}}{{end}}
+<h2>Console sessions</h2>
+<table class="slowlog">
+  <thead><tr><th scope="col">User</th><th scope="col">IP</th><th scope="col">Age</th><th scope="col">Idle</th></tr></thead>
+  <tbody>{{range .Sessions}}<tr><td>{{.User}}</td><td class="mono">{{.IP}}</td><td>{{.Age}}</td><td>{{.Idle}}</td></tr>{{end}}</tbody>
+</table>{{end}}
 
 {{define "server-replication-body"}}<p class="muted">Role: <span class="mono">{{.Role}}</span>. Replication details are coming soon.</p>{{end}}

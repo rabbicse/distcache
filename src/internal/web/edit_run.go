@@ -212,8 +212,17 @@ func guardedRun(db *server.Session, pp pendingPlan) (editResult, error) {
 			return editResult{ServerErr: string(r.Str), Replies: v.Elems}, nil
 		}
 	}
+	if p.Kind == edit.KindClientKill && len(v.Elems) == 1 && v.Elems[0].Type == ':' && v.Elems[0].Int == 0 {
+		// CLIENT KILL ID answers 0 for a client that is gone; show it like
+		// the address form's error rather than as a success.
+		return editResult{ServerErr: noSuchClient, Replies: v.Elems}, nil
+	}
 	return editResult{Replies: v.Elems}, nil
 }
+
+// noSuchClient is the error shown when a CLIENT KILL finds no client; it is
+// the text the server gives for a kill by address.
+const noSuchClient = "ERR No such client"
 
 // auditEdit logs one line for a confirmed edit: who, from where, which kind
 // and commands, and how many keys. It never logs key names, values or

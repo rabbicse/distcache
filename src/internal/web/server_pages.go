@@ -34,6 +34,9 @@ type serverView struct {
 	Body template.HTML
 	// Stream is the /events/server URL for a live tab; "" for a static one.
 	Stream string
+	// Filter is the cleaned query of the Clients tab, for its filter box;
+	// zero on the other tabs.
+	Filter clientsQuery
 }
 
 // serverStreamPages are the tabs that refresh over the stream.
@@ -72,6 +75,10 @@ func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string)
 	if serverStreamPages[tab] {
 		v.Stream = "/events/server?page=" + tab
 	}
+	if tab == "clients" {
+		v.Filter = parseClientsQuery(r.URL.Query())
+		v.Stream = v.Filter.streamURL()
+	}
 	p := page{Title: serverTitles[tab], Active: "server", Insecure: c.insecure(), Server: v}
 	p.setSession(s)
 	c.render(w, http.StatusOK, "layout.html", p)
@@ -85,7 +92,7 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 	case "slowlog":
 		view = c.slowlogView(d)
 	case "clients":
-		view = struct{}{}
+		view = c.clientsView(parseClientsQuery(q), d)
 	case "replication":
 		view = replicationStub(d)
 	default:

@@ -254,6 +254,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	// One clock read serves the whole command: its duration, the keyspace
 	// time for expiry, and the LFU clock.
 	start := time.Now()
+	if c != nil {
+		// Recorded before the handler runs, as Redis does, so CLIENT LIST
+		// shows a blocked client's blocking command.
+		c.lastCmd.Store(&cmd.Name)
+	}
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
 	var ctx *Ctx
@@ -410,7 +415,6 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		s.stats.errorReplies.Add(1)
 	}
 	if c != nil {
-		c.lastCmd.Store(&cmd.Name)
 		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
 			s.slowlog.maybeAdd(s, c, args, dur)
 		}
