@@ -15,6 +15,12 @@
 
 ---
 
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@571f00add9f94aa6ec5e87d4d0309723e6d388b9/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
+  <br>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@571f00add9f94aa6ec5e87d4d0309723e6d388b9/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:44, MP4, 4.4 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, persistence and the web console.</sub>
+</p>
+
 > **Not single-threaded.** Redis executes every command on one main thread
 > (its `io-threads` only parallelise network I/O). DistCache executes
 > commands on all cores at once: the keyspace is split into 256 shards, each
