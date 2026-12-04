@@ -727,6 +727,20 @@ func (c *Config) Get(pattern string) [][2]string {
 	return out
 }
 
+// Mutable reports whether CONFIG SET may change the named parameter at run
+// time; it is false for an unknown name.
+func (c *Config) Mutable(name string) bool {
+	p, ok := c.params[strings.ToLower(name)]
+	return ok && p.mutable
+}
+
+// Protected reports whether CONFIG SET refuses the named parameter unless
+// enable-protected-configs allows it; it is false for an unknown name.
+func (c *Config) Protected(name string) bool {
+	p, ok := c.params[strings.ToLower(name)]
+	return ok && p.protected
+}
+
 // Has reports whether a parameter exists.
 func (c *Config) Has(name string) bool { _, ok := c.params[strings.ToLower(name)]; return ok }
 

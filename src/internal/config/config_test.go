@@ -688,3 +688,26 @@ func TestConfig_ValidateWebPort(t *testing.T) {
 		}
 	}
 }
+
+// TestConfig_MutableProtected checks the Mutable and Protected lookups,
+// including that an unknown name is neither.
+func TestConfig_MutableProtected(t *testing.T) {
+	c := Default()
+	for _, tc := range []struct {
+		name                  string
+		wantMutable, wantProt bool
+	}{
+		{"maxmemory", true, false},
+		{"MaxMemory", true, false},
+		{"port", false, false},
+		{"dir", true, true},
+		{"nope", false, false},
+	} {
+		if got := c.Mutable(tc.name); got != tc.wantMutable {
+			t.Errorf("Mutable(%q) = %v, want %v", tc.name, got, tc.wantMutable)
+		}
+		if got := c.Protected(tc.name); got != tc.wantProt {
+			t.Errorf("Protected(%q) = %v, want %v", tc.name, got, tc.wantProt)
+		}
+	}
+}

@@ -12,7 +12,6 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/server"
@@ -37,6 +36,9 @@ type serverView struct {
 	// Filter is the cleaned query of the Clients tab, for its filter box;
 	// zero on the other tabs.
 	Filter clientsQuery
+	// Search is the cleaned filter of the Config tab, for its search box;
+	// "" on the other tabs.
+	Search string
 }
 
 // serverStreamPages are the tabs that refresh over the stream.
@@ -79,6 +81,9 @@ func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string)
 		v.Filter = parseClientsQuery(r.URL.Query())
 		v.Stream = v.Filter.streamURL()
 	}
+	if tab == "config" {
+		v.Search = parseConfigQuery(r.URL.Query())
+	}
 	p := page{Title: serverTitles[tab], Active: "server", Insecure: c.insecure(), Server: v}
 	p.setSession(s)
 	c.render(w, http.StatusOK, "layout.html", p)
@@ -94,7 +99,9 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 	case "clients":
 		view = c.clientsView(parseClientsQuery(q), d)
 	case "replication":
-		view = replicationStub(d)
+		view = c.replicationView(d)
+	case "config":
+		view = c.configView(parseConfigQuery(q), d)
 	default:
 		return "", errors.New("web: unknown server page " + page)
 	}
@@ -103,28 +110,6 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 		return "", err
 	}
 	return buf.String(), nil
-}
-
-// replicationView is the data for "server-replication-body".
-type replicationView struct {
-	// Role is the server's replication role from INFO replication.
-	Role string
-}
-
-// replicationStub reads the role from INFO replication, the first piece of
-// the replication tab.
-func replicationStub(d *server.Session) replicationView {
-	v := replicationView{Role: "unknown"}
-	r, err := d.Exec("INFO", "replication")
-	if err != nil {
-		return v
-	}
-	for line := range strings.SplitSeq(string(r.Str), "\n") {
-		if role, ok := strings.CutPrefix(strings.TrimSpace(line), "role:"); ok {
-			v.Role = role
-		}
-	}
-	return v
 }
 
 // handleServerStream is the SSE stream behind the live Server tabs. Every

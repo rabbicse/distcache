@@ -79,7 +79,7 @@ func (c *Console) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "The change could not be prepared."})
 			return
 		}
-		view.Note = "Now: " + now
+		view.Note = "Now: " + configShown(ch.Args["name"], now)
 	}
 	view.ID = s.putPending(plan, int(s.selectedDB.Load()), time.Now())
 	c.renderFragment(w, "edit-confirm", view)
