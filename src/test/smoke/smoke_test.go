@@ -1,12 +1,14 @@
 //go:build smoke
 
-// This file holds the smoke test: RESP, web console, login, key page and one
-// confirmed edit against a running server, or against one it builds and starts.
+// This file holds the smoke test: RESP, web console, login, key page, one
+// confirmed edit, the Server pages and a one-second Monitor against a running server, or against one it builds and starts.
 // SMOKE_ADDR, SMOKE_WEB_URL, SMOKE_PASSWORD and SMOKE_INSECURE_TLS select the target.
 
 package smoke_test
 
 import (
+	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -41,6 +43,8 @@ var (
 	csrfRe = regexp.MustCompile(`hx-headers="([^"]*)"`)
 	// loginCSRFRe finds the login form's hidden csrf field.
 	loginCSRFRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+	// monitorStreamRe finds the stream path in the fragment POST /server/monitor/start returns.
+	monitorStreamRe = regexp.MustCompile(`sse-connect="(/events/monitor\?t=[^"]+)"`)
 )
 
 // target is the server under test.
@@ -190,6 +194,29 @@ func (b *browser) readCSRF(page string) {
 	b.csrf = tok[1]
 }
 
+// openStream opens the event stream at path with the browser's session and
+// returns its response; the caller closes the body. cancel ends the request.
+func (b *browser) openStream(path string, timeout time.Duration) (*http.Response, context.CancelFunc) {
+	b.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.base+path, nil)
+	if err != nil {
+		cancel()
+		b.t.Fatal(err)
+	}
+	resp, err := (&http.Client{Jar: b.hc.Jar, Transport: b.hc.Transport}).Do(req)
+	if err != nil {
+		cancel()
+		b.t.Fatalf("GET %s: %v", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
+		b.t.Fatalf("GET %s: %d", path, resp.StatusCode)
+	}
+	return resp, cancel
+}
+
 // TestSmoke runs the smoke steps in order; the first failure stops the run.
 func TestSmoke(t *testing.T) {
 	start := time.Now()
@@ -287,6 +314,34 @@ func TestSmoke(t *testing.T) {
 		if got := c.DoS("HGET", hashKey, "f"); got != `"new"` {
 			t.Fatalf("HGET after edit: %s, want \"new\"", got)
 		}
+	})
+	step("server-pages", func(t *testing.T) {
+		for _, p := range []string{"/server/slowlog", "/server/clients", "/server/config", "/server/replication", "/server/monitor"} {
+			if code, _ := web.get(p); code != 200 {
+				t.Errorf("GET %s: %d, want 200", p, code)
+			}
+		}
+	})
+	step("monitor", func(t *testing.T) {
+		code, frag := web.post("/server/monitor/start", url.Values{"limit": {"1"}})
+		m := monitorStreamRe.FindStringSubmatch(frag)
+		if code != 200 || m == nil {
+			t.Fatalf("POST /server/monitor/start: %d, no stream path", code)
+		}
+		resp, cancel := web.openStream(html.UnescapeString(m[1]), 3*time.Second)
+		defer cancel()
+		defer resp.Body.Close()
+		// The first bytes arrive, then the one-second run ends with a stopped event.
+		sc := bufio.NewScanner(resp.Body)
+		if !sc.Scan() {
+			t.Fatalf("no bytes from the stream: %v", sc.Err())
+		}
+		for sc.Scan() {
+			if sc.Text() == "event: stopped" {
+				return
+			}
+		}
+		t.Fatalf("no `event: stopped` within 3 s (stream error: %v)", sc.Err())
 	})
 	step("cleanup", func(t *testing.T) {
 		deleteAll()
