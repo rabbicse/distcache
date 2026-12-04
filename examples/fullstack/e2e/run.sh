@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Runs the end-to-end check against both apps. Needs a DistCache (or Redis)
-# already listening on DISTCACHE_ADDR (default localhost:6379), plus go and
-# node. Builds the React app, starts backend-go on :8081 and go-htmx on :8082
-# with a throwaway key prefix, runs e2e.mjs against each, then stops them and
-# deletes the keys it made.
+# already listening on DISTCACHE_ADDR (default localhost:6379), with
+# DISTCACHE_PASSWORD if it has one, plus go, node and distcache-cli (make
+# build; DISTCACHE_CLI to point elsewhere). Builds the React app, starts
+# backend-go on :8081 and go-htmx on :8082 with a throwaway key prefix, runs
+# e2e.mjs against each, then stops them and deletes the keys it made.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,17 +13,28 @@ export KEY_PREFIX="ex:fs:e2e:$$:"
 host="${DISTCACHE_ADDR%:*}"
 port="${DISTCACHE_ADDR##*:}"
 cli="${DISTCACHE_CLI:-../../bin/distcache-cli}"
+# The CLI deletes the keys afterwards: without it the run would leave them
+# behind, so stop before starting anything.
+if [ ! -x "$cli" ]; then
+  echo "FAIL setup: distcache-cli not found at $cli (run make build, or set DISTCACHE_CLI)" >&2
+  exit 1
+fi
+# The CLI reads the password from the environment, so it stays off the command line.
+export REDISCLI_AUTH="${DISTCACHE_PASSWORD:-}"
+[ -n "$REDISCLI_AUTH" ] || unset REDISCLI_AUTH
+if ! "$cli" -h "$host" -p "$port" PING | grep -q PONG; then
+  echo "FAIL setup: no PONG from $DISTCACHE_ADDR (is the server up, is DISTCACHE_PASSWORD right?)" >&2
+  exit 1
+fi
 tmp="$(mktemp -d)"
 pids=()
 
 cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  if [ -x "$cli" ]; then
-    "$cli" -h "$host" -p "$port" --scan --pattern "${KEY_PREFIX}*" | while read -r k; do
-      "$cli" -h "$host" -p "$port" DEL "$k" >/dev/null
-    done
-  fi
+  "$cli" -h "$host" -p "$port" --scan --pattern "${KEY_PREFIX}*" | while read -r k; do
+    "$cli" -h "$host" -p "$port" DEL "$k" >/dev/null
+  done
   rm -rf "$tmp"
 }
 trap cleanup EXIT

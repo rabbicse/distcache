@@ -1,26 +1,49 @@
 # The fullstack demo: DistCache plus both versions of the app.
 #
+#   export DISTCACHE_PASSWORD="$(openssl rand -base64 32)"
 #   docker compose up --build
 #   open http://localhost:8081   (React + Go API)
 #   open http://localhost:8082   (Go + htmx)
 #
 # Both apps use the same keys, so a score or chat line sent from one shows up
-# live in the other. DistCache is reachable on localhost:6379 for redis-cli or
-# distcache-cli; ports are published on 127.0.0.1 only (set DISTCACHE_PORT to
-# publish DistCache on another host port).
+# live in the other. Ports are published on 127.0.0.1 only. DistCache is on
+# localhost:6379 for distcache-cli or redis-cli (REDISCLI_AUTH=$DISTCACHE_PASSWORD);
+# set DISTCACHE_PORT to publish it on another host port.
+#
+# Hardening follows deploy/docker/docker-compose.yml: every container runs as
+# the unprivileged distroless user with a read-only root filesystem, no Linux
+# capabilities and no privilege escalation.
 name: distcache-fullstack
+
+x-hardening: &hardening
+  user: "65532:65532"
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   distcache:
+    <<: *hardening
     image: distcache:dev
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    # The image default: data in /data, protected mode off (the app containers
-    # connect from another address). Add --requirepass for anything shared.
-    command: ["--dir", "/data", "--protected-mode", "no"]
+    # The image's default command turns protected mode off and sets no
+    # password, so the password is set here and is required.
+    command:
+      - --dir
+      - /data
+      - --protected-mode
+      - "no"
+      - --requirepass
+      - ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
+    environment:
+      # Read by distcache-cli in the healthcheck, so the password stays off its command line.
+      REDISCLI_AUTH: ${DISTCACHE_PASSWORD}
     ports:
       - "127.0.0.1:${DISTCACHE_PORT:-6379}:6379"
+    volumes:
+      - distcache-data:/data # the only writable path
     healthcheck:
       test: ["CMD", "/distcache-cli", "PING"]
       interval: 2s
@@ -28,25 +51,34 @@ services:
       retries: 15
 
   backend-go:
+    <<: *hardening
     build:
       context: .
       dockerfile: backend-go/Dockerfile
     environment:
       DISTCACHE_ADDR: distcache:6379
+      DISTCACHE_PASSWORD: ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
     ports:
       - "127.0.0.1:8081:8081"
+    tmpfs: ["/tmp"]
     depends_on:
       distcache:
         condition: service_healthy
 
   go-htmx:
+    <<: *hardening
     build:
       context: .
       dockerfile: go-htmx/Dockerfile
     environment:
       DISTCACHE_ADDR: distcache:6379
+      DISTCACHE_PASSWORD: ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
     ports:
       - "127.0.0.1:8082:8082"
+    tmpfs: ["/tmp"]
     depends_on:
       distcache:
         condition: service_healthy
+
+volumes:
+  distcache-data:

@@ -12,6 +12,10 @@ the same Redis code:
 Players log in with a name, submit scores and chat. Every score and message
 appears live in every open browser, in both apps.
 
+**Names are unauthenticated demo identities.** Anyone can log in as any name,
+and two people can pick the same one. Do not copy the login as is into an app
+that needs real accounts; the rest of the patterns carry over.
+
 ## What it shows
 
 | Feature | DistCache commands | Where |
@@ -21,7 +25,7 @@ appears live in every open browser, in both apps.
 | Top 10 and your own rank, read together | `MULTI` / `ZREVRANGE WITHSCORES` / `ZREVRANK` / `ZSCORE` / `EXEC` | `Store.Board` |
 | Chat history, capped | `XADD MAXLEN ~ 200`, `XREVRANGE COUNT 50` | `Store.PostChat`, `Store.History` |
 | Live updates | `PUBLISH` / `SUBSCRIBE`, relayed as SSE | `Store.Subscribe`, the `/events` handlers |
-| Rate limit, 5 actions per 10 s per user | Lua `EVALSHA`: `INCR` + `PEXPIRE` in one step | `Store.Allow` |
+| Rate limits: per session and per client IP, logins per IP | Lua `EVALSHA`: `INCR` + `PEXPIRE` in one step | `Store.Allow` |
 | "Served from DistCache" footer | `PING` round trip, `INFO server` | `Store.Status` |
 
 `backend-go/store.go` and `go-htmx/store.go` are the same file: all the Redis
@@ -53,18 +57,55 @@ refetches the leaderboard (to get the viewer's rank). The htmx server renders
 the leaderboard fragment for that stream's viewer, and a chat line as an
 `<li>`, and sends HTML that htmx swaps in.
 
+## Request limits and hardening
+
+Because names are free to pick, nothing is keyed by name:
+
+- Score submits and chat lines must pass two fixed-window limits: 5 per 10 s
+  per session and 20 per 10 s per client IP. Logging in again under another
+  name gives a new session, but the IP counter still applies.
+- Logins are limited to 20 per minute per client IP.
+- Over a limit, the API answers 429 with `Retry-After` (the htmx app shows a
+  message fragment, or the page with a message for logins).
+- Every POST body is capped at 4 KiB (`http.MaxBytesReader`); bigger bodies
+  get 413.
+- The `sid` cookie is `HttpOnly`, `SameSite=Lax` and, when the request came
+  over HTTPS, `Secure`. The logout cookie that deletes it has the same flags.
+
+The client IP is the TCP peer address. Behind a reverse proxy, set
+`TRUST_PROXY=1` so the apps use the last `X-Forwarded-For` entry and treat
+`X-Forwarded-Proto: https` as HTTPS. Leave it off otherwise: any client could
+then choose its own IP and dodge the per-IP limits. Under Docker Compose all
+host traffic arrives from the Docker gateway address, so the per-IP limits
+count every local browser together.
+
+The limits are fields on `Store` (`SessionLimit`, `IPLimit`, `LoginLimit`)
+and the helpers are in `httpsec.go`, the same file in both Go modules.
+
 ## Run with Docker Compose
 
 ```sh
 cd examples/fullstack
+export DISTCACHE_PASSWORD="$(openssl rand -base64 32)"
 docker compose up --build
 ```
 
-Open http://localhost:8081 (React) and http://localhost:8082 (htmx). The
-compose file builds DistCache from the repository (`deploy/docker/Dockerfile`,
-the same image as `make docker`). Set `DISTCACHE_PORT` to publish DistCache on
-a host port other than 6379. Note that browsers share cookies between ports of
-the same host, so on `localhost` both apps use the same login.
+`DISTCACHE_PASSWORD` is required: compose refuses to start without it. It is
+set as DistCache's `requirepass` (the image itself runs with protected mode
+off and no password) and passed to both apps. Open http://localhost:8081
+(React) and http://localhost:8082 (htmx).
+
+The compose file builds DistCache from the repository
+(`deploy/docker/Dockerfile`, the same image as `make docker`) and hardens every
+container like `deploy/docker/docker-compose.yml`: the unprivileged user
+65532, a read-only root filesystem (DistCache writes only to its `/data`
+volume, the apps get a `/tmp` tmpfs), `cap_drop: ALL` and
+`no-new-privileges`. All ports are published on 127.0.0.1. To reach DistCache
+from the host, use `REDISCLI_AUTH="$DISTCACHE_PASSWORD" distcache-cli PING`.
+Set `DISTCACHE_PORT` to publish it on a host port other than 6379.
+
+Browsers share cookies between ports of the same host, so on `localhost` both
+apps use the same login.
 
 ## Run for development (no Docker)
 
@@ -88,12 +129,14 @@ For production mode, `npm run build` in `frontend-react`, then `go run .` in
 (`STATIC_DIR`) on http://localhost:8081.
 
 Environment for both Go servers: `DISTCACHE_ADDR` (default `localhost:6379`),
-`DISTCACHE_PASSWORD`, `PORT` (8081 / 8082), `KEY_PREFIX` (default `ex:fs:`).
+`DISTCACHE_PASSWORD`, `PORT` (8081 / 8082), `KEY_PREFIX` (default `ex:fs:`),
+`TRUST_PROXY` (`1` behind a reverse proxy, see above).
 
 ## Tests
 
 ```sh
 export DISTCACHE_ADDR=127.0.0.1:6379
+export DISTCACHE_PASSWORD=...           # only if the server has one
 (cd backend-go && go test ./...)        # Redis layer + HTTP handlers + SSE
 (cd go-htmx && go test ./...)           # same Redis tests + HTML handlers + SSE fragments
 (cd frontend-react && npm run build && npm test)   # type-check, build, Vitest
@@ -104,8 +147,10 @@ The Go tests run against a real server; each test uses its own key prefix
 and deletes its keys. Without `DISTCACHE_ADDR` they try `localhost:6379` and
 skip if nothing answers.
 
-`e2e/run.sh` builds the React app, starts backend-go and go-htmx with a
-throwaway key prefix, and runs `e2e/e2e.mjs` (Node, no dependencies) against
+`e2e/run.sh` needs `distcache-cli` (`make build`, or set `DISTCACHE_CLI`) to
+delete its keys afterwards, and stops at once if the CLI is missing or the
+server does not answer PING. It builds the React app, starts backend-go and
+go-htmx with a throwaway key prefix, and runs `e2e/e2e.mjs` (Node, no dependencies) against
 each: it opens the SSE stream, logs in two players, submits a score for each
 and a chat message, and checks that both updates arrive on the stream, that
 the higher score ranks first, and that the rate limit answers 429. Expected
@@ -127,6 +172,10 @@ OK login
 ...
 OK rate limit (2 of 6 rejected with 429)
 ```
+
+The Go tests also cover each hardening rule: a new name does not reset the
+limits, logins per IP, the 413 body cap, the cookie flags with and without
+TLS or a trusted proxy, and the client IP.
 
 `e2e.mjs` also runs on its own against any running copy, for example the
 compose stack: `node e2e/e2e.mjs json http://localhost:8081` and
