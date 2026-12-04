@@ -44,6 +44,7 @@ func newTestStream(pos int64) *replStream {
 	return s
 }
 
+// TestReplStream_AppendAcrossBlocks checks that appends spanning several blocks read back exactly.
 func TestReplStream_AppendAcrossBlocks(t *testing.T) {
 	s := newTestStream(1000)
 	total := 2*streamBlockSize + 10
@@ -76,6 +77,7 @@ func TestReplStream_AppendAcrossBlocks(t *testing.T) {
 	}
 }
 
+// TestReplStream_TrimAtExactLimit checks that history is trimmed exactly when it reaches the limit.
 func TestReplStream_TrimAtExactLimit(t *testing.T) {
 	s := newTestStream(0)
 	limit := int64(2 * streamBlockSize)
@@ -89,6 +91,7 @@ func TestReplStream_TrimAtExactLimit(t *testing.T) {
 	}
 }
 
+// TestReplStream_CursorLookup checks that cursorAt accepts [first, end] and lands in the right block.
 func TestReplStream_CursorLookup(t *testing.T) {
 	s := newTestStream(0)
 	s.append(patternBytes(0, 2*streamBlockSize), 1<<30)
@@ -122,6 +125,7 @@ func TestReplStream_CursorLookup(t *testing.T) {
 	}
 }
 
+// TestReplStream_TrimmedBlockStaysReadable checks that a cursor still reads blocks trimmed from the window.
 func TestReplStream_TrimmedBlockStaysReadable(t *testing.T) {
 	s := newTestStream(0)
 	c, _ := s.cursorAt(0)
@@ -135,6 +139,7 @@ func TestReplStream_TrimmedBlockStaysReadable(t *testing.T) {
 	}
 }
 
+// TestReplStream_LimitChangesLive checks that the retention limit may change between appends.
 func TestReplStream_LimitChangesLive(t *testing.T) {
 	s := newTestStream(0)
 	eight := int64(8 * streamBlockSize)
@@ -155,12 +160,20 @@ func TestReplStream_LimitChangesLive(t *testing.T) {
 	if len(s.window) < before {
 		t.Fatal("trimmed under a larger limit")
 	}
-	s.append(make([]byte, 7*streamBlockSize), eight)
+	prev := len(s.window)
+	for i := 0; i < 7*streamBlockSize; i += 1000 {
+		s.append(make([]byte, 1000), eight)
+		if len(s.window) < prev && s.end.Load()-s.first() < eight-1000 {
+			t.Fatalf("trimmed early: history %d", s.end.Load()-s.first())
+		}
+		prev = len(s.window)
+	}
 	if s.end.Load()-s.first() >= eight+streamBlockSize {
 		t.Fatalf("history %d exceeds limit plus a block", s.end.Load()-s.first())
 	}
 }
 
+// TestReplStream_AppendBuffersLimits checks that appendBuffers honors its byte and slice caps.
 func TestReplStream_AppendBuffersLimits(t *testing.T) {
 	s := newTestStream(0)
 	s.append(make([]byte, 3<<20), 1<<40)
@@ -182,6 +195,7 @@ func TestReplStream_AppendBuffersLimits(t *testing.T) {
 	}
 }
 
+// TestReplStream_NoLostWakeup checks that a parked reader is never left asleep behind published bytes.
 func TestReplStream_NoLostWakeup(t *testing.T) {
 	n := 1_000_000
 	if testing.Short() {
@@ -189,32 +203,38 @@ func TestReplStream_NoLostWakeup(t *testing.T) {
 	}
 	s := newTestStream(0)
 	var dead atomic.Bool
-	done := make(chan int64)
+	var seen atomic.Int64
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		pos := int64(0)
-		for !(dead.Load() && pos >= int64(n)) {
+		for !dead.Load() {
 			s.wait(pos, &dead)
 			pos = s.end.Load()
+			seen.Store(pos)
 		}
-		done <- pos
 	}()
 	one := []byte{1}
 	for i := 0; i < n; i++ {
 		s.append(one, 1<<20)
 		s.wake()
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for seen.Load() != int64(n) {
+		if time.Now().After(deadline) {
+			dead.Store(true)
+			s.wakeAll()
+			<-exited
+			t.Fatalf("lost wake-up at pos %d", seen.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
 	dead.Store(true)
 	s.wakeAll()
-	select {
-	case pos := <-done:
-		if pos != int64(n) {
-			t.Fatalf("reader stopped at %d", pos)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("lost wake-up at pos")
-	}
+	<-exited
 }
 
+// TestReplStream_WakeOnlyWithWaiters checks that wake does not broadcast when nobody is parked.
 func TestReplStream_WakeOnlyWithWaiters(t *testing.T) {
 	s := newTestStream(0)
 	for i := 0; i < 1000; i++ {
@@ -223,5 +243,22 @@ func TestReplStream_WakeOnlyWithWaiters(t *testing.T) {
 	}
 	if s.wakes.Load() != 0 {
 		t.Fatalf("wakes = %d", s.wakes.Load())
+	}
+}
+
+// TestReplStream_ResetReleasesOldBlocks checks that reset leaves no old block
+// reachable through the reused window array.
+func TestReplStream_ResetReleasesOldBlocks(t *testing.T) {
+	s := newTestStream(0)
+	s.append(make([]byte, 5*streamBlockSize), 1<<40)
+	old := map[*streamBlock]bool{}
+	for _, b := range s.window {
+		old[b] = true
+	}
+	s.reset(99)
+	for _, b := range s.window[:cap(s.window)] {
+		if b != nil && old[b] {
+			t.Fatal("old block still reachable after reset")
+		}
 	}
 }

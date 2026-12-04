@@ -58,6 +58,7 @@ func (s *replStream) reset(pos int64) {
 	s.on = true
 	s.tail = b
 	s.tailN = 0
+	clear(s.window[:cap(s.window)])
 	s.window = append(s.window[:0], b)
 	s.end.Store(pos)
 }
