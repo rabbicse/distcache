@@ -63,7 +63,15 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "DistCache ${GITHUB_REF_NAME#v}" --generate-notes
+        # The version's section of docs/release-notes.md goes first, with its
+        # relative links made absolute; GitHub's generated notes follow.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/"
+          awk -v v="## $version" '$0 == v {on=1; next} on && /^## / {exit} on' docs/release-notes.md \
+            | sed -E "s#\]\(([^):]+\.md)\)#](${base}\1)#g" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "DistCache $version" \
+            --notes-file notes.md --generate-notes
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
