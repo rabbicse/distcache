@@ -222,10 +222,11 @@ func TestReplStream_NoLostWakeup(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for seen.Load() != int64(n) {
 		if time.Now().After(deadline) {
+			stuck := seen.Load()
 			dead.Store(true)
 			s.wakeAll()
 			<-exited
-			t.Fatalf("lost wake-up at pos %d", seen.Load())
+			t.Fatalf("lost wake-up at pos %d", stuck)
 		}
 		time.Sleep(time.Millisecond)
 	}
