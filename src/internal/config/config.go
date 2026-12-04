@@ -70,6 +70,9 @@ type Config struct {
 	master credential
 	// allowNoAuth is allow-no-auth: serve other hosts without a password.
 	allowNoAuth bool
+	// allowNoAuthEnv reports that allowNoAuth came from the environment, so
+	// CONFIG REWRITE leaves it alone.
+	allowNoAuthEnv bool
 	// parsing is the level ParseArgsEnv is applying (SourceConfigFile,
 	// SourceEnv or SourceArgs); SourceDefault outside it.
 	parsing Source

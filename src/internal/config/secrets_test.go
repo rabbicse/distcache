@@ -191,6 +191,17 @@ func TestImplicitSecretsPassword(t *testing.T) {
 		t.Fatalf("got %q from %v, want conf from config file", c.RequirePass(), c.RequirePassSource())
 	}
 
+	// With requirepass in the config file, a 0644 implicit file (which the
+	// secret-file rule refuses) is never read: start succeeds, config wins.
+	implicitPasswordFile = writeSecret(t, "loose-implicit\n", 0o644)
+	c = Default()
+	if err := c.ParseArgsEnv([]string{writeConf(t, "requirepass conf\n")}, nil); err != nil {
+		t.Fatalf("implicit file read although the config file set a password: %v", err)
+	}
+	if c.RequirePass() != "conf" || c.RequirePassSource() != SourceConfigFile {
+		t.Fatalf("got %q from %v, want conf from config file", c.RequirePass(), c.RequirePassSource())
+	}
+
 	// With another source configured, an unreadable implicit file is not read.
 	implicitPasswordFile = writeSecret(t, "x\n", 0o644)
 	c = Default()
@@ -466,5 +477,73 @@ func TestRewriteKeepsMode(t *testing.T) {
 	rewriteAndRead(t, c)
 	if fi, err := os.Stat(c.ConfigFile); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("new file mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+}
+
+// TestRewriteLinesUseLiveSource checks that the credential lines come from
+// the live value and source, not from an earlier CONFIG GET snapshot: a
+// CONFIG SET between the snapshot and the line building must never let the
+// snapshot's environment password reach the file.
+func TestRewriteLinesUseLiveSource(t *testing.T) {
+	noImplicit(t)
+	c := Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_PASSWORD": "env-secret"})); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := map[string]string{"requirepass": `requirepass "env-secret"`, "requirepass-file": ""}
+	if err := c.Set("requirepass", "runtime-pw", false); err != nil {
+		t.Fatal(err)
+	}
+	c.rewriteCredentials(snapshot)
+	if got := snapshot["requirepass"]; got != `requirepass "runtime-pw"` {
+		t.Fatalf("requirepass line = %q, want the runtime password", got)
+	}
+	for k, v := range snapshot {
+		if strings.Contains(v, "env-secret") {
+			t.Fatalf("line %s = %q holds the environment password", k, v)
+		}
+	}
+
+	// The other order: snapshot taken with a runtime value, then the source
+	// is the environment again (SetRequirePass stands in for any non-file
+	// source): the line is dropped from management, not written.
+	snapshot = map[string]string{"requirepass": `requirepass "runtime-pw"`}
+	c.SetRequirePass("gen-secret", SourceGenerated)
+	c.rewriteCredentials(snapshot)
+	if _, managed := snapshot["requirepass"]; managed {
+		t.Fatalf("generated password left managed: %q", snapshot["requirepass"])
+	}
+}
+
+func TestRewriteAllowNoAuthFromEnv(t *testing.T) {
+	noImplicit(t)
+	env := mapLookup(map[string]string{"DISTCACHE_ALLOW_NO_AUTH": "yes"})
+
+	conf := writeConf(t, "allow-no-auth no\n")
+	c := Default()
+	if err := c.ParseArgsEnv([]string{conf}, env); err != nil {
+		t.Fatal(err)
+	}
+	got := rewriteAndRead(t, c)
+	if !strings.Contains(got, "allow-no-auth no\n") || strings.Contains(got, `allow-no-auth "yes"`) {
+		t.Fatalf("rewrite changed allow-no-auth from the environment:\n%s", got)
+	}
+
+	conf = writeConf(t, "port 7000\n")
+	c = Default()
+	if err := c.ParseArgsEnv([]string{conf}, env); err != nil {
+		t.Fatal(err)
+	}
+	if got = rewriteAndRead(t, c); strings.Contains(got, "allow-no-auth") {
+		t.Fatalf("rewrite persisted allow-no-auth from the environment:\n%s", got)
+	}
+
+	// A command-line value over the environment is rewritten as usual.
+	c = Default()
+	if err := c.ParseArgsEnv([]string{conf, "--allow-no-auth", "yes"}, env); err != nil {
+		t.Fatal(err)
+	}
+	if got = rewriteAndRead(t, c); !strings.Contains(got, `allow-no-auth "yes"`) {
+		t.Fatalf("rewrite dropped the command-line allow-no-auth:\n%s", got)
 	}
 }

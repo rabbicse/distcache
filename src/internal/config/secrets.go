@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -163,15 +164,16 @@ func (c *Config) registerCredentialParams() {
 		c.add(cr.fileParam(), false, func(*Config) string { return cr.file }, nil)
 		c.params[cr.fileParam()].setSrc = func(c *Config, v string, src Source) error { return c.setCredentialFile(cr, v, src) }
 	}
-	c.add("allow-no-auth", false, func(c *Config) string { return yesno(c.allowNoAuth) },
-		func(c *Config, v string) error {
-			b, err := parseYesNo(v)
-			if err != nil {
-				return err
-			}
-			c.allowNoAuth = b
-			return nil
-		})
+	c.add("allow-no-auth", false, func(c *Config) string { return yesno(c.allowNoAuth) }, nil)
+	c.params["allow-no-auth"].setSrc = func(c *Config, v string, src Source) error {
+		b, err := parseYesNo(v)
+		if err != nil {
+			return err
+		}
+		c.allowNoAuth = b
+		c.allowNoAuthEnv = src == SourceEnv
+		return nil
+	}
 	c.boolParam("auth-throttle", &c.AuthThrottle)
 }
 
@@ -229,6 +231,7 @@ func (c *Config) applyEnv(lookup func(string) (string, bool)) error {
 			return fmt.Errorf("%s must be yes or no, not %q", envAllowNoAuth, v)
 		}
 		c.allowNoAuth = b
+		c.allowNoAuthEnv = true
 		c.markSet("allow-no-auth")
 	}
 	for _, cr := range []*credential{&c.pass, &c.master} {
@@ -338,24 +341,52 @@ func (c *Config) readImplicit(cr *credential) error {
 	return nil
 }
 
-// rewriteCredentials adjusts CONFIG REWRITE's managed lines so no secret from
-// the environment, a secret file or generation is written. For those sources
-// the parameter and its -file form become unmanaged: the file's existing
-// lines stay as they are and nothing is appended (pre-flight C7). A password
-// read through a -file directive keeps that directive and drops any plain
-// line, so the rewritten file has one source.
+// rewriteCredentials sets CONFIG REWRITE's lines for requirepass, masterauth,
+// their -file forms and allow-no-auth from the live values, under one lock,
+// replacing whatever an earlier CONFIG GET snapshot put there: a CONFIG SET
+// in between can change both value and source, and the snapshot value must
+// never be written under the new source. allow-no-auth from the environment
+// is left unmanaged, so a temporary opt-out never becomes permanent.
 func (c *Config) rewriteCredentials(lines map[string]string) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for _, cr := range []*credential{&c.pass, &c.master} {
-		switch {
-		case cr.src == SourceEnv || cr.src == SourceGenerated || cr.src == SourceSecretFile && cr.file == "":
-			delete(lines, cr.name)
-			delete(lines, cr.fileParam())
-		case cr.src == SourceSecretFile:
-			lines[cr.name] = ""
-		}
+		cr.rewriteLines(lines)
 	}
+	if c.allowNoAuthEnv {
+		delete(lines, "allow-no-auth")
+	}
+}
+
+// rewriteLines sets cr's REWRITE lines in lines ("" omits a line; no entry
+// leaves the file's lines as they are). No secret from the environment, a
+// secret file or generation is written: for those sources the parameter and
+// its -file form become unmanaged, so the file's existing lines stay and
+// nothing is appended (pre-flight C7). A password read through a -file
+// directive keeps that directive and drops any plain line; a plain value
+// drops the -file line, so the rewritten file has one source. The caller
+// holds c.mu.
+func (cr *credential) rewriteLines(lines map[string]string) {
+	switch {
+	case cr.src == SourceEnv || cr.src == SourceGenerated || cr.src == SourceSecretFile && cr.file == "":
+		delete(lines, cr.name)
+		delete(lines, cr.fileParam())
+	case cr.src == SourceSecretFile:
+		lines[cr.name] = ""
+		lines[cr.fileParam()] = rewriteLine(cr.fileParam(), cr.file)
+	default:
+		lines[cr.name] = rewriteLine(cr.name, cr.value)
+		lines[cr.fileParam()] = ""
+	}
+}
+
+// rewriteLine formats one REWRITE line as Rewrite does, or "" for an empty
+// value.
+func rewriteLine(name, v string) string {
+	if v == "" {
+		return ""
+	}
+	return name + " " + strconv.Quote(v)
 }
 
 // RequirePassSource returns where the current requirepass came from.
