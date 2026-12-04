@@ -87,6 +87,8 @@ func (s *Server) checkPassword(user, pass string) bool {
 	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }
 
+// cmdAuth is AUTH [username] password. A wrong password is counted in INFO
+// and the AUTH throttle; the pacing itself happens in the client loop.
 func cmdAuth(c *Ctx) {
 	if len(c.Args) > 3 {
 		c.SyntaxErr()
@@ -101,6 +103,7 @@ func cmdAuth(c *Ctx) {
 		return
 	}
 	if !c.server.checkPassword(user, pass) {
+		c.server.authFailed(c.client, user)
 		c.Err("WRONGPASS invalid username-password pair or user is disabled.")
 		return
 	}
@@ -109,6 +112,8 @@ func cmdAuth(c *Ctx) {
 	c.W.WriteOK()
 }
 
+// cmdHello is HELLO [protover [AUTH username password] [SETNAME name]]. A
+// wrong AUTH password is counted like AUTH's.
 func cmdHello(c *Ctx) {
 	cl := c.client
 	proto := cl.proto
@@ -133,6 +138,7 @@ func cmdHello(c *Ctx) {
 		switch {
 		case c.Is(i, "auth") && left >= 2:
 			if !c.server.checkPassword(c.Arg(i+1), c.Arg(i+2)) {
+				c.server.authFailed(cl, c.Arg(i+1))
 				c.Err("WRONGPASS invalid username-password pair or user is disabled.")
 				return
 			}
@@ -632,6 +638,7 @@ func (s *Server) applyConfigChange(name string) {
 	}
 }
 
+// resetStats zeroes the counters CONFIG RESETSTAT resets.
 func (s *Server) resetStats() {
 	st := &s.stats
 	st.commands.Store(0)
@@ -645,6 +652,7 @@ func (s *Server) resetStats() {
 	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
+	st.aclDeniedAuth.Store(0)
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
 		cmd.Usec.Store(0)
@@ -1246,6 +1254,7 @@ func cmdInfo(c *Ctx) {
 			"total_error_replies", s.stats.errorReplies.Load(),
 			"total_writes_processed", s.stats.totalWritesProc.Load(),
 			"client_output_buffer_limit_disconnections", s.stats.obufDisconnections.Load(),
+			"acl_access_denied_auth", s.stats.aclDeniedAuth.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 		)
 	}

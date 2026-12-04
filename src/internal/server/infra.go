@@ -166,37 +166,9 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 	}
 	// Flush pending replies so pipelined clients see earlier results.
 	_ = c.flush()
-	closed := make(chan struct{})
-	peekDone := make(chan struct{})
-	go func() {
-		// Detect client disconnects while blocked, so a disconnected client
-		// never pops data it can no longer receive. Input that follows the
-		// blocking command is read ahead (and replayed by c.in), so a
-		// pipelined command cannot hide the disconnect.
-		defer close(peekDone)
-		if c.conn == nil { // in-process sessions have no socket
-			return
-		}
-		var err error
-		if c.in != nil {
-			err = c.in.readAhead(int(s.cfg.ClientQueryBufLimit.Load()))
-		} else if c.reader.Buffered() == 0 {
-			_, err = c.reader.Underlying().Peek(1)
-		}
-		if err != nil && !isTimeoutErr(err) {
-			close(closed)
-		}
-	}()
-	// stopWatch ends the watcher; it is idempotent.
-	stopped := false
-	stopWatch := func() {
-		if c.conn != nil && !stopped {
-			stopped = true
-			_ = c.conn.SetReadDeadline(time.Now())
-			<-peekDone
-			_ = c.conn.SetReadDeadline(time.Time{})
-		}
-	}
+	// Detect client disconnects while blocked, so a disconnected client
+	// never pops data it can no longer receive.
+	closed, stopWatch := s.watchDisconnect(c)
 	defer stopWatch()
 	outcome := s.selectBlocked(c, w, timer, closed)
 	if outcome == blockWoken && s.execStopped.Load() {
@@ -213,6 +185,42 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 		}
 	}
 	return outcome
+}
+
+// watchDisconnect watches c's socket while the client loop waits (blocked
+// or paced) and closes the returned channel when the peer disconnects. Input
+// that follows the waiting command is read ahead (and replayed by c.in), so
+// a pipelined command cannot hide the disconnect. stop ends the watcher and
+// returns once it has; it is idempotent. Clients without a socket are never
+// reported closed.
+func (s *Server) watchDisconnect(c *Client) (closed <-chan struct{}, stop func()) {
+	closedCh := make(chan struct{})
+	peekDone := make(chan struct{})
+	go func() {
+		defer close(peekDone)
+		if c.conn == nil { // in-process sessions have no socket
+			return
+		}
+		var err error
+		if c.in != nil {
+			err = c.in.readAhead(int(s.cfg.ClientQueryBufLimit.Load()))
+		} else if c.reader.Buffered() == 0 {
+			_, err = c.reader.Underlying().Peek(1)
+		}
+		if err != nil && !isTimeoutErr(err) {
+			close(closedCh)
+		}
+	}()
+	stopped := false
+	stop = func() {
+		if c.conn != nil && !stopped {
+			stopped = true
+			_ = c.conn.SetReadDeadline(time.Now())
+			<-peekDone
+			_ = c.conn.SetReadDeadline(time.Time{})
+		}
+	}
+	return closedCh, stop
 }
 
 // selectBlocked waits for the first event that ends a block.

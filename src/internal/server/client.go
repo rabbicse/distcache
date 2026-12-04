@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -78,6 +79,9 @@ type Client struct {
 	noEvict         bool
 	noTouch         bool
 	addr, laddr     string
+	// authSrc is the AUTH throttle source of the peer; zero for clients
+	// without a socket.
+	authSrc         netip.Prefix
 	closeAfterReply bool
 	// shutdownReq is set by SHUTDOWN; the caller of processCommand runs the
 	// shutdown (saving when shutdownSave) after leaving execGate.
@@ -116,6 +120,7 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		unblockCh: make(chan int, 1),
 		addr:      conn.RemoteAddr().String(),
 		laddr:     conn.LocalAddr().String(),
+		authSrc:   sourceKey(conn.RemoteAddr()),
 	}
 	c.reader = resp.NewReader(c.in, clientReadBuffer)
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
@@ -235,6 +240,12 @@ func (s *Server) serveClient(c *Client) {
 		}
 		// Seconds are enough for idle time, so use the cron's cached clock.
 		c.lastInteraction.Store(s.unixTime.Load())
+		// Pace AUTH after repeated failures before admitting it, outside
+		// execGate and every lock (MULTI queues AUTH instead of running it).
+		if c.multi == nil && !c.isMaster && s.cfg.AuthThrottle.Load() && isAuthAttempt(args) && !s.paceAuth(c) {
+			_ = c.flush()
+			return
+		}
 		if !s.beginCommand() {
 			// Shutting down: replies to commands already run are sent, this
 			// one gets none.

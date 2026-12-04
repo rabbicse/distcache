@@ -61,13 +61,16 @@ type stats struct {
 	// obufDisconnections counts clients closed for going over their output
 	// buffer limit (client_output_buffer_limit_disconnections).
 	obufDisconnections atomic.Int64
-	unexpectedErrors   atomic.Int64
-	dirtySinceSave     atomic.Int64
-	lastSaveTime       atomic.Int64
-	lastBgsaveOK       atomic.Bool
-	lastBgsaveSeconds  atomic.Int64
-	aofRewrites        atomic.Int64
-	lastAofRewriteOK   atomic.Bool
+	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
+	// (acl_access_denied_auth).
+	aclDeniedAuth     atomic.Int64
+	unexpectedErrors  atomic.Int64
+	dirtySinceSave    atomic.Int64
+	lastSaveTime      atomic.Int64
+	lastBgsaveOK      atomic.Bool
+	lastBgsaveSeconds atomic.Int64
+	aofRewrites       atomic.Int64
+	lastAofRewriteOK  atomic.Bool
 }
 
 // Server is a DistCache instance.
@@ -127,6 +130,13 @@ type Server struct {
 	// blocked clients give up.
 	execStopped atomic.Bool
 	shutdownMu  sync.Mutex // serialises shutdown attempts (SHUTDOWN may abort)
+	// stopMu guards stopCh, which stopExecution closes first thing so waits
+	// outside execGate (AUTH pacing) end without delaying shutdown. An
+	// aborted shutdown replaces it with an open channel.
+	stopMu sync.Mutex
+	stopCh chan struct{}
+	// authThrottle paces AUTH from sources with repeated failures.
+	authThrottle *authThrottle
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -167,6 +177,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		startTime: time.Now(),
 		done:      make(chan struct{}),
 		ready:     make(chan struct{}),
+		stopCh:    make(chan struct{}),
 		banner:    os.Stderr,
 	}
 	s.unixTime.Store(time.Now().Unix())
@@ -181,6 +192,8 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.propagator = newPropagator(s)
 	s.replication = newReplication(s)
 	s.scripts = newScriptEngine(s)
+	s.authThrottle = newAuthThrottle(time.Now)
+	s.authThrottle.log = log
 	s.registerCommands()
 	return s
 }
@@ -389,6 +402,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			s.log.Warn("error saving on shutdown", "err", e)
 			if abortOnSaveErr {
 				s.execStopped.Store(false)
+				s.resetStopSignal()
 				return e
 			}
 			err = e
@@ -423,7 +437,10 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 // stopExecution refuses new client commands and returns once every in-flight
 // one has finished, holding execGate for writing. Blocked clients are woken
 // to give up and running scripts are killed, so neither can stall shutdown.
+// It first closes the stop signal, which ends AUTH pacing waits (they run
+// outside execGate) and closes those clients.
 func (s *Server) stopExecution() {
+	s.signalStop()
 	s.execStopped.Store(true)
 	locked := make(chan struct{})
 	go func() {
@@ -440,6 +457,36 @@ func (s *Server) stopExecution() {
 			return
 		case <-tick.C:
 		}
+	}
+}
+
+// stopSignal returns a channel closed once shutdown starts stopping
+// execution. Waits that run outside execGate select on it.
+func (s *Server) stopSignal() <-chan struct{} {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	return s.stopCh
+}
+
+// signalStop closes the stop signal; it is idempotent.
+func (s *Server) signalStop() {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	select {
+	case <-s.stopCh:
+	default:
+		close(s.stopCh)
+	}
+}
+
+// resetStopSignal opens a fresh stop signal after an aborted shutdown.
+func (s *Server) resetStopSignal() {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	select {
+	case <-s.stopCh:
+		s.stopCh = make(chan struct{})
+	default:
 	}
 }
 
