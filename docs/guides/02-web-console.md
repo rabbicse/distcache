@@ -334,8 +334,8 @@ same access rules as the other pages, see
 
 ![Slow log page listing the slowest commands with duration and client](../assets/screenshots/server-slowlog.png)
 
-The Server item in the top bar opens four tabs: Slow log, Clients, Config
-and Replication. `/server` goes to the first one. The Slow log, Clients and
+The Server item in the top bar opens five tabs: Slow log, Clients, Config,
+Replication and Monitor. `/server` goes to the first one. The Slow log, Clients and
 Replication tabs refresh every 2 seconds over server-sent events, so you do
 not need to reload them. Config is read when you open it and when you search.
 
@@ -380,6 +380,48 @@ browser would lock that browser out; to remove a password, run
 replicas with address, state, offset and lag, and its replication offset. A
 replica shows its master, the link status and its offset. Both show the
 backlog: size, first byte offset and bytes held. This tab has no actions.
+
+![Monitor page running, with command lines whose values are shown as an ellipsis](../assets/screenshots/server-monitor.png)
+
+**Monitor.** A live view of the commands the server runs, built on `MONITOR`.
+It is off until you press Start. Before that you can set a command filter
+(for example `SET`), a key pattern (for example `user:*`) and a run limit of
+1, 2 or 5 minutes. A banner on the tab, and again above a running Monitor,
+warns that MONITOR costs server throughput while it runs.
+
+Each line shows the time, the database, the client address, and the command
+with its keys. Values are hidden and show as `…`. Show values reveals them for
+that run and writes a `web monitor` audit line with `action=reveal`. At most
+50 lines a second reach the browser; the rest are counted and shown as "N
+lines skipped". Pause holds new lines aside and shows "paused, N held";
+Resume adds them back. Stop closes the stream. The page keeps the newest 500
+lines.
+
+A run also stops at its time limit, when you close or leave the page, and when
+your browser session ends; the page then says "Monitor stopped" with the
+reason. Each browser session can run one Monitor at a time. A second Start,
+from another tab, is refused until the first one stops.
+
+The console's own reads (the dashboard, key browser, and the Server pages
+polling the server) are left out. Commands you run from the console do show:
+key edits, flushes, Pub/Sub publishes and anything typed on the Console page.
+As in Redis, `MONITOR` redacts the passwords of `AUTH` and `HELLO ... AUTH`,
+and `CONFIG` commands never appear.
+
+The audit log gets three `web monitor` lines per run, each with `user` and
+`ip`: `action=start`, `action=reveal` if you used Show values, and
+`action=stop` with a `reason` (such as "time limit reached", "page closed" or
+"session ended"). The filter and the commands seen are never logged.
+
+*Measured cost.* While a `MONITOR` client is attached, the server writes every
+command to it, and the console's Monitor uses the same server `MONITOR` feed,
+so it costs the same while it runs. Measured on 2026-12-04 on an Intel Core
+i7-4790 (4 cores, 8 threads), Linux, with the server on cores 0-3 and
+`distcache-bench -c 50 -n 2000000 -t set,get` on cores 4-7: three runs without
+a monitor, then three with `distcache-cli MONITOR > /dev/null` running. Median
+SET fell from 196,313 to 113,720 requests per second (-42.1%) and median GET
+from 196,824 to 114,726 (-41.7%). Use short runs and a filter on a busy
+server.
 
 **Confirm.** Slow log Reset, Clients Kill, Config Save and Save to the config
 file all work like key edits: the button opens a confirm panel with the exact
