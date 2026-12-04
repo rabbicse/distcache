@@ -88,18 +88,20 @@ func (s *Server) wouldOpen(change func(view *authView)) bool {
 }
 
 // configSetOpens judges the name/value pairs of a CONFIG SET before any is
-// applied. It returns the name, as the client gave it, of the last
-// requirepass or protected-mode pair that makes the server reachable without
+// applied. It returns the name, as the client gave it, of the requirepass
+// pair when the end state has no password, else the protected-mode pair, when the pairs make the server reachable without
 // a password while allow-no-auth is off, or "" when the pairs are safe. A
 // value that does not parse is left to the setter to reject.
 func (s *Server) configSetOpens(pairs [][]byte) string {
-	culprit := ""
+	passName, protName := "", ""
+	var final authView
 	opens := s.wouldOpen(func(v *authView) {
+		defer func() { final = *v }()
 		for i := 0; i+1 < len(pairs); i += 2 {
 			switch strings.ToLower(string(pairs[i])) {
 			case "requirepass":
 				v.hasPassword = len(pairs[i+1]) > 0
-				culprit = string(pairs[i])
+				passName = string(pairs[i])
 			case "protected-mode":
 				switch strings.ToLower(string(pairs[i+1])) {
 				case "yes":
@@ -109,14 +111,17 @@ func (s *Server) configSetOpens(pairs [][]byte) string {
 				default:
 					continue
 				}
-				culprit = string(pairs[i])
+				protName = string(pairs[i])
 			}
 		}
 	})
-	if !opens {
+	switch {
+	case !opens:
 		return ""
+	case !final.hasPassword && passName != "":
+		return passName
 	}
-	return culprit
+	return protName
 }
 
 // exposedBind reports whether any address in bind is not loopback. Each

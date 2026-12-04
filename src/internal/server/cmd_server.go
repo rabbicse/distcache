@@ -566,6 +566,8 @@ func cmdConfig(c *Ctx) {
 			c.WrongSubArgs()
 			return
 		}
+		c.server.configSetMu.Lock()
+		defer c.server.configSetMu.Unlock()
 		if name := c.server.configSetOpens(c.Args[2:]); name != "" {
 			c.Err("ERR " + name + " would let clients from other hosts connect without a password; " +
 				"set allow-no-auth yes at startup to allow it")

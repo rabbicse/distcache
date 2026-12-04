@@ -134,6 +134,11 @@ type Server struct {
 	// lastOpenWarn is when warnOpenServer last logged; zero while the server
 	// is not open. Only Start and then the cron touch it.
 	lastOpenWarn time.Time
+	// configSetMu makes CONFIG SET's password-less check and its apply one
+	// step, so two clients cannot each pass the check against the other's
+	// old value. It is a leaf lock: nothing else is acquired while held
+	// except config's own mutex.
+	configSetMu sync.Mutex
 }
 
 // New creates a server from a configuration.

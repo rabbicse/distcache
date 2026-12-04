@@ -336,6 +336,25 @@ func TestConfigSetCannotOpenServer(t *testing.T) {
 		t.Fatalf("requirepass changed: %s", got)
 	}
 
+	for _, args := range [][]string{
+		{"requirepass", "x", "requirepass", ""},
+		{"RequirePass", ""},
+		{"requirepass", "", "protected-mode", "no"},
+	} {
+		got := c.DoS(append([]string{"CONFIG", "SET"}, args...)...)
+		if !strings.HasPrefix(got, "-ERR ") || !strings.Contains(got, "would let clients from other hosts") {
+			t.Fatalf("CONFIG SET %q = %s, want a refusal", args, got)
+		}
+	}
+	if got := c.DoS("CONFIG", "SET", "masterauth", ""); got != "+OK" {
+		t.Fatalf("CONFIG SET masterauth \"\" = %s", got)
+	}
+
+	_, addr = testutil.StartServer(t, protectedNoPassword(false))
+	c = testutil.MustDial(t, addr)
+	if got := c.DoS("CONFIG", "SET", "protected-mode", "no", "requirepass", "x"); got != "+OK" {
+		t.Fatalf("protected-mode no requirepass x = %s", got)
+	}
 	_, addr = testutil.StartServer(t, protectedNoPassword(false))
 	c = testutil.MustDial(t, addr)
 	if got := c.DoS("CONFIG", "SET", "protected-mode", "no"); got != fmt.Sprintf(refusal, "protected-mode") {
