@@ -224,3 +224,35 @@ func sumTenthsAndTwoTenths() float64 {
 	a, b := 0.1, 0.2
 	return a + b
 }
+
+// TestWriter_AckGate checks that the gate holds back the auto-flush while it
+// refuses, and is asked to wait before every explicit Flush.
+func TestWriter_AckGate(t *testing.T) {
+	var out bytes.Buffer
+	w := NewWriter(&out, 2)
+	open := false
+	waits := 0
+	w.AckGate = func(wait bool) bool {
+		if wait {
+			waits++
+			open = true
+		}
+		return open
+	}
+	big := bytes.Repeat([]byte("x"), flushThreshold+1)
+	w.WriteRaw(big) // past the threshold: an auto-flush would happen here
+	if out.Len() != 0 {
+		t.Fatalf("auto-flush sent %d bytes while the gate was closed", out.Len())
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if waits != 1 || out.Len() != len(big) {
+		t.Fatalf("Flush: waits=%d, sent=%d; want 1 wait and %d bytes sent", waits, out.Len(), len(big))
+	}
+	out.Reset()
+	w.WriteRaw(big)
+	if out.Len() != len(big) {
+		t.Fatalf("auto-flush sent %d bytes with the gate open, want %d", out.Len(), len(big))
+	}
+}

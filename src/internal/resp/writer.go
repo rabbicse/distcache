@@ -32,6 +32,14 @@ type Writer struct {
 	// bytes with a reply. It guards only the write to Out, not buf.
 	Mu *sync.Mutex
 
+	// AckGate, when non-nil, decides when buffered replies may go to Out.
+	// Flush calls it with wait=true before writing, and it may block until
+	// sending is safe (the server uses it to hand the AOF bytes of the
+	// replied writes to the kernel first). The auto-flush, which can run
+	// inside a command handler, calls it with wait=false and keeps the bytes
+	// buffered when it returns false. FlushLocked does not consult it.
+	AckGate func(wait bool) bool
+
 	// buf, err and the Truncate/Len/append paths belong to the single
 	// goroutine that owns the Writer; they are not safe for concurrent use.
 	buf []byte
@@ -83,6 +91,14 @@ func (w *Writer) Err() error { return w.err }
 // buffer handling stays on the owning goroutine. The caller must not already
 // hold Mu, and nothing in this package takes Mu anywhere else.
 func (w *Writer) Flush() error {
+	if w.AckGate != nil && w.Out != nil && len(w.buf) > 0 {
+		w.AckGate(true)
+	}
+	return w.flushOpen()
+}
+
+// flushOpen is Flush once the gate has let the bytes through.
+func (w *Writer) flushOpen() error {
 	if w.Mu != nil {
 		w.Mu.Lock()
 		defer w.Mu.Unlock()
@@ -114,8 +130,9 @@ func (w *Writer) FlushLocked() error {
 }
 
 func (w *Writer) maybeFlush() {
-	if w.Out != nil && !w.locked && len(w.buf) >= flushThreshold {
-		_ = w.Flush()
+	if w.Out != nil && !w.locked && len(w.buf) >= flushThreshold &&
+		(w.AckGate == nil || w.AckGate(false)) {
+		_ = w.flushOpen()
 	}
 }
 
