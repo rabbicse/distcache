@@ -196,3 +196,37 @@ func TestServer_ConfigSetSecretHidden(t *testing.T) {
 		t.Errorf("requirepass not applied: %q", got)
 	}
 }
+
+// TestServer_ConfigSecretState checks that the requirepass row and its input
+// placeholder read "(set)" with a password and "(not set)" without one.
+func TestServer_ConfigSecretState(t *testing.T) {
+	e := newConsoleEnv(t)
+	var view configView
+	shown := func() configRow {
+		err := e.s.withData(func(db *server.Session) error {
+			view = e.c.configView("requirepass", db)
+			return nil
+		})
+		if err != nil || len(view.Groups) != 1 || len(view.Groups[0].Rows) != 1 {
+			t.Fatalf("view: %v %+v", err, view)
+		}
+		return view.Groups[0].Rows[0]
+	}
+	if r := shown(); r.Shown != "(set)" || !r.Secret {
+		t.Errorf("with a password: %+v", r)
+	}
+	if err := e.c.cfg.Set("requirepass", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if r := shown(); r.Shown != "(not set)" {
+		t.Errorf("without a password: %+v", r)
+	}
+	// The template prints Shown in the placeholder.
+	var buf strings.Builder
+	if err := e.c.tmpl.ExecuteTemplate(&buf, "server-config-body", view); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, `placeholder="(not set): type`) {
+		t.Errorf("placeholder: %s", out)
+	}
+}

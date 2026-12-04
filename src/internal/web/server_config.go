@@ -99,7 +99,13 @@ func (c *Console) configView(q string, d *server.Session) configView {
 	for _, g := range srvview.GroupConfig(pairs, q, c.cfg.Mutable, c.cfg.Protected) {
 		cg := configGroup{Prefix: g.Prefix}
 		for _, row := range g.Rows {
-			cg.Rows = append(cg.Rows, configRow{ConfigRow: row, Shown: configShown(row.Name, row.Value), Secret: secretConfig(row.Name)})
+			// A secret's value was masked above; masking again would turn
+			// "(not set)" into "(set)".
+			shown := row.Value
+			if !secretConfig(row.Name) {
+				shown = configShown(row.Name, row.Value)
+			}
+			cg.Rows = append(cg.Rows, configRow{ConfigRow: row, Shown: shown, Secret: secretConfig(row.Name)})
 			v.Count++
 		}
 		v.Groups = append(v.Groups, cg)
