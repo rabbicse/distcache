@@ -42,8 +42,16 @@ type propagator struct {
 	// command path; nil while the AOF is healthy.
 	aofErrMsg atomic.Pointer[string]
 	aofSize   int64
-	lastFsync time.Time
-	rewrite   *bytes.Buffer
+	// aofQueued counts every byte ever handed to the AOF (buffered or
+	// written), aofWritten those of them already passed to write(2), or
+	// dropped because the write failed or the AOF was closed. Both only grow
+	// and change under mu; ackGate reads them lock-free. A reply may go out
+	// once aofWritten has reached the aofQueued value seen after its command
+	// ran, so kill -9 cannot lose an acknowledged write.
+	aofQueued  atomic.Int64
+	aofWritten atomic.Int64
+	lastFsync  time.Time
+	rewrite    *bytes.Buffer
 	// everActive is set, and never cleared, the first time the stream gets a
 	// consumer (the AOF, a rewrite or the replication backlog). Until then
 	// propagate returns without taking mu, so a server used purely as a
@@ -55,6 +63,10 @@ type propagator struct {
 
 	writerOnce sync.Once
 	writerDone chan struct{}
+
+	// writerPaused is a test hook: while set, the aofWriter goroutine leaves
+	// the buffer alone, so only the reply path can hand it to the kernel.
+	writerPaused atomic.Bool
 }
 
 func newPropagator(s *Server) *propagator {
@@ -175,9 +187,14 @@ func (p *propagator) writeAOF(buf []byte) {
 		}
 		p.aofSize += int64(n)
 		p.setAOFErrLocked(err)
+		p.aofWritten.Store(p.aofQueued.Add(int64(len(buf))))
 		return
 	}
+	// everysec and no: the bytes reach the kernel in one write(2) per batch,
+	// by the first of the aofWriter goroutine and a client about to send a
+	// reply (ackGate), whichever comes first.
 	p.aofBuf = append(p.aofBuf, buf...)
+	p.aofQueued.Add(int64(len(buf)))
 	select {
 	case p.aofSignal <- struct{}{}:
 	default:
@@ -185,7 +202,13 @@ func (p *propagator) writeAOF(buf []byte) {
 }
 
 func (p *propagator) flushAOFLocked() {
-	if p.aofFile == nil || len(p.aofBuf) == 0 {
+	// Whatever happens below, nothing buffered is left to wait for.
+	defer p.aofWritten.Store(p.aofQueued.Load())
+	if len(p.aofBuf) == 0 {
+		return
+	}
+	if p.aofFile == nil {
+		p.aofBuf = p.aofBuf[:0] // the AOF was closed under these bytes
 		return
 	}
 	n, err := p.aofFile.Write(p.aofBuf)
@@ -203,6 +226,33 @@ func (p *propagator) flushAOFLocked() {
 	}
 }
 
+// ackGate is every client writer's resp.Writer.AckGate: replies go out only
+// after the AOF bytes of the writes they acknowledge are in the kernel, as in
+// Redis, which writes the AOF buffer in beforeSleep before sending replies.
+// Only everysec and no ever have bytes buffered; always writes inline.
+//
+// With wait set (an explicit flush, no shard locks held) a client that finds
+// bytes pending writes the whole buffer itself under mu, so the clients
+// waiting at the same moment share one write(2): the first one in writes for
+// all, the rest find their bytes written. Without wait (the auto-flush of a
+// large reply, which can run under shard locks) it only reports whether
+// sending is safe yet.
+func (p *propagator) ackGate(wait bool) bool {
+	queued := p.aofQueued.Load()
+	if p.aofWritten.Load() >= queued {
+		return true
+	}
+	if !wait {
+		return false
+	}
+	p.mu.Lock()
+	if p.aofWritten.Load() < queued {
+		p.flushAOFLocked()
+	}
+	p.mu.Unlock()
+	return true
+}
+
 // aofWriter performs group commit: buffered commands are written as soon as
 // possible (sub-millisecond) and fsynced every second for "everysec".
 func (p *propagator) aofWriter() {
@@ -213,10 +263,16 @@ func (p *propagator) aofWriter() {
 		case <-p.server.done:
 			return
 		case <-p.aofSignal:
+			if p.writerPaused.Load() {
+				continue
+			}
 			p.mu.Lock()
 			p.flushAOFLocked()
 			p.mu.Unlock()
 		case <-t.C:
+			if p.writerPaused.Load() {
+				continue
+			}
 			p.mu.Lock()
 			p.flushAOFLocked()
 			f := p.aofFile
@@ -359,6 +415,7 @@ func (s *Server) rewriteAOF() error {
 		// Rewrite requested while AOF is off: keep the file but stop logging.
 		p.mu.Lock()
 		if f := p.aofFile; f != nil {
+			p.flushAOFLocked()
 			p.aofFile = nil
 			if cerr := f.Close(); cerr != nil {
 				s.log.Warn("closing AOF after rewrite failed", "err", cerr)

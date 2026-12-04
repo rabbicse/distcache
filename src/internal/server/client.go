@@ -103,6 +103,7 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.reader = resp.NewReader(c.in, 16*1024)
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
 	c.writer.Mu = &c.writeMu
+	c.writer.AckGate = s.propagator.ackGate
 	c.reader.MaxBulkLen = s.cfg.ProtoMaxBulkLen.Load()
 	c.name.Store("")
 	c.libName.Store("")
