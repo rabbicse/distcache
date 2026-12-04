@@ -33,6 +33,7 @@ type consoleEnv struct {
 func newConsoleEnv(t *testing.T) *consoleEnv {
 	t.Helper()
 	cfg := config.Default()
+	cfg.Dir = t.TempDir() // SAVE from the console must not write into the package
 	if err := cfg.Set("requirepass", testPass, true); err != nil {
 		t.Fatal(err)
 	}
