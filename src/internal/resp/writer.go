@@ -59,9 +59,17 @@ type OutputMeter interface {
 	// before appending a large bulk string, never on every small append.
 	Over(pending int) bool
 	// Writing is called with n before n buffered bytes are written to Out
-	// and with -n once the write returns, so the owner can count them.
+	// and with -n once the write returns, so the owner can count them. It
+	// is called only for writes of MeteredWrite bytes or more: smaller ones
+	// finish at once in the socket buffer, and skipping them keeps the
+	// flush of a pipeline of small replies free of calls and atomics.
 	Writing(n int)
 }
+
+// MeteredWrite is the smallest write to Out that the Writer reports to its
+// Meter's Writing. It equals the auto-flush size, so a writer that
+// accumulates many small replies reports the flush they add up to.
+const MeteredWrite = flushThreshold
 
 // ErrOutputLimit is the Writer's error once its Meter reported the output
 // over the limit. The buffered output is discarded and nothing more is
@@ -150,11 +158,12 @@ func (w *Writer) FlushLocked() error {
 	}
 	if !w.overLimit(len(w.buf)) {
 		w.nflush.Add(1)
-		if w.Meter != nil {
+		metered := w.Meter != nil && len(w.buf) >= MeteredWrite
+		if metered {
 			w.Meter.Writing(len(w.buf))
 		}
 		_, w.err = w.Out.Write(w.buf)
-		if w.Meter != nil {
+		if metered {
 			w.Meter.Writing(-len(w.buf))
 		}
 	}

@@ -696,12 +696,13 @@ func (s *Server) feedMonitorsRaw(db int, addr string, args [][]byte, lua bool) {
 		b.WriteByte('"')
 	}
 	line := b.String()
+	lims, unix := s.cfg.OutputLimits(), s.unixTime.Load()
 	s.monitorsMu.RLock()
 	defer s.monitorsMu.RUnlock()
 	for m := range s.monitors {
 		w := resp.NewWriter(nil, m.proto)
 		w.WriteSimple(line)
-		m.push(append([]byte(nil), w.Bytes()...))
+		m.push(append([]byte(nil), w.Bytes()...), &lims, unix)
 	}
 }
 

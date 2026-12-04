@@ -12,6 +12,13 @@
 // buffers of 64 KiB or more while they are being written. The web console's
 // in-process sessions have no reply meter, because the console reads each
 // reply synchronously; only their pushes are metered.
+//
+// Per message, only the receiving connection's own atomics change. The
+// server-wide totals are sums over the connections, taken when INFO or
+// MEMORY STATS asks and by the cron for the maxmemory check, so no cache line
+// is shared by every core on the publish and replica-feed paths. The soft
+// limit timer uses the cron's clock in whole seconds, as Redis uses
+// server.unixtime.
 
 package server
 
@@ -29,34 +36,34 @@ type outputMeter struct {
 	// bytes and msgs are the output queued and not yet written.
 	bytes, msgs atomic.Int64
 	// softSince is when the total first went over the soft limit, in Unix
-	// nanoseconds, or 0 while it is at or below it.
+	// seconds, or 0 while it is at or below it.
 	softSince atomic.Int64
 }
 
 // add counts n more queued bytes in one message and reports whether the new
 // total is over lim, as Redis's checkClientOutputBufferLimits decides: above
 // a non-zero hard limit at once; above a non-zero soft limit once it has
-// stayed above for more than SoftSeconds. A total at or below the soft limit
-// resets the soft timer.
-func (m *outputMeter) add(n int64, lim config.OutputLimit, now time.Time) (overLimit bool) {
+// stayed above for more than SoftSeconds. now is the time in Unix seconds;
+// only the soft check reads it. A total at or below the soft limit resets the
+// soft timer.
+func (m *outputMeter) add(n int64, lim config.OutputLimit, now int64) (overLimit bool) {
 	m.msgs.Add(1)
 	return m.check(m.bytes.Add(n), lim, now)
 }
 
 // check runs the limit state machine for a total of queued bytes without
 // changing the count; see add.
-func (m *outputMeter) check(total int64, lim config.OutputLimit, now time.Time) bool {
+func (m *outputMeter) check(total int64, lim config.OutputLimit, now int64) bool {
 	if lim.Hard > 0 && total > lim.Hard {
 		return true
 	}
 	if lim.Soft > 0 && total > lim.Soft {
-		t := now.UnixNano()
 		since := m.softSince.Load()
 		if since == 0 {
-			m.softSince.CompareAndSwap(0, t)
+			m.softSince.CompareAndSwap(0, now)
 			return false
 		}
-		return t-since > lim.SoftSeconds*int64(time.Second)
+		return now-since > lim.SoftSeconds
 	}
 	if m.softSince.Load() != 0 {
 		m.softSince.Store(0)
@@ -73,24 +80,47 @@ func (m *outputMeter) doneN(n, msgs int64) {
 	m.msgs.Add(-msgs)
 }
 
-// outputTracker sums queued client output for the whole server. normal
-// covers normal and pub/sub clients (Redis's mem_clients_normal); replica
-// covers replica connections (mem_clients_slaves).
-type outputTracker struct {
-	normal, replica atomic.Int64
+// clientOutput sums the output queued for every connection: normal covers
+// normal and pub/sub clients and the in-process sessions that receive pushes
+// (Redis's mem_clients_normal); replica covers replica links
+// (mem_clients_slaves). It walks the client table under clientsMu's read
+// lock, so it runs on admin paths and in the cron, never per command.
+func (s *Server) clientOutput() (normal, replica int64) {
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	for _, c := range s.clients {
+		normal += c.out.bytes.Load() + c.replyBytes.Load()
+		if rc := c.replicaLink.Load(); rc != nil {
+			replica += rc.out.bytes.Load()
+		}
+	}
+	for c := range s.pushSessions {
+		normal += c.out.bytes.Load()
+	}
+	return normal, replica
+}
+
+// refreshClientOutput stores the current mem_clients_normal sum where
+// evictionMemory reads it. The cron calls it every 100 ms while maxmemory is
+// set.
+func (s *Server) refreshClientOutput() {
+	normal, _ := s.clientOutput()
+	s.normalOutput.Store(normal)
 }
 
 // usedMemory is the memory INFO reports as used_memory: the keyspace plus all
-// queued client output.
+// queued client output, summed now.
 func (s *Server) usedMemory() int64 {
-	return s.keyspace.UsedMemory() + s.outputBytes.normal.Load() + s.outputBytes.replica.Load()
+	normal, replica := s.clientOutput()
+	return s.keyspace.UsedMemory() + normal + replica
 }
 
 // evictionMemory is the memory maxmemory is checked against: like Redis, it
 // leaves out replica output so a slow replica cannot make the server evict
-// the keys it is still receiving.
+// the keys it is still receiving. Client output comes from the cron's last
+// sum, at most 100 ms old, so the write path does not walk the clients.
 func (s *Server) evictionMemory() int64 {
-	return s.keyspace.UsedMemory() + s.outputBytes.normal.Load()
+	return s.keyspace.UsedMemory() + s.normalOutput.Load()
 }
 
 // outputClass returns the client's output buffer limit class: replica
@@ -117,61 +147,39 @@ func (c *Client) setFixedClass(class config.OutputClass) {
 	c.fixedClass.Store(int32(class) + 1)
 }
 
-// outputLimit returns the limit for the client's current class.
-func (c *Client) outputLimit() config.OutputLimit {
-	return c.s.cfg.OutputLimits()[c.outputClass()]
-}
-
-// limitNow returns the time to check lim at: the current time when lim has a
-// soft limit, else the zero time, which the hard check does not read.
-func limitNow(lim config.OutputLimit) time.Time {
-	if lim.Soft > 0 {
-		return time.Now()
-	}
-	return time.Time{}
-}
-
-// pushAdd counts one queued push message of n bytes (pushes count as
-// mem_clients_normal) and reports whether the client is now over its limit.
-func (c *Client) pushAdd(n int64) bool {
-	lim := c.outputLimit()
-	c.s.outputBytes.normal.Add(n)
-	return c.out.add(n, lim, limitNow(lim))
+// pushAdd counts one queued push message of n bytes against lim, the limit
+// of the client's class, at now (Unix seconds, the cron's clock), and reports
+// whether the client is now over it. Only the client's own atomics change.
+func (c *Client) pushAdd(n int64, lim config.OutputLimit, now int64) bool {
+	return c.out.add(n, lim, now)
 }
 
 // pushDone records that a queued push message of n bytes was written or
 // dropped.
-func (c *Client) pushDone(n int64) {
-	c.s.outputBytes.normal.Add(-n)
-	c.out.done(n)
-}
+func (c *Client) pushDone(n int64) { c.out.done(n) }
 
 // Over implements resp.OutputMeter for the client's reply writer: the reply
 // bytes pending plus the queued pushes are checked against the client's
-// class limit. It runs on the client's own goroutine.
+// class limit. A class with no limit (normal, by default) returns after one
+// config load. It runs on the client's own goroutine.
 func (c *Client) Over(pending int) bool {
-	lim := c.outputLimit()
-	if lim.Hard == 0 && lim.Soft == 0 {
+	lim := c.s.cfg.OutputLimit(c.outputClass())
+	if !lim.Limited() {
 		return false
 	}
-	return c.out.check(c.out.bytes.Load()+int64(pending), lim, limitNow(lim))
+	return c.out.check(c.out.bytes.Load()+int64(pending), lim, c.s.unixTime.Load())
 }
-
-// replyAccountMin is the smallest reply write that counts toward
-// mem_clients_normal. Smaller writes finish at once in the socket buffer, and
-// skipping them keeps a shared atomic off the path of every reply.
-const replyAccountMin = 64 << 10
 
 // Writing implements resp.OutputMeter: n reply bytes are being written to
-// the socket (or, when negative, were written). They count as the client's
-// output while the write blocks; writes under replyAccountMin count only in
-// the client's own omem.
-func (c *Client) Writing(n int) {
-	c.replyBytes.Add(int64(n))
-	if n >= replyAccountMin || n <= -replyAccountMin {
-		c.s.outputBytes.normal.Add(int64(n))
-	}
-}
+// the socket (or, when negative, were written), and count as the client's
+// output (omem, mem_clients_normal) while the write blocks. The Writer
+// reports only writes of resp.MeteredWrite (64 KiB) or more, so a pipeline
+// of small replies touches no atomic here. The limit check does not depend
+// on this count: Over sees the whole unwritten buffer before every write,
+// and the Writer flushes once its buffer reaches 64 KiB, so a client that
+// accumulates many small replies is still checked, on a write of at least
+// resp.MeteredWrite.
+func (c *Client) Writing(n int) { c.replyBytes.Add(int64(n)) }
 
 // outputMemory returns the client's queued output in bytes and messages, for
 // CLIENT LIST's omem and oll.

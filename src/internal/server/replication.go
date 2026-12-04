@@ -109,7 +109,7 @@ type replicaConn struct {
 // output goes over the replica class's output buffer limit is closed.
 func (r *replicaConn) enqueue(b []byte) {
 	s := r.c.s
-	lim := s.cfg.OutputLimits()[config.ClassReplica]
+	lim := s.cfg.OutputLimit(config.ClassReplica)
 	n := int64(len(b))
 	r.mu.Lock()
 	if r.dead {
@@ -118,8 +118,7 @@ func (r *replicaConn) enqueue(b []byte) {
 	}
 	r.buf = append(r.buf, b...)
 	r.nbuf++
-	s.outputBytes.replica.Add(n)
-	over := r.out.add(n, lim, limitNow(lim))
+	over := r.out.add(n, lim, s.unixTime.Load())
 	r.mu.Unlock()
 	if over {
 		s.closeForOutputLimit(r.c)
@@ -139,7 +138,7 @@ func (r *replicaConn) close() {
 		r.mu.Lock()
 		r.dead = true
 		r.buf, r.nbuf = nil, 0
-		r.c.s.outputBytes.replica.Add(-r.out.bytes.Swap(0))
+		r.out.bytes.Store(0)
 		r.out.msgs.Store(0)
 		r.mu.Unlock()
 		close(r.closed)
@@ -169,7 +168,6 @@ func (r *replicaConn) sender() {
 		r.c.writeMu.Unlock()
 		r.mu.Lock()
 		if !r.dead { // close already released everything
-			r.c.s.outputBytes.replica.Add(-int64(len(data)))
 			r.out.doneN(int64(len(data)), msgs)
 		}
 		r.mu.Unlock()

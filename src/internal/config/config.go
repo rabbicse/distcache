@@ -84,7 +84,7 @@ type Config struct {
 	notes         []string
 	renamed       map[string]string
 	maxClientsStr string
-	outputLimits  atomic.Pointer[OutputLimits] // nil means the defaults
+	outputLimits  atomic.Pointer[OutputLimits] // set by Default; nil means the defaults
 	saveSeen      bool
 	// enableProtected is enable-protected-configs: "no", "yes" or "local".
 	enableProtected string
@@ -285,6 +285,9 @@ func Default() *Config {
 		renamed:           map[string]string{},
 	}
 	c.MaxMemoryPolicy.Store(PolicyNoEviction)
+	// Store the default output limits so readers never rebuild them.
+	defLimits := DefaultOutputLimits()
+	c.outputLimits.Store(&defLimits)
 	c.MaxMemorySamples.Store(5)
 	c.MaxClients.Store(10000)
 	c.TCPKeepAlive.Store(300)

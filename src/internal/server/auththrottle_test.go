@@ -277,3 +277,35 @@ func TestAuthThrottleWaitCapped(t *testing.T) {
 		t.Fatalf("wait after 10000 queued attempts: %v, want at most %v", d, authWindow)
 	}
 }
+
+// TestIsAuthAttempt checks the ASCII case-folding match that decides which
+// commands the AUTH throttle looks at: AUTH and HELLO ... AUTH in any case,
+// and nothing that only resembles them.
+func TestIsAuthAttempt(t *testing.T) {
+	tests := []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"AUTH", "pw"}, true},
+		{[]string{"aUtH", "pw"}, true},
+		{[]string{"HELLO", "3", "AUTH", "default", "pw"}, true},
+		{[]string{"hello", "3", "auth", "default", "pw"}, true},
+		{[]string{"HELLO", "3", "SETNAME", "auth"}, false},
+		{[]string{"HELLO", "3"}, false},
+		{[]string{"GET", "k"}, false},
+		{[]string{"AUTHX", "pw"}, false},
+		{[]string{"AU\x54H", "pw"}, true},
+		{[]string{"A\x15TH", "pw"}, false}, // 0x15|0x20 is 0x35, not 'u'
+		{[]string{"\xc1UTH", "pw"}, false}, // a non-ASCII byte never folds
+		{[]string{"HELL\x0f", "3", "AUTH", "u", "p"}, false},
+	}
+	for _, tc := range tests {
+		args := make([][]byte, len(tc.args))
+		for i, a := range tc.args {
+			args[i] = []byte(a)
+		}
+		if got := isAuthAttempt(args); got != tc.want {
+			t.Errorf("isAuthAttempt(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}

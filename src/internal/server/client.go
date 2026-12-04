@@ -243,7 +243,10 @@ func (s *Server) serveClient(c *Client) {
 		c.lastInteraction.Store(s.unixTime.Load())
 		// Pace AUTH after repeated failures before admitting it, outside
 		// execGate and every lock (MULTI queues AUTH instead of running it).
-		if c.multi == nil && !c.isMaster && s.cfg.AuthThrottle.Load() && isAuthAttempt(args) && !s.paceAuth(c) {
+		// Only a 4- or 5-byte name can be AUTH or HELLO, so every other
+		// command pays one length compare; the config atomic is read last.
+		if n := len(args[0]); (n == 4 || n == 5) && c.multi == nil && !c.isMaster &&
+			isAuthAttempt(args) && s.cfg.AuthThrottle.Load() && !s.paceAuth(c) {
 			_ = c.flush()
 			return
 		}
@@ -255,7 +258,8 @@ func (s *Server) serveClient(c *Client) {
 		}
 		s.processCommand(c, args)
 		s.endCommand()
-		if errors.Is(c.writer.Err(), resp.ErrOutputLimit) {
+		// A sentinel compare: no call while the writer has no error.
+		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {
 			s.closeForOutputLimit(c)
 			return
 		}
@@ -348,6 +352,13 @@ func (c *Client) startPush() {
 	}
 	ch := make(chan []byte, limit)
 	c.pushCh = ch
+	if c.conn == nil {
+		// An in-process session is not in the client table; register it so
+		// clientOutput counts its queued pushes.
+		c.s.clientsMu.Lock()
+		c.s.pushSessions[c] = struct{}{}
+		c.s.clientsMu.Unlock()
+	}
 	go func() {
 		for msg := range ch {
 			c.writeMu.Lock()
@@ -403,17 +414,19 @@ func (c *Client) dropOutput() {
 	}
 }
 
-// push queues an encoded message for the push goroutine. A client whose
-// queued bytes go over its class's output buffer limit, or whose queue is
-// full (pubsub-max-queued-messages), is disconnected; push never blocks.
-func (c *Client) push(msg []byte) {
+// push queues an encoded message for the push goroutine. lims are the
+// output limits and now the cron's clock in Unix seconds, both read once by
+// the caller for all its receivers. A client whose queued bytes go over its
+// class's output buffer limit, or whose queue is full
+// (pubsub-max-queued-messages), is disconnected; push never blocks.
+func (c *Client) push(msg []byte, lims *config.OutputLimits, now int64) {
 	c.pushMu.Lock()
 	defer c.pushMu.Unlock()
 	if c.dead || c.pushCh == nil {
 		return
 	}
 	n := int64(len(msg))
-	if c.pushAdd(n) {
+	if c.pushAdd(n, lims[c.outputClass()], now) {
 		c.pushDone(n)
 		c.closePushLocked()
 		c.s.closeForOutputLimit(c)

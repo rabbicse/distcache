@@ -35,35 +35,29 @@ const RedisVersion = "8.4.0"
 
 // stats holds the server counters INFO reports.
 type stats struct {
-	commands         atomic.Int64
-	connections      atomic.Int64
-	rejected         atomic.Int64
-	expiredKeys      atomic.Int64
-	evictedKeys      atomic.Int64
-	keyspaceHits     atomic.Int64
-	keyspaceMisses   atomic.Int64
-	netInput         atomic.Int64
-	netOutput        atomic.Int64
-	pubsubMessages   atomic.Int64
-	errorReplies     atomic.Int64
-	totalBlocking    atomic.Int64
-	opsSamples       [16]int64
-	opsSampleIdx     int
-	lastOpsCount     int64
-	instantaneousOps atomic.Int64
-	expiredStalePerc atomic.Int64
-	totalReadsProc   atomic.Int64
-	totalWritesProc  atomic.Int64
-	syncFull         atomic.Int64
-	syncPartialOK    atomic.Int64
-	syncPartialErr   atomic.Int64
-	evictedClients   atomic.Int64
-	// obufDisconnections counts clients closed for going over their output
-	// buffer limit (client_output_buffer_limit_disconnections).
-	obufDisconnections atomic.Int64
-	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
-	// (acl_access_denied_auth).
-	aclDeniedAuth     atomic.Int64
+	commands          atomic.Int64
+	connections       atomic.Int64
+	rejected          atomic.Int64
+	expiredKeys       atomic.Int64
+	evictedKeys       atomic.Int64
+	keyspaceHits      atomic.Int64
+	keyspaceMisses    atomic.Int64
+	netInput          atomic.Int64
+	netOutput         atomic.Int64
+	pubsubMessages    atomic.Int64
+	errorReplies      atomic.Int64
+	totalBlocking     atomic.Int64
+	opsSamples        [16]int64
+	opsSampleIdx      int
+	lastOpsCount      int64
+	instantaneousOps  atomic.Int64
+	expiredStalePerc  atomic.Int64
+	totalReadsProc    atomic.Int64
+	totalWritesProc   atomic.Int64
+	syncFull          atomic.Int64
+	syncPartialOK     atomic.Int64
+	syncPartialErr    atomic.Int64
+	evictedClients    atomic.Int64
 	unexpectedErrors  atomic.Int64
 	dirtySinceSave    atomic.Int64
 	lastSaveTime      atomic.Int64
@@ -71,6 +65,16 @@ type stats struct {
 	lastBgsaveSeconds atomic.Int64
 	aofRewrites       atomic.Int64
 	lastAofRewriteOK  atomic.Bool
+
+	// The counters below come last so the fields above keep their offsets
+	// and cache lines.
+
+	// obufDisconnections counts clients closed for going over their output
+	// buffer limit (client_output_buffer_limit_disconnections).
+	obufDisconnections atomic.Int64
+	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
+	// (acl_access_denied_auth).
+	aclDeniedAuth atomic.Int64
 }
 
 // Server is a DistCache instance.
@@ -95,9 +99,7 @@ type Server struct {
 	clients   map[int64]*Client
 	nextID    atomic.Int64
 
-	stats stats
-	// outputBytes sums the output queued for clients and replicas.
-	outputBytes outputTracker
+	stats       stats
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry
@@ -130,13 +132,6 @@ type Server struct {
 	// blocked clients give up.
 	execStopped atomic.Bool
 	shutdownMu  sync.Mutex // serialises shutdown attempts (SHUTDOWN may abort)
-	// stopMu guards stopCh, which stopExecution closes first thing so waits
-	// outside execGate (AUTH pacing) end without delaying shutdown. An
-	// aborted shutdown replaces it with an open channel.
-	stopMu sync.Mutex
-	stopCh chan struct{}
-	// authThrottle paces AUTH from sources with repeated failures.
-	authThrottle *authThrottle
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -155,6 +150,19 @@ type Server struct {
 	// old value. It is a leaf lock: nothing else is acquired while held
 	// except config's own mutex.
 	configSetMu sync.Mutex
+	// stopMu guards stopCh, which stopExecution closes first thing so waits
+	// outside execGate (AUTH pacing) end without delaying shutdown. An
+	// aborted shutdown replaces it with an open channel.
+	stopMu sync.Mutex
+	stopCh chan struct{}
+	// authThrottle paces AUTH from sources with repeated failures.
+	authThrottle *authThrottle
+	// normalOutput is mem_clients_normal as the cron last summed it, for
+	// the maxmemory check (evictionMemory).
+	normalOutput atomic.Int64
+	// pushSessions holds the in-process sessions that receive pushes, so
+	// clientOutput counts their queued output. clientsMu guards it.
+	pushSessions map[*Client]struct{}
 }
 
 // New creates a server from a configuration.
@@ -180,6 +188,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		stopCh:    make(chan struct{}),
 		banner:    os.Stderr,
 	}
+	s.pushSessions = make(map[*Client]struct{})
 	s.unixTime.Store(time.Now().Unix())
 	s.expireHook = s.onKeyExpired
 	s.stats.lastSaveTime.Store(time.Now().Unix())
@@ -543,6 +552,9 @@ func (s *Server) cron() {
 		if loops%every == 0 { // ~100ms
 			s.sampleOps()
 			s.checkClientTimeouts(now)
+			if s.cfg.MaxMemory.Load() > 0 {
+				s.refreshClientOutput()
+			}
 		}
 		if loops%hz == 0 { // ~1s
 			s.checkSaveRules(now)

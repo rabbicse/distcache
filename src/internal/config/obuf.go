@@ -85,10 +85,29 @@ func (l OutputLimits) String() string {
 	return strings.Join(parts, " ")
 }
 
-// OutputLimits returns the current client output buffer limits.
-func (c *Config) OutputLimits() OutputLimits {
+// defaultLimits backs OutputLimit for a Config whose limits were never set
+// (one not made by Default). It is never modified.
+var defaultLimits = DefaultOutputLimits()
+
+// limits returns the current limits without copying them. The array behind
+// the pointer is never modified once stored; CONFIG SET stores a new one.
+func (c *Config) limits() *OutputLimits {
 	if p := c.outputLimits.Load(); p != nil {
-		return *p
+		return p
 	}
-	return DefaultOutputLimits()
+	return &defaultLimits
 }
+
+// OutputLimits returns a copy of the current client output buffer limits.
+// Paths that run per message read them once per call (PUBLISH, MONITOR) or
+// use OutputLimit.
+func (c *Config) OutputLimits() OutputLimits { return *c.limits() }
+
+// OutputLimit returns the current limit of one class: one atomic load and
+// an index, with no copy of the whole table. It is what the reply path and
+// the replica feed call.
+func (c *Config) OutputLimit(class OutputClass) OutputLimit { return c.limits()[class] }
+
+// Limited reports whether the limit sets a hard or a soft ceiling. A class
+// without one is never checked.
+func (l OutputLimit) Limited() bool { return l.Hard > 0 || l.Soft > 0 }

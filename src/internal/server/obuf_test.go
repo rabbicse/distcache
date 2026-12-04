@@ -12,11 +12,13 @@ import (
 	"github.com/rabbicse/distcache/src/internal/config"
 )
 
-// TestOutputMeter checks the hard limit, the soft limit's timer and its reset
-// once the queued bytes drop to or below the soft limit.
+// TestOutputMeter checks the hard limit, the soft limit's timer in whole
+// seconds (closed only once more than SoftSeconds have passed, as Redis
+// decides) and its reset once the queued bytes drop to or below the soft
+// limit.
 func TestOutputMeter(t *testing.T) {
 	lim := config.OutputLimit{Hard: 100, Soft: 50, SoftSeconds: 2}
-	t0 := time.Unix(1000, 0)
+	t0 := int64(1000)
 	var m outputMeter
 	if m.add(40, lim, t0) {
 		t.Fatal("40 bytes closed the client")
@@ -24,16 +26,19 @@ func TestOutputMeter(t *testing.T) {
 	if m.add(20, lim, t0) { // 60 > soft: timer starts
 		t.Fatal("soft limit closed at once")
 	}
-	if m.add(1, lim, t0.Add(time.Second)) {
+	if m.add(1, lim, t0+1) {
 		t.Fatal("closed before soft-seconds")
 	}
-	if !m.add(1, lim, t0.Add(3*time.Second)) {
+	if m.add(1, lim, t0+2) {
+		t.Fatal("closed after exactly soft-seconds, want more than soft-seconds")
+	}
+	if !m.add(1, lim, t0+3) {
 		t.Fatal("not closed after soft-seconds above soft")
 	}
 	var r outputMeter
 	r.add(60, lim, t0)
 	r.done(30) // back to 30, at or below soft
-	if r.add(1, lim, t0.Add(10*time.Second)) {
+	if r.add(1, lim, t0+10) {
 		t.Fatal("timer was not reset after draining below soft")
 	}
 	var h outputMeter
@@ -46,7 +51,7 @@ func TestOutputMeter(t *testing.T) {
 // step, and that a zero limit never closes.
 func TestOutputMeterCounts(t *testing.T) {
 	var m outputMeter
-	t0 := time.Unix(1000, 0)
+	t0 := int64(1000)
 	for range 3 {
 		if m.add(1<<30, config.OutputLimit{}, t0) {
 			t.Fatal("a zero limit closed the client")
@@ -91,10 +96,47 @@ func TestSessionByteLimitCountedOnce(t *testing.T) {
 		t.Fatalf("got evicted_clients %d, want 0", got)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for s.outputBytes.normal.Load() != 0 {
+	for n, _ := s.clientOutput(); n != 0; n, _ = s.clientOutput() {
 		if time.Now().After(deadline) {
-			t.Fatalf("mem_clients_normal stayed at %d", s.outputBytes.normal.Load())
+			t.Fatalf("mem_clients_normal stayed at %d", n)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestClientOutputSums checks that pushes queued for an in-process session
+// count in the server-wide sum INFO reads, that the maxmemory check sees
+// them once the cron refreshes its copy, and that closing the session takes
+// them out of the sum.
+func TestClientOutputSums(t *testing.T) {
+	s := newExecServer(t)
+	ss := s.NewSession()
+	ss.SetPushLimit(1 << 20)
+	mustExec(t, ss, "SUBSCRIBE", "ch")
+	payload := strings.Repeat("x", 1024)
+	ss.c.writeMu.Lock() // stall the push goroutine, as a full socket would
+	for range 8 {
+		if _, err := s.Exec("PUBLISH", "ch", payload); err != nil {
+			ss.c.writeMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	normal, replica := s.clientOutput()
+	base := s.keyspace.UsedMemory()
+	before := s.evictionMemory() - base
+	s.refreshClientOutput()
+	after := s.evictionMemory() - base
+	ss.c.writeMu.Unlock()
+	// The push goroutine took at most one message off the queue before
+	// stalling on writeMu.
+	if normal < 7*1024 || replica != 0 {
+		t.Fatalf("clientOutput = %d, %d; want at least %d queued and 0", normal, replica, 7*1024)
+	}
+	if before != 0 || after != normal {
+		t.Fatalf("eviction memory output: %d before the refresh, %d after; want 0 and %d", before, after, normal)
+	}
+	ss.Close()
+	if n, _ := s.clientOutput(); n != 0 {
+		t.Fatalf("clientOutput after Close = %d, want 0", n)
 	}
 }

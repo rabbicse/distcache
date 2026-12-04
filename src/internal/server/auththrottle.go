@@ -6,7 +6,6 @@
 package server
 
 import (
-	"bytes"
 	"container/list"
 	"context"
 	"fmt"
@@ -319,22 +318,38 @@ func (t *authThrottle) tracked(src netip.Prefix) bool {
 }
 
 // isAuthAttempt reports whether a command line authenticates: AUTH, or
-// HELLO with an AUTH option.
+// HELLO with an AUTH option. args must not be empty.
 func isAuthAttempt(args [][]byte) bool {
 	switch {
-	case bytes.EqualFold(args[0], []byte("auth")):
+	case isLowerASCII(args[0], "auth"):
 		return true
-	case bytes.EqualFold(args[0], []byte("hello")):
+	case isLowerASCII(args[0], "hello"):
 		for i := 2; i < len(args); i++ {
 			switch {
-			case bytes.EqualFold(args[i], []byte("auth")):
+			case isLowerASCII(args[i], "auth"):
 				return true
-			case bytes.EqualFold(args[i], []byte("setname")):
+			case isLowerASCII(args[i], "setname"):
 				i++
 			}
 		}
 	}
 	return false
+}
+
+// isLowerASCII reports whether b equals word ignoring ASCII case. word must
+// be lowercase letters only, so setting bit 0x20 (b|0x20) folds b's letters
+// to lowercase and no other byte can then match one of word's letters. It is
+// cheaper than bytes.EqualFold, which handles Unicode.
+func isLowerASCII(b []byte, word string) bool {
+	if len(b) != len(word) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		if b[i]|0x20 != word[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // paceAuth runs from the client loop before an AUTH or HELLO AUTH is

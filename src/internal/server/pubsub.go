@@ -82,24 +82,31 @@ var (
 	bSMessage = []byte("smessage")
 )
 
-// publish delivers msg and returns the number of receivers.
+// publish delivers msg and returns the number of receivers. The output
+// limits and the clock are read once per call, not once per receiver.
 func (s *Server) publish(channel, msg []byte, sharded bool) int64 {
 	h := s.pubsub
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	var n int64
 	var enc2, enc3 []byte
+	var lims config.OutputLimits
+	var now int64
+	loaded := false
 	deliver := func(c *Client, mk func(proto int) []byte, cache2, cache3 *[]byte) {
+		if !loaded {
+			lims, now, loaded = s.cfg.OutputLimits(), s.unixTime.Load(), true
+		}
 		if c.proto >= 3 {
 			if *cache3 == nil {
 				*cache3 = mk(3)
 			}
-			c.push(*cache3)
+			c.push(*cache3, &lims, now)
 		} else {
 			if *cache2 == nil {
 				*cache2 = mk(2)
 			}
-			c.push(*cache2)
+			c.push(*cache2, &lims, now)
 		}
 		n++
 	}

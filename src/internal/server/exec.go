@@ -268,6 +268,9 @@ func (ss *Session) Close() {
 	c.pushMu.Lock()
 	c.closePushLocked()
 	c.pushMu.Unlock()
+	s.clientsMu.Lock()
+	delete(s.pushSessions, c)
+	s.clientsMu.Unlock()
 }
 
 // timeoutRule locates the timeout (or BLOCK) value in a blocking command's

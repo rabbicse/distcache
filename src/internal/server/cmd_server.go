@@ -782,6 +782,7 @@ func cmdMemory(c *Ctx) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		used := c.server.keyspace.UsedMemory()
+		outNormal, outReplica := c.server.clientOutput()
 		var keys int64
 		for d := 0; d < c.server.keyspace.NumDB; d++ {
 			keys += c.server.keyspace.DBSize(d)
@@ -792,7 +793,7 @@ func cmdMemory(c *Ctx) {
 		}{
 			{"peak.allocated", int64(ms.HeapSys)}, {"total.allocated", int64(ms.HeapAlloc)},
 			{"startup.allocated", 0}, {"replication.backlog", int64(c.server.replication.backlogSize())},
-			{"clients.slaves", c.server.outputBytes.replica.Load()}, {"clients.normal", c.server.outputBytes.normal.Load()},
+			{"clients.slaves", outReplica}, {"clients.normal", outNormal},
 			{"aof.buffer", 0}, {"keys.count", keys}, {"dataset.bytes", used},
 		}
 		c.W.WriteMapLen(len(pairs))
@@ -1178,8 +1179,9 @@ func cmdInfo(c *Ctx) {
 	if want("memory", true) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		used := s.usedMemory()
+		outNormal, outReplica := s.clientOutput()
 		dataset := s.keyspace.UsedMemory()
+		used := dataset + outNormal + outReplica
 		maxm := s.cfg.MaxMemory.Load()
 		add("Memory",
 			"used_memory", used,
@@ -1196,8 +1198,8 @@ func cmdInfo(c *Ctx) {
 			"maxmemory_human", humanBytes(maxm),
 			"maxmemory_policy", config.PolicyName(s.cfg.MaxMemoryPolicy.Load()),
 			"mem_fragmentation_ratio", fmt.Sprintf("%.2f", float64(ms.Sys)/float64(max64(used, 1))),
-			"mem_clients_slaves", s.outputBytes.replica.Load(),
-			"mem_clients_normal", s.outputBytes.normal.Load(),
+			"mem_clients_slaves", outReplica,
+			"mem_clients_normal", outNormal,
 			"mem_allocator", "go-"+runtime.Version(),
 			"lazyfree_pending_objects", 0,
 		)

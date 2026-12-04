@@ -242,9 +242,10 @@ func (m *limitMeter) Writing(n int) {
 	m.peak = max(m.peak, m.writing)
 }
 
-// TestWriter_Meter checks that a reply under the meter's limit is written and
-// counted, and that a bulk string over it fails the writer with
-// ErrOutputLimit without writing or buffering anything more.
+// TestWriter_Meter checks that replies under the meter's limit are written,
+// that only writes of MeteredWrite or more are reported to Writing, and that
+// a bulk string over the limit fails the writer with ErrOutputLimit without
+// writing or buffering anything more.
 func TestWriter_Meter(t *testing.T) {
 	var out bytes.Buffer
 	m := &limitMeter{limit: 1 << 20}
@@ -254,8 +255,15 @@ func TestWriter_Meter(t *testing.T) {
 	if err := w.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if m.peak != 106+2 || m.writing != 0 {
-		t.Fatalf("got peak %d writing %d, want 108 and 0", m.peak, m.writing)
+	if m.peak != 0 || out.Len() != 108 {
+		t.Fatalf("small write: got peak %d and %d bytes out, want 0 and 108", m.peak, out.Len())
+	}
+	w.WriteBulk(make([]byte, MeteredWrite)) // "$65536\r\n" + body + "\r\n"
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if want := MeteredWrite + 10; m.peak != want || m.writing != 0 {
+		t.Fatalf("large write: got peak %d writing %d, want %d and 0", m.peak, m.writing, want)
 	}
 	written := out.Len()
 	w.WriteBulk(make([]byte, 2<<20))
