@@ -86,6 +86,9 @@ docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 
 Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
 
+The [Quick Start on the wiki](https://github.com/rabbicse/distcache/wiki/Quick-Start) goes step by step, with Compose, config files and
+settings for production. The [wiki](https://github.com/rabbicse/distcache/wiki) has all the documentation in one place.
+
 ### distcache-cli
 
 `make build` also writes `bin/distcache-cli`, a client that takes the same
