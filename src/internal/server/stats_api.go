@@ -55,7 +55,7 @@ func (s *Server) Stats() StatsSnapshot {
 		OpsPerSec:  s.stats.instantaneousOps.Load(),
 		Commands:   s.stats.commands.Load(),
 		Clients:    int64(s.clientCount()),
-		UsedMemory: s.keyspace.UsedMemory(),
+		UsedMemory: s.usedMemory(),
 		MaxMemory:  s.cfg.MaxMemory.Load(),
 		Hits:       s.stats.keyspaceHits.Load(),
 		Misses:     s.stats.keyspaceMisses.Load(),

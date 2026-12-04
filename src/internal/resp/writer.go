@@ -3,6 +3,7 @@
 package resp
 
 import (
+	"errors"
 	"io"
 	"math"
 	"strconv"
@@ -44,7 +45,32 @@ type Writer struct {
 	// nflush counts writes to Out. It is atomic because Flush may run while
 	// another goroutine holds Mu and reads Flushes.
 	nflush atomic.Uint64
+
+	// Meter, when non-nil, bounds and accounts the output waiting to be
+	// written to Out. Set it before the writer is used.
+	Meter OutputMeter
 }
+
+// OutputMeter bounds a Writer's unwritten output and accounts for it. The
+// Writer calls it from its owning goroutine only.
+type OutputMeter interface {
+	// Over reports whether pending bytes waiting to be written exceed the
+	// owner's output limit. The Writer asks before each write to Out and
+	// before appending a large bulk string, never on every small append.
+	Over(pending int) bool
+	// Writing is called with n before n buffered bytes are written to Out
+	// and with -n once the write returns, so the owner can count them.
+	Writing(n int)
+}
+
+// ErrOutputLimit is the Writer's error once its Meter reported the output
+// over the limit. The buffered output is discarded and nothing more is
+// written to Out.
+var ErrOutputLimit = errors.New("resp: client output buffer limit reached")
+
+// largeAppend is the bulk string size from which the Writer asks its Meter
+// before copying the string into its buffer.
+const largeAppend = flushThreshold
 
 const flushThreshold = 64 * 1024
 
@@ -76,8 +102,29 @@ func (w *Writer) Truncate(n int) {
 // a partial reply have already left the buffer (and so cannot be Truncated).
 func (w *Writer) Flushes() uint64 { return w.nflush.Load() }
 
-// Err returns the first write error.
+// Err returns the first write error, or ErrOutputLimit.
 func (w *Writer) Err() error { return w.err }
+
+// overLimit asks Meter whether pending bytes are over the limit; when they
+// are it fails the writer with ErrOutputLimit and drops the buffer. Owner
+// goroutine only.
+func (w *Writer) overLimit(pending int) bool {
+	if w.err != nil {
+		return true
+	}
+	if w.Meter == nil || !w.Meter.Over(pending) {
+		return false
+	}
+	w.err = ErrOutputLimit
+	w.buf = w.buf[:0]
+	return true
+}
+
+// appendLarge appends a bulk string's body, skipping the copy when the
+// writer already failed or the body alone would put it over its limit.
+func (w *Writer) appendLarge(n int) bool {
+	return n < largeAppend || !w.overLimit(len(w.buf)+n)
+}
 
 // Flush writes buffered bytes to Out, holding Mu (if set) for the write only;
 // buffer handling stays on the owning goroutine. The caller must not already
@@ -101,9 +148,15 @@ func (w *Writer) FlushLocked() error {
 	if w.Out == nil || len(w.buf) == 0 {
 		return w.err
 	}
-	if w.err == nil {
+	if !w.overLimit(len(w.buf)) {
 		w.nflush.Add(1)
+		if w.Meter != nil {
+			w.Meter.Writing(len(w.buf))
+		}
 		_, w.err = w.Out.Write(w.buf)
+		if w.Meter != nil {
+			w.Meter.Writing(-len(w.buf))
+		}
 	}
 	if cap(w.buf) > 1<<20 {
 		w.buf = make([]byte, 0, 4096)
@@ -126,7 +179,13 @@ func (w *Writer) header(t byte, n int64) {
 }
 
 // WriteRaw appends pre-encoded RESP.
-func (w *Writer) WriteRaw(b []byte) { w.buf = append(w.buf, b...); w.maybeFlush() }
+func (w *Writer) WriteRaw(b []byte) {
+	if !w.appendLarge(len(b)) {
+		return
+	}
+	w.buf = append(w.buf, b...)
+	w.maybeFlush()
+}
 
 // WriteSimple writes a +status reply.
 func (w *Writer) WriteSimple(s string) {
@@ -155,6 +214,9 @@ func (w *Writer) WriteInt(n int64) { w.header(':', n) }
 // WriteBulk writes a bulk string.
 func (w *Writer) WriteBulk(b []byte) {
 	w.header('$', int64(len(b)))
+	if !w.appendLarge(len(b)) {
+		return
+	}
 	w.buf = append(w.buf, b...)
 	w.buf = append(w.buf, '\r', '\n')
 	w.maybeFlush()
@@ -163,6 +225,9 @@ func (w *Writer) WriteBulk(b []byte) {
 // WriteBulkString writes a bulk string from a Go string.
 func (w *Writer) WriteBulkString(s string) {
 	w.header('$', int64(len(s)))
+	if !w.appendLarge(len(s)) {
+		return
+	}
 	w.buf = append(w.buf, s...)
 	w.buf = append(w.buf, '\r', '\n')
 	w.maybeFlush()

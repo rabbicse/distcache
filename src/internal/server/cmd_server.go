@@ -59,6 +59,7 @@ func cmdReset(c *Ctx) {
 	c.server.pubsub.unsubscribeAll(cl)
 	c.server.removeMonitor(cl)
 	cl.isMonitor = false
+	cl.setFixedClass(config.ClassNormal)
 	cl.db = 0
 	cl.dbAtomic.Store(0)
 	cl.proto = 2
@@ -734,6 +735,7 @@ func cmdMonitor(c *Ctx) {
 		c.W.WriteOK()
 		return
 	}
+	cl.setFixedClass(config.ClassPubSub)
 	cl.startPush()
 	c.server.monitorsMu.Lock()
 	c.server.monitors[cl] = struct{}{}
@@ -782,7 +784,7 @@ func cmdMemory(c *Ctx) {
 		}{
 			{"peak.allocated", int64(ms.HeapSys)}, {"total.allocated", int64(ms.HeapAlloc)},
 			{"startup.allocated", 0}, {"replication.backlog", int64(c.server.replication.backlogSize())},
-			{"clients.slaves", 0}, {"clients.normal", int64(c.server.clientCount()) * 32768},
+			{"clients.slaves", c.server.outputBytes.replica.Load()}, {"clients.normal", c.server.outputBytes.normal.Load()},
 			{"aof.buffer", 0}, {"keys.count", keys}, {"dataset.bytes", used},
 		}
 		c.W.WriteMapLen(len(pairs))
@@ -1168,7 +1170,8 @@ func cmdInfo(c *Ctx) {
 	if want("memory", true) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		used := s.keyspace.UsedMemory()
+		used := s.usedMemory()
+		dataset := s.keyspace.UsedMemory()
 		maxm := s.cfg.MaxMemory.Load()
 		add("Memory",
 			"used_memory", used,
@@ -1177,7 +1180,7 @@ func cmdInfo(c *Ctx) {
 			"used_memory_rss_human", humanBytes(int64(ms.Sys)),
 			"used_memory_peak", ms.HeapSys,
 			"used_memory_peak_human", humanBytes(int64(ms.HeapSys)),
-			"used_memory_dataset", used,
+			"used_memory_dataset", dataset,
 			"go_heap_alloc", ms.HeapAlloc,
 			"go_heap_objects", ms.HeapObjects,
 			"go_gc_cycles", ms.NumGC,
@@ -1185,6 +1188,8 @@ func cmdInfo(c *Ctx) {
 			"maxmemory_human", humanBytes(maxm),
 			"maxmemory_policy", config.PolicyName(s.cfg.MaxMemoryPolicy.Load()),
 			"mem_fragmentation_ratio", fmt.Sprintf("%.2f", float64(ms.Sys)/float64(max64(used, 1))),
+			"mem_clients_slaves", s.outputBytes.replica.Load(),
+			"mem_clients_normal", s.outputBytes.normal.Load(),
 			"mem_allocator", "go-"+runtime.Version(),
 			"lazyfree_pending_objects", 0,
 		)
@@ -1231,6 +1236,7 @@ func cmdInfo(c *Ctx) {
 			"expired_keys", s.stats.expiredKeys.Load(),
 			"evicted_keys", s.stats.evictedKeys.Load(),
 			"evicted_clients", s.stats.evictedClients.Load(),
+			"client_output_buffer_limit_disconnections", s.stats.obufDisconnections.Load(),
 			"total_eviction_exceeded_time", 0,
 			"keyspace_hits", s.stats.keyspaceHits.Load(),
 			"keyspace_misses", s.stats.keyspaceMisses.Load(),

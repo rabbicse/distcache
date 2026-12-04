@@ -1,0 +1,197 @@
+// Client output buffer limits (Redis's client-output-buffer-limit): byte
+// accounting of output queued for a client, the hard and soft limit check per
+// client class, closing a client over its limit, and the server-wide totals
+// that INFO memory and eviction read.
+//
+// Where output waits differs by class. Pub/sub messages and MONITOR lines
+// queue on a client's push channel; replication output queues in its
+// replicaConn buffer. Normal replies are written synchronously by the
+// client's resp.Writer, which flushes every 64 KiB, so for a normal client
+// the limit bounds one buffered reply (plus any queued pushes) rather than a
+// backlog of replies. mem_clients_normal counts queued push bytes plus reply
+// buffers of 64 KiB or more while they are being written.
+
+package server
+
+import (
+	"sync/atomic"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/config"
+)
+
+// outputMeter counts the output queued for one connection and runs the
+// hard/soft limit state machine over it. It is safe for concurrent use.
+type outputMeter struct {
+	// bytes and msgs are the output queued and not yet written.
+	bytes, msgs atomic.Int64
+	// softSince is when the total first went over the soft limit, in Unix
+	// nanoseconds, or 0 while it is at or below it.
+	softSince atomic.Int64
+}
+
+// add counts n more queued bytes in one message and reports whether the new
+// total is over lim, as Redis's checkClientOutputBufferLimits decides: above
+// a non-zero hard limit at once; above a non-zero soft limit once it has
+// stayed above for more than SoftSeconds. A total at or below the soft limit
+// resets the soft timer.
+func (m *outputMeter) add(n int64, lim config.OutputLimit, now time.Time) (overLimit bool) {
+	m.msgs.Add(1)
+	return m.check(m.bytes.Add(n), lim, now)
+}
+
+// check runs the limit state machine for a total of queued bytes without
+// changing the count; see add.
+func (m *outputMeter) check(total int64, lim config.OutputLimit, now time.Time) bool {
+	if lim.Hard > 0 && total > lim.Hard {
+		return true
+	}
+	if lim.Soft > 0 && total > lim.Soft {
+		t := now.UnixNano()
+		since := m.softSince.Load()
+		if since == 0 {
+			m.softSince.CompareAndSwap(0, t)
+			return false
+		}
+		return t-since > lim.SoftSeconds*int64(time.Second)
+	}
+	if m.softSince.Load() != 0 {
+		m.softSince.Store(0)
+	}
+	return false
+}
+
+// done records that one message of n bytes was written or dropped.
+func (m *outputMeter) done(n int64) { m.doneN(n, 1) }
+
+// doneN records that msgs messages totalling n bytes were written or dropped.
+func (m *outputMeter) doneN(n, msgs int64) {
+	m.bytes.Add(-n)
+	m.msgs.Add(-msgs)
+}
+
+// outputTracker sums queued client output for the whole server. normal
+// covers normal and pub/sub clients (Redis's mem_clients_normal); replica
+// covers replica connections (mem_clients_slaves).
+type outputTracker struct {
+	normal, replica atomic.Int64
+}
+
+// usedMemory is the memory INFO reports as used_memory: the keyspace plus all
+// queued client output.
+func (s *Server) usedMemory() int64 {
+	return s.keyspace.UsedMemory() + s.outputBytes.normal.Load() + s.outputBytes.replica.Load()
+}
+
+// evictionMemory is the memory maxmemory is checked against: like Redis, it
+// leaves out replica output so a slow replica cannot make the server evict
+// the keys it is still receiving.
+func (s *Server) evictionMemory() int64 {
+	return s.keyspace.UsedMemory() + s.outputBytes.normal.Load()
+}
+
+// outputClass returns the client's output buffer limit class: replica
+// connections use the replica class, subscribed and MONITOR clients the
+// pubsub class, and every other client the normal class. It is safe to call
+// from any goroutine.
+func (c *Client) outputClass() config.OutputClass {
+	if f := c.fixedClass.Load(); f != 0 {
+		return config.OutputClass(f - 1)
+	}
+	if c.inPubSub() {
+		return config.ClassPubSub
+	}
+	return config.ClassNormal
+}
+
+// setFixedClass makes class the client's output class regardless of its
+// subscriptions (MONITOR, replica); ClassNormal clears it.
+func (c *Client) setFixedClass(class config.OutputClass) {
+	if class == config.ClassNormal {
+		c.fixedClass.Store(0)
+		return
+	}
+	c.fixedClass.Store(int32(class) + 1)
+}
+
+// outputLimit returns the limit for the client's current class.
+func (c *Client) outputLimit() config.OutputLimit {
+	return c.s.cfg.OutputLimits()[c.outputClass()]
+}
+
+// limitNow returns the time to check lim at: the current time when lim has a
+// soft limit, else the zero time, which the hard check does not read.
+func limitNow(lim config.OutputLimit) time.Time {
+	if lim.Soft > 0 {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+// pushAdd counts one queued push message of n bytes (pushes count as
+// mem_clients_normal) and reports whether the client is now over its limit.
+func (c *Client) pushAdd(n int64) bool {
+	lim := c.outputLimit()
+	c.s.outputBytes.normal.Add(n)
+	return c.out.add(n, lim, limitNow(lim))
+}
+
+// pushDone records that a queued push message of n bytes was written or
+// dropped.
+func (c *Client) pushDone(n int64) {
+	c.s.outputBytes.normal.Add(-n)
+	c.out.done(n)
+}
+
+// Over implements resp.OutputMeter for the client's reply writer: the reply
+// bytes pending plus the queued pushes are checked against the client's
+// class limit. It runs on the client's own goroutine.
+func (c *Client) Over(pending int) bool {
+	lim := c.outputLimit()
+	if lim.Hard == 0 && lim.Soft == 0 {
+		return false
+	}
+	return c.out.check(c.out.bytes.Load()+int64(pending), lim, limitNow(lim))
+}
+
+// replyAccountMin is the smallest reply write that counts toward
+// mem_clients_normal. Smaller writes finish at once in the socket buffer, and
+// skipping them keeps a shared atomic off the path of every reply.
+const replyAccountMin = 64 << 10
+
+// Writing implements resp.OutputMeter: n reply bytes are being written to
+// the socket (or, when negative, were written). They count as the client's
+// output while the write blocks; writes under replyAccountMin count only in
+// the client's own omem.
+func (c *Client) Writing(n int) {
+	c.replyBytes.Add(int64(n))
+	if n >= replyAccountMin || n <= -replyAccountMin {
+		c.s.outputBytes.normal.Add(int64(n))
+	}
+}
+
+// outputMemory returns the client's queued output in bytes and messages, for
+// CLIENT LIST's omem and oll.
+func (c *Client) outputMemory() (omem, oll int64) {
+	omem = c.out.bytes.Load() + c.replyBytes.Load()
+	oll = c.out.msgs.Load()
+	if rc := c.replicaLink.Load(); rc != nil {
+		omem += rc.out.bytes.Load()
+		oll += rc.out.msgs.Load()
+	}
+	return omem, oll
+}
+
+// closeForOutputLimit records that c went over its output buffer limit and
+// disconnects it: it logs Redis's warning, counts the close in
+// client_output_buffer_limit_disconnections and closes the socket (or marks
+// an in-process session overflowed). It acts once per client; later calls do
+// nothing. evicted_clients is not changed here.
+func (s *Server) closeForOutputLimit(c *Client) {
+	if !c.obufClosed.CompareAndSwap(false, true) {
+		return
+	}
+	s.stats.obufDisconnections.Add(1)
+	s.log.Warn("Client " + c.info() + " scheduled to be closed ASAP for overcoming of output buffer limits.")
+	c.dropOutput()
+}

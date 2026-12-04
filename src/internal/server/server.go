@@ -33,37 +33,41 @@ var Version = "1.0.0"
 // implements (reported to clients).
 const RedisVersion = "8.4.0"
 
+// stats holds the server counters INFO reports.
 type stats struct {
-	commands          atomic.Int64
-	connections       atomic.Int64
-	rejected          atomic.Int64
-	expiredKeys       atomic.Int64
-	evictedKeys       atomic.Int64
-	keyspaceHits      atomic.Int64
-	keyspaceMisses    atomic.Int64
-	netInput          atomic.Int64
-	netOutput         atomic.Int64
-	pubsubMessages    atomic.Int64
-	errorReplies      atomic.Int64
-	totalBlocking     atomic.Int64
-	opsSamples        [16]int64
-	opsSampleIdx      int
-	lastOpsCount      int64
-	instantaneousOps  atomic.Int64
-	expiredStalePerc  atomic.Int64
-	totalReadsProc    atomic.Int64
-	totalWritesProc   atomic.Int64
-	syncFull          atomic.Int64
-	syncPartialOK     atomic.Int64
-	syncPartialErr    atomic.Int64
-	evictedClients    atomic.Int64
-	unexpectedErrors  atomic.Int64
-	dirtySinceSave    atomic.Int64
-	lastSaveTime      atomic.Int64
-	lastBgsaveOK      atomic.Bool
-	lastBgsaveSeconds atomic.Int64
-	aofRewrites       atomic.Int64
-	lastAofRewriteOK  atomic.Bool
+	commands         atomic.Int64
+	connections      atomic.Int64
+	rejected         atomic.Int64
+	expiredKeys      atomic.Int64
+	evictedKeys      atomic.Int64
+	keyspaceHits     atomic.Int64
+	keyspaceMisses   atomic.Int64
+	netInput         atomic.Int64
+	netOutput        atomic.Int64
+	pubsubMessages   atomic.Int64
+	errorReplies     atomic.Int64
+	totalBlocking    atomic.Int64
+	opsSamples       [16]int64
+	opsSampleIdx     int
+	lastOpsCount     int64
+	instantaneousOps atomic.Int64
+	expiredStalePerc atomic.Int64
+	totalReadsProc   atomic.Int64
+	totalWritesProc  atomic.Int64
+	syncFull         atomic.Int64
+	syncPartialOK    atomic.Int64
+	syncPartialErr   atomic.Int64
+	evictedClients   atomic.Int64
+	// obufDisconnections counts clients closed for going over their output
+	// buffer limit (client_output_buffer_limit_disconnections).
+	obufDisconnections atomic.Int64
+	unexpectedErrors   atomic.Int64
+	dirtySinceSave     atomic.Int64
+	lastSaveTime       atomic.Int64
+	lastBgsaveOK       atomic.Bool
+	lastBgsaveSeconds  atomic.Int64
+	aofRewrites        atomic.Int64
+	lastAofRewriteOK   atomic.Bool
 }
 
 // Server is a DistCache instance.
@@ -88,7 +92,9 @@ type Server struct {
 	clients   map[int64]*Client
 	nextID    atomic.Int64
 
-	stats       stats
+	stats stats
+	// outputBytes sums the output queued for clients and replicas.
+	outputBytes outputTracker
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry

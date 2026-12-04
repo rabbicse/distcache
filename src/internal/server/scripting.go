@@ -534,7 +534,7 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 		if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() && !vm.sc.isMaster {
 			return fail(errReadonly)
 		}
-		if cmd.Has(FlagDenyOOM) && s.cfg.MaxMemory.Load() > 0 && s.keyspace.UsedMemory() > s.cfg.MaxMemory.Load() &&
+		if cmd.Has(FlagDenyOOM) && s.cfg.MaxMemory.Load() > 0 && s.evictionMemory() > s.cfg.MaxMemory.Load() &&
 			!vm.run.wrote.Load() && s.cfg.MaxMemoryPolicy.Load() == 0 {
 			return fail(errOOM)
 		}

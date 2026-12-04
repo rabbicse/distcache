@@ -71,7 +71,7 @@ const evictPassBudget = 50 * time.Millisecond
 // evicted in the background.
 func (s *Server) performEvictions() evictResult {
 	max := s.cfg.MaxMemory.Load()
-	if max <= 0 || s.keyspace.UsedMemory() <= max {
+	if max <= 0 || s.evictionMemory() <= max {
 		return evictOK
 	}
 	policy := s.cfg.MaxMemoryPolicy.Load()
@@ -82,7 +82,7 @@ func (s *Server) performEvictions() evictResult {
 	samples := int(s.cfg.MaxMemorySamples.Load())
 	n := s.keyspace.NumShards()
 	deadline := time.Now().Add(evictPassBudget)
-	for s.keyspace.UsedMemory() > max {
+	for s.evictionMemory() > max {
 		if time.Now().After(deadline) {
 			s.startBackgroundEviction()
 			return evictRunning

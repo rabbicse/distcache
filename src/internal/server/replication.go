@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
@@ -81,9 +82,16 @@ func (b *backlog) from(off int64) []byte {
 
 // replicaConn is the master-side view of a connected replica.
 type replicaConn struct {
-	c         *Client
-	mu        sync.Mutex
-	buf       []byte
+	c  *Client
+	mu sync.Mutex
+	// buf is output queued for the replica; nbuf counts the enqueue calls in
+	// it. Both are guarded by mu.
+	buf  []byte
+	nbuf int64
+	// dead is set under mu by close; enqueue then drops its data.
+	dead bool
+	// out counts buf plus the batch the sender is writing (see obuf.go).
+	out       outputMeter
 	signal    chan struct{}
 	ready     chan struct{}
 	ackOffset atomic.Int64
@@ -94,14 +102,24 @@ type replicaConn struct {
 	closeOnce sync.Once
 }
 
-const replicaOutputLimit = 256 << 20
-
+// enqueue queues b for the replica without blocking. A replica whose queued
+// output goes over the replica class's output buffer limit is closed.
 func (r *replicaConn) enqueue(b []byte) {
+	s := r.c.s
+	lim := s.cfg.OutputLimits()[config.ClassReplica]
+	n := int64(len(b))
 	r.mu.Lock()
+	if r.dead {
+		r.mu.Unlock()
+		return
+	}
 	r.buf = append(r.buf, b...)
-	over := len(r.buf) > replicaOutputLimit
+	r.nbuf++
+	s.outputBytes.replica.Add(n)
+	over := r.out.add(n, lim, limitNow(lim))
 	r.mu.Unlock()
 	if over {
+		s.closeForOutputLimit(r.c)
 		r.close()
 		return
 	}
@@ -111,13 +129,23 @@ func (r *replicaConn) enqueue(b []byte) {
 	}
 }
 
+// close ends the replica link once: it drops the queued output, releases
+// its accounting and closes the socket.
 func (r *replicaConn) close() {
 	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		r.dead = true
+		r.buf, r.nbuf = nil, 0
+		r.c.s.outputBytes.replica.Add(-r.out.bytes.Swap(0))
+		r.out.msgs.Store(0)
+		r.mu.Unlock()
 		close(r.closed)
 		_ = r.c.conn.Close() // best-effort: cleanup after failure or teardown
 	})
 }
 
+// sender writes queued output to the replica once it is online, releasing
+// each batch's accounting after the write returns.
 func (r *replicaConn) sender() {
 	<-r.ready
 	for {
@@ -127,8 +155,8 @@ func (r *replicaConn) sender() {
 		case <-r.signal:
 		}
 		r.mu.Lock()
-		data := r.buf
-		r.buf = nil
+		data, msgs := r.buf, r.nbuf
+		r.buf, r.nbuf = nil, 0
 		r.mu.Unlock()
 		if len(data) == 0 {
 			continue
@@ -136,6 +164,12 @@ func (r *replicaConn) sender() {
 		r.c.writeMu.Lock()
 		_, err := r.c.conn.Write(data)
 		r.c.writeMu.Unlock()
+		r.mu.Lock()
+		if !r.dead { // close already released everything
+			r.c.s.outputBytes.replica.Add(-int64(len(data)))
+			r.out.doneN(int64(len(data)), msgs)
+		}
+		r.mu.Unlock()
 		if err != nil {
 			r.close()
 			return
@@ -290,6 +324,8 @@ func cmdSync(c *Ctx) {
 	rc := &replicaConn{c: cl, signal: make(chan struct{}, 1), ready: make(chan struct{}), closed: make(chan struct{}), port: cl.replPort}
 	rc.state.Store("wait_bgsave")
 	cl.replica = rc
+	cl.replicaLink.Store(rc)
+	cl.setFixedClass(config.ClassReplica)
 	cl.isReplica = true
 	c.server.replication.attachReplica(rc, replid, off, psync)
 }

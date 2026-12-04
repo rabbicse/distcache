@@ -24,6 +24,9 @@ const (
 	replySkipNext
 )
 
+// clientReadBuffer is the size of a client's read buffer (CLIENT LIST rbs).
+const clientReadBuffer = 16 * 1024
+
 // Client is one connection.
 type Client struct {
 	s       *Server
@@ -86,6 +89,19 @@ type Client struct {
 	// combineReq carries this client's commands through a busy shard's
 	// combining stack (storage.Keyspace.Combine); created on first use.
 	combineReq *storage.Request
+
+	// out counts push messages queued and not yet written; see obuf.go.
+	out outputMeter
+	// replyBytes counts reply bytes being written to the socket right now.
+	replyBytes atomic.Int64
+	// fixedClass, when non-zero, is the output class plus one that MONITOR
+	// or replication fixed for this client; see outputClass.
+	fixedClass atomic.Int32
+	// obufClosed is set once the client was closed for going over its
+	// output buffer limit, so it is logged and counted once.
+	obufClosed atomic.Bool
+	// replicaLink is replica, readable from other goroutines (CLIENT LIST).
+	replicaLink atomic.Pointer[replicaConn]
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -100,9 +116,10 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		addr:      conn.RemoteAddr().String(),
 		laddr:     conn.LocalAddr().String(),
 	}
-	c.reader = resp.NewReader(c.in, 16*1024)
+	c.reader = resp.NewReader(c.in, clientReadBuffer)
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
 	c.writer.Mu = &c.writeMu
+	c.writer.Meter = c
 	c.reader.MaxBulkLen = s.cfg.ProtoMaxBulkLen.Load()
 	c.name.Store("")
 	c.libName.Store("")
@@ -225,6 +242,10 @@ func (s *Server) serveClient(c *Client) {
 		}
 		s.processCommand(c, args)
 		s.endCommand()
+		if errors.Is(c.writer.Err(), resp.ErrOutputLimit) {
+			s.closeForOutputLimit(c)
+			return
+		}
 		if c.shutdownReq {
 			c.shutdownReq = false
 			if err := s.shutdown(c.shutdownSave, true); err == nil {
@@ -238,6 +259,9 @@ func (s *Server) serveClient(c *Client) {
 		}
 		if c.reader.Buffered() == 0 || c.writer.Len() > 64*1024 {
 			if err := c.flush(); err != nil {
+				if errors.Is(err, resp.ErrOutputLimit) {
+					s.closeForOutputLimit(c)
+				}
 				return
 			}
 		}
@@ -311,8 +335,11 @@ func (c *Client) startPush() {
 			c.writeMu.Lock()
 			err := c.writePush(msg)
 			c.writeMu.Unlock()
+			c.pushDone(int64(len(msg)))
 			if err != nil {
-				if errors.Is(err, ErrSessionOverflow) {
+				// A session the byte limit already closed is counted once,
+				// in closeForOutputLimit.
+				if errors.Is(err, ErrSessionOverflow) && !c.obufClosed.Load() {
 					c.s.stats.evictedClients.Add(1)
 					c.s.log.Warn("in-process session closed for overcoming of output buffer limits", "id", c.id)
 				}
@@ -320,7 +347,8 @@ func (c *Client) startPush() {
 				c.pushMu.Lock()
 				c.closePushLocked() // publishers stop queueing for a dead client
 				c.pushMu.Unlock()
-				for range ch {
+				for msg := range ch {
+					c.pushDone(int64(len(msg)))
 				}
 				return
 			}
@@ -357,21 +385,29 @@ func (c *Client) dropOutput() {
 	}
 }
 
-// push queues an encoded message; a full queue disconnects the client
-// (equivalent to Redis' client-output-buffer-limit for pubsub).
+// push queues an encoded message for the push goroutine. A client whose
+// queued bytes go over its class's output buffer limit, or whose queue is
+// full (pubsub-max-queued-messages), is disconnected; push never blocks.
 func (c *Client) push(msg []byte) {
 	c.pushMu.Lock()
 	defer c.pushMu.Unlock()
 	if c.dead || c.pushCh == nil {
 		return
 	}
+	n := int64(len(msg))
+	if c.pushAdd(n) {
+		c.pushDone(n)
+		c.closePushLocked()
+		c.s.closeForOutputLimit(c)
+		return
+	}
 	select {
 	case c.pushCh <- msg:
 	default:
+		c.pushDone(n)
 		c.closePushLocked()
 		c.s.stats.evictedClients.Add(1)
-		c.s.log.Warn("client closed for overcoming of output buffer limits", "id", c.id, "addr", c.addr)
-		c.dropOutput()
+		c.s.closeForOutputLimit(c)
 	}
 }
 
@@ -411,11 +447,14 @@ func (c *Client) flagString() string {
 	return b.String()
 }
 
+// info renders the client's CLIENT LIST / CLIENT INFO line. omem and oll
+// are its queued output (see outputMemory); tot-mem adds the read buffer.
 func (c *Client) info() string {
 	now := time.Now()
 	multi := int(c.multiLen.Load())
-	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd=%s user=%s redir=-1 resp=%d lib-name=%s lib-ver=%s",
+	omem, oll := c.outputMemory()
+	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=-1 resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }

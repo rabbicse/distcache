@@ -224,3 +224,59 @@ func sumTenthsAndTwoTenths() float64 {
 	a, b := 0.1, 0.2
 	return a + b
 }
+
+// limitMeter is an OutputMeter with a fixed byte limit that records the
+// bytes it was told are being written.
+type limitMeter struct {
+	limit   int
+	writing int
+	peak    int
+}
+
+// Over reports pending above the fixed limit.
+func (m *limitMeter) Over(pending int) bool { return pending > m.limit }
+
+// Writing tracks the bytes in flight and their peak.
+func (m *limitMeter) Writing(n int) {
+	m.writing += n
+	m.peak = max(m.peak, m.writing)
+}
+
+// TestWriter_Meter checks that a reply under the meter's limit is written and
+// counted, and that a bulk string over it fails the writer with
+// ErrOutputLimit without writing or buffering anything more.
+func TestWriter_Meter(t *testing.T) {
+	var out bytes.Buffer
+	m := &limitMeter{limit: 1 << 20}
+	w := NewWriter(&out, 2)
+	w.Meter = m
+	w.WriteBulk(make([]byte, 100))
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if m.peak != 106+2 || m.writing != 0 {
+		t.Fatalf("got peak %d writing %d, want 108 and 0", m.peak, m.writing)
+	}
+	written := out.Len()
+	w.WriteBulk(make([]byte, 2<<20))
+	if !errors.Is(w.Err(), ErrOutputLimit) {
+		t.Fatalf("got err %v, want ErrOutputLimit", w.Err())
+	}
+	if w.Len() > 64 {
+		t.Fatalf("writer kept %d bytes after failing", w.Len())
+	}
+	w.WriteSimple("OK")
+	if err := w.Flush(); !errors.Is(err, ErrOutputLimit) || out.Len() != written {
+		t.Fatalf("Flush after the limit: err %v, %d new bytes", err, out.Len()-written)
+	}
+	// Many small replies that never auto-flush are caught at Flush.
+	out.Reset()
+	w = NewWriter(&out, 2)
+	w.Meter = &limitMeter{limit: 1000}
+	for range 500 {
+		w.WriteInt(1)
+	}
+	if err := w.Flush(); !errors.Is(err, ErrOutputLimit) || out.Len() != 0 {
+		t.Fatalf("got err %v and %d bytes written, want ErrOutputLimit and none", err, out.Len())
+	}
+}
