@@ -1,0 +1,52 @@
+# The fullstack demo: DistCache plus both versions of the app.
+#
+#   docker compose up --build
+#   open http://localhost:8081   (React + Go API)
+#   open http://localhost:8082   (Go + htmx)
+#
+# Both apps use the same keys, so a score or chat line sent from one shows up
+# live in the other. DistCache is reachable on localhost:6379 for redis-cli or
+# distcache-cli; ports are published on 127.0.0.1 only (set DISTCACHE_PORT to
+# publish DistCache on another host port).
+name: distcache-fullstack
+
+services:
+  distcache:
+    image: distcache:dev
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    # The image default: data in /data, protected mode off (the app containers
+    # connect from another address). Add --requirepass for anything shared.
+    command: ["--dir", "/data", "--protected-mode", "no"]
+    ports:
+      - "127.0.0.1:${DISTCACHE_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "PING"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  backend-go:
+    build:
+      context: .
+      dockerfile: backend-go/Dockerfile
+    environment:
+      DISTCACHE_ADDR: distcache:6379
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      distcache:
+        condition: service_healthy
+
+  go-htmx:
+    build:
+      context: .
+      dockerfile: go-htmx/Dockerfile
+    environment:
+      DISTCACHE_ADDR: distcache:6379
+    ports:
+      - "127.0.0.1:8082:8082"
+    depends_on:
+      distcache:
+        condition: service_healthy

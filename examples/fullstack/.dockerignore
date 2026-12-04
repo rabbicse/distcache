@@ -1,0 +1,4 @@
+**/node_modules
+**/dist
+backend-go/leaderboard-api
+go-htmx/leaderboard-htmx
