@@ -65,8 +65,9 @@ type configGroup struct {
 // configRow is one setting as the page shows it.
 type configRow struct {
 	srvview.ConfigRow
-	// Shown is the value for display; Secret is true for a password, whose
-	// edit input then starts empty.
+	// Shown is the value for display ("(empty)" for an empty one); the raw
+	// value stays in ConfigRow.Value for the edit input. Secret is true for
+	// a password, whose edit input then starts empty.
 	Shown  string
 	Secret bool
 }
@@ -83,17 +84,22 @@ func (c *Console) configView(q string, d *server.Session) configView {
 		c.log.Warn("web config get", "err", err)
 		return configView{Error: "The settings could not be read."}
 	}
-	// Secrets are masked before filtering, so a filter cannot probe them.
+	// Secrets are masked before filtering, so a filter cannot probe them;
+	// other values stay raw, for the edit input, and are dressed for display
+	// only below.
 	var pairs [][2]string
 	for i := 0; i+1 < len(r.Elems); i += 2 {
-		name := string(r.Elems[i].Str)
-		pairs = append(pairs, [2]string{name, configShown(name, string(r.Elems[i+1].Str))})
+		name, value := string(r.Elems[i].Str), string(r.Elems[i+1].Str)
+		if secretConfig(name) {
+			value = configShown(name, value)
+		}
+		pairs = append(pairs, [2]string{name, value})
 	}
 	var v configView
 	for _, g := range srvview.GroupConfig(pairs, q, c.cfg.Mutable, c.cfg.Protected) {
 		cg := configGroup{Prefix: g.Prefix}
 		for _, row := range g.Rows {
-			cg.Rows = append(cg.Rows, configRow{ConfigRow: row, Shown: row.Value, Secret: secretConfig(row.Name)})
+			cg.Rows = append(cg.Rows, configRow{ConfigRow: row, Shown: configShown(row.Name, row.Value), Secret: secretConfig(row.Name)})
 			v.Count++
 		}
 		v.Groups = append(v.Groups, cg)

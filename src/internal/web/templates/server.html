@@ -52,7 +52,7 @@
 <table class="slowlog config">
   <tbody>{{range .Rows}}<tr><td class="mono">{{.Name}}</td>
     {{if .ReadOnly}}<td class="mono">{{.Shown}}</td><td class="muted">{{.Why}}</td>{{else}}<td colspan="2"><form class="config-edit" hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="kind" value="config-set"><input type="hidden" name="name" value="{{.Name}}">
-      <input class="mono" type="text" name="value" aria-label="New value of {{.Name}}"{{if .Secret}} value="" placeholder="{{.Shown}}: type a new value"{{else}} value="{{.Shown}}"{{end}} spellcheck="false" autocomplete="off"> <button type="submit" class="secondary">Save</button></form></td>{{end}}</tr>{{end}}</tbody>
+      <input class="mono" type="text" name="value" aria-label="New value of {{.Name}}"{{if .Secret}} value="" placeholder="{{.Shown}}: type a new value"{{else}} value="{{.Value}}"{{end}} spellcheck="false" autocomplete="off"> <button type="submit" class="secondary">Save</button></form></td>{{end}}</tr>{{end}}</tbody>
 </table>{{else}}<p class="muted">No settings match.</p>{{end}}{{end}}{{end}}
 
 {{define "server-replication-body"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p>Role: <span class="mono">{{.Role}}</span></p>

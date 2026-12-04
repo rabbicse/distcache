@@ -63,6 +63,10 @@ func (c *Console) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := editConfirmView{Commands: []string{quoteLine(plan.Commands[0])}}
+	if kind == edit.KindConfigSet && secretConfig(ch.Args["name"]) {
+		// The pending plan keeps the real value; the panel never shows it.
+		view.Commands = []string{"CONFIG SET " + ch.Args["name"] + " (hidden)"}
+	}
 	switch kind {
 	case edit.KindClientKill:
 		view.Note = clientKillNote

@@ -162,3 +162,37 @@ func TestServer_ReplicationPage(t *testing.T) {
 		t.Errorf("page: %s", body)
 	}
 }
+
+// TestServer_ConfigEmptyEditableInput checks that an editable setting with an
+// empty value gets an empty input, not the "(empty)" display text, while the
+// row still reads "(empty)".
+func TestServer_ConfigEmptyEditableInput(t *testing.T) {
+	e := newConsoleEnv(t)
+	_, body := e.get("/server/config?q=notify-keyspace-events", nil)
+	if !strings.Contains(body, `notify-keyspace-events" value="" spellcheck`) || strings.Contains(body, `value="(empty)"`) {
+		t.Errorf("input for an empty setting: %s", body)
+	}
+}
+
+// TestServer_ConfigSetSecretHidden checks that the confirm panel for a
+// password change hides the value and has no console link, and that Confirm
+// still applies the real value.
+func TestServer_ConfigSetSecretHidden(t *testing.T) {
+	const secret = "s3cret-Zq9-distinct"
+	e := newConsoleEnv(t)
+	rec := e.post(t, "/server/action", url.Values{"kind": {"config-set"}, "name": {"requirepass"}, "value": {secret}})
+	out := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(out, secret) || strings.Contains(out, "open-console") || !strings.Contains(out, "CONFIG SET requirepass (hidden)") {
+		t.Fatalf("panel: %d %s", rec.Code, out)
+	}
+	m := confirmIDRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no confirm id")
+	}
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := e.c.cfg.RequirePass(); got != secret {
+		t.Errorf("requirepass not applied: %q", got)
+	}
+}
