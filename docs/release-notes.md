@@ -59,6 +59,12 @@ one warning line.
   INFO gains `acl_access_denied_auth`.
 - A replica survives any bytes from its master: the full sync is bounded and
   streamed to a file, and checked while loading.
+- With `appendfsync everysec` or `no`, a write is acknowledged only after it
+  reaches the kernel, so killing the server process no longer loses
+  acknowledged writes (before: 10 of 20 kill runs lost some; now 0 of 20).
+  Power loss can still lose up to about one second under `everysec`.
+- Starting with `appendonly yes` when only a snapshot exists loads the
+  snapshot and writes it into the new AOF, instead of starting empty.
 - `RESTORE`, snapshot loading and AOF loading validate values.
 - `distcache-cli` stops at 1000 levels of reply nesting instead of crashing.
 - New directives: `requirepass-file`, `masterauth-file`, `allow-no-auth`,
