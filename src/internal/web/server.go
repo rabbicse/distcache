@@ -106,6 +106,8 @@ type Console struct {
 	// serverEvery is the refresh period of the Server pages' stream; tests
 	// shorten it.
 	serverEvery time.Duration
+	// monitorLimit is the longest a Monitor run may last; tests shorten it.
+	monitorLimit time.Duration
 
 	// done is closed (once, by Close) to end every Pub/Sub stream, which
 	// closes its dedicated server session on the way out.
@@ -171,7 +173,7 @@ func New(o Options) (*Console, error) {
 		now: time.Now, trusted: trusted,
 		sessions: make(map[string]*session), lockouts: make(map[netip.Prefix]*lockout),
 		newTicker: defaultTicker,
-		keepalive: keepaliveEvery, writeTimeout: streamWriteTimeout, serverEvery: serverRefreshEvery,
+		keepalive: keepaliveEvery, writeTimeout: streamWriteTimeout, serverEvery: serverRefreshEvery, monitorLimit: 5 * time.Minute,
 		done:       make(chan struct{}),
 		sampleTick: func() (<-chan time.Time, func()) { return defaultTicker(sampleEvery) },
 	}
@@ -197,6 +199,10 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /server/clients", c.handleServerClients)
 	c.mux.HandleFunc("GET /server/config", c.handleServerConfig)
 	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
+	c.mux.HandleFunc("GET /server/monitor", c.handleServerMonitor)
+	c.mux.HandleFunc("POST /server/monitor/start", c.handleMonitorStart)
+	c.mux.HandleFunc("POST /server/monitor/reveal", c.handleMonitorReveal)
+	c.mux.HandleFunc("GET /events/monitor", c.handleMonitorStream)
 	c.mux.HandleFunc("GET /events/server", c.handleServerStream)
 	c.mux.HandleFunc("POST /server/action", c.handleServerAction)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
