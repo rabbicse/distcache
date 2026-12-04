@@ -84,7 +84,7 @@ make docker
 docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 ```
 
-Client examples in Go, Java, Python and Node are in [examples/](examples/README.md).
+Client examples in Go, Java, Python, Node, C#, Kotlin, Ruby, PHP and Rust, and framework examples for Spring Boot, ASP.NET Core, Rails, Laravel and a fullstack React/Go and htmx demo, are in [examples/](examples/README.md).
 
 The [Quick Start on the wiki](https://github.com/rabbicse/distcache/wiki/Quick-Start) goes step by step, with Compose, config files and
 settings for production. The [wiki](https://github.com/rabbicse/distcache/wiki) has all the documentation in one place.
@@ -301,7 +301,7 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md), democapture (records the console demo)
 src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
-examples/         client examples: Go, Java, Python, Node
+examples/         client and framework examples (one project per folder)
 deploy/           distcache.conf, docker/, kubernetes/, systemd/
 scripts/          release, benchmarks, diagrams
 bench/results/    raw benchmark output
