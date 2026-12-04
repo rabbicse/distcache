@@ -161,6 +161,9 @@ type Server struct {
 	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
 	// (acl_access_denied_auth).
 	aclDeniedAuth atomic.Int64
+	// replicaScratch is checkReplicaLimits' reused snapshot of the replicas;
+	// only the cron goroutine uses it.
+	replicaScratch []*replicaConn
 }
 
 // New creates a server from a configuration.
@@ -552,6 +555,9 @@ func (s *Server) cron() {
 			s.checkClientTimeouts(now)
 			if s.cfg.MaxMemory.Load() > 0 {
 				s.refreshClientOutput()
+			}
+			if s.propagator.nreplicas.Load() > 0 {
+				s.checkReplicaLimits(now.Unix())
 			}
 		}
 		if loops%hz == 0 { // ~1s

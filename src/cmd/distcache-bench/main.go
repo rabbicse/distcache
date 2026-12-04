@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -36,8 +39,43 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	quiet := fs.Bool("q", false, "quiet: one line per test")
 	csv := fs.Bool("csv", false, "output CSV: test,ops_per_sec,p50_us,p95_us,p99_us")
 	duration := fs.Duration("duration", 0, "run each test for this long instead of -n requests")
+	nullReplica := fs.Int("null-replica", 0, "attach N replicas that discard the stream and ACK every second, then wait")
+	replicaApply := fs.Int("replica-apply", 0, "make the target a replica of a fake master and time how fast it applies N SETs")
+	replicaApplyListen := fs.String("replica-apply-listen", "127.0.0.1:0", "listen address of the fake master for --replica-apply")
+	snapshotFormat := fs.String("snapshot-format", "auto", "full-sync payload for --replica-apply: auto, dcsnap or rdb")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *replicaApply > 0 {
+		res, err := RunReplicaApply(ReplicaApplyConfig{
+			Addr:     fmt.Sprintf("%s:%d", *host, *port),
+			Listen:   *replicaApplyListen,
+			Commands: *replicaApply,
+			KeySpace: *keySpace,
+			DataSize: *dataSize,
+			Format:   *snapshotFormat,
+		})
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "replica-apply,%.2f,%.6f,%d\n", res.CommandsPerSec, res.Seconds, res.Bytes)
+		return nil
+	}
+
+	if *nullReplica > 0 {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		stats, err := RunNullReplicas(ctx, NullReplicaConfig{
+			Addr:     fmt.Sprintf("%s:%d", *host, *port),
+			Replicas: *nullReplica,
+			Duration: *duration,
+		}, stderr)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "null-replica,%d\n", stats.Bytes)
+		return nil
 	}
 
 	results, err := Run(Config{

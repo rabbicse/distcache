@@ -326,6 +326,44 @@ These runs say DistCache's advantage today is one node against one Redis
 node, and isolation from slow commands. Against several Redis processes on
 the same machine, or with replicas attached, Redis is ahead.
 
+**Replica fan-out baseline (2026-12-04).** Before changing how the master
+feeds its replicas, the same setup measured where the cost sits, on
+4633442. Two new modes help: null replicas (`REPLICA_MODE=null`) are
+connections from `distcache-bench` that take the stream and throw it away,
+so only the master's sending cost shows; the apply probe streams 2,000,000
+`SET`s into one node acting as a replica, on one hyperthread. Raw output is in
+[2026-12-04-linux-i7-4790-replica-baseline.md](../bench/results/2026-12-04-linux-i7-4790-replica-baseline.md).
+Thousands of operations per second, median of three runs:
+
+| Nodes | `SET` on the master, pipeline 16, real replicas: DistCache / Redis | Same, null replicas: DistCache / Redis | Replicas caught up after a burst: DistCache / Redis |
+|---|---:|---:|---:|
+| 1 (no replicas) | 1,000 / 888 | 1,000 / 888 | — |
+| 2 (1 replica) | 470 / 615 | 500 / 727 | 1,229 ms / 3 ms |
+| 3 (2 replicas) | 258 / 615 | 400 / 666 | 6 ms / 6 ms |
+| 5 (4 replicas) | 154 / 421 | 296 / 666 | 12 ms / 12 ms |
+
+| One node, no replicas, `SET` pipeline 16 | DistCache | Redis |
+|---|---:|---:|
+| 1 hyperthread | 444 | 888 |
+| 2 hyperthreads | 800 | 888 |
+| 4 hyperthreads | 1,000 | 800 |
+
+| Replica applying a streamed `SET` load, one hyperthread | DistCache | Redis |
+|---|---:|---:|
+| Commands per second | 522,000 | 1,449,000 |
+
+- **The master's own sending is most of the cost.** With null replicas,
+  which do no work, DistCache still falls to 50%, 40% and 30% of its
+  single-node rate with 1, 2 and 4 replicas; Redis keeps 82%, 75% and 75%.
+- **One replica took 1.2 s to catch up after a burst**, against 3 ms for
+  Redis, in all three runs; with 2 and 4 replicas both servers took the same
+  6 and 12 ms. This is not explained yet.
+- **A DistCache replica applies the stream at 0.36 times Redis's rate** on
+  one hyperthread. Applying is single-threaded on a replica, so this caps
+  how fast any master can be followed.
+- The 1,000 thousand at four hyperthreads appears in every run and may be
+  the limit of the load tool rather than the server.
+
 ## Hash, set and sorted-set writes (2026-12-03)
 
 The same Linux box, setup and `scripts/bench-compare.sh` command as
