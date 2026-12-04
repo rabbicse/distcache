@@ -197,10 +197,19 @@ separate `encryption-at-rest` project.
     `src/internal/winsvc` package, so no `golang.org/x/sys` dependency.
 29. Release artifacts get buildx provenance and SBOM, and cosign keyless signatures for the image and
     `SHA256SUMS` (part D).
-30. `SECURITY.md` asks for reports through GitHub private vulnerability reporting, with the author's address
-    as a fallback, and supports the latest minor release line.
+30. `SECURITY.md` asks for reports through GitHub private vulnerability reporting only (no email address),
+    and supports the latest minor release line.
 31. The work ships in four parts, each releasable: A (credentials, first-start password, output limits,
     audit hardening), B (ACL users), C (TLS), D (installers and signed releases).
+
+### Review decisions (approved by the user 2026-12-04, "go with your picks")
+
+1. The part A release is **2.0.0**, with an "Action needed" upgrade note.
+2. The container image keeps `--protected-mode no` and relies on the generated password (call 2).
+3. The stricter-than-Redis divergences in section 7.3 are accepted.
+4. Homebrew uses the separate tap `rabbicse/homebrew-distcache` (call 27).
+5. Vulnerability reports go through GitHub private vulnerability reporting only (call 30).
+6. The release workflow's `publish` job gets `id-token: write` for cosign keyless signing (call 29).
 
 ## 5. What exists today (checked in the code)
 
@@ -711,7 +720,7 @@ versus plain throughput at P1 and P16 (part C).
 
 ## 11. Docs
 
-- `SECURITY.md` (root): how to report (GitHub private vulnerability reporting; email fallback), what to
+- `SECURITY.md` (root): how to report (GitHub private vulnerability reporting only; no email address), what to
   include, response targets, supported versions (latest minor release line), what counts as a
   vulnerability, coordinated disclosure.
 - `docs/threat-model.md`: section 2 of this spec expanded, plus the trust boundaries diagram.
@@ -722,5 +731,5 @@ versus plain throughput at P1 and P16 (part C).
 - `docs/redis-compatibility.md`: rows for ACL users, TLS, output limits; section 7.3 divergences; remove ACL
   subcommands from "reply with an error" as they arrive.
 - `README.md`: quick start shows the generated password step and the secret example.
-- Release notes for the part A release: "Action needed" for the protected-mode-off case. Whether that
-  release is 1.x or 2.0 is the user's call.
+- Release notes for the part A release: "Action needed" for the protected-mode-off case. That release is
+  2.0.0 (user decision, see "Review decisions" in section 4).
