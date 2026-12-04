@@ -117,7 +117,11 @@ func buildZsetRename(c Change) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	return Plan{Commands: [][]string{{"ZREM", c.Key, m}, {"ZADD", c.Key, valuePlaceholder, nm}}, Guard: g}, nil
+	return Plan{
+		Commands: [][]string{{"ZREM", c.Key, m}, {"ZADD", c.Key, valuePlaceholder, nm}},
+		Guard:    g,
+		Absent:   []string{"ZSCORE", c.Key, nm},
+	}, nil
 }
 
 // buildZsetAdd plans adding a member that must not exist yet.
@@ -263,12 +267,15 @@ func ttlState(c Change) (string, error) {
 }
 
 // buildTTLSet plans EXPIRE with a relative number of seconds, or EXPIREAT when
-// "at" (Unix seconds) is given. An "at" in the past is allowed; Redis then
-// deletes the key.
+// "at" (Unix seconds) is given; filling in both is refused. An "at" in the
+// past is allowed; Redis then deletes the key.
 func buildTTLSet(c Change) (Plan, error) {
 	state, err := ttlState(c)
 	if err != nil {
 		return Plan{}, err
+	}
+	if c.Args["at"] != "" && c.Args["seconds"] != "" {
+		return Plan{}, invalid("fill in seconds or a Unix time, not both")
 	}
 	cmd := []string{"EXPIRE", c.Key}
 	if c.Args["at"] != "" {

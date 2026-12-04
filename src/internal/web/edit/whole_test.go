@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+// TestWhole_RoundTrip checks that parsing and rendering the editor text of
+// every type gives the same text back.
 func TestWhole_RoundTrip(t *testing.T) {
 	cases := map[string]string{
 		"string": "line one\nline <two> & \"three\"",
@@ -29,6 +31,8 @@ func TestWhole_RoundTrip(t *testing.T) {
 	}
 }
 
+// TestWhole_RenderSortsAndOrders checks the canonical order: hash fields and
+// set members by name, sorted set members by score then name.
 func TestWhole_RenderSortsAndOrders(t *testing.T) {
 	h := Whole{Type: "hash", Pairs: [][2]string{{"b", "2"}, {"a", "1"}}}
 	if got := RenderWhole(h); !strings.HasPrefix(got, "{\n  \"a\"") {
@@ -43,6 +47,8 @@ func TestWhole_RenderSortsAndOrders(t *testing.T) {
 	}
 }
 
+// TestWhole_Limits checks the 1,000-element and 64 KB limits at and just past
+// the edge.
 func TestWhole_Limits(t *testing.T) {
 	var items []string
 	for i := 0; i < MaxWholeElements+1; i++ {
@@ -62,6 +68,8 @@ func TestWhole_Limits(t *testing.T) {
 	}
 }
 
+// TestWhole_Refusals checks that malformed or ambiguous editor text is
+// refused with a reason.
 func TestWhole_Refusals(t *testing.T) {
 	cases := []struct{ typ, text, want string }{
 		{"set", `["a","a"]`, "duplicate"},
@@ -89,6 +97,8 @@ func TestWhole_Refusals(t *testing.T) {
 	}
 }
 
+// TestWhole_DiffHash checks the added, changed and removed lines of a hash
+// diff, and that an unchanged hash has none.
 func TestWhole_DiffHash(t *testing.T) {
 	old := Whole{Type: "hash", Pairs: [][2]string{{"keep", "1"}, {"chg", "old"}, {"gone", "x"}}}
 	nw := Whole{Type: "hash", Pairs: [][2]string{{"keep", "1"}, {"chg", "new"}, {"added", "y"}}}
@@ -102,6 +112,8 @@ func TestWhole_DiffHash(t *testing.T) {
 	}
 }
 
+// TestWhole_DiffOthers checks the diff lines of strings, sets and lists, and
+// that long values are clipped.
 func TestWhole_DiffOthers(t *testing.T) {
 	if d := DiffWhole(Whole{Type: "string", Str: "a"}, Whole{Type: "string", Str: "b"}); len(d) != 1 || d[0].Op != '~' {
 		t.Errorf("string diff = %v", d)
@@ -120,6 +132,8 @@ func TestWhole_DiffOthers(t *testing.T) {
 	}
 }
 
+// TestBuild_Replace checks the DEL, rebuild and PEXPIREAT commands and the
+// whole-value guard of a replace plan.
 func TestBuild_Replace(t *testing.T) {
 	c := Change{Kind: KindReplace, Key: "h", Old: "abc", Args: map[string]string{"type": "hash", "text": `{"f":"v"}`, "expireat": "1900000000000"}}
 	p, err := Build(c)
@@ -148,6 +162,7 @@ func TestBuild_Replace(t *testing.T) {
 	}
 }
 
+// TestWhole_AcceptsInfScores checks that infinite and exponent scores parse.
 func TestWhole_AcceptsInfScores(t *testing.T) {
 	for _, s := range []string{`{"m":"inf"}`, `{"m":"-Infinity"}`, `{"m":"+inf"}`, `{"m":1e3}`} {
 		if _, err := ParseWhole("zset", s); err != nil {

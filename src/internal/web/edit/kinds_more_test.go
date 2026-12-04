@@ -160,6 +160,7 @@ func TestBuildMore_Refuses(t *testing.T) {
 		{"ttl seconds -5", Change{Kind: KindTTLSet, Key: "k", Args: argMap("seconds", "-5", "oldttl", "persistent")}},
 		{"ttl seconds abc", Change{Kind: KindTTLSet, Key: "k", Args: argMap("seconds", "abc", "oldttl", "persistent")}},
 		{"ttl without state", Change{Kind: KindTTLSet, Key: "k", Args: argMap("seconds", "5")}},
+		{"ttl seconds and at", Change{Kind: KindTTLSet, Key: "k", Args: argMap("seconds", "5", "at", "1700000000", "oldttl", "persistent")}},
 		{"rename same name", Change{Kind: KindRename, Key: "k", Args: argMap("newname", "k")}},
 		{"rename empty", Change{Kind: KindRename, Key: "k", Args: argMap("newname", "")}},
 		{"delete without type", Change{Kind: KindDelete, Key: "k"}},
@@ -238,5 +239,28 @@ func TestBuild_Flush(t *testing.T) {
 	_, err = Build(Change{Kind: KindFlushAll, Args: argMap("typed", "x")})
 	if err == nil || !strings.Contains(err.Error(), "type all to confirm") {
 		t.Errorf("flushall error = %v", err)
+	}
+}
+
+// TestBuild_RenameTargetMustBeAbsent checks that a hash field or sorted set
+// member rename carries the read that proves the new name is still free.
+func TestBuild_RenameTargetMustBeAbsent(t *testing.T) {
+	old := Sum([]byte("1"))
+	tests := []struct {
+		c    Change
+		want []string
+	}{
+		{Change{Kind: KindHashRenameField, Key: "h", Args: argMap("field", "f", "newfield", "g"), Old: old}, []string{"HEXISTS", "h", "g"}},
+		{Change{Kind: KindZsetRename, Key: "z", Args: argMap("member", "m", "newmember", "n"), Old: old}, []string{"ZSCORE", "z", "n"}},
+	}
+	for _, tc := range tests {
+		p, err := Build(tc.c)
+		if err != nil || !reflect.DeepEqual(p.Absent, tc.want) {
+			t.Errorf("%s: Absent = %v, %v; want %v", tc.c.Kind, p.Absent, err, tc.want)
+		}
+	}
+	p, err := Build(Change{Kind: KindHashSet, Key: "h", Args: argMap("field", "f", "value", "v"), Old: old})
+	if err != nil || p.Absent != nil {
+		t.Errorf("hash-set Absent = %v, %v; want none", p.Absent, err)
 	}
 }

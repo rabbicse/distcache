@@ -90,6 +90,10 @@ type Plan struct {
 	Commands       [][]string
 	Guard          Guard
 	RemovesElement bool // a remove that may empty the key
+	// Absent, when set, is a second read checked after the guard: its reply
+	// must be empty (nil, 0 or false). A field or member rename uses it so
+	// the new name never overwrites an element that already exists.
+	Absent []string
 	// WholeType is the key type of a KindReplace plan.
 	WholeType string
 }

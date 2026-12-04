@@ -75,6 +75,7 @@ func buildHashRenameField(c Change) (Plan, error) {
 	return Plan{
 		Commands: [][]string{{"HSET", c.Key, nf, valuePlaceholder}, {"HDEL", c.Key, f}},
 		Guard:    Guard{GuardSum, []string{"HGET", c.Key, f}, sum},
+		Absent:   []string{"HEXISTS", c.Key, nf},
 		// The old name is removed, but the new one is added, so the hash
 		// cannot end up empty.
 	}, nil
