@@ -126,7 +126,7 @@ func restoreOnCleanup(t *testing.T, addr string, c *testutil.Client) string {
 		if err != nil {
 			return
 		}
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		for _, pw := range []string{"newpw-5150", "pw-31337"} {
 			r.DoS("AUTH", pw)
 		}

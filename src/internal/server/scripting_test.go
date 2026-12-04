@@ -199,10 +199,6 @@ const libCode = "#!lua name=lib\n" +
 	"redis.register_function('f1', function(keys, args) return args[1] end)\n" +
 	"redis.register_function{function_name='ro1', callback=function(keys, args) return redis.call('get', keys[1]) end, flags={'no-writes'}}\n"
 
-const libListEntry = `*["library_name", "lib", "engine", "LUA", "functions", *[` +
-	`*["name", "f1", "description", (nil), "flags", *[]], ` +
-	`*["name", "ro1", "description", (nil), "flags", *[+no-writes]]]]`
-
 var functionScript = []testutil.Step{
 	testutil.S(`"lib"`, "FUNCTION", "LOAD", libCode),
 	testutil.S("-ERR Library 'lib' already exists", "FUNCTION", "LOAD", libCode),

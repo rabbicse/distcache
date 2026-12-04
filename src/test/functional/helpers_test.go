@@ -183,7 +183,7 @@ func (cc *consoleClient) get(path string) (int, string) {
 	if err != nil {
 		cc.t.Fatalf("GET %s: %v", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)
 }
@@ -200,7 +200,7 @@ func (cc *consoleClient) post(path string, form url.Values) (int, string) {
 	if err != nil {
 		cc.t.Fatalf("POST %s: %v", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)
 }

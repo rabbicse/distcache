@@ -39,7 +39,7 @@ func (cc *consoleClient) readSSE(path string, until func(event, data string) boo
 	if err != nil {
 		cc.t.Fatalf("GET %s: %v", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		cc.t.Fatalf("GET %s: %d", path, resp.StatusCode)
 	}

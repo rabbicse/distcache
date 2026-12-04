@@ -220,7 +220,7 @@ func TestExplore_HostileValues(t *testing.T) {
 	}
 	rec = e.post(t, "/explore/run", url.Values{"name": {"SET"}, "ex": {"0"}, "line": {`SET $s "\xff\x00"`}})
 	body = rec.Body.String()
-	if rec.Code != 200 || !strings.Contains(body, "ff 00") || !strings.Contains(body, "ff00") || strings.ContainsAny(body, "\xff\x00") {
+	if rec.Code != 200 || !strings.Contains(body, "ff 00") || !strings.Contains(body, "ff00") || strings.IndexByte(body, 0xff) >= 0 || strings.IndexByte(body, 0) >= 0 {
 		t.Errorf("binary not hex: %q", body)
 	}
 }

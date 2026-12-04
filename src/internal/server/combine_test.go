@@ -45,22 +45,22 @@ func TestCombine_HotKeysKeepOrderAndCount(t *testing.T) {
 						return
 					}
 				}
-				c.Do("RPUSH", "lst", tag)
-				c.Do("INCR", "ctr")
-				c.Do("SET", "ex:"+strconv.Itoa(w), tag, "EX", "1000")
+				_, _ = c.Do("RPUSH", "lst", tag)
+				_, _ = c.Do("INCR", "ctr")
+				_, _ = c.Do("SET", "ex:"+strconv.Itoa(w), tag, "EX", "1000")
 				if n%10 == 0 {
-					c.Do("MSET", "log:a", "x"+tag, "log:b", "y"+tag, "log:c", "z"+tag)
-					c.Do("WATCH", "ctr")
-					c.Do("MULTI")
-					c.Do("INCR", "ctr")
-					c.Do("APPEND", "log:d", "M"+tag)
+					_, _ = c.Do("MSET", "log:a", "x"+tag, "log:b", "y"+tag, "log:c", "z"+tag)
+					_, _ = c.Do("WATCH", "ctr")
+					_, _ = c.Do("MULTI")
+					_, _ = c.Do("INCR", "ctr")
+					_, _ = c.Do("APPEND", "log:d", "M"+tag)
 					if v, _ := c.Do("EXEC"); v.Type == '*' && !v.Null {
 						execOK.Add(1)
 					}
 				}
 				if w == 0 && n%100 == 0 {
-					c.Do("BGSAVE")
-					c.Do("BGREWRITEAOF")
+					_, _ = c.Do("BGSAVE")
+					_, _ = c.Do("BGREWRITEAOF")
 				}
 			}
 		}()

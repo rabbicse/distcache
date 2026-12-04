@@ -133,7 +133,7 @@ func TestHash_LargeWithTTLs(t *testing.T) {
 	}
 	maps.DeleteFunc(model, func(f, _ string) bool {
 		var i int
-		fmt.Sscanf(f, "f%d", &i)
+		_, _ = fmt.Sscanf(f, "f%d", &i)
 		return i%3 == 0
 	})
 	checkHash(t, h, model)

@@ -57,11 +57,11 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	for _, r := range results {
 		switch {
 		case *csv:
-			fmt.Fprintf(stdout, "%s,%.2f,%d,%d,%d\n", r.Test, r.OpsPerSec, r.P50.Microseconds(), r.P95.Microseconds(), r.P99.Microseconds())
+			_, _ = fmt.Fprintf(stdout, "%s,%.2f,%d,%d,%d\n", r.Test, r.OpsPerSec, r.P50.Microseconds(), r.P95.Microseconds(), r.P99.Microseconds())
 		case *quiet:
-			fmt.Fprintf(stdout, "%s: %.2f requests per second, p50=%s\n", strings.ToUpper(r.Test), r.OpsPerSec, r.P50.Round(time.Microsecond))
+			_, _ = fmt.Fprintf(stdout, "%s: %.2f requests per second, p50=%s\n", strings.ToUpper(r.Test), r.OpsPerSec, r.P50.Round(time.Microsecond))
 		default:
-			fmt.Fprintf(stdout, "====== %s ======\n  %d requests in %.2f seconds\n  %.2f requests per second\n  latency per batch p50=%s p95=%s p99=%s\n\n",
+			_, _ = fmt.Fprintf(stdout, "====== %s ======\n  %d requests in %.2f seconds\n  %.2f requests per second\n  latency per batch p50=%s p95=%s p99=%s\n\n",
 				strings.ToUpper(r.Test), r.Requests, r.Seconds, r.OpsPerSec,
 				r.P50.Round(time.Microsecond), r.P95.Round(time.Microsecond), r.P99.Round(time.Microsecond))
 		}

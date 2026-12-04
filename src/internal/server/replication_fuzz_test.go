@@ -72,7 +72,8 @@ func FuzzReplicaSync(f *testing.F) {
 		errCh := make(chan error, 1)
 		go func() { errCh <- s.replication.syncOverConn(replica, stop) }()
 		select {
-		case <-errCh:
+		case err := <-errCh:
+			_ = err // a hostile stream may end the sync with any error
 		case <-time.After(10 * time.Second):
 			t.Fatal("syncOverConn did not return")
 		}

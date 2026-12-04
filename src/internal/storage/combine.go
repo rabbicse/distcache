@@ -136,7 +136,7 @@ func (sh *Shard) combine(self, list *Request) {
 			if ran >= combineMax {
 				// Hand over: r becomes the combiner for the rest of this batch.
 				// The rest is rebuilt newest first, ending in busy, as a stack.
-				var rest *Request = &busy
+				rest := &busy
 				for q := r; q != nil; {
 					n := q.next
 					q.next = rest

@@ -330,7 +330,7 @@ func TestDashboard_StreamWriteDeadline(t *testing.T) {
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetReadBuffer(1024) // keep the stalled receiver's window small
 	}
-	fmt.Fprintf(conn, "GET /events/stats HTTP/1.1\r\nHost: x\r\nCookie: %s=%s\r\n\r\n", e.ck.Name, e.ck.Value)
+	_, _ = fmt.Fprintf(conn, "GET /events/stats HTTP/1.1\r\nHost: x\r\nCookie: %s=%s\r\n\r\n", e.ck.Name, e.ck.Value)
 	waitFor(t, "stream to open", func() bool { return e.s.streams.Load() == 1 })
 	// Never read; keep producing samples until the stalled write times out.
 	snap := e.srv.Stats()

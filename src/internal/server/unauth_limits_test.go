@@ -28,7 +28,7 @@ func rawExchange(t *testing.T, addr, auth, payload string, checkClose bool) (str
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	br := bufio.NewReader(conn)
 	if auth != "" {
-		fmt.Fprintf(conn, "*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(auth), auth)
+		_, _ = fmt.Fprintf(conn, "*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(auth), auth)
 		if line, _ := br.ReadString('\n'); line != "+OK\r\n" {
 			t.Fatalf("got %q for AUTH, want +OK", line)
 		}

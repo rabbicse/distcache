@@ -24,20 +24,20 @@ func TestScripting_WriteScriptExcludesConcurrentReaders(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			for i := range rounds {
 				f(c, i)
 			}
 		}()
 	}
 	script := "for i=1,20 do redis.call('SET', KEYS[1]..i, ARGV[1]) end return 1"
-	run(func(c *testutil.Client, i int) { c.Do("EVAL", script, "1", "k", strconv.Itoa(i)) })
+	run(func(c *testutil.Client, i int) { _, _ = c.Do("EVAL", script, "1", "k", strconv.Itoa(i)) })
 	run(func(c *testutil.Client, i int) {
-		c.Do("FUNCTION", "LOAD", "REPLACE", "#!lua name=racelib\nredis.register_function('w', function(k, a) for i=1,20 do redis.call('SET', k[1]..i, a[1]) end return 1 end)")
-		c.Do("FCALL", "w", "1", "k", strconv.Itoa(i))
+		_, _ = c.Do("FUNCTION", "LOAD", "REPLACE", "#!lua name=racelib\nredis.register_function('w', function(k, a) for i=1,20 do redis.call('SET', k[1]..i, a[1]) end return 1 end)")
+		_, _ = c.Do("FCALL", "w", "1", "k", strconv.Itoa(i))
 	})
 	for range 4 {
-		run(func(c *testutil.Client, i int) { c.Do("GET", "k"+strconv.Itoa(i%20+1)) })
+		run(func(c *testutil.Client, i int) { _, _ = c.Do("GET", "k"+strconv.Itoa(i%20+1)) })
 	}
 	wg.Wait()
 }

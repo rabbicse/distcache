@@ -170,12 +170,12 @@ func TestClientList_BlockedShowsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer blocked.Close()
+	defer func() { _ = blocked.Close() }()
 	observer, err := testutil.Dial(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer observer.Close()
+	defer func() { _ = observer.Close() }()
 	if err := blocked.Send("BLPOP", "q", "0"); err != nil {
 		t.Fatal(err)
 	}

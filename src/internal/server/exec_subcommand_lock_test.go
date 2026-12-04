@@ -40,14 +40,14 @@ func TestExec_SubcommandKeyIsLocked(t *testing.T) {
 			}
 			for range 2 {
 				run(func(c *testutil.Client) {
-					c.Do("SET", "k1", "v")
-					c.Do("SET", "k2", "v")
-					c.Do("DEL", "k1", "k2")
+					_, _ = c.Do("SET", "k1", "v")
+					_, _ = c.Do("SET", "k2", "v")
+					_, _ = c.Do("DEL", "k1", "k2")
 				})
 				run(func(c *testutil.Client) {
-					c.Do("MULTI")
-					c.Do(tc.cmd...)
-					c.Do("EXEC")
+					_, _ = c.Do("MULTI")
+					_, _ = c.Do(tc.cmd...)
+					_, _ = c.Do("EXEC")
 				})
 			}
 			wg.Wait()

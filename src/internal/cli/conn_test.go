@@ -16,18 +16,18 @@ func TestCLIRejectsDeepReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		buf := make([]byte, 4096)
 		if _, err := c.Read(buf); err != nil {
 			return
 		}
-		c.Write([]byte(strings.Repeat("*1\r\n", 2000) + ":1\r\n"))
+		_, _ = c.Write([]byte(strings.Repeat("*1\r\n", 2000) + ":1\r\n"))
 	}()
 	r := runCLI(t, ln.Addr().String(), "", "PING")
 	if r.status == 0 {

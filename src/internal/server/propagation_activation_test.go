@@ -28,7 +28,7 @@ func incrWriters(t *testing.T, addr string, n int, stop <-chan struct{}) func() 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			key := "ctr:" + strconv.Itoa(i)
 			for {
 				select {

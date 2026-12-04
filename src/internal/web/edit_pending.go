@@ -18,10 +18,9 @@ const (
 
 // pendingPlan is a Saved plan waiting for Confirm.
 type pendingPlan struct {
-	plan    edit.Plan
-	db      int
-	made    time.Time
-	summary string
+	plan edit.Plan
+	db   int
+	made time.Time
 }
 
 // putPending stores p for database db and returns the single-use id that

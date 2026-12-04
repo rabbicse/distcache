@@ -18,7 +18,7 @@ func TestOutputLimitConfigDifferential(t *testing.T) {
 	if addr, ok := testutil.StartRedis(t); ok {
 		t.Cleanup(func() {
 			c := testutil.MustDial(t, addr)
-			c.Do("CONFIG", "SET", "client-output-buffer-limit", defaultOutputLimits)
+			_, _ = c.Do("CONFIG", "SET", "client-output-buffer-limit", defaultOutputLimits)
 		})
 	}
 	testutil.Differential(t, []testutil.Step{

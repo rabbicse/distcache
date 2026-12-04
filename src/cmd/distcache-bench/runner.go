@@ -208,7 +208,7 @@ func (s *shared) client(capN int, dialed *sync.WaitGroup, begin <-chan struct{})
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", s.cfg.Addr, err)
 	}
-	defer conn.Close() // benchmark connection; close error is irrelevant
+	defer func() { _ = conn.Close() }() // benchmark connection; close error is irrelevant
 	<-begin
 
 	rd := resp.NewReader(conn, 64*1024)
