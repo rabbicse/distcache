@@ -12,7 +12,7 @@ DistCache is a Redis-compatible (targets Redis 8.4 command semantics and replies
 go build ./...                                   # build everything
 go vet ./...
 go test ./...                                    # unit + integration + functional
-make build | test | test-unit | test-integration | test-functional | test-e2e | test-load | test-all | lint | cover | bench | microbench | docker | docker-multiarch
+make build | test | test-unit | test-integration | test-functional | test-e2e | test-smoke | test-load | test-all | lint | cover | bench | microbench | docker | docker-multiarch
 make dist            # release archives for linux/darwin/windows × amd64/arm64 in dist/ (scripts/release.sh)
 make docs-commands   # regenerate docs/commands.md from the command table; CI fails if it is stale
 go test ./src/internal/lua -run TestLuaBasics -v     # single test
@@ -27,11 +27,12 @@ Security defaults follow Redis: `protected-mode yes` (no password → loopback c
 
 ## Tests
 
-Five suites; [docs/testing.md](docs/testing.md) has the details.
-- **Unit**: `_test.go` beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web,term}` and `src/cmd` (`make test-unit`).
-- **Integration**: `src/internal/server` and `src/internal/testutil`, an in-process server over TCP per command family, plus `src/internal/cli` (distcache-cli against an in-process server, and its redis-cli reply goldens) (`make test-integration`). Use [src/internal/testutil](src/internal/testutil/client.go): `StartServer(t, mutate)` boots a server on a random port with a temp dir; `StartRedis(t)` gives a real Redis (`REDIS_SERVER_ADDR`, else `redis-server` on PATH unless `DISTCACHE_SKIP_REDIS` is set) for side-by-side reply comparison via `Render`/`DoS`. Tests using `REDIS_SERVER_ADDR` must not be parallel.
+Six suites; [docs/testing.md](docs/testing.md) has the details.
+- **Unit**: `_test.go` beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web/edit,term}` and `src/cmd` (`make test-unit`).
+- **Integration**: `src/internal/server` and `src/internal/testutil`, an in-process server over TCP per command family, plus `src/internal/web` (the console's handlers against a live data session) and `src/internal/cli` (distcache-cli against an in-process server, and its redis-cli reply goldens) (`make test-integration`). Use [src/internal/testutil](src/internal/testutil/client.go): `StartServer(t, mutate)` boots a server on a random port with a temp dir; `StartRedis(t)` gives a real Redis (`REDIS_SERVER_ADDR`, else `redis-server` on PATH unless `DISTCACHE_SKIP_REDIS` is set) for side-by-side reply comparison via `Render`/`DoS`. Tests using `REDIS_SERVER_ADDR` must not be parallel.
 - **Functional**: `src/test/functional`, user scenarios (cache, session, queue, leaderboard, rate limit, lock, WATCH, pub/sub, streams, durability, replica) (`make test-functional`).
 - **E2E**: `src/test/e2e` is a separate Go module (it depends on go-redis; the server stays stdlib-only), so `go test ./...` at the root skips it — run `make test-e2e`. Process-level tests build `./src/cmd/distcache-server` and run it via `startProc`/`startProcConf`.
+- **Smoke**: `src/test/smoke`, every file tagged `//go:build smoke`; `make test-smoke` runs one short pass (RESP, console, login, one edit) against a local build, or against a running server or container with `SMOKE_ADDR`, `SMOKE_WEB_URL`, `SMOKE_PASSWORD`, `SMOKE_INSECURE_TLS`. CI runs it against the container image.
 - **Load**: `src/test/load`, every file tagged `//go:build load`; `make test-load`, tuned with `LOAD_ADDR`, `LOAD_DURATION`, `LOAD_CLIENTS`, `LOAD_PIPELINE`, `LOAD_P99_MAX`, `LOAD_REPORT`. Scenarios assert invariants (no errors, exact counts), not throughput; throughput comparisons go through `scripts/bench-compare.sh` ([docs/benchmarks.md](docs/benchmarks.md)).
 
 `TestKnownDivergences` in `src/internal/lua/semantics_test.go` lists known Lua 5.1 divergences as skipped subtests; remove the skip when fixing one.

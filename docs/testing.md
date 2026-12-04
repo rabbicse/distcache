@@ -1,21 +1,23 @@
 # Testing
 
-DistCache has five test suites. They differ in how much of the system each
+DistCache has six test suites. They differ in how much of the system each
 one runs and how long it takes.
 
 | Suite | Where | What runs | Command |
 |---|---|---|---|
-| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web,term}` and `src/cmd` | One package, no server | `make test-unit` |
-| Integration | `src/internal/server`, `src/internal/testutil`, `src/internal/cli` | An in-process server on a random port, driven over TCP, one command family at a time; `distcache-cli` against such a server, and its reply formatting against `redis-cli` 8.4.8 goldens | `make test-integration` |
+| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web/edit,term}` and `src/cmd` | One package, no server | `make test-unit` |
+| Integration | `src/internal/server`, `src/internal/testutil`, `src/internal/cli`, `src/internal/web` | An in-process server on a random port, driven over TCP, one command family at a time; the web console's handlers against a live data session; `distcache-cli` against such a server, and its reply formatting against `redis-cli` 8.4.8 goldens | `make test-integration` |
 | Functional | `src/test/functional` | User scenarios against an in-process server: cache, sessions, queues, leaderboards, rate limits, locks, WATCH, pub/sub, streams, geo, restart, replica | `make test-functional` |
 | End-to-end | `src/test/e2e` (its own Go module) | The built `distcache-server` binary and in-process nodes, driven by the go-redis client: Redis compatibility, persistence, replication, crash recovery, config files, signals | `make test-e2e` |
+| Smoke | `src/test/smoke` (build tag `smoke`) | One short pass over a running server, a local build or a container: RESP, the web console, login, a key page and one confirmed edit | `make test-smoke` |
 | Load | `src/test/load` (build tag `load`) | Sustained concurrent workloads, checking invariants and reporting throughput and latency | `make test-load` |
 
 `make test` runs `go test -race ./...` at the repository root. That covers
 unit, integration and functional. It skips e2e, which is a separate module,
-and load, which needs its build tag. `make test-all` adds e2e. CI runs
-`make test`, `make test-e2e` and a short load run on Linux, and `make test`
-and `make test-e2e` on macOS.
+and load and smoke, which need their build tags. `make test-all` adds e2e and
+smoke. CI runs `make test`, `make test-e2e` and a short load run on Linux, and
+`make test` and `make test-e2e` on macOS. The Linux package job also runs the
+smoke suite against the container image.
 
 To run one test:
 
@@ -60,6 +62,27 @@ runs it with a config file and flags. The e2e suite passes
 `src/internal/lua/semantics_test.go` records places where the Lua
 interpreter differs from Lua 5.1, as skipped subtests. When you fix one,
 remove the skip so the test guards the fix.
+
+## Smoke tests
+
+`src/test/smoke` has one test, `TestSmoke`, that runs six steps in order and
+stops at the first failure: `resp` (PING, SET, GET, DEL), `console-up`,
+`login`, `key-page`, `edit` (a hash field changed through `/key/form`,
+`/key/edit` and `/key/confirm`) and `cleanup`. The whole run must take under
+30 seconds. Its keys all start with `smoke:` and are deleted afterwards.
+
+```sh
+make test-smoke    # builds and starts a local server
+SMOKE_ADDR=127.0.0.1:16379 SMOKE_WEB_URL=https://127.0.0.1:17380 \
+  SMOKE_PASSWORD=smokepw SMOKE_INSECURE_TLS=1 make test-smoke
+```
+
+| Variable | Meaning |
+|---|---|
+| `SMOKE_ADDR` | `host:port` of a running server. Unset: the test builds `distcache-server` and starts it on free ports with DEBUG off |
+| `SMOKE_WEB_URL` | console base URL, for example `https://127.0.0.1:7380` |
+| `SMOKE_PASSWORD` | the `requirepass` value, used for `AUTH` and the console login |
+| `SMOKE_INSECURE_TLS` | `1` accepts the self-signed certificate the console serves on a non-loopback bind |
 
 ## Load tests
 
