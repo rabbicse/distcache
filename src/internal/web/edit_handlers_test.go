@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,12 +33,16 @@ func (e *consoleEnv) postAs(t *testing.T, path string, form url.Values, s *sessi
 	return rec
 }
 
+// confirmIDRe finds the confirm id in a confirm panel.
 var confirmIDRe = regexp.MustCompile(`name="id" value="([^"]+)"`)
 
 // saveEdit posts /key/edit and returns the response and the confirm id ("" if none).
 func (e *consoleEnv) saveEdit(t *testing.T, key string, form url.Values) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	form.Set("k", encodeKey(key))
+	if !form.Has("db") {
+		form.Set("db", "0")
+	}
 	rec := e.post(t, "/key/edit", form)
 	id := ""
 	if m := confirmIDRe.FindStringSubmatch(rec.Body.String()); m != nil {
@@ -52,8 +57,11 @@ func (e *consoleEnv) confirm(t *testing.T, id string) *httptest.ResponseRecorder
 	return e.post(t, "/key/confirm", url.Values{"id": {id}})
 }
 
+// sumOf returns the checksum of s, as an edit form carries it.
 func sumOf(s string) string { return edit.Sum([]byte(s)) }
 
+// TestEdit_HashFieldFlow drives a hash field edit end to end: the form, Save
+// without effect, Confirm, and an audit line that leaks no names or values.
 func TestEdit_HashFieldFlow(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -90,6 +98,8 @@ func TestEdit_HashFieldFlow(t *testing.T) {
 	}
 }
 
+// TestEdit_ConflictMessage checks that a value changed between Save and
+// Confirm is a conflict that shows the current value and writes nothing.
 func TestEdit_ConflictMessage(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -105,6 +115,7 @@ func TestEdit_ConflictMessage(t *testing.T) {
 	}
 }
 
+// TestEdit_ConfirmTwiceRunsOnce checks that a confirm id runs its plan once.
 func TestEdit_ConfirmTwiceRunsOnce(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "l", "a")
@@ -120,6 +131,8 @@ func TestEdit_ConfirmTwiceRunsOnce(t *testing.T) {
 	}
 }
 
+// TestEdit_OtherSessionCannotConfirm checks that a confirm id works only in
+// the browser session that saved it.
 func TestEdit_OtherSessionCannotConfirm(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "l", "a")
@@ -139,6 +152,8 @@ func TestEdit_OtherSessionCannotConfirm(t *testing.T) {
 	}
 }
 
+// TestEdit_OddBytesRoundTrip checks that values with quotes, spaces and
+// newlines reach the server unchanged.
 func TestEdit_OddBytesRoundTrip(t *testing.T) {
 	e := newConsoleEnv(t)
 	field, val := "a b\n\x00", "\"q\"\xff"
@@ -155,6 +170,8 @@ func TestEdit_OddBytesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestEdit_CSRFRequired checks that Save and Confirm refuse a request without
+// the CSRF token.
 func TestEdit_CSRFRequired(t *testing.T) {
 	e := newConsoleEnv(t)
 	form := url.Values{"k": {encodeKey("h")}, "kind": {"set-add"}, "member": {"m"}, "id": {"x"}}
@@ -165,6 +182,8 @@ func TestEdit_CSRFRequired(t *testing.T) {
 	}
 }
 
+// TestEdit_BadFormIsInvalid checks that a form the builder refuses gets 400
+// and no confirm id.
 func TestEdit_BadFormIsInvalid(t *testing.T) {
 	e := newConsoleEnv(t)
 	rec, id := e.saveEdit(t, "h", url.Values{"kind": {"list-push"}, "end": {"middle"}, "value": {"x"}})
@@ -173,6 +192,8 @@ func TestEdit_BadFormIsInvalid(t *testing.T) {
 	}
 }
 
+// TestEdit_StringTooLarge checks that a string over the edit limit offers the
+// console instead of a form, and a small one a form.
 func TestEdit_StringTooLarge(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "big", strings.Repeat("x", 70000))
@@ -189,6 +210,8 @@ func TestEdit_StringTooLarge(t *testing.T) {
 	}
 }
 
+// TestEdit_LastElementNote checks that removing the only element of a
+// collection warns that the key will be deleted.
 func TestEdit_LastElementNote(t *testing.T) {
 	e := newConsoleEnv(t)
 	const note = "This removes the last element, so the key will be deleted."
@@ -204,6 +227,8 @@ func TestEdit_LastElementNote(t *testing.T) {
 	}
 }
 
+// TestEdit_LastElementConfirmDeletesKey checks that confirming the removal of
+// the last element deletes the key.
 func TestEdit_LastElementConfirmDeletesKey(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "only")
@@ -214,6 +239,8 @@ func TestEdit_LastElementConfirmDeletesKey(t *testing.T) {
 	}
 }
 
+// TestEdit_OpenInConsoleLink checks the confirm panel's console link for a
+// one-command plan, and its absence for several commands.
 func TestEdit_OpenInConsoleLink(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "a", "b")
@@ -234,6 +261,8 @@ func TestEdit_OpenInConsoleLink(t *testing.T) {
 	}
 }
 
+// TestEdit_ReadsOnlyThatElement checks that editing one element of a large
+// list reads and writes only that element.
 func TestEdit_ReadsOnlyThatElement(t *testing.T) {
 	e := newConsoleEnv(t)
 	args := []string{"RPUSH", "big"}
@@ -280,6 +309,8 @@ func getBody(e *consoleEnv, path string) string {
 	return body
 }
 
+// TestEdit_LongStringsGetForm checks that strings up to the edit limit get an
+// edit form.
 func TestEdit_LongStringsGetForm(t *testing.T) {
 	e := newConsoleEnv(t)
 	for _, n := range []int{1000, 60000} {
@@ -291,6 +322,8 @@ func TestEdit_LongStringsGetForm(t *testing.T) {
 	}
 }
 
+// TestEdit_LongHashValueGetsEditButton checks that a long hash value is still
+// editable in place.
 func TestEdit_LongHashValueGetsEditButton(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", strings.Repeat("v", 1000))
@@ -300,6 +333,8 @@ func TestEdit_LongHashValueGetsEditButton(t *testing.T) {
 	}
 }
 
+// TestEdit_UneditableRowLinksToConsole checks that a binary hash value gets
+// an Open in console link instead of an Edit button.
 func TestEdit_UneditableRowLinksToConsole(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "\xff\xfe")
@@ -328,6 +363,8 @@ func (e *consoleEnv) confirmOK(t *testing.T, key string, form url.Values) *httpt
 	return rec
 }
 
+// TestEdit_FindByNameLargeHash checks that find by name reaches any field of
+// a hash too large to page through.
 func TestEdit_FindByNameLargeHash(t *testing.T) {
 	e := newConsoleEnv(t)
 	args := []string{"HSET", "big"}
@@ -339,7 +376,7 @@ func TestEdit_FindByNameLargeHash(t *testing.T) {
 	if !strings.Contains(page, `hx-get="/key/find"`) {
 		t.Fatal("hash page has no find box")
 	}
-	body := getBody(e, "/key/find?k="+encodeKey("big")+"&name=f19999")
+	body := getBody(e, "/key/find?db=0&k="+encodeKey("big")+"&name=f19999")
 	if !strings.Contains(body, "data-edit-open") || !strings.Contains(body, "f19999") {
 		t.Fatalf("find: %s", body)
 	}
@@ -359,32 +396,34 @@ func TestEdit_FindByNameLargeHash(t *testing.T) {
 	if got := hget(t, e.s, "big", "f19999"); got != "changed" {
 		t.Fatalf("HGET = %q", got)
 	}
-	if body := getBody(e, "/key/find?k="+encodeKey("big")+"&name=nope"); !strings.Contains(body, "Not found: nope") {
+	if body := getBody(e, "/key/find?db=0&k="+encodeKey("big")+"&name=nope"); !strings.Contains(body, "Not found: nope") {
 		t.Fatalf("miss: %s", body)
 	}
 }
 
+// TestEdit_FindSetAndZset checks find by name on sets and sorted sets,
+// including misses.
 func TestEdit_FindSetAndZset(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "a", "b")
 	dataDo(t, e.s, "ZADD", "z", "1.5", "one", "2", "two")
-	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=b"); !strings.Contains(body, "data-edit-open") {
+	if body := getBody(e, "/key/find?db=0&k="+encodeKey("s")+"&name=b"); !strings.Contains(body, "data-edit-open") {
 		t.Fatalf("set find: %s", body)
 	}
 	if body := getBody(e, formPath("set", "s", "member", "b")); !strings.Contains(body, `value="set-rename"`) {
 		t.Fatalf("set form: %s", body)
 	}
-	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
+	if body := getBody(e, "/key/find?db=0&k="+encodeKey("s")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
 		t.Fatalf("set miss: %s", body)
 	}
-	body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=one")
+	body := getBody(e, "/key/find?db=0&k="+encodeKey("z")+"&name=one")
 	if !strings.Contains(body, "data-edit-open") {
 		t.Fatalf("zset find: %s", body)
 	}
 	if form := getBody(e, formPath("zset", "z", "member", "one")); !strings.Contains(form, `value="zset-score"`) || !strings.Contains(form, sumOf("1.5")) || !strings.Contains(form, `value="zset-rename"`) {
 		t.Fatalf("zset form: %s", form)
 	}
-	if body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
+	if body := getBody(e, "/key/find?db=0&k="+encodeKey("z")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
 		t.Fatalf("zset miss: %s", body)
 	}
 	for _, k := range []string{"s", "z"} {
@@ -394,6 +433,8 @@ func TestEdit_FindSetAndZset(t *testing.T) {
 	}
 }
 
+// TestEdit_ZsetFlows drives the sorted set score, rename, add and delete
+// edits.
 func TestEdit_ZsetFlows(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "ZADD", "z", "1.5", "a", "3", "b")
@@ -424,6 +465,7 @@ func TestEdit_ZsetFlows(t *testing.T) {
 	}
 }
 
+// TestEdit_GeoMoveAndAdd drives moving and adding a place on a geo key.
 func TestEdit_GeoMoveAndAdd(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "GEOADD", "g", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania")
@@ -442,6 +484,8 @@ func TestEdit_GeoMoveAndAdd(t *testing.T) {
 	}
 }
 
+// TestEdit_RenameNoReplace checks that a key rename refuses an existing name
+// unless Replace is ticked.
 func TestEdit_RenameNoReplace(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "a", "1")
@@ -479,6 +523,8 @@ func TestEdit_RenameNoReplace(t *testing.T) {
 	}
 }
 
+// TestEdit_CreateExistingIsConflict checks that creating a key whose name
+// exists is a conflict.
 func TestEdit_CreateExistingIsConflict(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "taken", "x")
@@ -495,6 +541,8 @@ func TestEdit_CreateExistingIsConflict(t *testing.T) {
 	}
 }
 
+// TestEdit_CreateEveryType creates one key of every type the new-key form
+// offers.
 func TestEdit_CreateEveryType(t *testing.T) {
 	e := newConsoleEnv(t)
 	tests := []struct {
@@ -532,6 +580,7 @@ func TestEdit_CreateEveryType(t *testing.T) {
 	}
 }
 
+// TestEdit_NewKeyForm checks the new-key page renders its form.
 func TestEdit_NewKeyForm(t *testing.T) {
 	e := newConsoleEnv(t)
 	body := getBody(e, "/keys/new")
@@ -545,6 +594,8 @@ func TestEdit_NewKeyForm(t *testing.T) {
 	}
 }
 
+// TestEdit_TTLSetAndRemove drives setting and removing a key's expiry, a
+// stale expiry state, and a time in the past.
 func TestEdit_TTLSetAndRemove(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "k", "v")
@@ -577,6 +628,7 @@ func TestEdit_TTLSetAndRemove(t *testing.T) {
 	}
 }
 
+// TestEdit_StreamAddAndDelete drives adding and deleting stream entries.
 func TestEdit_StreamAddAndDelete(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "XADD", "x", "1-1", "a", "1")
@@ -600,6 +652,8 @@ func TestEdit_StreamAddAndDelete(t *testing.T) {
 	}
 }
 
+// TestEdit_HLLAddAndDeleteKey drives adding a HyperLogLog element and
+// deleting the key.
 func TestEdit_HLLAddAndDeleteKey(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "PFADD", "p", "a")
@@ -623,12 +677,14 @@ func TestEdit_HLLAddAndDeleteKey(t *testing.T) {
 
 // formPath is the URL of the edit form of one element.
 func formPath(kind, key string, kv ...string) string {
-	return formURL(kind, key, kv...)
+	return formURL(kind, key, 0, kv...)
 }
 
 // formURLRe finds the edit form URL of a row's Edit button.
 var formURLRe = regexp.MustCompile(`hx-get="(/key/form[^"]*)"`)
 
+// TestEdit_PageHasNoEmbeddedValues checks that the key page carries no edit
+// forms or values, only Edit buttons, so it stays small.
 func TestEdit_PageHasNoEmbeddedValues(t *testing.T) {
 	e := newConsoleEnv(t)
 	args := []string{"HSET", "h"}
@@ -654,6 +710,8 @@ func TestEdit_PageHasNoEmbeddedValues(t *testing.T) {
 	}
 }
 
+// TestEdit_FormForVanishedElementIsConflict checks that opening the form of
+// an element that is gone is a conflict, for every kind.
 func TestEdit_FormForVanishedElementIsConflict(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "v")
@@ -676,6 +734,8 @@ func TestEdit_FormForVanishedElementIsConflict(t *testing.T) {
 	}
 }
 
+// TestEdit_FormForBinaryValueLinksToConsole checks that a binary value's form
+// is the console link.
 func TestEdit_FormForBinaryValueLinksToConsole(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "\xff\xfe")
@@ -685,6 +745,8 @@ func TestEdit_FormForBinaryValueLinksToConsole(t *testing.T) {
 	}
 }
 
+// TestEdit_CRLFBecomesLF checks that textarea line breaks posted as CRLF are
+// stored as LF.
 func TestEdit_CRLFBecomesLF(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -694,6 +756,8 @@ func TestEdit_CRLFBecomesLF(t *testing.T) {
 	}
 }
 
+// TestEdit_FormsCarryDeleteAndFreshSum checks that each fetched form carries
+// a Delete and the checksum of the value just read.
 func TestEdit_FormsCarryDeleteAndFreshSum(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "v")
@@ -720,6 +784,8 @@ func TestEdit_FormsCarryDeleteAndFreshSum(t *testing.T) {
 	}
 }
 
+// TestEdit_OversizeElementsStayDeletable checks that elements too large or
+// odd to edit can still be deleted.
 func TestEdit_OversizeElementsStayDeletable(t *testing.T) {
 	e := newConsoleEnv(t)
 	big := strings.Repeat("z", 70000)
@@ -756,7 +822,7 @@ func TestEdit_OversizeElementsStayDeletable(t *testing.T) {
 }
 
 // wholePath is the URL of the whole-value editor of key.
-func wholePath(key string) string { return "/key/whole?k=" + encodeKey(key) }
+func wholePath(key string) string { return "/key/whole?db=0&k=" + encodeKey(key) }
 
 // wholeSum returns the oldsum field of an editor fragment.
 func wholeSum(t *testing.T, body string) string {
@@ -768,6 +834,8 @@ func wholeSum(t *testing.T, body string) string {
 	return m[1]
 }
 
+// TestWhole_ReplaceKeepsTTL checks that replacing a whole value keeps the
+// key's expiry.
 func TestWhole_ReplaceKeepsTTL(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "a", "1", "b", "2")
@@ -807,6 +875,7 @@ func TestWhole_ReplaceKeepsTTL(t *testing.T) {
 	}
 }
 
+// TestWhole_ReplaceEachType replaces the whole value of every editable type.
 func TestWhole_ReplaceEachType(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "s", "old")
@@ -839,6 +908,8 @@ func TestWhole_ReplaceEachType(t *testing.T) {
 	}
 }
 
+// TestWhole_ConflictWhenChanged checks that a key changed after the editor
+// opened is a conflict at Save and at Confirm.
 func TestWhole_ConflictWhenChanged(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "l", "a", "b")
@@ -868,6 +939,8 @@ func TestWhole_ConflictWhenChanged(t *testing.T) {
 	}
 }
 
+// TestWhole_NotOfferedOverLimits checks that keys over the element or byte
+// limit are not offered as text.
 func TestWhole_NotOfferedOverLimits(t *testing.T) {
 	e := newConsoleEnv(t)
 	args := []string{"RPUSH", "big"}
@@ -889,6 +962,8 @@ func TestWhole_NotOfferedOverLimits(t *testing.T) {
 	}
 }
 
+// TestWhole_NotOfferedForBinary checks that keys with binary values get the
+// console link instead of the editor.
 func TestWhole_NotOfferedForBinary(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "bin", "ok", "\xff\xfe")
@@ -907,6 +982,8 @@ func TestWhole_NotOfferedForBinary(t *testing.T) {
 	}
 }
 
+// TestWhole_NotOfferedWithFieldTTL checks that a hash with field expiries is
+// not offered as text.
 func TestWhole_NotOfferedWithFieldTTL(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "a", "1", "b", "2")
@@ -917,6 +994,8 @@ func TestWhole_NotOfferedWithFieldTTL(t *testing.T) {
 	}
 }
 
+// TestWhole_ConfirmPanelShowsDiff checks the replace confirm panel: the diff,
+// summarized commands, its footer, and no panel for an unchanged text.
 func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
 	e := newConsoleEnv(t)
 	args := []string{"HSET", "h"}
@@ -938,6 +1017,9 @@ func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
 			t.Errorf("panel lacks %q: %s", want, panel)
 		}
 	}
+	if !strings.Contains(panel, "Runs as one transaction.") || strings.Contains(panel, "open each command") {
+		t.Errorf("replace panel footer: %s", panel)
+	}
 	if len(panel) > 4000 || strings.Contains(panel, "f0500") {
 		t.Errorf("panel lists the whole key (%d bytes)", len(panel))
 	}
@@ -948,6 +1030,8 @@ func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
 	}
 }
 
+// TestWhole_RejectsBadText checks that invalid editor text is refused at
+// Save.
 func TestWhole_RejectsBadText(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "a")
@@ -958,6 +1042,8 @@ func TestWhole_RejectsBadText(t *testing.T) {
 	}
 }
 
+// TestWhole_ConflictWhenTTLChanged checks that an expiry changed after the
+// editor opened is a conflict.
 func TestWhole_ConflictWhenTTLChanged(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "l", "a")
@@ -978,6 +1064,8 @@ func TestWhole_ConflictWhenTTLChanged(t *testing.T) {
 	}
 }
 
+// TestWhole_NotOfferedForGeo checks that a geo key points to its map rows
+// instead of the text editor.
 func TestWhole_NotOfferedForGeo(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "GEOADD", "places", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania")
@@ -988,5 +1076,193 @@ func TestWhole_NotOfferedForGeo(t *testing.T) {
 	dataDo(t, e.s, "ZADD", "plain", "1", "a", "2", "b")
 	if body = getBody(e, wholePath("plain")); !strings.Contains(body, "<textarea") {
 		t.Fatalf("plain zset refused: %s", body)
+	}
+}
+
+// TestEdit_RenameToExistingNameRefused checks that a hash field or sorted
+// set member rename onto a name that exists is refused at Save, and is a
+// conflict at Confirm when the name appeared in between.
+func TestEdit_RenameToExistingNameRefused(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "1", "g", "2")
+	dataDo(t, e.s, "ZADD", "z", "1", "m", "2", "n")
+	saves := []struct {
+		key  string
+		form url.Values
+		want string
+	}{
+		{"h", url.Values{"kind": {"hash-rename-field"}, "field": {"f"}, "newfield": {"g"}, "oldsum": {sumOf("1")}}, "a field with that name already exists"},
+		{"z", url.Values{"kind": {"zset-rename"}, "member": {"m"}, "newmember": {"n"}, "oldsum": {sumOf("1")}}, "a member with that name already exists"},
+	}
+	for _, c := range saves {
+		rec, id := e.saveEdit(t, c.key, c.form)
+		if id != "" || rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s: %d %s", c.form.Get("kind"), rec.Code, rec.Body)
+		}
+	}
+	// The target appears between Save and Confirm.
+	_, hid := e.saveEdit(t, "h", url.Values{"kind": {"hash-rename-field"}, "field": {"f"}, "newfield": {"x"}, "oldsum": {sumOf("1")}})
+	_, zid := e.saveEdit(t, "z", url.Values{"kind": {"zset-rename"}, "member": {"m"}, "newmember": {"x"}, "oldsum": {sumOf("1")}})
+	if hid == "" || zid == "" {
+		t.Fatal("rename to a free name was refused")
+	}
+	dataDo(t, e.s, "HSET", "h", "x", "theirs")
+	dataDo(t, e.s, "ZADD", "z", "9", "x")
+	for _, id := range []string{hid, zid} {
+		if rec := e.confirm(t, id); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), changedText) {
+			t.Errorf("confirm onto an appeared name: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if got := hget(t, e.s, "h", "x"); got != "theirs" {
+		t.Errorf("h x = %q, overwritten", got)
+	}
+	if got := hget(t, e.s, "h", "f"); got != "1" {
+		t.Errorf("h f = %q, want kept", got)
+	}
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "x").Str); got != "9" {
+		t.Errorf("z x score = %q, overwritten", got)
+	}
+	if n := dataDo(t, e.s, "ZCARD", "z").Int; n != 3 {
+		t.Errorf("ZCARD = %d, want 3", n)
+	}
+	// A free name still renames.
+	e.confirmOK(t, "h", url.Values{"kind": {"hash-rename-field"}, "field": {"f"}, "newfield": {"y"}, "oldsum": {sumOf("1")}})
+	if got := hget(t, e.s, "h", "y"); got != "1" || dataDo(t, e.s, "HEXISTS", "h", "f").Int != 0 {
+		t.Errorf("rename f to y: y=%q", got)
+	}
+}
+
+// TestEdit_HashFieldRenameAndTTLForms drives the hash row's rename and field
+// expiry forms through Save and Confirm.
+func TestEdit_HashFieldRenameAndTTLForms(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "v", "other", "w")
+	form := getBody(e, formPath("hash", "h", "field", "f"))
+	for _, want := range []string{`value="hash-rename-field"`, `name="newfield"`, `value="hash-field-ttl"`, `name="seconds"`, "now: none"} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("hash form lacks %q: %s", want, form)
+		}
+	}
+	sum := oldSumRe.FindStringSubmatch(form)[1]
+	e.confirmOK(t, "h", url.Values{"kind": {"hash-rename-field"}, "field": {"f"}, "newfield": {"g"}, "oldsum": {sum}})
+	if got := hget(t, e.s, "h", "g"); got != "v" || dataDo(t, e.s, "HEXISTS", "h", "f").Int != 0 {
+		t.Fatalf("after rename: g=%q", got)
+	}
+	rec := e.confirmOK(t, "h", url.Values{"kind": {"hash-field-ttl"}, "field": {"g"}, "seconds": {"100"}})
+	if rec.Header().Get("HX-Retarget") != ".key-page" {
+		t.Fatalf("field ttl confirm: %v", rec.Header())
+	}
+	ttl := dataDo(t, e.s, "HTTL", "h", "FIELDS", "1", "g")
+	if len(ttl.Elems) != 1 || ttl.Elems[0].Int <= 0 || ttl.Elems[0].Int > 100 {
+		t.Fatalf("HTTL = %+v", ttl)
+	}
+	if form := getBody(e, formPath("hash", "h", "field", "g")); !strings.Contains(form, "now: expires in") {
+		t.Errorf("form does not show the field expiry: %s", form)
+	}
+	e.confirmOK(t, "h", url.Values{"kind": {"hash-field-ttl"}, "field": {"g"}, "seconds": {""}})
+	if ttl := dataDo(t, e.s, "HTTL", "h", "FIELDS", "1", "g"); len(ttl.Elems) != 1 || ttl.Elems[0].Int != -1 {
+		t.Fatalf("HTTL after persist = %+v", ttl)
+	}
+}
+
+// TestEdit_TTLSetBothFieldsAndPastTime checks that seconds and a Unix time
+// together are refused, and that a time in the past is flagged as deleting
+// the key.
+func TestEdit_TTLSetBothFieldsAndPastTime(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SET", "k", "v")
+	rec, id := e.saveEdit(t, "k", url.Values{"kind": {"ttl-set"}, "seconds": {"10"}, "at": {"4000000000"}, "oldttl": {"persistent"}})
+	if id != "" || rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not both") {
+		t.Fatalf("both fields: %d %s", rec.Code, rec.Body)
+	}
+	rec, id = e.saveEdit(t, "k", url.Values{"kind": {"ttl-set"}, "at": {"1"}, "oldttl": {"persistent"}})
+	if id == "" || !strings.Contains(rec.Body.String(), "This deletes the key.") {
+		t.Fatalf("past time: %d %s", rec.Code, rec.Body)
+	}
+	rec, id = e.saveEdit(t, "k", url.Values{"kind": {"ttl-set"}, "at": {"4000000000"}, "oldttl": {"persistent"}})
+	if id == "" || strings.Contains(rec.Body.String(), "This deletes the key.") {
+		t.Fatalf("future time: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestEdit_ConflictOffersReloadAndCancel checks the Confirm conflict panel
+// and the stale-row message of /key/form both offer Reload and Cancel.
+func TestEdit_ConflictOffersReloadAndCancel(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "old")
+	_, id := e.saveEdit(t, "h", url.Values{"kind": {"hash-set"}, "field": {"f"}, "value": {"new"}, "oldsum": {sumOf("old")}})
+	dataDo(t, e.s, "HSET", "h", "f", "theirs")
+	reload := `href="/key?k=` + encodeKey("h") + `"`
+	rec := e.confirm(t, id)
+	if body := rec.Body.String(); rec.Code != http.StatusConflict || !strings.Contains(body, reload) || !strings.Contains(body, "data-edit-cancel") {
+		t.Errorf("confirm conflict: %d %s", rec.Code, body)
+	}
+	dataDo(t, e.s, "HDEL", "h", "f")
+	code, body := e.get(formPath("hash", "h", "field", "f"), nil)
+	if code != http.StatusConflict || !strings.Contains(body, changedText) || !strings.Contains(body, reload) || !strings.Contains(body, "data-edit-cancel") {
+		t.Errorf("stale row: %d %s", code, body)
+	}
+}
+
+// TestEdit_ErrorRepliesAreFragments checks that the edit routes answer
+// server-side failures with a message fragment, and that edit.js swaps every
+// 4xx and 5xx of /key/ and /keyspace/flush into the page.
+func TestEdit_ErrorRepliesAreFragments(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "RPUSH", "l", "a")
+	_, id := e.saveEdit(t, "l", url.Values{"kind": {"list-push"}, "end": {"tail"}, "value": {"b"}})
+	// A run that fails after the id is spent.
+	e.s.dataMu.Lock()
+	e.s.closed = true
+	e.s.dataMu.Unlock()
+	rec := e.confirm(t, id)
+	e.s.dataMu.Lock()
+	e.s.closed = false
+	e.s.dataMu.Unlock()
+	if body := rec.Body.String(); rec.Code != http.StatusInternalServerError || !strings.Contains(body, `class="edit-message"`) ||
+		!strings.Contains(body, "may or may not have been applied") {
+		t.Errorf("failed confirm: %d %s", rec.Code, body)
+	}
+	js, err := os.ReadFile("static/edit.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	if !strings.Contains(src, `"/keyspace/flush"`) || !strings.Contains(src, `"/key/"`) || strings.Contains(src, "< 500") {
+		t.Errorf("edit.js does not swap every error of the edit routes:\n%s", src)
+	}
+}
+
+// TestEdit_RowFormsUseTheUIFont checks the stylesheet gives buttons and
+// labels fetched into a monospace row the UI font.
+func TestEdit_RowFormsUseTheUIFont(t *testing.T) {
+	css, err := os.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`\.edit-slot button[^{]*\{[^}]*font-family: var\(--sans\)`).Match(css) {
+		t.Error("app.css does not set the UI font on .edit-slot buttons")
+	}
+}
+
+// TestEdit_AddToDeletedKeyCreatesIt pins the behaviour the guide describes:
+// adding a hash field to a key deleted after Save creates the key again with
+// just that field, while a list push to a deleted key is a conflict.
+func TestEdit_AddToDeletedKeyCreatesIt(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "a", "1")
+	_, id := e.saveEdit(t, "h", url.Values{"kind": {"hash-add"}, "field": {"b"}, "value": {"2"}})
+	dataDo(t, e.s, "DEL", "h")
+	if rec := e.confirm(t, id); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if n := dataDo(t, e.s, "HLEN", "h").Int; n != 1 || hget(t, e.s, "h", "b") != "2" {
+		t.Fatalf("HLEN = %d, want the key recreated with b only", n)
+	}
+	dataDo(t, e.s, "RPUSH", "l", "a")
+	_, id = e.saveEdit(t, "l", url.Values{"kind": {"list-push"}, "end": {"tail"}, "value": {"b"}})
+	dataDo(t, e.s, "DEL", "l")
+	if rec := e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("list push to a deleted key: %d %s", rec.Code, rec.Body)
 	}
 }

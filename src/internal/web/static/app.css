@@ -243,6 +243,9 @@ button.secondary { background: var(--surface); color: var(--text); border: 1px s
 .new-key-form textarea { width: 100%; }
 .button-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; }
 .edit-add .check { display: flex; align-items: center; gap: 6px; }
+/* Forms and messages fetched into a row sit inside a monospace data cell;
+   their buttons, labels and text use the UI font like the row's Edit button. */
+.edit-slot button, .edit-slot label, .edit-slot p, .edit-slot a { font-family: var(--sans); }
 
 /* Name cells keep short names whole while a row is being edited: the wide
    editor must not squeeze them to a letter per line. overflow-wrap: anywhere

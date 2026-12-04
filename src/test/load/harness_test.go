@@ -35,6 +35,7 @@ type settings struct {
 	report   string
 }
 
+// cfg holds the load settings TestMain read from the environment.
 var cfg settings
 
 // TestMain reads the environment, runs the scenarios and writes LOAD_REPORT.

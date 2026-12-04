@@ -1,6 +1,7 @@
-// The row edit forms: GET /key/form reads the current element and returns
-// its edit form, with the checksum of what was just read, for htmx to swap
-// into the row. The key page carries no values, so it stays small.
+// The row edit forms: GET /key/form reads the current element, in the
+// database named by the db parameter, and returns its edit form, with the
+// checksum of what was just read, for htmx to swap into the row. The key page
+// carries no values, so it stays small.
 
 package web
 
@@ -15,8 +16,9 @@ import (
 
 // editFormView is the data of the form-* fragments.
 type editFormView struct {
-	// K is the encoded key name.
-	K string
+	// K is the encoded key name and DB the database it was read from.
+	K  string
+	DB int
 	// Field, Index and Member locate the element; Raw is its value.
 	Field, Index, Member, Raw string
 	// OldSum is the checksum of the element as just read.
@@ -24,6 +26,8 @@ type editFormView struct {
 	// Score is the sorted-set score; Geo, Lon and Lat describe a geo member.
 	Score, Lon, Lat string
 	Geo             bool
+	// FieldTTL describes a hash field's expiry ("none" or "expires in 5s").
+	FieldTTL string
 }
 
 // consoleFormView is the data of the form-open-console fragment.
@@ -56,7 +60,13 @@ func (c *Console) handleKeyForm(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Invalid key parameter"})
 		return
 	}
-	fv := editFormView{K: qs.Get("k")}
+	db, ok := parseDB(qs.Get("db"))
+	if !ok {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: invalidDBText})
+		return
+	}
+	d := s.in(db)
+	fv := editFormView{K: qs.Get("k"), DB: db}
 	var read []string
 	switch kind := qs.Get("kind"); kind {
 	case "string":
@@ -82,7 +92,7 @@ func (c *Console) handleKeyForm(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Unknown form kind"})
 		return
 	}
-	v, err := s.do(read...)
+	v, err := d.do(read...)
 	if err != nil {
 		c.log.Warn("web key form", "err", err)
 		c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that element."})
@@ -90,15 +100,15 @@ func (c *Console) handleKeyForm(w http.ResponseWriter, r *http.Request) {
 	}
 	// An error reply (the key changed type) or a missing element is a conflict.
 	if isErrReply(v) || v.Null || v.Type == '_' || (qs.Get("kind") == "set" && v.Int != 1) {
-		c.editMsg(w, http.StatusConflict, "edit-message", editMessage{Text: changedText})
+		c.conflict(w, key, "")
 		return
 	}
-	c.renderEditForm(w, s, key, qs.Get("kind"), fv, v)
+	c.renderEditForm(w, d, key, qs.Get("kind"), fv, v)
 }
 
 // renderEditForm fills fv from the element reply v and renders the form of
 // the given kind, or the console link when the element is not form-safe.
-func (c *Console) renderEditForm(w http.ResponseWriter, s *session, key, kind string, fv editFormView, v resp.Value) {
+func (c *Console) renderEditForm(w http.ResponseWriter, s dbReader, key, kind string, fv editFormView, v resp.Value) {
 	console := func(why string) {
 		args := append(readCommand(kind), key)
 		if loc := fv.locator(); loc != "" {
@@ -157,8 +167,30 @@ func (c *Console) renderEditForm(w http.ResponseWriter, s *session, key, kind st
 			return
 		}
 		fv.Raw, fv.OldSum = string(v.Str), edit.Sum(v.Str)
+		if kind == "hash" {
+			ttl, err := hashFieldTTLText(s, key, fv.Field)
+			if err != nil {
+				c.log.Warn("web key form field ttl", "err", err)
+				c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that element."})
+				return
+			}
+			fv.FieldTTL = ttl
+		}
 	}
 	c.renderFragment(w, "form-"+kind, fv)
+}
+
+// hashFieldTTLText describes the expiry of one hash field, read with HTTL: "none",
+// or the seconds left.
+func hashFieldTTLText(s dbReader, key, field string) (string, error) {
+	v, err := s.doOK("HTTL", key, "FIELDS", "1", field)
+	if err != nil {
+		return "", err
+	}
+	if len(v.Elems) == 1 && v.Elems[0].Type == ':' && v.Elems[0].Int >= 0 {
+		return "expires in " + strconv.FormatInt(v.Elems[0].Int, 10) + "s", nil
+	}
+	return "none", nil
 }
 
 // readCommand is the console command that reads one element of a kind.

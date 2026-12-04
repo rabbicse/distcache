@@ -109,17 +109,11 @@ func planCommands(p edit.Plan, guard resp.Value) [][]string {
 }
 
 // runPlan runs pp against the data session in the plan's database. It never
-// changes the browser's selected database. A failed guard, or a write to the
-// key between WATCH and EXEC, is a Conflict; an error reply is a ServerErr.
+// changes the browser's selected database (see withDataIn). A failed guard,
+// a taken rename target, or a write to the key between WATCH and EXEC is a
+// Conflict; an error reply is a ServerErr.
 func (s *session) runPlan(pp pendingPlan) (res editResult, err error) {
-	err = s.withData(func(db *server.Session) error {
-		prev := db.DB()
-		if prev != pp.db {
-			if err := switchDB(db, pp.db); err != nil {
-				return err
-			}
-			defer func() { _ = switchDB(db, prev) }()
-		}
+	err = s.withDataIn(pp.db, func(db *server.Session) error {
 		res, err = guardedRun(db, pp)
 		return err
 	})
@@ -164,6 +158,18 @@ func guardedRun(db *server.Session, pp pendingPlan) (editResult, error) {
 			return editResult{}, err
 		}
 		if !guardHolds(p.Guard, gv) {
+			unwatch()
+			return editResult{Conflict: true}, nil
+		}
+	}
+	if len(p.Absent) > 0 {
+		// The new name of a field or member rename must still be free.
+		v, err := db.Exec(p.Absent...)
+		if err != nil {
+			unwatch()
+			return editResult{}, err
+		}
+		if isErrReply(v) || !replyEmpty(v) {
 			unwatch()
 			return editResult{Conflict: true}, nil
 		}

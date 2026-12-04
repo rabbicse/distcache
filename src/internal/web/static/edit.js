@@ -57,11 +57,17 @@
     });
   });
 
-  // htmx does not swap error statuses; the edit routes answer 4xx with a
-  // message fragment that must be shown.
+  // isEditPath reports whether path is an edit route: the key page routes
+  // under /key/ and the keyspace flush.
+  function isEditPath(path) {
+    return path.indexOf("/key/") === 0 || path.indexOf("/keyspace/flush") === 0;
+  }
+
+  // htmx does not swap error statuses; the edit routes answer every 4xx and
+  // 5xx with a message fragment that must be shown.
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     var cfg = e.detail.requestConfig;
-    if (cfg && cfg.path && cfg.path.indexOf("/key/") === 0 && e.detail.xhr.status >= 400 && e.detail.xhr.status < 500) {
+    if (cfg && cfg.path && isEditPath(cfg.path) && e.detail.xhr.status >= 400) {
       e.detail.shouldSwap = true;
       e.detail.isError = false;
     }

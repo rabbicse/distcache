@@ -47,18 +47,18 @@
   {{range .Rows}}{{template "hash-row" .}}
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Add field</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="db" value="{{$.DB}}"><input type="hidden" name="kind" value="hash-add">
       <label>Field <input name="field" class="mono" required></label>
       <label>Value <input name="value" class="mono"></label>
       <button type="submit">Save</button></form>
   </details>
-  {{template "find-box" .K}}
+  {{template "find-box" .}}
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
 {{define "hash-row"}}<tr data-edit-scope><td class="data hash-field">{{.Field}}</td><td class="data"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
     <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{if .CanDelete}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}{{end}}</td></tr>{{end}}
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}{{end}}</td></tr>{{end}}
 
 {{define "viewer-list"}}<div class="viewer" data-viewer="list">
   <p class="muted">{{.Range}}</p>
@@ -66,10 +66,10 @@
   <table class="key-table"><thead><tr><th scope="col">Index</th><th scope="col">Value</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .Rows}}<tr data-edit-scope><td>{{.Index}}</td><td class="data list-value"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
     <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="db" value="{{$.DB}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Push value</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-push">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="db" value="{{$.DB}}"><input type="hidden" name="kind" value="list-push">
       <label>End <select name="end"><option value="tail">tail</option><option value="head">head</option></select></label>
       <label>Value <input name="value" class="mono"></label>
       <button type="submit">Save</button></form>
@@ -84,18 +84,18 @@
   {{range .Rows}}{{template "set-row" .}}
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Add member</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="db" value="{{$.DB}}"><input type="hidden" name="kind" value="set-add">
       <label>Member <input name="member" class="mono" required></label>
       <button type="submit">Save</button></form>
   </details>
-  {{template "find-box" .K}}
+  {{template "find-box" .}}
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
 {{define "set-row"}}<tr data-edit-scope><td class="data set-member"><span class="cell-view">{{.Member}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
     <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>{{end}}
 
-{{define "find-box"}}<form class="find-form" hx-get="/key/find" hx-target="#find-result" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.}}">
+{{define "find-box"}}<form class="find-form" hx-get="/key/find" hx-target="#find-result" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}">
     <label>Find by name <input name="name" class="mono" autocomplete="off" required></label>
     <button type="submit" class="secondary">Find</button></form>
   <div id="find-result" class="find-result" aria-live="polite"></div>{{end}}
@@ -107,18 +107,18 @@
   {{range .Rows}}{{template "zset-row" .}}
   {{end}}</tbody></table>
   {{if .Geo}}<details class="key-actions add-form"><summary>Add place</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="geo-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="geo-add">
       <label>Member <input name="member" class="mono" required></label>
       <label>Longitude <input name="lon" class="mono" inputmode="decimal" required></label>
       <label>Latitude <input name="lat" class="mono" inputmode="decimal" required></label>
       <button type="submit">Save</button></form>
   </details>{{else}}<details class="key-actions add-form"><summary>Add member</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="zset-add">
       <label>Member <input name="member" class="mono" required></label>
       <label>Score <input name="score" class="mono" inputmode="decimal" required></label>
       <button type="submit">Save</button></form>
   </details>{{end}}
-  {{template "find-box" .K}}
+  {{template "find-box" .}}
   {{template "pager" .}}
 </div>{{end}}
 
@@ -129,10 +129,10 @@
   <div class="chart-wrap">{{template "timeline" .Timeline}}</div>
   <table class="key-table"><thead><tr><th scope="col">ID</th><th scope="col">Fields</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
   {{range .Rows}}<tr><td class="mono stream-id">{{.ID}}</td><td class="data">{{range .Fields}}<span class="chip">{{.Name}}={{.Value}}</span> {{end}}</td>
-    <td class="row-actions"><form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="stream-del"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">Delete</button></form></td></tr>
+    <td class="row-actions"><form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="db" value="{{$.DB}}"><input type="hidden" name="kind" value="stream-del"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">Delete</button></form></td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Add entry</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="stream-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="stream-add">
       {{template "stream-pairs"}}
       <button type="submit">Save</button></form>
   </details>
@@ -147,7 +147,7 @@
   <div class="key-card"><dl><div><dt>PFCOUNT</dt><dd class="pfcount">{{.Count}}</dd></div></dl></div>
   <p class="muted">A HyperLogLog estimates the number of distinct elements added; it cannot list them.</p>
   <details class="key-actions add-form"><summary>Add element</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hll-add">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="hll-add">
       <label>Element <input name="element" class="mono" required></label>
       <button type="submit">Save</button></form>
   </details>
@@ -160,23 +160,23 @@
 {{define "key-ops"}}<div class="key-ops">
   {{if or (eq .Header.Type "string") (eq .Header.Type "hash") (eq .Header.Type "list") (eq .Header.Type "set") (eq .Header.Type "zset")}}<div class="key-actions whole-edit" data-edit-scope>
     <div class="edit-slot"></div>
-    <button type="button" class="secondary" data-whole-open hx-get="/key/whole?k={{.K}}" hx-target="previous .edit-slot" hx-swap="innerHTML">Edit as text</button>
+    <button type="button" class="secondary" data-whole-open hx-get="/key/whole?k={{.K}}&amp;db={{.DB}}" hx-target="previous .edit-slot" hx-swap="innerHTML">Edit as text</button>
   </div>{{end}}
   <details class="key-actions add-form"><summary>Expiry</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="ttl-set"><input type="hidden" name="oldttl" value="{{.TTLState}}">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="ttl-set"><input type="hidden" name="oldttl" value="{{.TTLState}}">
       <label>Seconds from now <input name="seconds" class="mono" inputmode="numeric"></label>
       <label>or at Unix time <input name="at" class="mono" inputmode="numeric"></label>
       <button type="submit">Save</button></form>
-    {{if eq .TTLState "expiring"}}<form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="ttl-remove"><button type="submit" class="secondary">Remove expiry</button></form>{{end}}
+    {{if eq .TTLState "expiring"}}<form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="ttl-remove"><button type="submit" class="secondary">Remove expiry</button></form>{{end}}
   </details>
   <details class="key-actions add-form"><summary>Rename</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="rename">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="rename">
       <label>New name <input name="newname" class="mono" required></label>
       <label class="check"><input type="checkbox" name="replace" value="on"> Replace an existing key</label>
       <button type="submit">Save</button></form>
   </details>
   <details class="key-actions add-form"><summary>Delete</summary>
-    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="delete"><input type="hidden" name="oldtype" value="{{.Header.Type}}">
+    <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="delete"><input type="hidden" name="oldtype" value="{{.Header.Type}}">
       <button type="submit" class="secondary">Delete this key</button></form>
   </details>
 </div>{{end}}

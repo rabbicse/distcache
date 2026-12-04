@@ -270,13 +270,13 @@ func TestSmoke(t *testing.T) {
 		}
 	})
 	step("edit", func(t *testing.T) {
-		q := url.Values{"k": {enc}, "kind": {"hash"}, "field": {"f"}}
+		q := url.Values{"k": {enc}, "kind": {"hash"}, "field": {"f"}, "db": {"0"}}
 		code, form := web.get("/key/form?" + q.Encode())
 		sum := oldSumRe.FindStringSubmatch(form)
 		if code != 200 || sum == nil {
 			t.Fatalf("GET /key/form: %d, no oldsum", code)
 		}
-		code, frag := web.post("/key/edit", url.Values{"k": {enc}, "kind": {"hash-set"}, "field": {"f"}, "value": {"new"}, "oldsum": {html.UnescapeString(sum[1])}})
+		code, frag := web.post("/key/edit", url.Values{"k": {enc}, "db": {"0"}, "kind": {"hash-set"}, "field": {"f"}, "value": {"new"}, "oldsum": {html.UnescapeString(sum[1])}})
 		id := confirmIDRe.FindStringSubmatch(frag)
 		if code != 200 || id == nil {
 			t.Fatalf("POST /key/edit: %d, no confirm id", code)

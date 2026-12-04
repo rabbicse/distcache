@@ -29,6 +29,7 @@ func hget(t *testing.T, s *session, key, field string) string {
 	return string(dataDo(t, s, "HGET", key, field).Str)
 }
 
+// TestPending_SingleUse checks that a pending plan can be taken once.
 func TestPending_SingleUse(t *testing.T) {
 	s := &session{}
 	id := s.putPending(edit.Plan{Key: "k"}, 0, time.Now())
@@ -40,6 +41,8 @@ func TestPending_SingleUse(t *testing.T) {
 	}
 }
 
+// TestPending_Expires checks that a pending plan expires just after five
+// minutes.
 func TestPending_Expires(t *testing.T) {
 	s := &session{}
 	now := time.Now()
@@ -53,6 +56,8 @@ func TestPending_Expires(t *testing.T) {
 	}
 }
 
+// TestPending_CapEvictsOldest checks that the 33rd pending plan evicts the
+// oldest only.
 func TestPending_CapEvictsOldest(t *testing.T) {
 	s := &session{}
 	now := time.Now()
@@ -71,6 +76,7 @@ func TestPending_CapEvictsOldest(t *testing.T) {
 	}
 }
 
+// TestRunPlan_Applies checks that a plan whose guard holds runs.
 func TestRunPlan_Applies(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -83,6 +89,8 @@ func TestRunPlan_Applies(t *testing.T) {
 	}
 }
 
+// TestRunPlan_GuardMismatch checks that a failed guard is a conflict and
+// leaves no WATCH or MULTI behind.
 func TestRunPlan_GuardMismatch(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "other")
@@ -99,6 +107,8 @@ func TestRunPlan_GuardMismatch(t *testing.T) {
 	}
 }
 
+// TestRunPlan_WriteBetweenWatchAndExec checks that a write landing after the
+// guard read aborts the EXEC.
 func TestRunPlan_WriteBetweenWatchAndExec(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -122,6 +132,8 @@ func TestRunPlan_WriteBetweenWatchAndExec(t *testing.T) {
 	}
 }
 
+// TestRunPlan_TypeChangedIsConflict checks that a key of another type is a
+// conflict, not a WRONGTYPE error.
 func TestRunPlan_TypeChangedIsConflict(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "h", "x")
@@ -134,6 +146,8 @@ func TestRunPlan_TypeChangedIsConflict(t *testing.T) {
 	}
 }
 
+// TestRunPlan_PinnedToPlanDB checks that a plan runs in its own database and
+// leaves the selection alone.
 func TestRunPlan_PinnedToPlanDB(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SELECT", "2")
@@ -157,6 +171,8 @@ func TestRunPlan_PinnedToPlanDB(t *testing.T) {
 	}
 }
 
+// TestRunPlan_ServerErrorShown checks that an error reply such as OOM comes
+// back as ServerErr.
 func TestRunPlan_ServerErrorShown(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
@@ -186,6 +202,8 @@ func renamePlan(t *testing.T, old, nf string) edit.Plan {
 	return p
 }
 
+// TestRunPlan_RenameFieldUsesGuardValue checks that a field rename writes the
+// value the guard read.
 func TestRunPlan_RenameFieldUsesGuardValue(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "val", "keep", "1")
@@ -201,6 +219,8 @@ func TestRunPlan_RenameFieldUsesGuardValue(t *testing.T) {
 	}
 }
 
+// TestRunPlan_RenameKeepsLiteralPlaceholderName checks that a new field
+// literally named <value> is not substituted.
 func TestRunPlan_RenameKeepsLiteralPlaceholderName(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "val")
@@ -213,6 +233,8 @@ func TestRunPlan_RenameKeepsLiteralPlaceholderName(t *testing.T) {
 	}
 }
 
+// TestRunPlan_PlaceholderValueNotSubstitutedElsewhere checks that a typed
+// value of <value> is written as is.
 func TestRunPlan_PlaceholderValueNotSubstitutedElsewhere(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "<value>")
@@ -229,6 +251,7 @@ func TestRunPlan_PlaceholderValueNotSubstitutedElsewhere(t *testing.T) {
 	}
 }
 
+// TestRunPlan_SessionClosed checks that a closed session refuses to run.
 func TestRunPlan_SessionClosed(t *testing.T) {
 	e := newConsoleEnv(t)
 	closeSession(e.s)
@@ -237,6 +260,8 @@ func TestRunPlan_SessionClosed(t *testing.T) {
 	}
 }
 
+// TestCloseSession_ClearsPending checks that closing a session drops its
+// pending plans.
 func TestCloseSession_ClearsPending(t *testing.T) {
 	e := newConsoleEnv(t)
 	id := e.s.putPending(edit.Plan{}, 0, time.Now())
@@ -257,6 +282,8 @@ func zsetRenamePlan(t *testing.T, old, nm string) edit.Plan {
 	return p
 }
 
+// TestRunPlan_ZsetRenameKeepsScore checks that a member rename keeps the
+// score the guard read.
 func TestRunPlan_ZsetRenameKeepsScore(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "ZADD", "z", "2.5", "m", "1", "other")
@@ -272,6 +299,8 @@ func TestRunPlan_ZsetRenameKeepsScore(t *testing.T) {
 	}
 }
 
+// TestRunPlan_ZsetRenameKeepsLiteralPlaceholderName checks that a new member
+// literally named <value> is not substituted.
 func TestRunPlan_ZsetRenameKeepsLiteralPlaceholderName(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "ZADD", "z", "7", "m")

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -157,6 +158,9 @@ func (b *editBrowser) formOldSum(query url.Values) string {
 func (b *editBrowser) save(key string, form url.Values) string {
 	b.t.Helper()
 	form.Set("k", encodeEditKey(key))
+	if !form.Has("db") {
+		form.Set("db", "0")
+	}
 	code, body := b.post("/key/edit", form)
 	m := editConfirmIDRe.FindStringSubmatch(body)
 	if code != http.StatusOK || m == nil {
@@ -182,15 +186,17 @@ func (b *editBrowser) editOK(key string, form url.Values) {
 // encodeEditKey is the console's URL form of a key name.
 func encodeEditKey(key string) string { return base64.RawURLEncoding.EncodeToString([]byte(key)) }
 
-// hashForm is the /key/form query of one hash field.
+// hashForm is the /key/form query of one hash field in db0.
 func hashForm(key, field string) url.Values {
-	return url.Values{"k": {encodeEditKey(key)}, "kind": {"hash"}, "field": {field}}
+	return url.Values{"k": {encodeEditKey(key)}, "kind": {"hash"}, "field": {field}, "db": {"0"}}
 }
 
 // TestWebEdit_ConcurrentWriterConflicts races a RESP writer incrementing a
 // hash field against console edits of the same field. Every confirm either
 // applies or reports the conflict, and no increment is ever lost: each reply
 // the writer saw is the previous one plus one, or an applied set plus one.
+// On odd rounds the test itself increments the field between Save and
+// Confirm, so those rounds always conflict while the writer keeps racing.
 func TestWebEdit_ConcurrentWriterConflicts(t *testing.T) {
 	ctx := context.Background()
 	wp := freePort(t)
@@ -200,6 +206,9 @@ func TestWebEdit_ConcurrentWriterConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// mu orders the increments with their replies: each HINCRBY and the
+	// append of its reply happen under it, by the writer or the test.
+	var mu sync.Mutex
 	var replies []int64
 	var writerErr error
 	var paused atomic.Bool // set on even rounds so those edits can apply
@@ -216,12 +225,16 @@ func TestWebEdit_ConcurrentWriterConflicts(t *testing.T) {
 				time.Sleep(time.Millisecond)
 				continue
 			}
+			mu.Lock()
 			n, err := p.rc.HIncrBy(ctx, "h", "f", 1).Result()
+			if err == nil {
+				replies = append(replies, n)
+			}
+			mu.Unlock()
 			if err != nil {
 				writerErr = err
 				return
 			}
-			replies = append(replies, n)
 		}
 	}()
 
@@ -234,9 +247,23 @@ func TestWebEdit_ConcurrentWriterConflicts(t *testing.T) {
 		sum := b.formOldSum(hashForm("h", "f"))
 		val := k * 1_000_000
 		id := b.save("h", url.Values{"kind": {"hash-set"}, "field": {"f"}, "value": {strconv.FormatInt(val, 10)}, "oldsum": {sum}})
-		time.Sleep(2 * time.Millisecond) // on odd rounds, let the writer move the field under the open edit
+		racing := k%2 == 1
+		if racing {
+			// Move the field under the open edit, so this round must conflict.
+			mu.Lock()
+			n, err := p.rc.HIncrBy(ctx, "h", "f", 1).Result()
+			if err == nil {
+				replies = append(replies, n)
+			}
+			mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		code, body := b.confirm(id)
 		switch {
+		case code == http.StatusOK && racing:
+			t.Fatalf("round %d: confirm applied although the field changed after Save", k)
 		case code == http.StatusOK:
 			applied = append(applied, val)
 		case code == http.StatusConflict && strings.Contains(body, editConflictText):
@@ -250,6 +277,9 @@ func TestWebEdit_ConcurrentWriterConflicts(t *testing.T) {
 	<-done
 	if writerErr != nil {
 		t.Fatalf("writer: %v", writerErr)
+	}
+	if conflicts < rounds/2 {
+		t.Fatalf("%d conflicts, want at least the %d racing rounds", conflicts, rounds/2)
 	}
 	if len(applied)+conflicts != rounds {
 		t.Fatalf("applied %d + conflicts %d != %d rounds", len(applied), conflicts, rounds)
@@ -308,7 +338,7 @@ func TestWebEdit_SurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sum := b.formOldSum(url.Values{"k": {encodeEditKey("s")}, "kind": {"string"}})
+	sum := b.formOldSum(url.Values{"k": {encodeEditKey("s")}, "kind": {"string"}, "db": {"0"}})
 	b.editOK("s", url.Values{"kind": {"string-set"}, "value": {"edited-string"}, "oldsum": {sum}})
 	sum = b.formOldSum(hashForm("h", "f"))
 	b.editOK("h", url.Values{"kind": {"hash-set"}, "field": {"f"}, "value": {"edited-field"}, "oldsum": {sum}})

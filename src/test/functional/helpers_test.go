@@ -212,7 +212,7 @@ func encodeKey(key string) string { return base64.RawURLEncoding.EncodeToString(
 // and returns the form body and its guard checksum.
 func (cc *consoleClient) loadField(key, field string) (form, oldSum string) {
 	cc.t.Helper()
-	q := url.Values{"k": {encodeKey(key)}, "kind": {"hash"}, "field": {field}}
+	q := url.Values{"k": {encodeKey(key)}, "kind": {"hash"}, "field": {field}, "db": {"0"}}
 	code, form := cc.get("/key/form?" + q.Encode())
 	m := consoleOldSumRe.FindStringSubmatch(form)
 	if code != http.StatusOK || m == nil {
@@ -225,6 +225,9 @@ func (cc *consoleClient) loadField(key, field string) (form, oldSum string) {
 func (cc *consoleClient) save(key string, form url.Values) (body, id string) {
 	cc.t.Helper()
 	form.Set("k", encodeKey(key))
+	if !form.Has("db") {
+		form.Set("db", "0")
+	}
 	code, body := cc.post("/key/edit", form)
 	m := consoleConfirmRe.FindStringSubmatch(body)
 	if code != http.StatusOK || m == nil {

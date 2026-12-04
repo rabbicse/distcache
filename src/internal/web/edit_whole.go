@@ -1,5 +1,5 @@
-// The whole-value editor's web side: GET /key/whole reads a small key and
-// returns its editor, loadWhole is the read shared with the Confirm guard,
+// The whole-value editor's web side: GET /key/whole reads a small key, in
+// the database named by the db parameter, and returns its editor, loadWhole is the read shared with the Confirm guard,
 // and wholeConfirmView turns a Saved text into the diff shown for approval.
 
 package web
@@ -224,6 +224,8 @@ func wholeGuardRead(exec execFunc, p edit.Plan) (resp.Value, error) {
 type wholeEditorView struct {
 	K, Type, Text, OldSum string
 	ExpireAt              int64
+	// DB is the database the key was read from.
+	DB int
 }
 
 // handleKeyWhole answers GET /key/whole with the editor for the key, or the
@@ -240,7 +242,13 @@ func (c *Console) handleKeyWhole(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Invalid key parameter"})
 		return
 	}
-	l, err := loadWhole(s.do, key)
+	db, ok := parseDB(r.URL.Query().Get("db"))
+	if !ok {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: invalidDBText})
+		return
+	}
+	d := s.in(db)
+	l, err := loadWhole(d.do, key)
 	if err != nil {
 		c.log.Warn("web key whole", "err", err)
 		c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that key."})
@@ -248,7 +256,7 @@ func (c *Console) handleKeyWhole(w http.ResponseWriter, r *http.Request) {
 	}
 	switch l.Refusal {
 	case wholeGone:
-		c.editMsg(w, http.StatusConflict, "edit-message", editMessage{Text: changedText})
+		c.conflict(w, key, "")
 	case wholeTooBig:
 		c.editMsg(w, http.StatusOK, "edit-message", editMessage{Text: wholeTooBigText})
 	case wholeFieldTTL:
@@ -259,7 +267,7 @@ func (c *Console) handleKeyWhole(w http.ResponseWriter, r *http.Request) {
 		c.renderFragment(w, "form-open-console", cv)
 	default:
 		if l.Whole.Type == "zset" {
-			if geo, err := isGeo(s, key); err != nil {
+			if geo, err := isGeo(d, key); err != nil {
 				c.log.Warn("web key whole geo", "err", err)
 				c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that key."})
 				return
@@ -268,7 +276,7 @@ func (c *Console) handleKeyWhole(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		c.renderFragment(w, "whole-editor", wholeEditorView{K: enc, Type: l.Whole.Type, Text: l.Text, OldSum: l.Sum, ExpireAt: l.ExpireAt})
+		c.renderFragment(w, "whole-editor", wholeEditorView{K: enc, DB: db, Type: l.Whole.Type, Text: l.Text, OldSum: l.Sum, ExpireAt: l.ExpireAt})
 	}
 }
 
@@ -279,7 +287,7 @@ const wholeDiffMax = 200
 // the posted text against the key as it is now, and one summary line per
 // command. It returns a message instead when the key changed or nothing does.
 func (c *Console) wholeConfirm(s *session, db int, plan edit.Plan, oldSum, expireAt, text string) (*editConfirmView, string, int) {
-	l, err := loadWhole(func(args ...string) (resp.Value, error) { return s.doInDB(db, args...) }, plan.Key)
+	l, err := loadWhole(s.in(db).do, plan.Key)
 	if err != nil {
 		c.log.Warn("web key whole", "err", err)
 		return nil, "The change could not be prepared.", http.StatusInternalServerError

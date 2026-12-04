@@ -102,7 +102,7 @@ func (lc *loadConsole) do(method, path string, form url.Values) (int, string, er
 // returns the value n it read, the value val it tried to set and whether the
 // edit was applied (false means the guard refused it as changed).
 func (lc *loadConsole) setField(key, field string) (seen, val int64, applied bool, err error) {
-	q := url.Values{"k": {base64.RawURLEncoding.EncodeToString([]byte(key))}, "kind": {"hash"}, "field": {field}}
+	q := url.Values{"k": {base64.RawURLEncoding.EncodeToString([]byte(key))}, "kind": {"hash"}, "field": {field}, "db": {"0"}}
 	code, form, err := lc.do(http.MethodGet, "/key/form?"+q.Encode(), nil)
 	if err != nil {
 		return 0, 0, false, err
@@ -117,7 +117,7 @@ func (lc *loadConsole) setField(key, field string) (seen, val int64, applied boo
 	}
 	val = n + consoleSetJump
 	code, body, err := lc.do(http.MethodPost, "/key/edit", url.Values{
-		"k": {base64.RawURLEncoding.EncodeToString([]byte(key))}, "kind": {"hash-set"}, "field": {field},
+		"k": {base64.RawURLEncoding.EncodeToString([]byte(key))}, "db": {"0"}, "kind": {"hash-set"}, "field": {field},
 		"value": {strconv.FormatInt(val, 10)}, "oldsum": {html.UnescapeString(sum[1])},
 	})
 	if err != nil {
