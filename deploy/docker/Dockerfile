@@ -15,7 +15,7 @@
 # cross-compiles, so a multi-architecture build (make docker-multiarch) needs
 # no emulation. The result is one static binary on a distroless base, running
 # as an unprivileged user with /data as its only writable path.
-FROM --platform=$BUILDPLATFORM golang:1.27.3@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 ARG TARGETOS
 ARG TARGETARCH
 # Optional: --build-arg VERSION=1.2.0 stamps the version the server reports.
