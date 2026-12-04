@@ -95,39 +95,108 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 	if len(cmds) == 0 || !p.everActive.Load() {
 		return
 	}
+	wrap = wrap || len(cmds) > 1
+	bp := getEncodeBuf()
+	buf := encodeUnit((*bp)[:selectRoom], cmds, wrap)
 	inline := p.server.cfg.AppendFsync == "always"
 	if inline {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.active() {
+	if p.active() {
+		from := selectRoom
+		if cmds[0].db != p.lastDB {
+			from = putSelect(buf, cmds[0].db)
+		}
+		p.lastDB = cmds[len(cmds)-1].db
+		// One contiguous feed: one AOF write in always mode.
+		p.feedLocked(buf[from:], inline)
+	}
+	p.mu.Unlock()
+	// feedLocked copies every byte it keeps and the inline AOF write is
+	// synchronous, so the buffer can be reused once mu is released.
+	*bp = buf
+	putEncodeBuf(bp)
+}
+
+// selectRoom is the headroom at the front of every encode buffer; the longest
+// SELECT frame (a 19-digit db) is 42 bytes.
+const selectRoom = 64
+
+// selectFrames holds the pre-encoded SELECT frames for databases 0-15.
+var selectFrames = func() (f [16][]byte) {
+	for i := range f {
+		f[i] = resp.AppendCommand(nil, bSelect, []byte(strconv.Itoa(i)))
+	}
+	return f
+}()
+
+// bSelect is the SELECT command name.
+var bSelect = []byte("SELECT")
+
+// putSelect writes the SELECT db frame into buf so that it ends at index
+// selectRoom, and returns the index where it starts.
+func putSelect(buf []byte, db int) int {
+	if uint(db) < uint(len(selectFrames)) {
+		f := selectFrames[db]
+		start := selectRoom - len(f)
+		copy(buf[start:selectRoom], f)
+		return start
+	}
+	var digits [20]byte
+	var frame [selectRoom]byte
+	f := resp.AppendCommand(frame[:0], bSelect, strconv.AppendInt(digits[:0], int64(db), 10))
+	start := selectRoom - len(f)
+	copy(buf[start:selectRoom], f)
+	return start
+}
+
+// encodeUnit appends the RESP encoding of cmds to dst, which already holds
+// selectRoom bytes of headroom. It appends MULTI when wrap, a SELECT before
+// each command whose db differs from the previous command's (never before
+// cmds[0]; the caller prepends that one with putSelect), and EXEC when wrap.
+func encodeUnit(dst []byte, cmds []propagatedCommand, wrap bool) []byte {
+	if wrap {
+		dst = resp.AppendCommand(dst, bMulti)
+	}
+	for i, c := range cmds {
+		if i > 0 && c.db != cmds[i-1].db {
+			dst = resp.AppendCommand(dst, bSelect, []byte(strconv.Itoa(c.db)))
+		}
+		dst = resp.AppendCommand(dst, c.args...)
+	}
+	if wrap {
+		dst = resp.AppendCommand(dst, bExec)
+	}
+	return dst
+}
+
+// encodeBufs pools the buffers units are encoded into.
+var encodeBufs = sync.Pool{New: func() any {
+	b := make([]byte, 0, 512)
+	return &b
+}}
+
+// poisonEncodeBufs is a test hook: returned buffers are filled with 0xEE so a
+// use after release shows up as garbage.
+var poisonEncodeBufs atomic.Bool
+
+// getEncodeBuf returns an empty pooled encode buffer.
+func getEncodeBuf() *[]byte { return encodeBufs.Get().(*[]byte) }
+
+// putEncodeBuf returns bp to the pool, dropping buffers over 64 KiB.
+func putEncodeBuf(bp *[]byte) {
+	if cap(*bp) > 64<<10 {
 		return
 	}
-	var buf []byte
-	if len(cmds) > 1 {
-		wrap = true
-	}
-	if wrap {
-		// The SELECT must precede MULTI.
-		if cmds[0].db != p.lastDB {
-			buf = resp.AppendCommand(buf, []byte("SELECT"), []byte(strconv.Itoa(cmds[0].db)))
-			p.lastDB = cmds[0].db
+	if poisonEncodeBufs.Load() {
+		b := (*bp)[:cap(*bp)]
+		for i := range b {
+			b[i] = 0xEE
 		}
-		buf = resp.AppendCommand(buf, bMulti)
 	}
-	for _, c := range cmds {
-		if c.db != p.lastDB {
-			buf = resp.AppendCommand(buf, []byte("SELECT"), []byte(strconv.Itoa(c.db)))
-			p.lastDB = c.db
-		}
-		buf = resp.AppendCommand(buf, c.args...)
-	}
-	if wrap {
-		buf = resp.AppendCommand(buf, bExec)
-	}
-	p.feedLocked(buf, inline)
+	encodeBufs.Put(bp)
 }
 
 // feedRaw forwards bytes received from our master verbatim (replica side),
