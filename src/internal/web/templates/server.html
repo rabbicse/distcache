@@ -1,0 +1,25 @@
+{{define "server"}}<section class="server">
+  <nav class="explore-tabs" aria-label="Server pages">
+    <a href="/server/slowlog"{{if eq .Tab "slowlog"}} aria-current="page"{{end}}>Slow log</a>
+    <a href="/server/clients"{{if eq .Tab "clients"}} aria-current="page"{{end}}>Clients</a>
+    <a href="/server/config"{{if eq .Tab "config"}} aria-current="page"{{end}}>Config</a>
+    <a href="/server/replication"{{if eq .Tab "replication"}} aria-current="page"{{end}}>Replication</a>
+    <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
+  </nav>
+  <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
+  {{if eq .Tab "slowlog"}}<form class="key-filter" hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML">
+    <input type="hidden" name="kind" value="slowlog-reset">
+    <button type="submit" class="secondary">Reset</button>
+  </form>
+  {{end}}<div class="server-body"{{if .Stream}} hx-ext="sse" sse-connect="{{.Stream}}" sse-swap="update"{{end}}>{{.Body}}</div>
+</section>{{end}}
+
+{{define "server-slowlog-body"}}<p class="muted">Commands slower than <a href="/server/config?q=slowlog" class="mono">slowlog-log-slower-than</a> <span class="mono">{{.Threshold}}</span> µs are kept, up to <a href="/server/config?q=slowlog" class="mono">slowlog-max-len</a> <span class="mono">{{.MaxLen}}</span> entries. Newest first.</p>
+{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else if not .Rows}}<p class="muted">The slow log is empty.</p>{{else}}<table class="slowlog">
+  <thead><tr><th>ID</th><th>Time</th><th>Duration</th><th>Command</th><th>Client</th><th>Name</th></tr></thead>
+  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td>{{.Time}}</td><td>{{.Duration}}</td><td class="mono slowlog-cmd">{{.Command}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td></tr>{{end}}</tbody>
+</table>{{end}}{{end}}
+
+{{define "server-clients-body"}}<p class="muted">The client list is coming soon.</p>{{end}}
+
+{{define "server-replication-body"}}<p class="muted">Role: <span class="mono">{{.Role}}</span>. Replication details are coming soon.</p>{{end}}

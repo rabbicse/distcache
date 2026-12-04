@@ -253,3 +253,9 @@ button.secondary { background: var(--surface); color: var(--text); border: 1px s
    cells use break-word, which does not. Very long names wrap at the cap. */
 .key-table td.hash-field, .key-table td.set-member, .key-table td.zset-member { overflow-wrap: break-word; min-width: 6ch; max-width: 24rem; }
 .key-table tr > td:first-child:not(.data) { white-space: nowrap; }
+
+/* Server section: slow log table */
+.server { display: grid; gap: 12px; }
+.slowlog { width: 100%; border-collapse: collapse; }
+.slowlog th, .slowlog td { padding: 4px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+.slowlog-cmd { overflow-wrap: anywhere; }
