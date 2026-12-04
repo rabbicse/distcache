@@ -254,8 +254,16 @@ The table view is always there.
 ![Hash row in edit mode, with the confirm panel showing the command it will run](../assets/screenshots/edit.png)
 
 Keys can be changed from the key pages. Nothing runs when you press Save: the
-page first shows a confirm panel listing the exact commands, and only
-Confirm runs them.
+page first shows a confirm panel listing the exact commands and the database
+they run in ("in db 3"), and only Confirm runs them.
+
+**Which database.** A key page remembers the database it was opened in, and
+every form on it carries that database. If you switch to another database
+(with the selector, or `SELECT` in the console, in this tab or another)
+before pressing Save, Save refuses with "changed since you opened it,
+reload"; reload the page to edit the key in the database now selected. A
+change you already saved runs in the database it was saved for, even if you
+switch before pressing Confirm.
 
 **Rows.** Each row has an Edit button. The row's form is loaded from the
 server when you click, so the page never carries the values themselves. For
@@ -272,7 +280,10 @@ browser session that created it, and expires after 5 minutes. When an
 element or key change is a single command, the panel also offers Open in
 console, which puts the command in the Console's box without running it; a
 flush and Edit as text do not offer it. Removing the last
-element of a collection deletes the key, and the panel says so.
+element of a collection deletes the key, and the panel says so. A conflict
+offers Reload (the key page again) and Cancel. If Confirm fails part way, for
+example because the server went away, the page says "The change may or may
+not have been applied — reload the key."; check the key before trying again.
 
 **Edit as text.** A string, hash, list, set or sorted set key of up to 1,000
 elements and 64 KB can be edited as one block of text; the confirm panel shows
@@ -288,15 +299,25 @@ counts as a conflict.
 that works at any size, including collections too big to page. New key (on the
 Keys page) creates a key of type string, hash, list, set, sorted set, stream or
 HyperLogLog with a first element and an optional
-expiry. Every key page has Expiry (set in seconds or at a Unix time, or
-remove it), Rename and Delete. Rename uses `RENAMENX` unless you tick
+expiry. Adding a hash field, set member, sorted-set member or place to a key
+that was deleted after you opened its page creates the key again, with just
+that element, as the same command would in Redis (a list push, stream entry
+or HyperLogLog element is refused as a conflict instead). Every key page has Expiry (seconds from now, or a Unix time, not both;
+a time already past deletes the key, and the confirm panel warns about it),
+remove the expiry, Rename and Delete. Rename uses `RENAMENX` unless you tick
 "Replace an existing key"; when the name is taken it says "a key with that
-name already exists". Sorted-set scores and member names and geo positions can be
-edited, stream entries can be added or deleted, and HyperLogLog elements can
-be added.
+name already exists". A hash field's form can also rename the field and set
+or remove the field's own expiry (empty or 0 removes it). Sorted-set scores
+and member names and geo positions can be edited, stream entries can be added
+or deleted, and HyperLogLog elements can be added. Renaming a hash field or a
+sorted-set member never overwrites another one: if the new name exists, Save
+says "a field with that name already exists" (or "a member …"), and if it
+appears before Confirm, Confirm reports a conflict.
 
 **Flush.** The Keyspace page has FLUSHDB and FLUSHALL. FLUSHDB needs `db<N>`
-typed (for example `db3`), FLUSHALL needs `all`; the confirm panel follows.
+typed (for example `db3`), FLUSHALL needs `all`; the confirm panel follows
+and says how many keys go. A database number the server does not have is
+refused at Save.
 
 **Audit log.** Each Confirm that ran its plan, whether the change applied or the server
 refused it, writes one line, message `web edit`, with the
