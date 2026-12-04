@@ -90,6 +90,26 @@ func startProc(t *testing.T, dir string, args ...string) *proc {
 // its first argument; the flags after it override the file.
 func startProcConf(t *testing.T, dir, conf string, args ...string) *proc {
 	t.Helper()
+	password := ""
+	if i := slices.Index(args, "--requirepass"); i >= 0 && i+1 < len(args) {
+		password = args[i+1]
+	}
+	return launchProc(t, dir, conf, nil, password, false, args...)
+}
+
+// startProcEnv is startProc with extra environment entries (NAME=value) and
+// the password the client authenticates with ("" for none). The server counts
+// as ready on PONG or on a NOAUTH reply to PING, so a test can start a server
+// whose password the client does not know.
+func startProcEnv(t *testing.T, dir string, env []string, password string, args ...string) *proc {
+	t.Helper()
+	return launchProc(t, dir, "", env, password, true, args...)
+}
+
+// launchProc starts the server binary on a free port and waits up to 10 s for
+// it to be ready: PONG, or also NOAUTH when readyOnNoAuth is set.
+func launchProc(t *testing.T, dir, conf string, env []string, password string, readyOnNoAuth bool, args ...string) *proc {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -106,28 +126,60 @@ func startProcConf(t *testing.T, dir, conf string, args ...string) *proc {
 		all = append(all, "--web-port", "0") // keep the web console off unless the test asks for it
 	}
 	p := &proc{cmd: exec.Command(serverBinary(t), all...), log: &syncBuffer{}}
+	p.cmd.Env = append(os.Environ(), env...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	opts := &redis.Options{Addr: "127.0.0.1:" + strconv.Itoa(port), PoolSize: 16, MaxRetries: -1}
-	if i := slices.Index(args, "--requirepass"); i >= 0 && i+1 < len(args) {
-		opts.Password = args[i+1]
-	}
-	p.rc = redis.NewClient(opts)
+	p.rc = redis.NewClient(&redis.Options{Addr: "127.0.0.1:" + strconv.Itoa(port), PoolSize: 16, MaxRetries: -1, Password: password})
 	t.Cleanup(func() {
 		_ = p.rc.Close()         // best-effort: teardown
 		_ = p.cmd.Process.Kill() // no-op if already dead
 		_, _ = p.cmd.Process.Wait()
 	})
 	deadline := time.Now().Add(10 * time.Second)
-	for p.rc.Ping(context.Background()).Err() != nil {
+	for {
+		err := p.rc.Ping(context.Background()).Err()
+		if err == nil || (readyOnNoAuth && strings.HasPrefix(err.Error(), "NOAUTH")) {
+			return p
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("server did not answer PING within 10s; log:\n%s", p.log)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return p
+}
+
+// runExpectExit runs the server binary with env added to the environment and
+// args after a free port, for a configuration it must refuse. It fails the
+// test when the process is still running after 5 s, and returns what the
+// process wrote to standard error and its exit code.
+func runExpectExit(t *testing.T, env []string, args ...string) (stderr string, code int) {
+	t.Helper()
+	cmd := exec.Command(serverBinary(t), append([]string{"--port", "0", "--web-port", "0"}, args...)...)
+	cmd.Env = append(os.Environ(), env...)
+	var errBuf syncBuffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if ee, ok := err.(*exec.ExitError); ok {
+			return errBuf.String(), ee.ExitCode()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return errBuf.String(), 0
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill() // best-effort: the process should have exited
+		<-done
+		t.Fatalf("server did not exit within 5s; stderr:\n%s", errBuf.String())
+		return "", -1
+	}
 }
 
 // quietLogger drops go-redis's internal log lines; the crash test makes it
