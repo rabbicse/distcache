@@ -181,6 +181,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /key", c.handleKey)
 	c.mux.HandleFunc("GET /keys/new", c.handleKeysNew)
 	c.mux.HandleFunc("GET /key/find", c.handleKeyFind)
+	c.mux.HandleFunc("GET /key/form", c.handleKeyForm)
 	c.mux.HandleFunc("POST /key/edit", c.handleEditSave)
 	c.mux.HandleFunc("POST /key/confirm", c.handleEditConfirm)
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)

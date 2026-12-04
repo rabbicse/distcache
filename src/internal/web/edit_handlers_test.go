@@ -57,8 +57,12 @@ func TestEdit_HashFieldFlow(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "old")
 	page := getBody(e, "/key?k="+encodeKey("h"))
-	if want := `name="oldsum" value="` + sumOf("old") + `"`; !strings.Contains(page, want) {
-		t.Fatalf("key page lacks %s", want)
+	if strings.Contains(page, "oldsum") || strings.Contains(page, ">old<") && strings.Contains(page, "<textarea") {
+		t.Fatalf("key page embeds the edit form: %s", page)
+	}
+	form := getBody(e, formPath("hash", "h", "field", "f"))
+	if want := `name="oldsum" value="` + sumOf("old") + `"`; !strings.Contains(form, want) || !strings.Contains(form, "old</textarea>") {
+		t.Fatalf("form lacks %s: %s", want, form)
 	}
 	rec, id := e.saveEdit(t, "h", url.Values{"kind": {"hash-set"}, "field": {"f"}, "value": {"new"}, "oldsum": {sumOf("old")}})
 	if rec.Code != 200 || id == "" || !strings.Contains(rec.Body.String(), "HSET h f new") {
@@ -172,12 +176,15 @@ func TestEdit_StringTooLarge(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SET", "big", strings.Repeat("x", 70000))
 	body := getBody(e, "/key?k="+encodeKey("big"))
-	if strings.Contains(body, `value="string-set"`) || !strings.Contains(body, "too large to edit here") {
-		t.Fatal("large string offers a form or lacks the note")
+	if strings.Contains(body, "data-edit-open") || !strings.Contains(body, "too large to edit here") {
+		t.Fatal("large string offers an Edit button or lacks the note")
 	}
 	dataDo(t, e.s, "SET", "small", "hello")
-	if body := getBody(e, "/key?k="+encodeKey("small")); !strings.Contains(body, `value="string-set"`) {
-		t.Fatal("small string has no edit form")
+	if body := getBody(e, "/key?k="+encodeKey("small")); !strings.Contains(body, "data-edit-open") {
+		t.Fatal("small string has no Edit button")
+	}
+	if body := getBody(e, formPath("string", "small")); !strings.Contains(body, `value="string-set"`) {
+		t.Fatalf("small string form: %s", body)
 	}
 }
 
@@ -277,7 +284,7 @@ func TestEdit_LongStringsGetForm(t *testing.T) {
 	for _, n := range []int{1000, 60000} {
 		key := "str" + strconv.Itoa(n)
 		dataDo(t, e.s, "SET", key, strings.Repeat("a", n))
-		if body := getBody(e, "/key?k="+encodeKey(key)); !strings.Contains(body, `value="string-set"`) {
+		if body := getBody(e, formPath("string", key)); !strings.Contains(body, `value="string-set"`) {
 			t.Fatalf("%d-char string has no edit form", n)
 		}
 	}
@@ -332,10 +339,18 @@ func TestEdit_FindByNameLargeHash(t *testing.T) {
 		t.Fatal("hash page has no find box")
 	}
 	body := getBody(e, "/key/find?k="+encodeKey("big")+"&name=f19999")
-	if !strings.Contains(body, "data-edit-open") || !strings.Contains(body, "f19999") || !strings.Contains(body, `value="hash-set"`) {
+	if !strings.Contains(body, "data-edit-open") || !strings.Contains(body, "f19999") {
 		t.Fatalf("find: %s", body)
 	}
-	m := oldSumRe.FindStringSubmatch(body)
+	fm := formURLRe.FindStringSubmatch(body)
+	if fm == nil {
+		t.Fatalf("found row has no form URL: %s", body)
+	}
+	form := getBody(e, html.UnescapeString(fm[1]))
+	if !strings.Contains(form, `value="hash-set"`) || !strings.Contains(form, "v19999") {
+		t.Fatalf("form: %s", form)
+	}
+	m := oldSumRe.FindStringSubmatch(form)
 	if m == nil {
 		t.Fatal("found row has no oldsum")
 	}
@@ -352,15 +367,21 @@ func TestEdit_FindSetAndZset(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "a", "b")
 	dataDo(t, e.s, "ZADD", "z", "1.5", "one", "2", "two")
-	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=b"); !strings.Contains(body, `value="set-rename"`) {
+	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=b"); !strings.Contains(body, "data-edit-open") {
 		t.Fatalf("set find: %s", body)
+	}
+	if body := getBody(e, formPath("set", "s", "member", "b")); !strings.Contains(body, `value="set-rename"`) {
+		t.Fatalf("set form: %s", body)
 	}
 	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
 		t.Fatalf("set miss: %s", body)
 	}
 	body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=one")
-	if !strings.Contains(body, `value="zset-score"`) || !strings.Contains(body, sumOf("1.5")) {
+	if !strings.Contains(body, "data-edit-open") {
 		t.Fatalf("zset find: %s", body)
+	}
+	if form := getBody(e, formPath("zset", "z", "member", "one")); !strings.Contains(form, `value="zset-score"`) || !strings.Contains(form, sumOf("1.5")) || !strings.Contains(form, `value="zset-rename"`) {
+		t.Fatalf("zset form: %s", form)
 	}
 	if body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
 		t.Fatalf("zset miss: %s", body)
@@ -376,8 +397,11 @@ func TestEdit_ZsetFlows(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "ZADD", "z", "1.5", "a", "3", "b")
 	page := getBody(e, "/key?k="+encodeKey("z"))
-	if !strings.Contains(page, `name="oldsum" value="`+sumOf("1.5")+`"`) {
-		t.Fatalf("zset page lacks the score checksum: %s", page)
+	if strings.Contains(page, "oldsum") {
+		t.Fatalf("zset page embeds the score checksum: %s", page)
+	}
+	if form := getBody(e, formPath("zset", "z", "member", "a")); !strings.Contains(form, `name="oldsum" value="`+sumOf("1.5")+`"`) {
+		t.Fatalf("zset form lacks the score checksum: %s", form)
 	}
 	e.confirmOK(t, "z", url.Values{"kind": {"zset-score"}, "member": {"a"}, "score": {"9"}, "oldsum": {sumOf("1.5")}})
 	if got := string(dataDo(t, e.s, "ZSCORE", "z", "a").Str); got != "9" {
@@ -404,8 +428,11 @@ func TestEdit_GeoMoveAndAdd(t *testing.T) {
 	dataDo(t, e.s, "GEOADD", "g", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania")
 	score := string(dataDo(t, e.s, "ZSCORE", "g", "Palermo").Str)
 	page := getBody(e, "/key?k="+encodeKey("g"))
-	if !strings.Contains(page, `value="geo-move"`) || !strings.Contains(page, `value="geo-add"`) {
-		t.Fatalf("geo page lacks forms: %s", page)
+	if !strings.Contains(page, `value="geo-add"`) {
+		t.Fatalf("geo page lacks the add form: %s", page)
+	}
+	if form := getBody(e, formPath("zset", "g", "member", "Palermo")); !strings.Contains(form, `value="geo-move"`) || !strings.Contains(form, sumOf(score)) {
+		t.Fatalf("geo form: %s", form)
 	}
 	e.confirmOK(t, "g", url.Values{"kind": {"geo-move"}, "member": {"Palermo"}, "lon": {"14"}, "lat": {"38"}, "oldsum": {sumOf(score)}})
 	e.confirmOK(t, "g", url.Values{"kind": {"geo-add"}, "member": {"Rome"}, "lon": {"12.5"}, "lat": {"41.9"}})
@@ -590,5 +617,104 @@ func TestEdit_HLLAddAndDeleteKey(t *testing.T) {
 	rec := e.confirmOK(t, "p", url.Values{"kind": {"delete"}, "oldtype": {"string"}})
 	if !strings.Contains(rec.Body.String(), "no longer exists") || dataDo(t, e.s, "EXISTS", "p").Int != 0 {
 		t.Fatalf("key not deleted: %s", rec.Body)
+	}
+}
+
+// formPath is the URL of the edit form of one element.
+func formPath(kind, key string, kv ...string) string {
+	return formURL(kind, key, kv...)
+}
+
+// formURLRe finds the edit form URL of a row's Edit button.
+var formURLRe = regexp.MustCompile(`hx-get="(/key/form[^"]*)"`)
+
+func TestEdit_PageHasNoEmbeddedValues(t *testing.T) {
+	e := newConsoleEnv(t)
+	args := []string{"HSET", "h"}
+	for i := 0; i < 100; i++ {
+		args = append(args, "f"+strconv.Itoa(i), strings.Repeat("x", 10*1024))
+	}
+	dataDo(t, e.s, args...)
+	body := getBody(e, "/key?k="+encodeKey("h"))
+	if len(body) >= 100*1024 {
+		t.Fatalf("page is %d bytes", len(body))
+	}
+	for _, gone := range []string{"<textarea", "oldsum", `name="kind" value="hash-set"`} {
+		if strings.Contains(body, gone) {
+			t.Fatalf("page still embeds %q", gone)
+		}
+	}
+	if n := strings.Count(body, "data-edit-open"); n != 100 {
+		t.Fatalf("%d Edit buttons, want 100", n)
+	}
+	dataDo(t, e.s, "RPUSH", "l", strings.Repeat("y", 10*1024))
+	if body := getBody(e, "/key?k="+encodeKey("l")); strings.Contains(body, "<textarea") || len(body) > 20*1024 {
+		t.Fatalf("list page embeds the value (%d bytes)", len(body))
+	}
+}
+
+func TestEdit_FormForVanishedElementIsConflict(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "v")
+	dataDo(t, e.s, "HDEL", "h", "f")
+	dataDo(t, e.s, "HSET", "h", "g", "v")
+	rec, body := e.get(formPath("hash", "h", "field", "f"), nil)
+	if rec != http.StatusConflict || !strings.Contains(body, "changed since you opened it, reload") {
+		t.Fatalf("hash: %d %s", rec, body)
+	}
+	for _, c := range []struct {
+		kind, key string
+		kv        []string
+	}{
+		{"list", "nolist", []string{"index", "0"}}, {"set", "h", []string{"member", "x"}}, {"zset", "h", []string{"member", "x"}}, {"string", "nostr", nil},
+	} {
+		rec, body := e.get(formPath(c.kind, c.key, c.kv...), nil)
+		if rec != http.StatusConflict || !strings.Contains(body, "changed since you opened it, reload") {
+			t.Fatalf("%s: %d %s", c.kind, rec, body)
+		}
+	}
+}
+
+func TestEdit_FormForBinaryValueLinksToConsole(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "\xff\xfe")
+	body := getBody(e, formPath("hash", "h", "field", "f"))
+	if strings.Contains(body, "<form") || !strings.Contains(body, "Open in console") {
+		t.Fatalf("binary form: %s", body)
+	}
+}
+
+func TestEdit_CRLFBecomesLF(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "old")
+	e.confirmOK(t, "h", url.Values{"kind": {"hash-set"}, "field": {"f"}, "value": {"a\r\nb"}, "oldsum": {sumOf("old")}})
+	if got := hget(t, e.s, "h", "f"); got != "a\nb" {
+		t.Fatalf("HGET = %q, want a\\nb", got)
+	}
+}
+
+func TestEdit_FormsCarryDeleteAndFreshSum(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "v")
+	dataDo(t, e.s, "RPUSH", "l", "a", "b")
+	dataDo(t, e.s, "SADD", "s", "m")
+	dataDo(t, e.s, "ZADD", "z", "1", "m")
+	for _, tc := range []struct{ path, kind string }{
+		{formPath("hash", "h", "field", "f"), "hash-del"},
+		{formPath("list", "l", "index", "1"), "list-del"},
+		{formPath("set", "s", "member", "m"), "set-del"},
+		{formPath("zset", "z", "member", "m"), "zset-del"},
+	} {
+		if body := getBody(e, tc.path); !strings.Contains(body, `value="`+tc.kind+`"`) {
+			t.Fatalf("%s form lacks the delete form: %s", tc.kind, body)
+		}
+	}
+	body := getBody(e, formPath("list", "l", "index", "1"))
+	if m := oldSumRe.FindStringSubmatch(body); m == nil || m[1] != sumOf("b") {
+		t.Fatalf("list form checksum: %s", body)
+	}
+	e.confirmOK(t, "l", url.Values{"kind": {"list-del"}, "index": {"1"}, "oldsum": {sumOf("b")}})
+	if n := dataDo(t, e.s, "LLEN", "l").Int; n != 1 {
+		t.Fatalf("LLEN = %d", n)
 	}
 }

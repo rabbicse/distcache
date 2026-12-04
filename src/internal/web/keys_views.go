@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
-	"github.com/rabbicse/distcache/src/internal/web/edit"
 )
 
 const (
@@ -77,10 +76,11 @@ type zsetRow struct {
 	// Geo is true when the key is a geo index, so the row has a position column.
 	Geo bool
 	// K is the encoded key name for edit forms; MemberRaw the member bytes;
-	// OldSum the checksum of the score as the server prints it; CanEdit says
-	// whether the member round-trips through a form.
-	K, MemberRaw, OldSum string
-	CanEdit              bool
+	// CanEdit says whether the member round-trips through a form.
+	K, MemberRaw string
+	CanEdit      bool
+	// FormURL loads the edit forms, which carry the score and its checksum.
+	FormURL string
 	// ConsoleLink opens ZSCORE for the row in the console.
 	ConsoleLink string
 }
@@ -95,7 +95,7 @@ func newZsetRow(key string, rank int, member, score resp.Value) (zsetRow, bool) 
 	m := string(member.Str)
 	return zsetRow{
 		Rank: rank, Member: text, Binary: bin, Score: label, K: encodeKey(key), MemberRaw: m,
-		OldSum: edit.Sum(score.Str), CanEdit: formSafeName(m) && !bin,
+		CanEdit: formSafeName(m) && !bin, FormURL: formURL("zset", key, "member", m),
 		ConsoleLink: consoleLink([]string{"ZSCORE", key, m}),
 	}, true
 }

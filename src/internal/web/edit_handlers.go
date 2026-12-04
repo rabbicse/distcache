@@ -118,8 +118,10 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 	total := 0
 	for _, n := range editArgNames {
 		if vals, ok := r.PostForm[n]; ok {
-			ch.Args[n] = vals[0]
-			total += len(vals[0])
+			// Editable text never holds a carriage return, but browsers
+			// submit textarea line breaks as CRLF; store them as LF.
+			ch.Args[n] = strings.ReplaceAll(vals[0], "\r\n", "\n")
+			total += len(ch.Args[n])
 		}
 	}
 	if total > stringCap {

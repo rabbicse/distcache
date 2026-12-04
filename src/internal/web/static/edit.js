@@ -10,25 +10,30 @@
     return el.closest("[data-edit-scope]");
   }
 
-  // setEditing shows the scope's form and hides its read-only cell, or the reverse.
+  // setEditing hides the scope's read-only cell and Edit button while its
+  // form is showing; turning it off removes the form and restores the row.
   function setEditing(scope, on) {
-    scope.querySelectorAll(".edit-form").forEach(function (f) { f.hidden = !on; });
+    if (!on) scope.querySelectorAll(".edit-slot").forEach(function (s) { s.textContent = ""; });
     scope.querySelectorAll(".cell-view, [data-edit-open]").forEach(function (v) { v.hidden = on; });
     if (on) {
-      var field = scope.querySelector(".edit-form textarea, .edit-form input[type=text], .edit-form input:not([type=hidden])");
+      var field = scope.querySelector(".edit-form textarea, .edit-form input:not([type=hidden])");
       if (field) field.focus();
     }
   }
 
+  // The Edit button fetches the form into the row's slot (hx-get); once it
+  // arrives the row switches to editing. A message in the slot (the element
+  // changed, or cannot be edited here) leaves the row as it was.
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail.target;
+    if (!(t instanceof Element) || !t.classList.contains("edit-slot")) return;
+    var scope = scopeOf(t);
+    if (scope && t.querySelector(".edit-form")) setEditing(scope, true);
+  });
+
   document.addEventListener("click", function (e) {
     var t = e.target instanceof Element ? e.target : null;
     if (!t) return;
-    var open = t.closest("[data-edit-open]");
-    if (open) {
-      var scope = scopeOf(open);
-      if (scope) setEditing(scope, true);
-      return;
-    }
     var cancel = t.closest("[data-edit-cancel]");
     if (!cancel) return;
     var panel = cancel.closest("#edit-panel");

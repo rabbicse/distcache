@@ -597,11 +597,10 @@ type stringView struct {
 	Note string
 	// ToggleHref and ToggleLabel switch between hex and the automatic view.
 	ToggleHref, ToggleLabel string
-	// K is the encoded key name for edit forms and OldSum the checksum of
-	// the value as loaded, which Confirm checks.
-	K, OldSum string
-	// Raw is the whole value when Editable.
-	Raw string
+	// K is the encoded key name for edit forms.
+	K string
+	// FormURL loads the edit form, which carries the value and its checksum.
+	FormURL string
 	// Editable is set when the whole value is loaded and is text; EditNote
 	// says why not otherwise.
 	Editable bool
@@ -628,7 +627,7 @@ func loadString(s *session, h keyHeader, q keyQuery) (*stringView, error) {
 		sv.EditNote = "not editable here: binary or carriage-return value"
 		sv.ConsoleLink = consoleLink([]string{"GET", h.Key})
 	default:
-		sv.Editable, sv.Raw, sv.OldSum = true, string(b), edit.Sum(b)
+		sv.Editable, sv.FormURL = true, formURL("string", h.Key)
 	}
 	if cut {
 		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
@@ -681,11 +680,12 @@ type pager struct {
 type hashRow struct {
 	Field, Value string
 	Binary       bool
-	// FieldRaw and Raw are the field and value bytes for edit forms; OldSum
-	// is the checksum of the whole value. CanEdit and CanDelete say whether
-	// the row round-trips through a form.
-	FieldRaw, Raw, OldSum string
-	CanEdit, CanDelete    bool
+	// FieldRaw is the field name bytes for edit forms. CanEdit and CanDelete
+	// say whether the row round-trips through a form.
+	FieldRaw           string
+	CanEdit, CanDelete bool
+	// FormURL loads the edit form, which carries the value and its checksum.
+	FormURL string
 	// K is the encoded key name for the row's edit forms.
 	K string
 	// ConsoleLink opens HGET for the row in the console; shown when it cannot be edited.
@@ -777,8 +777,9 @@ func newHashRow(key string, field, val resp.Value) hashRow {
 	raw, name := string(val.Str), string(field.Str)
 	nameOK := formSafeName(name)
 	return hashRow{
-		Field: displayName(name), Value: text, Binary: bin, FieldRaw: name, Raw: raw, OldSum: edit.Sum(val.Str),
+		Field: displayName(name), Value: text, Binary: bin, FieldRaw: name,
 		CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin), K: encodeKey(key),
+		FormURL:     formURL("hash", key, "field", name),
 		ConsoleLink: consoleLink([]string{"HGET", key, name}),
 	}
 }
@@ -819,10 +820,12 @@ type listRow struct {
 	Index  int
 	Value  string
 	Binary bool
-	// Raw is the element for the edit form and OldSum the checksum of the
-	// whole element; CanEdit says whether it round-trips through a form.
-	Raw, OldSum string
-	CanEdit     bool
+	// OldSum is the checksum of the element as listed, which a delete checks;
+	// CanEdit says whether it round-trips through a form.
+	OldSum  string
+	CanEdit bool
+	// FormURL loads the edit form, which carries the element and its checksum.
+	FormURL string
 	// ConsoleLink opens LINDEX for the row in the console.
 	ConsoleLink string
 }
@@ -848,7 +851,7 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 	for i, e := range v.Elems {
 		text, bin := cellText(e)
 		lv.Rows = append(lv.Rows, listRow{
-			Index: start + i, Value: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
+			Index: start + i, Value: text, Binary: bin, OldSum: edit.Sum(e.Str), FormURL: formURL("list", h.Key, "index", strconv.Itoa(start+i)),
 			CanEdit:     editableText(string(e.Str), bin),
 			ConsoleLink: consoleLink([]string{"LINDEX", h.Key, strconv.Itoa(start + i)}),
 		})
@@ -879,10 +882,12 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 type setRow struct {
 	Member string
 	Binary bool
-	// Raw is the member for edit forms, OldSum its checksum, and CanEdit
-	// whether it round-trips through a form.
-	Raw, OldSum string
-	CanEdit     bool
+	// Raw is the member name for edit forms and CanEdit whether it
+	// round-trips through a form.
+	Raw     string
+	CanEdit bool
+	// FormURL loads the edit form.
+	FormURL string
 	// K is the encoded key name for the row's edit forms.
 	K string
 	// ConsoleLink opens SISMEMBER for the row in the console.
@@ -894,7 +899,7 @@ func newSetRow(key string, member resp.Value) setRow {
 	text, bin := cellText(member)
 	m := string(member.Str)
 	return setRow{
-		Member: text, Binary: bin, Raw: m, OldSum: edit.Sum(member.Str), K: encodeKey(key),
+		Member: text, Binary: bin, Raw: m, K: encodeKey(key), FormURL: formURL("set", key, "member", m),
 		CanEdit:     formSafeName(m) && editableText(m, bin),
 		ConsoleLink: consoleLink([]string{"SISMEMBER", key, m}),
 	}
@@ -943,6 +948,17 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		}
 	}
 	return sv, nil
+}
+
+// formURL returns the URL that loads the edit form of one element: kind is
+// string, hash, list, set or zset and kv alternates parameter names and values
+// that locate the element.
+func formURL(kind, key string, kv ...string) string {
+	q := url.Values{"k": {encodeKey(key)}, "kind": {kind}}
+	for i := 0; i+1 < len(kv); i += 2 {
+		q.Set(kv[i], kv[i+1])
+	}
+	return "/key/form?" + q.Encode()
 }
 
 // editableText reports whether a cell value can be edited in a form: shown in

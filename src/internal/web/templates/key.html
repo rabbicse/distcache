@@ -32,11 +32,8 @@
   {{else}}<pre class="value">{{.Text}}</pre>{{end}}
   <p><a href="{{.ToggleHref}}">{{.ToggleLabel}}</a></p>
   {{if .Editable}}<div class="key-actions" data-edit-scope>
-    <button type="button" class="secondary" data-edit-open>Edit value</button>
-    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="string-set"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <textarea name="value" rows="6" class="mono" aria-label="New value">
-{{.Raw}}</textarea>
-      <button type="submit">Save</button> {{template "edit-cancel"}}</form>
+    <div class="edit-slot"></div>
+    {{template "edit-open" .FormURL}}
   </div>
   {{else if .EditNote}}<p class="muted">{{.EditNote}}{{if .ConsoleLink}} &mdash; use <a href="{{.ConsoleLink}}">Open in console</a>{{end}}</p>{{end}}
 </div>{{end}}
@@ -59,23 +56,17 @@
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
-{{define "hash-row"}}<tr data-edit-scope><td class="data hash-field">{{.Field}}</td><td class="data"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}
-    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-set"><input type="hidden" name="field" value="{{.FieldRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <textarea name="value" rows="2" class="mono" aria-label="New value">
-{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}{{if .CanDelete}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>{{end}}
+{{define "hash-row"}}<tr data-edit-scope><td class="data hash-field">{{.Field}}</td><td class="data"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{if .CanDelete}}
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}{{end}}</td></tr>{{end}}
 
 {{define "viewer-list"}}<div class="viewer" data-viewer="list">
   <p class="muted">{{.Range}}</p>
   <div class="chart-wrap">{{template "stacked" .Strip}}</div>
   <table class="key-table"><thead><tr><th scope="col">Index</th><th scope="col">Value</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
-  {{range .Rows}}<tr data-edit-scope><td>{{.Index}}</td><td class="data list-value"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}
-    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-set"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <textarea name="value" rows="2" class="mono" aria-label="New value">
-{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form></td></tr>
+  {{range .Rows}}<tr data-edit-scope><td>{{.Index}}</td><td class="data list-value"><span class="cell-view">{{.Value}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Push value</summary>
     <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-push">
@@ -101,11 +92,8 @@
   {{if not .Note}}{{template "pager" .}}{{end}}
 </div>{{end}}
 
-{{define "set-row"}}<tr data-edit-scope><td class="data set-member"><span class="cell-view">{{.Member}}</span>{{if .CanEdit}}
-    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="set-rename"><input type="hidden" name="member" value="{{.Raw}}">
-      <input name="newmember" class="mono" value="{{.Raw}}" aria-label="New member" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="set-del"><input type="hidden" name="member" value="{{.Raw}}"><button type="submit" class="secondary">Delete</button></form>{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>{{end}}
+{{define "set-row"}}<tr data-edit-scope><td class="data set-member"><span class="cell-view">{{.Member}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>{{end}}
 
 {{define "find-box"}}<form class="find-form" hx-get="/key/find" hx-target="#find-result" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.}}">
     <label>Find by name <input name="name" class="mono" autocomplete="off" required></label>
@@ -134,14 +122,8 @@
   {{template "pager" .}}
 </div>{{end}}
 
-{{define "zset-row"}}<tr data-edit-scope><td>{{.Rank}}</td><td class="data zset-member">{{.Member}}</td><td class="zset-score"><span class="cell-view">{{.Score}}</span>{{if .CanEdit}}
-    {{if and .Geo .HasPos}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="geo-move"><input type="hidden" name="member" value="{{.MemberRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <label>Longitude <input name="lon" class="mono" inputmode="decimal" value="{{.Lon}}" required></label> <label>Latitude <input name="lat" class="mono" inputmode="decimal" value="{{.Lat}}" required></label><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{else}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-score"><input type="hidden" name="member" value="{{.MemberRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <input name="score" class="mono" inputmode="decimal" value="{{.Score}}" aria-label="New score" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}
-    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-rename"><input type="hidden" name="member" value="{{.MemberRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
-      <input name="newmember" class="mono" value="{{.MemberRaw}}" aria-label="New member name" required><button type="submit">Rename</button></form>{{end}}</td>{{if .Geo}}<td>{{if .HasPos}}{{.Lon}}{{end}}</td><td>{{if .HasPos}}{{.Lat}}{{end}}</td>{{end}}
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-del"><input type="hidden" name="member" value="{{.MemberRaw}}"><button type="submit" class="secondary">Delete</button></form>{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>{{end}}
+{{define "zset-row"}}<tr data-edit-scope><td>{{.Rank}}</td><td class="data zset-member">{{.Member}}</td><td class="zset-score"><span class="cell-view">{{.Score}}</span>{{if .CanEdit}}<div class="edit-slot"></div>{{end}}</td>{{if .Geo}}<td>{{if .HasPos}}{{.Lon}}{{end}}</td><td>{{if .HasPos}}{{.Lat}}{{end}}</td>{{end}}
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open" .FormURL}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>{{end}}
 
 {{define "viewer-stream"}}<div class="viewer" data-viewer="stream">
   <div class="chart-wrap">{{template "timeline" .Timeline}}</div>

@@ -18,7 +18,7 @@
 
 {{define "key-gone"}}<section class="key-page"><p>The key no longer exists. <a href="/keys">&larr; All keys</a></p></section>{{end}}
 
-{{define "edit-open"}}<button type="button" class="secondary" data-edit-open>Edit</button>{{end}}
+{{define "edit-open"}}<button type="button" class="secondary" data-edit-open hx-get="{{.}}" hx-target="previous .edit-slot" hx-swap="innerHTML">Edit</button>{{end}}
 
 {{define "edit-cancel"}}<button type="button" class="secondary" data-edit-cancel>Cancel</button>{{end}}
 
@@ -55,3 +55,31 @@
     <p><button type="submit">Save</button></p>
   </form>
 </section>{{end}}
+
+{{define "form-open-console"}}<p class="muted">Not editable here: {{.Why}} &mdash; use <a class="open-console" href="{{.Link}}">Open in console</a></p>{{end}}
+
+{{define "form-string"}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="string-set"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="6" class="mono" aria-label="New value">
+{{.Raw}}</textarea>
+      <button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}
+
+{{define "form-hash"}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-set"><input type="hidden" name="field" value="{{.Field}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="2" class="mono" aria-label="New value">
+{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>
+    <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.Field}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
+
+{{define "form-list"}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="list-set"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="value" rows="2" class="mono" aria-label="New value">
+{{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>
+    <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
+
+{{define "form-set"}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="set-rename"><input type="hidden" name="member" value="{{.Member}}">
+      <input name="newmember" class="mono" value="{{.Member}}" aria-label="New member" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>
+    <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="set-del"><input type="hidden" name="member" value="{{.Member}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
+
+{{define "form-zset"}}{{if .Geo}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="geo-move"><input type="hidden" name="member" value="{{.Member}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <label>Longitude <input name="lon" class="mono" inputmode="decimal" value="{{.Lon}}" required></label> <label>Latitude <input name="lat" class="mono" inputmode="decimal" value="{{.Lat}}" required></label><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{else}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-score"><input type="hidden" name="member" value="{{.Member}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <input name="score" class="mono" inputmode="decimal" value="{{.Score}}" aria-label="New score" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}
+    <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-rename"><input type="hidden" name="member" value="{{.Member}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <input name="newmember" class="mono" value="{{.Member}}" aria-label="New member name" required><button type="submit">Rename</button></form>
+    <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-del"><input type="hidden" name="member" value="{{.Member}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
