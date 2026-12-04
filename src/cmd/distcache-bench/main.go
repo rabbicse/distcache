@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -36,8 +39,24 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	quiet := fs.Bool("q", false, "quiet: one line per test")
 	csv := fs.Bool("csv", false, "output CSV: test,ops_per_sec,p50_us,p95_us,p99_us")
 	duration := fs.Duration("duration", 0, "run each test for this long instead of -n requests")
+	nullReplica := fs.Int("null-replica", 0, "attach N replicas that discard the stream and ACK every second, then wait")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *nullReplica > 0 {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		stats, err := RunNullReplicas(ctx, NullReplicaConfig{
+			Addr:     fmt.Sprintf("%s:%d", *host, *port),
+			Replicas: *nullReplica,
+			Duration: *duration,
+		}, stderr)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "null-replica,%d\n", stats.Bytes)
+		return nil
 	}
 
 	results, err := Run(Config{
