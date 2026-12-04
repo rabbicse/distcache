@@ -103,20 +103,25 @@ type Config struct {
 	WebSessionTimeout time.Duration // web-session-timeout: idle session lifetime
 
 	// Hot values.
-	MaxMemory         atomic.Int64
-	MaxMemoryPolicy   atomic.Int32
-	MaxMemorySamples  atomic.Int64
-	MaxClients        atomic.Int64
-	Timeout           atomic.Int64 // seconds, 0 = never
-	TCPKeepAlive      atomic.Int64
-	AppendOnly        atomic.Bool
-	ReplicaReadOnly   atomic.Bool
-	ReplBacklogSize   atomic.Int64
-	Hz                atomic.Int64
-	SlowlogSlowerThan atomic.Int64
-	SlowlogMaxLen     atomic.Int64
-	NotifyFlags       atomic.Int64
-	ProtoMaxBulkLen   atomic.Int64
+	MaxMemory        atomic.Int64
+	MaxMemoryPolicy  atomic.Int32
+	MaxMemorySamples atomic.Int64
+	MaxClients       atomic.Int64
+	Timeout          atomic.Int64 // seconds, 0 = never
+	TCPKeepAlive     atomic.Int64
+	AppendOnly       atomic.Bool
+	ReplicaReadOnly  atomic.Bool
+	ReplBacklogSize  atomic.Int64
+	// ReplBacklogTTL is the seconds without replicas before the backlog is
+	// freed; 0 keeps it forever.
+	ReplBacklogTTL atomic.Int64
+	// ReplDisableTCPNoDelay turns Nagle's algorithm on for replica links.
+	ReplDisableTCPNoDelay atomic.Bool
+	Hz                    atomic.Int64
+	SlowlogSlowerThan     atomic.Int64
+	SlowlogMaxLen         atomic.Int64
+	NotifyFlags           atomic.Int64
+	ProtoMaxBulkLen       atomic.Int64
 	// LuaTimeLimit is the legacy alias of busy-reply-threshold: it points at
 	// BusyReplyThreshold, so both names read and write one value.
 	LuaTimeLimit   *atomic.Int64
@@ -293,6 +298,7 @@ func Default() *Config {
 	c.TCPKeepAlive.Store(300)
 	c.ReplicaReadOnly.Store(true)
 	c.ReplBacklogSize.Store(1 << 20)
+	c.ReplBacklogTTL.Store(3600)
 	c.Hz.Store(10)
 	c.SlowlogSlowerThan.Store(10000)
 	c.SlowlogMaxLen.Store(128)
@@ -419,7 +425,7 @@ func (c *Config) add(name string, mutable bool, get func(*Config) string, set fu
 var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threads",
 	"io-threads-do-reads", "always-show-logo", "set-proc-title", "rdbcompression", "rdbchecksum",
 	"rdb-del-sync-files", "stop-writes-on-bgsave-error-ignored", "replica-serve-stale-data",
-	"repl-diskless-sync", "repl-diskless-sync-delay", "repl-diskless-load", "repl-disable-tcp-nodelay",
+	"repl-diskless-sync", "repl-diskless-sync-delay", "repl-diskless-load",
 	"replica-priority", "lazyfree-lazy-eviction", "lazyfree-lazy-expire", "lazyfree-lazy-server-del",
 	"replica-lazy-flush", "lazyfree-lazy-user-flush", "oom-score-adj", "oom-score-adj-values",
 	"disable-thp", "aof-load-truncated", "aof-use-rdb-preamble", "aof-timestamp-enabled",
@@ -589,6 +595,8 @@ func (c *Config) registerParams() {
 	c.intParam("lfu-log-factor", &c.LFULogFactor, 0, 1<<31)
 	c.intParam("lfu-decay-time", &c.LFUDecayTime, 0, 1<<31)
 	c.memParam("repl-backlog-size", &c.ReplBacklogSize)
+	c.intParam("repl-backlog-ttl", &c.ReplBacklogTTL, 0, 1<<31)
+	c.boolParam("repl-disable-tcp-nodelay", &c.ReplDisableTCPNoDelay)
 	c.boolParam("replica-read-only", &c.ReplicaReadOnly)
 	c.boolParam("stop-writes-on-bgsave-error", &c.StopWritesOnBgsave)
 	c.boolParam("lazyfree-lazy-user-del", &c.LazyFreeUserDel)

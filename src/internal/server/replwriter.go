@@ -92,6 +92,14 @@ func (r *replicaConn) close() {
 	})
 }
 
+// applyReplicaNoDelay sets TCP_NODELAY on a replica link: on unless disable
+// (repl-disable-tcp-nodelay) is set. It does nothing for a non-TCP conn.
+func applyReplicaNoDelay(conn net.Conn, disable bool) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(!disable) // best-effort: a failed tuning must not drop the link
+	}
+}
+
 // writeLoop sends the stream to the replica once it is ready: the preamble,
 // then everything from the cursor on, in writev batches of at most
 // maxWriteBytes or maxWriteSlices. A batch under coalesceBytes is held once
@@ -109,6 +117,9 @@ func (r *replicaConn) writeLoop() {
 	// does not keep the stream's blocks alive.
 	defer func() { r.cur = replCursor{} }()
 	c := r.c
+	if c.s != nil { // test fixtures run a writer without a server
+		applyReplicaNoDelay(c.conn, c.s.cfg.ReplDisableTCPNoDelay.Load())
+	}
 	if len(r.preamble) > 0 {
 		c.writeMu.Lock()
 		_, err := c.conn.Write(r.preamble)

@@ -131,8 +131,38 @@ func (r *replication) closeReplicas() {
 	}
 }
 
+// expireBacklog frees the replication stream once no replica has been
+// attached for repl-backlog-ttl seconds (now is Unix time). It also gives the
+// server a new replication ID, since the history is gone, and clears
+// everActive when neither the AOF nor a rewrite needs the serialized path.
+// It reports whether it dropped the stream. A replica never expires its
+// backlog (it keeps it for promotion), and ttl 0 means never.
+func (r *replication) expireBacklog(now int64) bool {
+	ttl := r.server.cfg.ReplBacklogTTL.Load()
+	if ttl <= 0 || r.isReplica() {
+		return false
+	}
+	p := r.server.propagator
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.stream.on || len(p.replicas) > 0 || now-p.noReplicasSince < ttl {
+		return false
+	}
+	r.replID = randomHex(40)
+	r.replID2 = ""
+	r.secondOffset = -1
+	p.stream.drop()
+	if p.aofFile == nil && p.rewrite == nil {
+		p.everActive.Store(false)
+	}
+	return true
+}
+
 // cron runs once per second.
 func (r *replication) cron() {
+	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
 	p.mu.Lock()
 	if len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
