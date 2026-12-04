@@ -3,7 +3,8 @@
 # Prerequisite: Google Chrome or Chromium (set CHROME to its path if it is
 # not in the default place). The live Pub/Sub page is captured with
 # src/cmd/democapture, the rest with Chrome's --screenshot. The Explore and edit pages are also captured with
-# democapture, which clicks Run first. Builds and starts
+# democapture, which clicks Run first. The Server pages (slow log, clients,
+# config) are plain Chrome shots. Builds and starts
 # a throwaway server on ports 6390 and 7390, so those ports must be free.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/demo-env.sh"
@@ -83,5 +84,25 @@ rm -f "$OUT/edit.png"
   -step 'click:tr[data-edit-scope] .edit-form button[type=submit]' \
   -wait "!!document.querySelector('#edit-panel .edit-confirm')"
 [ -s "$OUT/edit.png" ] || { echo "screenshot edit was not written" >&2; exit 1; }
+
+# The Server pages. Clients and Config come first, while the load tool's
+# connections are open. The slow log comes last: the Lua loops below hold every
+# shard lock, so the load tool's own commands would queue behind them and fill
+# the log. The load tool is stopped first (DEMO_PIDS[1], started by
+# demo_start), the log is cleared, and three loops over a million keys, each
+# slower than the 100 ms threshold, are its entries.
+shot server-clients "$BASE/server/clients"
+shot server-config "$BASE/server/config?q=pass"
+
+cli() { "$BIN/distcache-cli" -p $RESP_PORT "$@" >/dev/null; }
+kill "${DEMO_PIDS[1]}" 2>/dev/null || true
+wait "${DEMO_PIDS[1]}" 2>/dev/null || true
+sleep 1
+cli CONFIG SET slowlog-log-slower-than 100000
+cli SLOWLOG RESET
+cli EVAL "for i = 1, 1000000 do redis.call('SET', 'tmp:' .. i, i) end return 1" 0
+cli EVAL "for i = 1, 1000000 do redis.call('GET', 'tmp:' .. i) end return 1" 0
+cli EVAL "for i = 1, 1000000 do redis.call('DEL', 'tmp:' .. i) end return 1" 0
+shot server-slowlog "$BASE/server/slowlog"
 
 ls -l "$OUT"/*.png

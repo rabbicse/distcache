@@ -121,9 +121,15 @@ from the Redis port. Open <http://localhost:7380> on the same machine.
 
 The [web console guide](docs/guides/02-web-console.md) has these and the
 other pages (stream, geo map, operation explorer, command console,
-pub/sub).
+pub/sub, server pages).
 
 Keys can be edited from the key pages: each change shows its exact commands and runs only after you confirm.
+
+The Server pages (slow log, clients, config, replication) follow the same rule. Slow log Reset, Kill on a client, and `CONFIG SET` or `CONFIG REWRITE` from the Config page each open a confirm panel first, and each confirmed action is logged as `web edit` without its arguments. The server also keeps passwords out of `SLOWLOG` and `MONITOR`, as Redis does.
+
+![Slow log: the slowest commands, with duration and client](docs/assets/screenshots/server-slowlog.png)
+
+![Clients: a sortable, filterable list with a Kill button per client](docs/assets/screenshots/server-clients.png)
 
 - Without `requirepass`, the console answers only browsers on the same
   machine. With a password, everyone logs in with it.
@@ -132,7 +138,7 @@ Keys can be edited from the key pages: each change shows its exact commands and 
   (sorted-set scores, stream timeline, geo map, hash value sizes), a
   keyspace overview (types, memory, prefixes, expiry), an operation
   explorer that shows what a command does to a small sample key before and
-  after it runs, a command console with sample data, and live pub/sub with a message-rate chart.
+  after it runs, a command console with sample data, live pub/sub with a message-rate chart, and server pages (slow log, clients, config, replication).
 - Access rules, HTTPS and reverse-proxy setup are in [the web console guide](docs/guides/02-web-console.md).
 
 ## Performance
@@ -221,7 +227,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | ACL | Partial: one `default` user backed by `requirepass` |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
-| Web console (dashboard, key browser, keyspace, command console, pub/sub) | Implemented, on port 7380 by default |
+| Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages: slow log, clients, config, replication) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Planned; HGETDEL/HGETEX/HSETEX exist |
 | Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
@@ -330,7 +336,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
-7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console and pub/sub done; console guide and demo recording done; later projects (operation explorer, editing, public demo mode) next
+7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing and server pages done; console guide and demo recording done; later projects (Monitor page, public demo mode) next
 
 ## Credits
 
