@@ -3,7 +3,8 @@
 DistCache starts a web console next to the Redis port. It is a set of pages
 served by the server itself (htmx and the pages are embedded in the binary,
 nothing to install) for looking at and changing a running server: live numbers, a browser and editor for
-keys and their values, an operation explorer, a command box and a Pub/Sub viewer. Every command it
+keys and their values, an operation explorer, a command box, a Pub/Sub viewer and server pages
+(slow log, clients, config, replication). Every command it
 runs goes through the same code path as a command from any client.
 
 It is on by default, on port **7380**, and by default it listens on
@@ -328,6 +329,74 @@ logged.
 **Who can edit.** Everyone who can log in to the console. Editing follows the
 same access rules as the other pages, see
 [Who can open it](#2-who-can-open-it).
+
+### Server pages (`/server`)
+
+![Slow log page listing the slowest commands with duration and client](../assets/screenshots/server-slowlog.png)
+
+The Server item in the top bar opens four tabs: Slow log, Clients, Config
+and Replication. `/server` goes to the first one. The Slow log, Clients and
+Replication tabs refresh every 2 seconds over server-sent events, so you do
+not need to reload them. Config is read when you open it and when you search.
+
+**Slow log.** The entries from `SLOWLOG GET 128`, newest first: id, time,
+duration, the command, the client address and the client name. Above the table
+it shows the current `slowlog-log-slower-than` and `slowlog-max-len`, each a
+link to that setting on the Config tab. Reset runs `SLOWLOG RESET`.
+
+![Clients page with a filter box, sortable columns and a Kill button on each row](../assets/screenshots/server-clients.png)
+
+**Clients.** The network clients from `CLIENT LIST`: id, address, name,
+database, age, idle time, last command, flags and memory. Click a column
+header to sort by it; the Filter box matches id, address, name, command and
+flags. Kill, at the end of a row, runs `CLIENT KILL ID` for that client. Its
+confirm panel says that the connection closes and that most client libraries
+reconnect. If the client is already gone, the page says "ERR No such client".
+Below the table, Console sessions lists the browser sessions logged in to
+the console itself.
+
+![Config page: a password setting shows (not set) and its input starts empty](../assets/screenshots/server-config.png)
+
+**Config.** Every setting from `CONFIG GET *`, grouped by the start of its
+name, with a search box for names and values. A setting that `CONFIG SET` can
+change has an input and a Save button. Save opens the confirm panel with
+`CONFIG SET name value` and, under it, the value now in effect ("Now: ...").
+A setting that cannot be changed shows its value and the reason: "set at
+startup only", or "protected: CONFIG SET from the console is refused unless
+enable-protected-configs is yes". "Save to the config file" runs
+`CONFIG REWRITE`, which writes the running settings into the config file the
+server was started with; the confirm panel says so.
+
+Secrets are never sent to the page. `requirepass` and `masterauth` show
+"(set)" or "(not set)" and their input is empty, with that text as its
+placeholder. The search matches the shown text, not the password. A new
+password you type is not echoed either: the confirm panel shows
+`CONFIG SET requirepass (hidden)`, and Confirm sets the value you typed.
+The console refuses an empty password, because removing one from a remote
+browser would lock that browser out; to remove a password, run
+`CONFIG SET requirepass ""` from distcache-cli.
+
+**Replication.** The role, read from `INFO replication`. A master shows its
+replicas with address, state, offset and lag, and its replication offset. A
+replica shows its master, the link status and its offset. Both show the
+backlog: size, first byte offset and bytes held. This tab has no actions.
+
+**Confirm.** Slow log Reset, Clients Kill, Config Save and Save to the config
+file all work like key edits: the button opens a confirm panel with the exact
+command, and only Confirm runs it. A confirm id works once, in the browser
+session that created it, and expires after 5 minutes. After Confirm the page
+shows the result and reloads the tab.
+
+**Audit log.** Each confirmed action writes one `web edit` line, as key edits
+do, with `user`, `ip`, `kind` and `cmds` (the command name, such as
+`CONFIG`). The line never holds arguments or values: not the client id, not a
+setting's name or new value.
+
+**Passwords in SLOWLOG and MONITOR.** As in Redis, the server keeps passwords
+out of these. In `SLOWLOG GET` and `MONITOR`, the arguments of `AUTH` and of
+`HELLO ... AUTH` appear as `(redacted)`, and so does the value of
+`CONFIG SET requirepass` and `CONFIG SET masterauth`. `CONFIG` commands do not
+appear in `MONITOR` at all. This holds for every client, not only the console.
 
 ### Keyspace (`/keyspace`)
 
