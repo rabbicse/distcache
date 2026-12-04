@@ -2,7 +2,7 @@
 # Regenerates the web console screenshots in docs/assets/screenshots.
 # Prerequisite: Google Chrome or Chromium (set CHROME to its path if it is
 # not in the default place). The live Pub/Sub page is captured with
-# src/cmd/democapture, the rest with Chrome's --screenshot. The Explore page is also captured with
+# src/cmd/democapture, the rest with Chrome's --screenshot. The Explore and edit pages are also captured with
 # democapture, which clicks Run first. Builds and starts
 # a throwaway server on ports 6390 and 7390, so those ports must be free.
 set -euo pipefail
@@ -70,5 +70,18 @@ rm -f "$OUT/explore.png"
   -click '#explore-panel form.explore-run button[type="submit"]' -shot "$OUT/explore.png" \
   -wait "document.querySelectorAll('#explore-result .explore-side').length >= 2"
 [ -s "$OUT/explore.png" ] || { echo "screenshot explore was not written" >&2; exit 1; }
+
+# The edit shot: the form is fetched when Edit is clicked, so the run opens
+# the hash, clicks the first row's Edit, changes the value and clicks Save,
+# which shows the confirm panel with the exact commands. It waits for the
+# panel.
+rm -f "$OUT/edit.png"
+"$BIN/democapture" -chrome "$CHROME" -width 1440 -height 1000 \
+  -url "$(demo_key_url sample:hash)" -shot "$OUT/edit.png" \
+  -click 'tr[data-edit-scope] button[data-edit-open]' \
+  -step 'fill:tr[data-edit-scope] .edit-form textarea[name=value]=>Ada Lovelace' \
+  -step 'click:tr[data-edit-scope] .edit-form button[type=submit]' \
+  -wait "!!document.querySelector('#edit-panel .edit-confirm')"
+[ -s "$OUT/edit.png" ] || { echo "screenshot edit was not written" >&2; exit 1; }
 
 ls -l "$OUT"/*.png

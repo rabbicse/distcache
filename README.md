@@ -120,6 +120,8 @@ The [web console guide](docs/guides/02-web-console.md) has these and the
 other pages (stream, geo map, operation explorer, command console,
 pub/sub).
 
+Keys can be edited from the key pages: each change shows its exact commands and runs only after you confirm.
+
 - Without `requirepass`, the console answers only browsers on the same
   machine. With a password, everyone logs in with it.
 - `--web-port 0` turns it off; `--web-port` and `--web-bind` move it.

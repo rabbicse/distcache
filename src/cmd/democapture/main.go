@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -48,6 +49,46 @@ type options struct {
 	// click, when set, is a CSS selector clicked after the page loads and
 	// before the wait expression is checked.
 	click string
+	// steps run in order after click, each "click:SELECTOR",
+	// "fill:SELECTOR=>text" (replaces the field's value) or "wait:JS".
+	steps stepList
+}
+
+// stepList is a repeatable string flag.
+type stepList []string
+
+// String implements flag.Value.
+func (s *stepList) String() string { return strings.Join(*s, "; ") }
+
+// Set implements flag.Value by appending one step.
+func (s *stepList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// runStep performs one -step of single-screenshot mode.
+func runStep(pg *page, step string) error {
+	kind, arg, ok := strings.Cut(step, ":")
+	if !ok {
+		return fmt.Errorf("bad -step %q: want click:, fill: or wait:", step)
+	}
+	switch kind {
+	case "click":
+		return pg.click(arg)
+	case "fill":
+		sel, text, ok := strings.Cut(arg, "=>")
+		if !ok {
+			return fmt.Errorf("bad -step %q: fill wants SELECTOR=>text", step)
+		}
+		if err := pg.waitSelector(sel); err != nil {
+			return err
+		}
+		_, err := pg.eval("(function(e){e.value=" + jsString(text) + ";e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector(" + jsString(sel) + "))")
+		return err
+	case "wait":
+		return pg.waitFor(arg, arg, shotTimeout)
+	}
+	return fmt.Errorf("bad -step %q: unknown kind %q", step, kind)
 }
 
 // shotTimeout bounds how long single-screenshot mode waits for -wait.
@@ -64,6 +105,7 @@ func main() {
 	flag.StringVar(&o.shot, "shot", "", "take one screenshot of -url into this PNG file instead of recording")
 	flag.StringVar(&o.wait, "wait", "true", "with -shot: JavaScript expression that must be true before the screenshot")
 	flag.StringVar(&o.click, "click", "", "with -shot: CSS selector to click after the page loads, before waiting")
+	flag.Var(&o.steps, "step", "with -shot: repeatable step after -click: click:SELECTOR, fill:SELECTOR=>text or wait:JS")
 	flag.Parse()
 	if o.chrome == "" {
 		fmt.Fprintln(os.Stderr, "democapture: -chrome is required")
@@ -161,6 +203,11 @@ func shoot(pg *page, o options) error {
 	}
 	if o.click != "" {
 		if err := pg.click(o.click); err != nil {
+			return err
+		}
+	}
+	for _, st := range o.steps {
+		if err := runStep(pg, st); err != nil {
 			return err
 		}
 	}
