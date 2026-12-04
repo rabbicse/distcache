@@ -703,6 +703,9 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		}
 		off, _ := strconv.ParseInt(f[2], 10, 64)
 		r.linkState.Store("sync")
+		// The dataset is about to be replaced: whatever happens next, our
+		// old history no longer describes it.
+		r.discardHistory()
 		hdr, err := br.ReadLine()
 		if err != nil {
 			return err
@@ -711,9 +714,8 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		if err != nil {
 			return err
 		}
-		err = r.loadFromMasterFile(path)
-		_ = os.Remove(path) // best-effort: the temp file is no longer needed
-		if err != nil {
+		defer func() { _ = os.Remove(path) }() // best-effort: also on a panic while loading
+		if err := r.loadFromMasterFile(path); err != nil {
 			return err
 		}
 		r.mu.Lock()
@@ -818,15 +820,44 @@ func (r *replication) loadFromMasterFile(path string) error {
 	defer s.keyspace.ReleaseSnapshots()
 	s.keyspace.LockAll(true)
 	defer s.keyspace.UnlockAll(true)
+	// Runs before the shard locks are released, also when loading panics.
+	defer func() {
+		s.watches.touchDB(-1)
+		s.blocker.signalAll()
+	}()
 	s.keyspace.FlushAll()
 	_, err = s.loadSnapshot(bufio.NewReaderSize(f, fullSyncChunk))
 	if err != nil {
 		s.keyspace.FlushAll()
 		err = fmt.Errorf("loading full sync payload: %w", err)
 	}
-	s.watches.touchDB(-1)
-	s.blocker.signalAll()
 	return err
+}
+
+// discardHistory forgets this node's replication history when a full sync
+// from its master starts, as Redis does (disconnectSlaves,
+// freeReplicationBacklog, no cached master): it takes a fresh replication ID,
+// drops replID2, resets the offset and empties the backlog, and disconnects
+// its own replicas. A sub-replica's PSYNC with the old ID then gets a full
+// resync, and if the load fails this node's retry sends PSYNC ? -1.
+func (r *replication) discardHistory() {
+	r.mu.Lock()
+	r.replID = randomHex(40)
+	r.replID2 = ""
+	r.secondOffset = -1
+	r.mu.Unlock()
+	r.masterOffset.Store(0)
+	p := r.server.propagator
+	p.mu.Lock()
+	p.offset = 0
+	p.lastDB = -1
+	if p.backlog != nil {
+		p.backlog = newBacklog(len(p.backlog.buf), 0)
+	}
+	for rc := range p.replicas {
+		rc.close()
+	}
+	p.mu.Unlock()
 }
 
 // rewriteAOFAfterSync rewrites the AOF from the dataset just loaded from the

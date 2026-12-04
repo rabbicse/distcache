@@ -31,6 +31,16 @@ const fakeReplID = "0123456789abcdef0123456789abcdef01234567"
 type fakeMasterServer struct {
 	addr  string
 	psync atomic.Int32 // PSYNC commands received so far
+
+	mu        sync.Mutex
+	psyncArgs []string // arguments of every PSYNC, as "id off"
+}
+
+// psyncs returns the arguments of every PSYNC received so far.
+func (fm *fakeMasterServer) psyncs() []string {
+	fm.mu.Lock()
+	defer fm.mu.Unlock()
+	return append([]string(nil), fm.psyncArgs...)
 }
 
 // fakeMaster listens on 127.0.0.1 and plays a master for every connection: it
@@ -95,6 +105,13 @@ func fakeMaster(t *testing.T, script func(conn net.Conn, br *bufio.Reader)) *fak
 					case "PING":
 						_, err = conn.Write([]byte("+PONG\r\n"))
 					case "PSYNC":
+						var a []string
+						for _, x := range args[1:] {
+							a = append(a, string(x))
+						}
+						fm.mu.Lock()
+						fm.psyncArgs = append(fm.psyncArgs, strings.Join(a, " "))
+						fm.mu.Unlock()
 						fm.psync.Add(1)
 						script(conn, rr.Underlying())
 						return
@@ -309,5 +326,85 @@ func TestReplicaMasterBlockingCommandDoesNotStall(t *testing.T) {
 			t.Fatalf("GET a on the replica: got %s, want \"1\" (stream stalled behind BLPOP)", got)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestReplicaFailedLoadDiscardsHistory checks that a full sync whose payload
+// fails to load discards the replica's replication history first, as Redis
+// does: sub-replicas are disconnected, a PSYNC with the old ID gets a full
+// resync instead of +CONTINUE, the replica's own retry asks for a full sync
+// (PSYNC ? -1), and WATCHed keys are invalidated by the flush.
+func TestReplicaFailedLoadDiscardsHistory(t *testing.T) {
+	_, _, c := startLoggedServer(t)
+	snap := emptySnapshot(t)
+	garbage := make([]byte, 64)
+	_, _ = rand.Read(garbage)
+	proceed := make(chan struct{})
+	var calls atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		switch calls.Add(1) {
+		case 1: // a good full sync at offset 100, then hold until the test proceeds
+			_, _ = conn.Write([]byte("+FULLRESYNC " + fakeReplID + " 100\r\n$" + strconv.Itoa(len(snap)) + "\r\n" + string(snap)))
+			select {
+			case <-proceed:
+			case <-time.After(10 * time.Second):
+			}
+		case 2: // a full sync whose payload does not load
+			_, _ = conn.Write([]byte("+FULLRESYNC " + fakeReplID + " 200\r\n$64\r\n" + string(garbage)))
+		default: // hold later attempts in the handshake
+			_, _ = io.Copy(io.Discard, br)
+		}
+	})
+	replicaOf(t, c, fm.addr)
+	waitFor(t, "master_link_status:up", func() bool {
+		return strings.Contains(c.DoS("INFO", "replication"), "master_link_status:up")
+	})
+
+	// A sub-replica attaches to the replica with a full sync.
+	sub := testutil.MustDial(t, c.Conn.RemoteAddr().String())
+	if err := sub.Send("PSYNC", "?", "-1"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := sub.Read(); err != nil || !strings.HasPrefix(string(v.Str), "FULLRESYNC "+fakeReplID+" 100") {
+		t.Fatalf("sub-replica PSYNC: got %q, %v, want FULLRESYNC %s 100", v.Str, err, fakeReplID)
+	}
+	if _, err := sub.ReadSnapshot(); err != nil {
+		t.Fatalf("sub-replica snapshot: %v", err)
+	}
+	// A client watches a key across the failed sync.
+	w := testutil.MustDial(t, c.Conn.RemoteAddr().String())
+	if got := w.DoS("WATCH", "a"); got != "+OK" {
+		t.Fatalf("WATCH: got %s", got)
+	}
+
+	close(proceed)
+	waitFor(t, "the retry after the failed load", func() bool { return fm.psync.Load() >= 3 })
+
+	if got := fm.psyncs(); got[2] != "? -1" {
+		t.Errorf("PSYNC after a failed load: got %q, want \"? -1\" (all: %q)", got[2], got)
+	}
+	_ = sub.Conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 4096)
+	for {
+		if _, err := sub.Conn.Read(buf); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Errorf("sub-replica: still connected after the failed load, want it disconnected")
+			}
+			break
+		}
+	}
+	old := testutil.MustDial(t, c.Conn.RemoteAddr().String())
+	if err := old.Send("PSYNC", fakeReplID, "101"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := old.Read(); err != nil || !strings.HasPrefix(string(v.Str), "FULLRESYNC ") || strings.Contains(string(v.Str), fakeReplID) {
+		t.Errorf("PSYNC with the old ID: got %q, %v, want FULLRESYNC with a new ID", v.Str, err)
+	}
+	if got := w.DoS("MULTI"); got != "+OK" {
+		t.Fatalf("MULTI: got %s", got)
+	}
+	w.DoS("PING")
+	if got := w.DoS("EXEC"); got != "(nil-array)" {
+		t.Errorf("EXEC after the flush of a WATCHed key: got %s, want (nil-array)", got)
 	}
 }
