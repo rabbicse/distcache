@@ -38,7 +38,7 @@
 {{define "server-clients-body"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p class="muted">{{len .Rows}} of {{.Total}} network clients.</p>
 {{if not .Rows}}<p class="muted">No clients match.</p>{{else}}<table class="slowlog clients">
   <thead><tr>{{range .Columns}}<th scope="col"><a href="{{.Href}}">{{.Title}}</a> {{.Mark}}</th>{{end}}<th scope="col"></th></tr></thead>
-  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td><td>{{.DB}}</td><td>{{.Age}}</td><td>{{.Idle}}</td><td class="mono">{{.Cmd}}</td><td class="mono">{{.Flags}}</td><td>{{.Mem}}</td>
+  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td><td>{{.DB}}</td><td>{{.Age}}</td><td>{{.Idle}}</td><td class="mono">{{.Cmd}}</td><td class="mono">{{.Flags}}</td>
     <td><form hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="kind" value="client-kill"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">Kill</button></form></td></tr>{{end}}</tbody>
 </table>{{end}}{{end}}
 <h2>Console sessions</h2>
@@ -73,7 +73,7 @@
   <label>Run for <select name="limit"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300" selected>5 minutes</option></select></label>
   <button type="submit">Start</button>
 </form>
-<p class="muted">MONITOR clients on this server: <span class="mono" data-monitors="{{.Running}}">{{.Running}}</span>.</p>
+<p class="muted">MONITOR clients on this server: <span class="mono" id="monitor-count" data-monitors="{{.Running}}">{{.Running}}</span>.</p>
 <div id="monitor-run" aria-live="polite"></div>{{end}}
 
 {{define "server-monitor-run"}}<section class="panel monitor-live" id="monitor-stream" hx-ext="sse" sse-connect="/events/monitor?t={{.Token}}" sse-close="stopped" data-max="{{.MaxRows}}">
@@ -85,12 +85,15 @@
     <span class="muted" id="monitor-revealed" aria-live="polite"></span>
     <span class="muted" id="monitor-state" aria-live="polite"></span>
   </div>
+  <div sse-swap="monitors" hidden></div>
   <div sse-swap="skipped" class="muted"></div>
   <div sse-swap="stopped"></div>
   <ol id="monitor-log" class="pubsub-log monitor-log" sse-swap="line" hx-swap="afterbegin" aria-label="Commands, newest first"></ol>
 </section>{{end}}
 
 {{define "server-monitor-line"}}<li class="pubsub-msg monitor-line"><time class="muted mono">{{.Time}}</time> <span class="muted mono">[{{.DB}} {{.Addr}}]</span> <span class="mono monitor-cmd">{{.Text}}</span></li>{{end}}
+
+{{define "server-monitor-count"}}<span class="mono" id="monitor-count" data-monitors="{{.}}" hx-swap-oob="true">{{.}}</span>{{end}}
 
 {{define "server-monitor-skipped"}}<span data-skipped="{{.}}">{{.}} lines skipped</span>{{end}}
 

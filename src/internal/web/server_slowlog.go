@@ -45,7 +45,7 @@ func (c *Console) slowlogView(d *server.Session) slowlogView {
 	}
 	r, err := d.Exec("SLOWLOG", "GET", fmt.Sprint(slowlogRows))
 	if err != nil || r.Type == '-' || r.Type == '!' {
-		c.log.Warn("web slowlog get", "err", err)
+		c.log.Warn("web slowlog get", "err", replyErr(r, err))
 		v.Error = "The slow log could not be read."
 		return v
 	}

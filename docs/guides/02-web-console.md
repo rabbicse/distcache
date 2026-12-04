@@ -362,8 +362,7 @@ name, with a search box for names and values. A setting that `CONFIG SET` can
 change has an input and a Save button. Save opens the confirm panel with
 `CONFIG SET name value` and, under it, the value now in effect ("Now: ...").
 A setting that cannot be changed shows its value and the reason: "set at
-startup only", or "protected: CONFIG SET from the console is refused unless
-enable-protected-configs is yes". "Save to the config file" runs
+startup only", or "read-only in the console; set it in the config file". "Save to the config file" runs
 `CONFIG REWRITE`, which writes the running settings into the config file the
 server was started with; the confirm panel says so.
 
@@ -398,8 +397,12 @@ Resume adds them back. Stop closes the stream. The page keeps the newest 500
 lines.
 
 A run also stops at its time limit, when you close or leave the page, and when
-your browser session ends; the page then says "Monitor stopped" with the
-reason. Each browser session can run one Monitor at a time. A second Start,
+your browser session ends. The page says "Monitor stopped: <reason>" only for
+the time limit, the session end and "too far behind" (the console fell more
+than its buffer behind a very busy server). Stop shows "Monitor stopped." and
+a dropped stream shows "Monitor connection ended.". The count of MONITOR
+clients on the tab refreshes every second while a run is live. Commands from
+in-process clients, such as console edits, show the address `console`. Each browser session can run one Monitor at a time. A second Start,
 from another tab, is refused until the first one stops.
 
 The console's own reads (the dashboard, key browser, and the Server pages
@@ -408,14 +411,15 @@ key edits, flushes, Pub/Sub publishes and anything typed on the Console page.
 As in Redis, `MONITOR` redacts the passwords of `AUTH` and `HELLO ... AUTH`,
 and `CONFIG` commands never appear.
 
-The audit log gets three `web monitor` lines per run, each with `user` and
+The audit log gets up to three `web monitor` lines per run, each with `user` and
 `ip`: `action=start`, `action=reveal` if you used Show values, and
-`action=stop` with a `reason` (such as "time limit reached", "page closed" or
-"session ended"). The filter and the commands seen are never logged.
+`action=stop` with a `reason` (such as "time limit reached", "page closed",
+"session ended" or "too far behind"). A Start whose stream never connects logs
+only `start`. The filter and the commands seen are never logged.
 
 *Measured cost.* While a `MONITOR` client is attached, the server writes every
 command to it, and the console's Monitor uses the same server `MONITOR` feed,
-so it costs the same while it runs. Measured on 2026-12-04 on an Intel Core
+so it costs about the same; the console's Monitor was not measured separately. Measured on 2026-12-04 on an Intel Core
 i7-4790 (4 cores, 8 threads), Linux, with the server on cores 0-3 and
 `distcache-bench -c 50 -n 2000000 -t set,get` on cores 4-7: three runs without
 a monitor, then three with `distcache-cli MONITOR > /dev/null` running. Median

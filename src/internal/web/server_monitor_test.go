@@ -330,3 +330,49 @@ func TestMonitor_Page(t *testing.T) {
 		}
 	}
 }
+
+// TestMonitor_CountArrivesInStream checks that the stream's one-second tick
+// carries the live MONITOR client count as an out-of-band swap of the page's
+// count, so it reads 1 while the run is live.
+func TestMonitor_CountArrivesInStream(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	st := liveMonitor(t, e, ts.URL, url.Values{})
+	ev := st.next(t, "monitors", 3*time.Second, nil)
+	for _, want := range []string{`id="monitor-count"`, `hx-swap-oob="true"`, `data-monitors="1"`, ">1<"} {
+		if !strings.Contains(ev.data, want) {
+			t.Errorf("count frame lacks %q: %s", want, ev.data)
+		}
+	}
+}
+
+// TestMonitor_StopsWhenTooFarBehind checks that a console that falls behind
+// its push buffer is stopped with the reason, frees its MONITOR client and
+// audits the stop.
+func TestMonitor_StopsWhenTooFarBehind(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	e.c.streamPushLimit = 1024
+	st := liveMonitor(t, e, ts.URL, url.Values{})
+	// A single line larger than the limit overflows the hidden session at
+	// once, as a burst would, without racing the reader.
+	setFrom(t, e, "SET", "k", strings.Repeat("x", 4096))
+	ev := st.next(t, "stopped", 3*time.Second, nil)
+	if !strings.Contains(ev.data, "too far behind") {
+		t.Errorf("stopped frame lacks the reason: %q", ev.data)
+	}
+	monitorsIs(t, e, 0, 2*time.Second)
+	waitFor(t, "stop audit", func() bool {
+		return strings.Contains(e.lb.String(), "action=stop") && strings.Contains(e.lb.String(), `reason="too far behind"`)
+	})
+}
+
+// TestMonitor_InProcessClientShownAsConsole checks that a command from an
+// in-process client, which has no address, reads "[0 console]" not "[0 ]".
+func TestMonitor_InProcessClientShownAsConsole(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	st := liveMonitor(t, e, ts.URL, url.Values{})
+	setFrom(t, e, "SET", "who", "v")
+	ev := st.next(t, "line", 3*time.Second, func(ev sseEvent) bool { return strings.Contains(ev.data, "who") })
+	if !strings.Contains(ev.data, "[0 console]") {
+		t.Errorf("line does not name the console: %s", ev.data)
+	}
+}

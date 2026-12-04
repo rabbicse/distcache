@@ -40,7 +40,7 @@ func TestServer_ConfigPage(t *testing.T) {
 		t.Errorf("want two Save forms: %s", body)
 	}
 	_, body = e.get("/server/config?q=dir", nil)
-	if !strings.Contains(body, "protected: CONFIG SET from the console is refused unless enable-protected-configs is yes") {
+	if !strings.Contains(body, "read-only in the console; set it in the config file") {
 		t.Errorf("dir lacks its reason: %s", body)
 	}
 	if strings.Contains(body, `name="name" value="dir"`) {

@@ -5,10 +5,13 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
 // TestServer_RedirectsToSlowlog checks that /server lands on the first tab.
@@ -200,5 +203,20 @@ func TestServer_SlowlogHidesPasswords(t *testing.T) {
 	}
 	if !strings.Contains(body, "(redacted)") {
 		t.Errorf("Slow log page lacks (redacted):\n%s", body)
+	}
+}
+
+// TestReplyErr_NamesErrorReply checks that an error reply with no Go error
+// logs its text, and that a Go error wins.
+func TestReplyErr_NamesErrorReply(t *testing.T) {
+	if got := replyErr(resp.Value{Type: '-', Str: []byte("ERR boom")}, nil); got != "ERR boom" {
+		t.Errorf("error reply: got %v", got)
+	}
+	e := errors.New("io")
+	if got := replyErr(resp.Value{}, e); got != e {
+		t.Errorf("Go error: got %v", got)
+	}
+	if got := replyErr(resp.Value{Type: '+', Str: []byte("OK")}, nil); got != nil {
+		t.Errorf("ok reply: got %v", got)
 	}
 }

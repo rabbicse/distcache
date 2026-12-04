@@ -239,3 +239,15 @@ func (c *Console) auditEdit(r *http.Request, s *session, p edit.Plan) {
 	c.log.Info("web edit", "user", s.user, "ip", clientIP(r, c.trusted).String(),
 		"kind", string(p.Kind), "cmds", strings.Join(names, ","), "keys", keys)
 }
+
+// replyErr returns err, or the error text of v when err is nil and v is an
+// error reply, so a log line never reads "err=<nil>" for a refused command.
+func replyErr(v resp.Value, err error) any {
+	if err != nil {
+		return err
+	}
+	if isErrReply(v) {
+		return string(v.Str)
+	}
+	return nil
+}

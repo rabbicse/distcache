@@ -91,7 +91,8 @@ type monitorLineView struct {
 	Time string
 	// DB is the database the command ran in.
 	DB int
-	// Addr is the client address, or "lua" for a script.
+	// Addr is the client address, "lua" for a script, or "console" for an
+	// in-process client.
 	Addr string
 	// Text is the command, quoted for display.
 	Text string
@@ -294,6 +295,9 @@ func (c *Console) pumpMonitor(w http.ResponseWriter, r *http.Request, rc *http.R
 			if !c.sessionLive(s) {
 				return stopSession
 			}
+			if f := c.frame("monitors", "server-monitor-count", c.srv.Monitors()); f != nil && !c.streamWrite(w, rc, f) {
+				return stopPageGone
+			}
 			if n := lim.Skipped(); n > reported {
 				reported = n
 				if f := c.frame("skipped", "server-monitor-skipped", n); f != nil && !c.streamWrite(w, rc, f) {
@@ -313,19 +317,30 @@ func (c *Console) pumpMonitor(w http.ResponseWriter, r *http.Request, rc *http.R
 			c.log.Warn("web monitor read", "err", err)
 			return stopPageGone
 		}
+		// Without a filter every line counts, so the cap is checked before
+		// parsing and a refused line costs nothing. A filter needs the parsed
+		// line to match, so then the cap comes last.
+		unfiltered := run.filter.Cmd == "" && run.filter.KeyPattern == ""
+		if unfiltered && !lim.Allow(time.Now()) {
+			continue
+		}
 		line, err := monitor.ParseLine(string(v.Str))
 		if err != nil || len(line.Args) == 0 {
 			continue
 		}
 		keys := c.srv.KeyPositions(line.Args)
-		if !run.filter.Match(line.Args, keys) || !lim.Allow(time.Now()) {
+		if !run.filter.Match(line.Args, keys) || (!unfiltered && !lim.Allow(time.Now())) {
 			continue
 		}
 		args := line.Args
 		if !run.reveal.Load() {
 			args = monitor.Mask(args, keys)
 		}
-		view := monitorLineView{Time: monitorClock(line.Time), DB: line.DB, Addr: line.Addr, Text: quoteLine(args)}
+		addr := line.Addr
+		if addr == "" {
+			addr = "console" // in-process clients, such as console edits, have no address
+		}
+		view := monitorLineView{Time: monitorClock(line.Time), DB: line.DB, Addr: addr, Text: quoteLine(args)}
 		if f := c.frame("line", "server-monitor-line", view); f != nil && !c.streamWrite(w, rc, f) {
 			return stopPageGone
 		}

@@ -29,7 +29,7 @@ func (c *Console) handleServerReplication(w http.ResponseWriter, r *http.Request
 func (c *Console) replicationView(d *server.Session) replicationView {
 	r, err := d.Exec("INFO", "replication")
 	if err != nil || isErrReply(r) {
-		c.log.Warn("web info replication", "err", err)
+		c.log.Warn("web info replication", "err", replyErr(r, err))
 		return replicationView{Error: "The replication state could not be read."}
 	}
 	info := srvview.ParseReplication(string(r.Str))
