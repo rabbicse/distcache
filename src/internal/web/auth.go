@@ -115,6 +115,12 @@ type session struct {
 	// so pages can tell when the console did not follow selectedDB.
 	consoleDB atomic.Int32
 
+	// pending holds the edit plans awaiting Confirm, oldest first in
+	// pendingOrder; both are guarded by pendingMu.
+	pendingMu    sync.Mutex
+	pending      map[string]pendingPlan
+	pendingOrder []string
+
 	history       []string     // console history, newest first; guarded by mu
 	streams       atomic.Int32 // open dashboard SSE streams on this session
 	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
@@ -431,6 +437,7 @@ func closeSession(s *session) {
 	if s == nil {
 		return
 	}
+	s.clearPending()
 	if s.console != nil {
 		s.console.Close()
 	}
