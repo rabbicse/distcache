@@ -141,12 +141,15 @@ func switchDB(db *server.Session, n int) error {
 // guardedRun is the WATCH, guard, MULTI, EXEC sequence on db.
 func guardedRun(db *server.Session, pp pendingPlan) (editResult, error) {
 	p := pp.plan
-	if v, err := db.Exec("WATCH", p.Key); err != nil {
-		return editResult{}, err
-	} else if isErrReply(v) {
-		return editResult{ServerErr: string(v.Str)}, nil
+	unwatch := func() {}
+	if p.Key != "" { // a database-wide plan (flush) watches nothing
+		if v, err := db.Exec("WATCH", p.Key); err != nil {
+			return editResult{}, err
+		} else if isErrReply(v) {
+			return editResult{ServerErr: string(v.Str)}, nil
+		}
+		unwatch = func() { _, _ = db.Exec("UNWATCH") }
 	}
-	unwatch := func() { _, _ = db.Exec("UNWATCH") }
 
 	var gv resp.Value
 	if p.Guard.Mode != edit.GuardNone {
@@ -212,6 +215,10 @@ func (c *Console) auditEdit(r *http.Request, s *session, p edit.Plan) {
 	for i, cmd := range p.Commands {
 		names[i] = strings.ToUpper(cmd[0])
 	}
+	keys := 1
+	if p.Key == "" { // a flush names no key
+		keys = 0
+	}
 	c.log.Info("web edit", "user", s.user, "ip", clientIP(r, c.trusted).String(),
-		"kind", string(p.Kind), "cmds", strings.Join(names, ","), "keys", 1)
+		"kind", string(p.Kind), "cmds", strings.Join(names, ","), "keys", keys)
 }

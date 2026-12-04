@@ -404,3 +404,29 @@ func createPair(c Change, cmd, nameField, valueField string) ([]string, error) {
 	}
 	return []string{cmd, c.Key, n, v}, nil
 }
+
+// maxDBDigits bounds the database number a flush form may carry.
+const maxDBDigits = 4
+
+// buildFlushDB plans emptying one database. The database itself is not part
+// of the plan: the caller runs it in the database named by the form, which
+// must be typed in as db<N> to confirm.
+func buildFlushDB(c Change) (Plan, error) {
+	db := c.Args["db"]
+	n, err := strconv.Atoi(db)
+	if err != nil || n < 0 || len(db) > maxDBDigits || strconv.Itoa(n) != db {
+		return Plan{}, invalid("db must be a database number")
+	}
+	if want := "db" + db; c.Args["typed"] != want {
+		return Plan{}, invalid("type %s to confirm", want)
+	}
+	return Plan{Commands: [][]string{{"FLUSHDB"}}}, nil
+}
+
+// buildFlushAll plans emptying every database; "all" must be typed in.
+func buildFlushAll(c Change) (Plan, error) {
+	if c.Args["typed"] != "all" {
+		return Plan{}, invalid("type all to confirm")
+	}
+	return Plan{Commands: [][]string{{"FLUSHALL"}}}, nil
+}

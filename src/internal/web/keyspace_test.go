@@ -198,3 +198,73 @@ func TestKeyspace_DashboardTileLinks(t *testing.T) {
 		t.Fatal("dashboard lacks a keyspace link")
 	}
 }
+
+// flushForm is the keyspace page's flush form for kind in database db.
+func flushForm(kind, db, typed string) url.Values {
+	return url.Values{"kind": {kind}, "db": {db}, "typed": {typed}}
+}
+
+func TestKeyspace_FlushFlow(t *testing.T) {
+	e := newConsoleEnv(t)
+	e.seedStrings(t, "a:", 12)
+	e.must(t, "SELECT", "3")
+	e.seedStrings(t, "b:", 12)
+	e.must(t, "SELECT", "0")
+	dataDo(t, e.s, "SELECT", "5")
+	e.seedStrings(t, "c:", 16)
+	dataDo(t, e.s, "SELECT", "0")
+	_, body := e.get("/keyspace", nil)
+	if !strings.Contains(body, `hx-post="/keyspace/flush"`) {
+		t.Fatal("keyspace page has no flush form")
+	}
+
+	// A wrong name is refused and runs nothing.
+	rec := e.post(t, "/keyspace/flush", flushForm("flushdb", "3", "db2"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "type db3 to confirm") {
+		t.Fatalf("wrong name: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = e.post(t, "/keyspace/flush", flushForm("flushdb", "3", "db3"))
+	out := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(out, "Removes 12 keys in db3") || !strings.Contains(out, "FLUSHDB") {
+		t.Fatalf("flushdb panel: %d %s", rec.Code, out)
+	}
+	if strings.Contains(out, "Open in console") {
+		t.Error("flush panel has an Open in console link")
+	}
+	m := confirmIDRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no confirm id")
+	}
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 12 {
+		t.Errorf("db0 size = %d, want 12 (browser db untouched)", n.Int)
+	}
+	if got := int(e.s.selectedDB.Load()); got != 0 {
+		t.Errorf("selected db = %d, want 0", got)
+	}
+	dataDo(t, e.s, "SELECT", "3")
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 0 {
+		t.Errorf("db3 size = %d, want 0", n.Int)
+	}
+	dataDo(t, e.s, "SELECT", "0")
+
+	// FLUSHALL: the panel counts keys and databases; confirm empties all.
+	if rec := e.post(t, "/keyspace/flush", flushForm("flushall", "0", "db0")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("flushall wrong name: %d", rec.Code)
+	}
+	rec = e.post(t, "/keyspace/flush", flushForm("flushall", "0", "all"))
+	out = rec.Body.String()
+	if !strings.Contains(out, "Removes 28 keys in 2 databases") {
+		t.Fatalf("flushall panel: %s", out)
+	}
+	m = confirmIDRe.FindStringSubmatch(out)
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusOK {
+		t.Fatalf("confirm all: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 0 {
+		t.Errorf("db0 size after flushall = %d", n.Int)
+	}
+}

@@ -6,7 +6,7 @@
 {{end}}</pre>{{if .DiffMore}}<p class="muted">and {{.DiffMore}} more changes</p>{{end}}{{end}}
   {{if .LastElement}}<p class="edit-warn">This removes the last element, so the key will be deleted.</p>{{end}}
   {{if .Replaces}}<p class="edit-warn">This replaces the existing key.</p>{{end}}
-  {{if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
+  {{if .Removes}}<p class="edit-warn">{{.Removes}}.</p>{{else if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
   <form class="edit-actions" hx-post="/key/confirm" hx-target="#edit-panel" hx-swap="innerHTML">
     <input type="hidden" name="id" value="{{.ID}}">
     <button type="submit">Confirm</button>

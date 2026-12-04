@@ -202,3 +202,41 @@ func TestParseScore_Length(t *testing.T) {
 		t.Error("5001 digits accepted")
 	}
 }
+
+// TestBuild_Flush pins the flush plans and the typed-name confirmation.
+func TestBuild_Flush(t *testing.T) {
+	p, err := Build(Change{Kind: KindFlushDB, Args: argMap("db", "3", "typed", "db3")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Commands, [][]string{{"FLUSHDB"}}) || p.Guard.Mode != GuardNone || p.Key != "" {
+		t.Fatalf("flushdb plan = %+v", p)
+	}
+	p, err = Build(Change{Kind: KindFlushAll, Args: argMap("typed", "all")})
+	if err != nil || !reflect.DeepEqual(p.Commands, [][]string{{"FLUSHALL"}}) || p.Guard.Mode != GuardNone {
+		t.Fatalf("flushall plan = %+v, %v", p, err)
+	}
+	bad := []Change{
+		{Kind: KindFlushDB, Args: argMap("db", "3", "typed", "db2")},
+		{Kind: KindFlushDB, Args: argMap("db", "3", "typed", "3")},
+		{Kind: KindFlushDB, Args: argMap("db", "3", "typed", "")},
+		{Kind: KindFlushDB, Args: argMap("db", "x", "typed", "dbx")},
+		{Kind: KindFlushDB, Args: argMap("typed", "db0")},
+		{Kind: KindFlushAll, Args: argMap("typed", "ALL")},
+		{Kind: KindFlushAll, Args: argMap("typed", "")},
+		{Kind: KindFlushAll},
+	}
+	for _, c := range bad {
+		if _, err := Build(c); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Build(%+v) err = %v, want ErrInvalid", c, err)
+		}
+	}
+	_, err = Build(Change{Kind: KindFlushDB, Args: argMap("db", "3", "typed", "db2")})
+	if err == nil || !strings.Contains(err.Error(), "type db3 to confirm") {
+		t.Errorf("wrong-name error = %v", err)
+	}
+	_, err = Build(Change{Kind: KindFlushAll, Args: argMap("typed", "x")})
+	if err == nil || !strings.Contains(err.Error(), "type all to confirm") {
+		t.Errorf("flushall error = %v", err)
+	}
+}

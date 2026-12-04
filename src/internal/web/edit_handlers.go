@@ -5,6 +5,7 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,6 +61,8 @@ type editConfirmView struct {
 	// and DiffMore how many further lines are not shown.
 	Diff     []diffRow
 	DiffMore int
+	// Removes says how many keys a flush deletes; empty for other plans.
+	Removes string
 }
 
 // diffRow is one line of a whole-value diff: Op is "+", "-" or "~".
@@ -218,6 +221,11 @@ func (c *Console) handleEditConfirm(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusUnprocessableEntity, "edit-message", editMessage{Text: renameExistsText})
 		return
 	}
+	if pp.plan.Key == "" { // a flush: back to the keyspace page, now empty
+		w.Header().Set("HX-Redirect", "/keyspace")
+		c.renderFragment(w, "edit-message", editMessage{Text: "Done."})
+		return
+	}
 	c.renderEdited(w, s, shownKey(pp.plan))
 }
 
@@ -365,4 +373,61 @@ func (c *Console) handleKeysNew(w http.ResponseWriter, r *http.Request) {
 	p := page{Title: "New key", Active: "keys", Insecure: c.insecure(), NewKey: &newKeyView{Types: newKeyTypes}}
 	p.setSession(s)
 	c.render(w, http.StatusOK, "layout.html", p)
+}
+
+// handleKeyspaceFlush builds a FLUSHDB or FLUSHALL plan from the keyspace
+// page form (kind, db, typed), keeps it pending for the form's database and
+// shows the commands and how many keys they remove. It runs nothing.
+func (c *Console) handleKeyspaceFlush(w http.ResponseWriter, r *http.Request) {
+	s := sessionOf(r)
+	if s == nil || s.data == nil {
+		c.editMsg(w, http.StatusServiceUnavailable, "edit-message", editMessage{Text: "No server session"})
+		return
+	}
+	kind := edit.Kind(r.PostFormValue("kind"))
+	if kind != edit.KindFlushDB && kind != edit.KindFlushAll {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Unknown flush"})
+		return
+	}
+	ch := edit.Change{Kind: kind, Args: map[string]string{"db": r.PostFormValue("db"), "typed": r.PostFormValue("typed")}}
+	plan, err := edit.Build(ch)
+	if err != nil {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: strings.TrimPrefix(err.Error(), edit.ErrInvalid.Error()+": ")})
+		return
+	}
+	db, _ := strconv.Atoi(ch.Args["db"]) // Build checked it for FLUSHDB
+	if kind == edit.KindFlushAll {
+		db = int(s.selectedDB.Load())
+	}
+	dbs, _, err := loadDBs(s)
+	if err != nil {
+		c.log.Warn("web flush counts", "err", err)
+		c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read the keyspace"})
+		return
+	}
+	view := editConfirmView{Commands: []string{quoteLine(plan.Commands[0])}, Removes: removesText(kind, db, dbs)}
+	view.ID = s.putPending(plan, db, time.Now())
+	c.renderFragment(w, "edit-confirm", view)
+}
+
+// removesText words how many keys a flush deletes, from the per-database
+// counts of INFO keyspace.
+func removesText(kind edit.Kind, db int, dbs []dbOption) string {
+	if kind == edit.KindFlushDB {
+		var n int64
+		for _, d := range dbs {
+			if d.N == db {
+				n = d.Keys
+			}
+		}
+		return fmt.Sprintf("Removes %s in db%d", plural(int(n), "key"), db)
+	}
+	var keys, nonEmpty int64
+	for _, d := range dbs {
+		if d.Keys > 0 {
+			keys += d.Keys
+			nonEmpty++
+		}
+	}
+	return fmt.Sprintf("Removes %s in %s", plural(int(keys), "key"), plural(int(nonEmpty), "database"))
 }

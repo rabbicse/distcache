@@ -43,6 +43,8 @@ const (
 	KindRename          Kind = "rename"            // newname, replace ("on" or "")
 	KindDelete          Kind = "delete"            // oldtype
 	KindCreate          Kind = "create"            // type, the first element's args, optional seconds
+	KindFlushDB         Kind = "flushdb"           // db, typed ("db<N>"); no key
+	KindFlushAll        Kind = "flushall"          // typed ("all"); no key
 )
 
 // GuardMode selects how a Guard's Read reply is checked.
@@ -110,7 +112,7 @@ func Sum(b []byte) string {
 // Build validates c and returns the plan for it. Arguments are placed in the
 // commands verbatim; integers are parsed and re-formatted.
 func Build(c Change) (Plan, error) {
-	if c.Key == "" {
+	if c.Key == "" && !keyless[c.Kind] {
 		return Plan{}, invalid("empty key name")
 	}
 	build, ok := builders[c.Kind]
@@ -124,6 +126,9 @@ func Build(c Change) (Plan, error) {
 	p.Kind, p.Key = c.Kind, c.Key
 	return p, nil
 }
+
+// keyless are the kinds that act on a database, not a key.
+var keyless = map[Kind]bool{KindFlushDB: true, KindFlushAll: true}
 
 // builders maps each Kind to the function that plans it.
 var builders = map[Kind]func(Change) (Plan, error){
@@ -153,6 +158,8 @@ var builders = map[Kind]func(Change) (Plan, error){
 	KindRename:          buildRename,
 	KindDelete:          buildDelete,
 	KindCreate:          buildCreate,
+	KindFlushDB:         buildFlushDB,
+	KindFlushAll:        buildFlushAll,
 	KindReplace:         buildReplace,
 }
 
