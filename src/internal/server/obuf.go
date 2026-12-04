@@ -16,6 +16,7 @@
 package server
 
 import (
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -194,6 +195,27 @@ func (s *Server) closeForOutputLimit(c *Client) {
 		return
 	}
 	s.stats.obufDisconnections.Add(1)
-	s.log.Warn("Client " + c.info() + " scheduled to be closed ASAP for overcoming of output buffer limits.")
+	s.log.Warn("Client " + c.limitInfo() + " scheduled to be closed ASAP for overcoming of output buffer limits.")
 	c.dropOutput()
+}
+
+// limitInfo renders the client for the output-limit log line. It reads only
+// fields that are atomic or fixed at creation, because the close can happen
+// on a publisher's or the propagator's goroutine while the client's own
+// goroutine runs; CLIENT LIST's info reads fields only that goroutine owns.
+func (c *Client) limitInfo() string {
+	flags := "N"
+	switch {
+	case c.fixedClass.Load() == int32(config.ClassReplica)+1:
+		flags = "S"
+	case c.fixedClass.Load() == int32(config.ClassPubSub)+1:
+		flags = "O"
+	case c.inPubSub():
+		flags = "P"
+	}
+	name, _ := c.name.Load().(string)
+	omem, oll := c.outputMemory()
+	return fmt.Sprintf("id=%d addr=%s laddr=%s name=%s age=%d flags=%s db=%d sub=%d psub=%d ssub=%d oll=%d omem=%d cmd=%s",
+		c.id, c.addr, c.laddr, name, int64(time.Since(c.created).Seconds()), flags, c.dbAtomic.Load(),
+		c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(), oll, omem, c.lastCommand())
 }
