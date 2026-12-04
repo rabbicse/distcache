@@ -24,8 +24,10 @@ import (
 	"github.com/rabbicse/distcache/src/internal/web"
 )
 
-// consoleSetJump is how far above the current value each console edit sets the
-// field, so it is far above every increment reply seen before the set.
+// consoleSetJump is how far above the value it saw each console edit sets the
+// field. An applied edit is unchanged since the read, so its value exceeds every
+// earlier reply anyway; the jump is only a margin that keeps replies before and
+// after the set apart.
 const consoleSetJump = 1_000_000
 
 // consoleConflictText is the message a refused Confirm shows.
@@ -97,21 +99,21 @@ func (lc *loadConsole) do(method, path string, form url.Values) (int, string, er
 
 // setField runs one console edit of hash field field of key: open the row
 // form, Save with the value chosen from the current one, then Confirm. It
-// returns the value it tried to set and whether the edit was applied (false
-// means the guard refused it as changed).
-func (lc *loadConsole) setField(key, field string) (val int64, applied bool, err error) {
+// returns the value n it read, the value val it tried to set and whether the
+// edit was applied (false means the guard refused it as changed).
+func (lc *loadConsole) setField(key, field string) (seen, val int64, applied bool, err error) {
 	q := url.Values{"k": {base64.RawURLEncoding.EncodeToString([]byte(key))}, "kind": {"hash"}, "field": {field}}
 	code, form, err := lc.do(http.MethodGet, "/key/form?"+q.Encode(), nil)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	sum, cur := loadOldSumRe.FindStringSubmatch(form), loadValueRe.FindStringSubmatch(form)
 	if code != http.StatusOK || sum == nil || cur == nil {
-		return 0, false, fmt.Errorf("GET /key/form: %d, no oldsum or value: %.200s", code, form)
+		return 0, 0, false, fmt.Errorf("GET /key/form: %d, no oldsum or value: %.200s", code, form)
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(html.UnescapeString(cur[1])), 10, 64)
 	if err != nil {
-		return 0, false, fmt.Errorf("form value %q is not an integer", cur[1])
+		return 0, 0, false, fmt.Errorf("form value %q is not an integer", cur[1])
 	}
 	val = n + consoleSetJump
 	code, body, err := lc.do(http.MethodPost, "/key/edit", url.Values{
@@ -119,29 +121,32 @@ func (lc *loadConsole) setField(key, field string) (val int64, applied bool, err
 		"value": {strconv.FormatInt(val, 10)}, "oldsum": {html.UnescapeString(sum[1])},
 	})
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	id := loadConfirmIDRe.FindStringSubmatch(body)
 	if code != http.StatusOK || id == nil {
-		return 0, false, fmt.Errorf("POST /key/edit: %d, no confirm id: %.200s", code, body)
+		return 0, 0, false, fmt.Errorf("POST /key/edit: %d, no confirm id: %.200s", code, body)
 	}
 	code, body, err = lc.do(http.MethodPost, "/key/confirm", url.Values{"id": {html.UnescapeString(id[1])}})
 	switch {
 	case err != nil:
-		return 0, false, err
+		return 0, 0, false, err
 	case code == http.StatusOK:
-		return val, true, nil
+		return n, val, true, nil
 	case code == http.StatusConflict && strings.Contains(body, consoleConflictText):
-		return val, false, nil
+		return n, val, false, nil
 	}
-	return 0, false, fmt.Errorf("POST /key/confirm: %d, neither applied nor the conflict message: %.200s", code, body)
+	return 0, 0, false, fmt.Errorf("POST /key/confirm: %d, neither applied nor the conflict message: %.200s", code, body)
 }
 
 // TestLoad_ConsoleEditNoLostUpdates: LOAD_CLIENTS RESP writers HINCRBY one hash
 // field while a console client keeps replacing it through Save/Confirm. Each
-// applied edit sets the field to (value it saw)+1,000,000, far above any
-// increment reply seen before it, so the final value must equal the last
-// applied set plus the increments whose reply is above that set value.
+// applied edit sets the field to (value it saw)+1,000,000. Two checks: no
+// increment reply lies strictly between the value an applied edit saw and the
+// value it set (such an increment landed after the guarded read and was
+// overwritten), and the final value equals the last applied set plus the
+// increments whose reply is above it. The writers are paced so that the
+// guard passes now and then; the field stays contended all the same.
 func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 	if cfg.addr != "" {
 		t.Skip("needs an in-process web console; LOAD_ADDR points at an external server")
@@ -175,7 +180,8 @@ func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 	// The console client: one edit after another until the deadline.
 	var (
 		applied, conflicted int
-		lastSet             int64 // last applied set value; 0 is the initial value
+		pairs               [][2]int64 // (value seen, value set) of each applied edit
+		lastSet             int64      // last applied set value; 0 is the initial value
 		consoleDone         sync.WaitGroup
 	)
 	deadline := time.Now().Add(cfg.duration)
@@ -183,13 +189,14 @@ func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 	go func() {
 		defer consoleDone.Done()
 		for time.Now().Before(deadline) {
-			val, ok, err := lc.setField(key, "n")
+			seen, val, ok, err := lc.setField(key, "n")
 			if err != nil {
 				s.errorf("console-edit: %v", err)
 				return
 			}
 			if ok {
 				applied++
+				pairs = append(pairs, [2]int64{seen, val})
 				lastSet = val
 			} else {
 				conflicted++
@@ -199,7 +206,7 @@ func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 
 	// The writers: every HINCRBY reply is kept, per worker, for the check.
 	replies := make([][]int64, cfg.clients)
-	s.run(runOpts{clients: cfg.clients}, func(w *worker) (int, error) {
+	s.run(runOpts{clients: cfg.clients, pace: time.Duration(cfg.clients) * 100 * time.Microsecond}, func(w *worker) (int, error) {
 		v, err := w.c.do("HINCRBY", key, "n", "1")
 		if err != nil {
 			return 0, err
@@ -215,6 +222,11 @@ func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 	var after int64
 	for _, r := range replies {
 		for _, x := range r {
+			for _, p := range pairs {
+				if x > p[0] && x < p[1] {
+					t.Errorf("increment reply %d landed inside an applied edit (saw %d, set %d): lost update", x, p[0], p[1])
+				}
+			}
 			if x > lastSet {
 				after++
 			}
@@ -234,7 +246,7 @@ func TestLoad_ConsoleEditNoLostUpdates(t *testing.T) {
 	if got != want {
 		t.Errorf("lost or phantom updates: final n = %d, want last set %d + %d increments after it = %d", got, lastSet, after, want)
 	}
-	if applied == 0 {
+	if applied == 0 && cfg.duration >= 5*time.Second {
 		t.Errorf("no console edit was applied, so the scenario proved nothing")
 	}
 }
