@@ -9,7 +9,9 @@
 // client's resp.Writer, which flushes every 64 KiB, so for a normal client
 // the limit bounds one buffered reply (plus any queued pushes) rather than a
 // backlog of replies. mem_clients_normal counts queued push bytes plus reply
-// buffers of 64 KiB or more while they are being written.
+// buffers of 64 KiB or more while they are being written. The web console's
+// in-process sessions have no reply meter, because the console reads each
+// reply synchronously; only their pushes are metered.
 
 package server
 

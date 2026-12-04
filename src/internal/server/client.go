@@ -273,6 +273,8 @@ func (s *Server) serveClient(c *Client) {
 	}
 }
 
+// closeClient tears down a connection: socket, subscriptions, watches,
+// MONITOR, push queue, client table entry and, for a replica, its link.
 func (s *Server) closeClient(c *Client) {
 	_ = c.conn.Close() // best-effort: cleanup after failure or teardown
 	s.pubsub.unsubscribeAll(c)
@@ -286,6 +288,9 @@ func (s *Server) closeClient(c *Client) {
 	s.clientsMu.Unlock()
 	if c.replica != nil {
 		s.replication.removeReplica(c.replica)
+		// Release its queued output even when serveReplica never ran (the
+		// loop ended between cmdSync and the hand-over); close is idempotent.
+		c.replica.close()
 	}
 }
 

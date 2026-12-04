@@ -1236,7 +1236,6 @@ func cmdInfo(c *Ctx) {
 			"expired_keys", s.stats.expiredKeys.Load(),
 			"evicted_keys", s.stats.evictedKeys.Load(),
 			"evicted_clients", s.stats.evictedClients.Load(),
-			"client_output_buffer_limit_disconnections", s.stats.obufDisconnections.Load(),
 			"total_eviction_exceeded_time", 0,
 			"keyspace_hits", s.stats.keyspaceHits.Load(),
 			"keyspace_misses", s.stats.keyspaceMisses.Load(),
@@ -1246,6 +1245,7 @@ func cmdInfo(c *Ctx) {
 			"total_blocking_keys", s.blocker.count.Load(),
 			"total_error_replies", s.stats.errorReplies.Load(),
 			"total_writes_processed", s.stats.totalWritesProc.Load(),
+			"client_output_buffer_limit_disconnections", s.stats.obufDisconnections.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 		)
 	}
