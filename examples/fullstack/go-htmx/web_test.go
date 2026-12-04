@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,7 +23,7 @@ import (
 func newTestServer(t *testing.T) (*httptest.Server, *Store) {
 	t.Helper()
 	s := newTestStore(t)
-	srv := httptest.NewServer(NewWeb(s).Routes())
+	srv := httptest.NewServer(NewWeb(s, false).Handler())
 	t.Cleanup(srv.Close)
 	return srv, s
 }
@@ -111,7 +112,7 @@ func TestStaticAssets(t *testing.T) {
 
 func TestScoreAndLeaderboard(t *testing.T) {
 	srv, s := newTestServer(t)
-	s.RateLimit = 3
+	s.SessionLimit.N = 3
 	if code, _ := newBrowser(t, srv).post("/score", url.Values{"score": {"5"}}); code != 401 {
 		t.Fatalf("anonymous score: %d", code)
 	}
@@ -257,5 +258,112 @@ func TestWriteEventNeutralisesCR(t *testing.T) {
 		if !strings.HasPrefix(line, "data: ") && line != "event: chat" {
 			t.Fatalf("unexpected stream line %q", line)
 		}
+	}
+}
+
+// Names are unauthenticated, so the limit must not reset when a client logs in
+// again under another name: the per-IP counter still applies.
+func TestRateLimitSurvivesNewName(t *testing.T) {
+	srv, s := newTestServer(t)
+	s.SessionLimit.N, s.IPLimit.N = 2, 3
+	first := newBrowser(t, srv)
+	first.login("ann")
+	for i, want := range []int{200, 200, 429} {
+		if code, _ := first.post("/chat", url.Values{"text": {"hi"}}); code != want {
+			t.Fatalf("ann message %d: %d, want %d", i+1, code, want)
+		}
+	}
+	second := newBrowser(t, srv) // same IP, fresh session, new name
+	second.login("ann2")
+	for i, want := range []int{200, 429} {
+		if code, _ := second.post("/chat", url.Values{"text": {"hi"}}); code != want {
+			t.Fatalf("ann2 message %d: %d, want %d (per-IP limit)", i+1, code, want)
+		}
+	}
+}
+
+func TestLoginLimitPerIP(t *testing.T) {
+	srv, s := newTestServer(t)
+	s.LoginLimit.N = 2
+	for i, want := range []int{200, 200, 429} {
+		b := newBrowser(t, srv)
+		code, body := b.post("/login", url.Values{"name": {fmt.Sprint("p", i)}})
+		if code != want {
+			t.Fatalf("login %d: %d, want %d", i+1, code, want)
+		}
+		if want == 429 && !strings.Contains(body, "Too many logins") {
+			t.Fatal("429 page has no message")
+		}
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	srv, _ := newTestServer(t)
+	b := newBrowser(t, srv)
+	b.login("ann")
+	// io.MultiReader hides the length, so the body is sent chunked: only
+	// MaxBytesReader, not a Content-Length check, can stop it.
+	big := io.MultiReader(strings.NewReader("text="), strings.NewReader(strings.Repeat("a", 1<<20)))
+	req, _ := http.NewRequest("POST", srv.URL+"/chat", big)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := b.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1 MiB chat body: %d, want 413", resp.StatusCode)
+	}
+}
+
+func TestCookieFlags(t *testing.T) {
+	s := newTestStore(t)
+	for _, tc := range []struct {
+		name       string
+		proxy      Proxy
+		tls        bool
+		fwdProto   string
+		wantSecure bool
+	}{
+		{"plain http", false, false, "", false},
+		{"tls", false, true, "", true},
+		{"forwarded https, proxy not trusted", false, false, "https", false},
+		{"forwarded https, proxy trusted", true, false, "https", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewWeb(s, tc.proxy).Handler()
+			for _, path := range []string{"/login", "/logout"} {
+				req := httptest.NewRequest("POST", path, strings.NewReader("name=ann"))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				if tc.tls {
+					req.TLS = &tls.ConnectionState{}
+				}
+				if tc.fwdProto != "" {
+					req.Header.Set("X-Forwarded-Proto", tc.fwdProto)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				cookies := rec.Result().Cookies()
+				if len(cookies) != 1 {
+					t.Fatalf("%s: %d cookies", path, len(cookies))
+				}
+				ck := cookies[0]
+				if ck.Secure != tc.wantSecure || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Path != "/" {
+					t.Fatalf("%s cookie: %s", path, rec.Header().Get("Set-Cookie"))
+				}
+			}
+		})
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.5:4321"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.0.0.9")
+	if got := Proxy(false).ClientIP(r); got != "10.0.0.5" {
+		t.Fatalf("untrusted proxy: %s", got)
+	}
+	if got := Proxy(true).ClientIP(r); got != "10.0.0.9" {
+		t.Fatalf("trusted proxy: %s", got)
 	}
 }

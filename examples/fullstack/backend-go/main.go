@@ -9,6 +9,7 @@
 //	PORT                HTTP port (default 8081)
 //	STATIC_DIR          built React app to serve (default ../frontend-react/dist, if present)
 //	KEY_PREFIX          key namespace (default ex:fs:, shared with the go-htmx app)
+//	TRUST_PROXY         1 to trust X-Forwarded-For/-Proto (only behind a proxy that sets them)
 package main
 
 import (
@@ -42,7 +43,8 @@ func main() {
 	cancel()
 
 	store := NewStore(rdb, env("KEY_PREFIX", "ex:fs:"))
-	mux := NewAPI(store).Routes()
+	proxy := Proxy(os.Getenv("TRUST_PROXY") == "1")
+	mux := NewAPI(store, proxy).Routes()
 
 	static := env("STATIC_DIR", "../frontend-react/dist")
 	if _, err := os.Stat(filepath.Join(static, "index.html")); err == nil {
@@ -55,7 +57,7 @@ func main() {
 	addr := ":" + env("PORT", "8081")
 	log.Printf("listening on %s, DistCache at %s", addr, rdb.Options().Addr)
 	// No WriteTimeout: the SSE stream stays open as long as the browser does.
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: limitBody(mux), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
 

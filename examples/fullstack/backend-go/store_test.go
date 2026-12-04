@@ -72,29 +72,29 @@ func TestSession(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	s := newTestStore(t)
-	s.RateLimit, s.RateWindow = 3, 500*time.Millisecond
+	l := Limit{3, 500 * time.Millisecond}
 	ctx := context.Background()
 	for i := range 3 {
-		if ok, _, err := s.Allow(ctx, "chat", "ann"); err != nil || !ok {
+		if ok, _, err := s.Allow(ctx, "chat", "sid:a", l); err != nil || !ok {
 			t.Fatalf("call %d: ok=%v err=%v", i+1, ok, err)
 		}
 	}
-	ok, retry, err := s.Allow(ctx, "chat", "ann")
+	ok, retry, err := s.Allow(ctx, "chat", "sid:a", l)
 	if err != nil || ok {
 		t.Fatalf("4th call allowed (ok=%v, err=%v)", ok, err)
 	}
 	if retry <= 0 || retry > 500*time.Millisecond {
 		t.Fatalf("retry = %v", retry)
 	}
-	// Another user, or another action, has its own counter.
-	if ok, _, _ := s.Allow(ctx, "chat", "bob"); !ok {
-		t.Fatal("bob was limited by ann's counter")
+	// Another key, or another action, has its own counter.
+	if ok, _, _ := s.Allow(ctx, "chat", "sid:b", l); !ok {
+		t.Fatal("sid:b was limited by sid:a's counter")
 	}
-	if ok, _, _ := s.Allow(ctx, "score", "ann"); !ok {
+	if ok, _, _ := s.Allow(ctx, "score", "sid:a", l); !ok {
 		t.Fatal("score was limited by the chat counter")
 	}
 	time.Sleep(retry + 50*time.Millisecond)
-	if ok, _, _ := s.Allow(ctx, "chat", "ann"); !ok {
+	if ok, _, _ := s.Allow(ctx, "chat", "sid:a", l); !ok {
 		t.Fatal("still limited after the window")
 	}
 }

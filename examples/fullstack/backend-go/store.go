@@ -67,10 +67,17 @@ type Store struct {
 	prefix string
 
 	SessionTTL   time.Duration // idle lifetime of a session
-	RateLimit    int64         // actions allowed per user per window
-	RateWindow   time.Duration
-	ChatMaxLen   int64 // approximate cap on the chat stream
+	SessionLimit Limit         // score submits or chat lines per session
+	IPLimit      Limit         // score submits or chat lines per client IP
+	LoginLimit   Limit         // logins (new sessions) per client IP
+	ChatMaxLen   int64         // approximate cap on the chat stream
 	LeaderboardN int64
+}
+
+// Limit is a fixed-window rate limit: at most N actions per Window.
+type Limit struct {
+	N      int64
+	Window time.Duration
 }
 
 // NewStore returns a Store using keys that start with prefix (e.g. "ex:fs:").
@@ -79,8 +86,9 @@ func NewStore(rdb *redis.Client, prefix string) *Store {
 		rdb:          rdb,
 		prefix:       prefix,
 		SessionTTL:   24 * time.Hour,
-		RateLimit:    5,
-		RateWindow:   10 * time.Second,
+		SessionLimit: Limit{5, 10 * time.Second},
+		IPLimit:      Limit{20, 10 * time.Second}, // looser: several players can share an IP
+		LoginLimit:   Limit{20, time.Minute},
 		ChatMaxLen:   200,
 		LeaderboardN: 10,
 	}
@@ -147,14 +155,15 @@ if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
 return {n, redis.call('PTTL', KEYS[1])}
 `)
 
-// Allow records one action by user and reports whether it is within the limit.
+// Allow records one action by who (a session id or a client IP, never the
+// player name, which anyone can pick) and reports whether it is within l.
 // When it is not, retry says how long until the window resets.
-func (s *Store) Allow(ctx context.Context, action, user string) (ok bool, retry time.Duration, err error) {
-	res, err := rateScript.Run(ctx, s.rdb, []string{s.key("rate", action, user)}, s.RateWindow.Milliseconds()).Int64Slice()
+func (s *Store) Allow(ctx context.Context, action, who string, l Limit) (ok bool, retry time.Duration, err error) {
+	res, err := rateScript.Run(ctx, s.rdb, []string{s.key("rate", action, who)}, l.Window.Milliseconds()).Int64Slice()
 	if err != nil {
 		return false, 0, err
 	}
-	return res[0] <= s.RateLimit, time.Duration(res[1]) * time.Millisecond, nil
+	return res[0] <= l.N, time.Duration(res[1]) * time.Millisecond, nil
 }
 
 // ---- leaderboard ------------------------------------------------------------

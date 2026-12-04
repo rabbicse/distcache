@@ -8,6 +8,10 @@ embedded in the binary. No JavaScript build step.
 - `web.go`: pages, htmx fragments, and `/events`, which sends ready-to-swap
   HTML (the leaderboard is rendered per viewer, so "You are #N" is personal).
 - `templates/page.html`: the page and its fragments.
+- `httpsec.go`: body size cap, client IP, session cookie flags (same file as
+  `../backend-go/httpsec.go`). Limits are per session and per IP, never per
+  name: names are unauthenticated demo identities. See "Request limits and
+  hardening" in the [main README](../README.md).
 
 ## Run
 

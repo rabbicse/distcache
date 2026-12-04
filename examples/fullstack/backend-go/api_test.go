@@ -7,7 +7,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -20,7 +22,7 @@ import (
 func newTestServer(t *testing.T) (*httptest.Server, *Store) {
 	t.Helper()
 	s := newTestStore(t)
-	srv := httptest.NewServer(NewAPI(s).Routes())
+	srv := httptest.NewServer(NewAPI(s, false).Handler())
 	t.Cleanup(srv.Close)
 	return srv, s
 }
@@ -120,7 +122,7 @@ func TestScoreAndLeaderboard(t *testing.T) {
 
 func TestChatAndRateLimit(t *testing.T) {
 	srv, s := newTestServer(t)
-	s.RateLimit = 2
+	s.SessionLimit.N = 2
 	c := newClient(t, srv)
 	c.login("ann")
 	var m Message
@@ -232,5 +234,106 @@ func TestEventsStream(t *testing.T) {
 	json.Unmarshal([]byte(ev.data), &e)
 	if ev.name != "chat" || e.Message == nil || e.Message.Text != "gg" || e.Message.Name != "ann" {
 		t.Fatalf("chat event = %s %s", ev.name, ev.data)
+	}
+}
+
+// Names are unauthenticated, so the limit must not reset when a client logs in
+// again under another name: the per-IP counter still applies.
+func TestRateLimitSurvivesNewName(t *testing.T) {
+	srv, s := newTestServer(t)
+	s.SessionLimit.N, s.IPLimit.N = 2, 3
+	first := newClient(t, srv)
+	first.login("ann")
+	for i, want := range []int{200, 200, 429} {
+		if code := first.do("POST", "/api/chat", map[string]string{"text": "hi"}, nil); code != want {
+			t.Fatalf("ann message %d: %d, want %d", i+1, code, want)
+		}
+	}
+	second := newClient(t, srv) // same IP, fresh session, new name
+	second.login("ann2")
+	for i, want := range []int{200, 429} {
+		if code := second.do("POST", "/api/chat", map[string]string{"text": "hi"}, nil); code != want {
+			t.Fatalf("ann2 message %d: %d, want %d (per-IP limit)", i+1, code, want)
+		}
+	}
+}
+
+func TestLoginLimitPerIP(t *testing.T) {
+	srv, s := newTestServer(t)
+	s.LoginLimit.N = 2
+	for i, want := range []int{200, 200, 429} {
+		c := newClient(t, srv)
+		if code := c.do("POST", "/api/login", map[string]string{"name": fmt.Sprint("p", i)}, nil); code != want {
+			t.Fatalf("login %d: %d, want %d", i+1, code, want)
+		}
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	srv, _ := newTestServer(t)
+	c := newClient(t, srv)
+	c.login("ann")
+	// io.MultiReader hides the length, so the body is sent chunked: only
+	// MaxBytesReader, not a Content-Length check, can stop it.
+	big := io.MultiReader(strings.NewReader(`{"text":"`), strings.NewReader(strings.Repeat("a", 1<<20)), strings.NewReader(`"}`))
+	req, _ := http.NewRequest("POST", srv.URL+"/api/chat", big)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1 MiB chat body: %d, want 413", resp.StatusCode)
+	}
+}
+
+func TestCookieFlags(t *testing.T) {
+	s := newTestStore(t)
+	for _, tc := range []struct {
+		name       string
+		proxy      Proxy
+		tls        bool
+		fwdProto   string
+		wantSecure bool
+	}{
+		{"plain http", false, false, "", false},
+		{"tls", false, true, "", true},
+		{"forwarded https, proxy not trusted", false, false, "https", false},
+		{"forwarded https, proxy trusted", true, false, "https", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewAPI(s, tc.proxy).Handler()
+			for _, path := range []string{"/api/login", "/api/logout"} {
+				req := httptest.NewRequest("POST", path, strings.NewReader(`{"name":"ann"}`))
+				if tc.tls {
+					req.TLS = &tls.ConnectionState{}
+				}
+				if tc.fwdProto != "" {
+					req.Header.Set("X-Forwarded-Proto", tc.fwdProto)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				cookies := rec.Result().Cookies()
+				if len(cookies) != 1 {
+					t.Fatalf("%s: %d cookies", path, len(cookies))
+				}
+				ck := cookies[0]
+				if ck.Secure != tc.wantSecure || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Path != "/" {
+					t.Fatalf("%s cookie: %s", path, rec.Header().Get("Set-Cookie"))
+				}
+			}
+		})
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.5:4321"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.0.0.9")
+	if got := Proxy(false).ClientIP(r); got != "10.0.0.5" {
+		t.Fatalf("untrusted proxy: %s", got)
+	}
+	if got := Proxy(true).ClientIP(r); got != "10.0.0.9" {
+		t.Fatalf("trusted proxy: %s", got)
 	}
 }

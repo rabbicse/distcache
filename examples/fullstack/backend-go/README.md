@@ -6,6 +6,10 @@ The Go API behind the React version of the [fullstack demo](../README.md):
 - `store.go`: every DistCache command the app uses (sessions, rate limit,
   leaderboard, chat stream, pub/sub, status). Same file as `../go-htmx/store.go`.
 - `api.go`: the JSON endpoints and the `/api/events` Server-Sent Events stream.
+- `httpsec.go`: body size cap, client IP, session cookie flags (same file as
+  `../go-htmx/httpsec.go`). Limits are per session and per IP, never per name:
+  names are unauthenticated demo identities. See "Request limits and
+  hardening" in the [main README](../README.md).
 - `main.go`: configuration and, in production, serving `../frontend-react/dist`.
 
 ## Run

@@ -5,7 +5,7 @@ package main
 // HTML instead of JSON.
 //
 //	GET  /             the page
-//	POST /login        form: name  -> sets the sid cookie, 303 to /
+//	POST /login        form: name  -> sets the sid cookie, 303 to /; 429 page when an IP logs in too often
 //	POST /logout       -> 303 to /
 //	POST /score        form: score -> "note" fragment (200, 400, 401 or 429)
 //	POST /chat         form: text  -> "note" fragment
@@ -13,6 +13,10 @@ package main
 //	GET  /status       "status" fragment
 //	GET  /events       text/event-stream; "score" and "chat" carry HTML for sse-swap
 //	GET  /static/...   htmx, the SSE extension and the stylesheet (embedded)
+//
+// Every POST body is capped at maxBody (413 above it). Names are not
+// authenticated, so rate limits count per session and per client IP, never
+// per name.
 
 import (
 	"bytes"
@@ -62,11 +66,17 @@ type note struct {
 // Web serves the htmx UI on top of a Store.
 type Web struct {
 	store     *Store
+	proxy     Proxy // trust X-Forwarded-* headers (TRUST_PROXY)
 	keepAlive time.Duration
 }
 
 // NewWeb returns the UI handlers.
-func NewWeb(s *Store) *Web { return &Web{store: s, keepAlive: 15 * time.Second} }
+func NewWeb(s *Store, proxy Proxy) *Web {
+	return &Web{store: s, proxy: proxy, keepAlive: 15 * time.Second}
+}
+
+// Handler returns the UI with request bodies capped at maxBody.
+func (h *Web) Handler() http.Handler { return limitBody(h.Routes()) }
 
 // Routes registers every handler on a new mux.
 func (h *Web) Routes() *http.ServeMux {
@@ -99,43 +109,85 @@ func writeNote(w http.ResponseWriter, code int, text string, isErr bool) {
 	render(w, "note", note{Text: text, Error: isErr})
 }
 
-// user returns the logged-in name, or "" when there is no valid session.
-func (h *Web) user(r *http.Request) (string, error) {
+// session is the logged-in player: the session id (cookie) and the name.
+type session struct{ id, name string }
+
+// user returns the session, or a zero session when there is no valid one.
+func (h *Web) user(r *http.Request) (session, error) {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
-		return "", nil
+		return session{}, nil
 	}
 	name, err := h.store.Session(r.Context(), c.Value)
 	if errors.Is(err, ErrNoSession) {
-		return "", nil
+		return session{}, nil
 	}
-	return name, err
+	if err != nil {
+		return session{}, err
+	}
+	return session{c.Value, name}, nil
 }
 
-// requireUser writes a 401 note and returns "" when the request is not logged in.
-func (h *Web) requireUser(w http.ResponseWriter, r *http.Request) string {
-	name, err := h.user(r)
+// requireUser writes a 401 note and returns a zero session when not logged in.
+func (h *Web) requireUser(w http.ResponseWriter, r *http.Request) session {
+	u, err := h.user(r)
 	if err != nil {
 		serverError(w, err)
-		return ""
+		return session{}
 	}
-	if name == "" {
+	if u.name == "" {
 		writeNote(w, http.StatusUnauthorized, "Your session expired: reload and log in again.", true)
 	}
-	return name
+	return u
 }
 
-// limited writes a 429 note and returns true when user is over the limit.
-func (h *Web) limited(w http.ResponseWriter, r *http.Request, action, user string) bool {
-	ok, retry, err := h.store.Allow(r.Context(), action, user)
+// rateCheck is one counter for over: a key ("sid:..." or "ip:...") and its limit.
+type rateCheck struct {
+	who   string
+	limit Limit
+}
+
+// over counts one action against every given key and limit. It returns the
+// time to wait (> 0) as soon as one of them is exceeded.
+func (h *Web) over(r *http.Request, action string, checks ...rateCheck) (time.Duration, error) {
+	for _, c := range checks {
+		ok, retry, err := h.store.Allow(r.Context(), action, c.who, c.limit)
+		if err != nil || !ok {
+			return max(retry, time.Millisecond), err
+		}
+	}
+	return 0, nil
+}
+
+// limited writes a 429 note and returns true when the session or the client
+// IP is over its limit. Both are checked, so a new name (a new session) does
+// not reset anything.
+func (h *Web) limited(w http.ResponseWriter, r *http.Request, action string, u session) bool {
+	retry, err := h.over(r, action,
+		rateCheck{"sid:" + u.id, h.store.SessionLimit},
+		rateCheck{"ip:" + h.proxy.ClientIP(r), h.store.IPLimit})
 	if err != nil {
 		serverError(w, err)
 		return true
 	}
-	if !ok {
+	if retry > 0 {
 		secs := int(math.Ceil(retry.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeNote(w, http.StatusTooManyRequests, fmt.Sprintf("Slow down: try again in %ds.", secs), true)
+		return true
+	}
+	return false
+}
+
+// parseForm reads the posted form, writing 413 or 400 (returning false) on failure.
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
+	err := r.ParseForm()
+	switch {
+	case tooLarge(err):
+		writeNote(w, http.StatusRequestEntityTooLarge, "Request too large.", true)
+	case err != nil:
+		writeNote(w, http.StatusBadRequest, "Bad request.", true)
+	default:
 		return true
 	}
 	return false
@@ -147,12 +199,17 @@ func (h *Web) board(r *http.Request, viewer string) (boardView, error) {
 }
 
 func (h *Web) page(w http.ResponseWriter, r *http.Request) {
-	name, err := h.user(r)
+	h.renderPage(w, r, http.StatusOK, r.URL.Query().Get("error"))
+}
+
+// renderPage renders the whole page with an optional error under the login form.
+func (h *Web) renderPage(w http.ResponseWriter, r *http.Request, code int, errMsg string) {
+	u, err := h.user(r)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	board, err := h.board(r, name)
+	board, err := h.board(r, u.name)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -163,15 +220,28 @@ func (h *Web) page(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	render(w, "page", map[string]any{
-		"User": name, "Board": board, "Messages": msgs, "Error": r.URL.Query().Get("error"),
-	})
+	w.WriteHeader(code)
+	render(w, "page", map[string]any{"User": u.name, "Board": board, "Messages": msgs, "Error": errMsg})
 }
 
 func (h *Web) login(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.FormValue("name"))
+	if !parseForm(w, r) {
+		return
+	}
+	name := strings.TrimSpace(r.PostForm.Get("name"))
 	if !validName.MatchString(name) {
-		http.Redirect(w, r, "/?error=Name:+1-20+letters,+digits,+_+or+-", http.StatusSeeOther)
+		h.renderPage(w, r, http.StatusBadRequest, "Name: 1-20 letters, digits, _ or -")
+		return
+	}
+	retry, err := h.over(r, "login", rateCheck{"ip:" + h.proxy.ClientIP(r), h.store.LoginLimit})
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if retry > 0 {
+		secs := int(math.Ceil(retry.Seconds()))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		h.renderPage(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many logins: try again in %ds.", secs))
 		return
 	}
 	id, err := h.store.CreateSession(r.Context(), name)
@@ -179,10 +249,7 @@ func (h *Web) login(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		MaxAge: int(h.store.SessionTTL.Seconds()),
-	})
+	http.SetCookie(w, h.proxy.SessionCookie(r, id, int(h.store.SessionTTL.Seconds())))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -190,24 +257,24 @@ func (h *Web) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		h.store.DeleteSession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", MaxAge: -1})
+	http.SetCookie(w, h.proxy.SessionCookie(r, "", -1))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (h *Web) score(w http.ResponseWriter, r *http.Request) {
-	name := h.requireUser(w, r)
-	if name == "" {
+	u := h.requireUser(w, r)
+	if u.name == "" || !parseForm(w, r) {
 		return
 	}
-	score, err := strconv.ParseInt(r.FormValue("score"), 10, 64)
+	score, err := strconv.ParseInt(r.PostForm.Get("score"), 10, 64)
 	if err != nil || score < 0 || score > 1_000_000 {
 		writeNote(w, http.StatusBadRequest, "Score: a whole number from 0 to 1000000.", true)
 		return
 	}
-	if h.limited(w, r, "score", name) {
+	if h.limited(w, r, "score", u) {
 		return
 	}
-	best, rank, err := h.store.SubmitScore(r.Context(), name, score)
+	best, rank, err := h.store.SubmitScore(r.Context(), u.name, score)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -217,19 +284,19 @@ func (h *Web) score(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Web) chat(w http.ResponseWriter, r *http.Request) {
-	name := h.requireUser(w, r)
-	if name == "" {
+	u := h.requireUser(w, r)
+	if u.name == "" || !parseForm(w, r) {
 		return
 	}
-	text := strings.TrimSpace(r.FormValue("text"))
+	text := strings.TrimSpace(r.PostForm.Get("text"))
 	if text == "" || utf8.RuneCountInString(text) > 280 {
 		writeNote(w, http.StatusBadRequest, "Message: 1-280 characters.", true)
 		return
 	}
-	if h.limited(w, r, "chat", name) {
+	if h.limited(w, r, "chat", u) {
 		return
 	}
-	if _, err := h.store.PostChat(r.Context(), name, text); err != nil {
+	if _, err := h.store.PostChat(r.Context(), u.name, text); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -238,8 +305,8 @@ func (h *Web) chat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Web) leaderboard(w http.ResponseWriter, r *http.Request) {
-	name, _ := h.user(r)
-	board, err := h.board(r, name)
+	u, _ := h.user(r)
+	board, err := h.board(r, u.name)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -277,7 +344,8 @@ func writeEvent(w io.Writer, event string, html []byte) {
 // viewer, so "You are #N" stays personal while the event is shared.
 func (h *Web) events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	viewer, _ := h.user(r)
+	u, _ := h.user(r)
+	viewer := u.name
 	ps, err := h.store.Subscribe(ctx)
 	if err != nil {
 		serverError(w, err)

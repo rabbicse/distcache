@@ -9,6 +9,7 @@
 //	DISTCACHE_PASSWORD  optional AUTH password
 //	PORT                HTTP port (default 8082)
 //	KEY_PREFIX          key namespace (default ex:fs:, shared with backend-go)
+//	TRUST_PROXY         1 to trust X-Forwarded-For/-Proto (only behind a proxy that sets them)
 package main
 
 import (
@@ -41,9 +42,10 @@ func main() {
 	cancel()
 
 	store := NewStore(rdb, env("KEY_PREFIX", "ex:fs:"))
+	proxy := Proxy(os.Getenv("TRUST_PROXY") == "1")
 	addr := ":" + env("PORT", "8082")
 	log.Printf("listening on %s, DistCache at %s", addr, rdb.Options().Addr)
 	// No WriteTimeout: the SSE stream stays open as long as the browser does.
-	srv := &http.Server{Addr: addr, Handler: NewWeb(store).Routes(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: NewWeb(store, proxy).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
