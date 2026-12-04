@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
@@ -416,16 +417,18 @@ func (c *Client) push(msg []byte) {
 	}
 }
 
-// flags renders CLIENT LIST flags.
+// flagString renders CLIENT LIST flags.
 func (c *Client) flagString() string {
 	var b strings.Builder
 	if c.isMaster {
 		b.WriteByte('M')
 	}
-	if c.isReplica {
+	// S and O come from fixedClass, which is atomic: CLIENT LIST reads
+	// other clients' flags while their own goroutines set them.
+	switch c.fixedClass.Load() {
+	case int32(config.ClassReplica) + 1:
 		b.WriteByte('S')
-	}
-	if c.isMonitor {
+	case int32(config.ClassPubSub) + 1:
 		b.WriteByte('O')
 	}
 	if c.inPubSub() {
