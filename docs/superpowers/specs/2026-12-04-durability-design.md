@@ -477,3 +477,41 @@ Effects on this design:
 8. Multi-part AOF: keep deferred (recommended), or plan it into this project?
 9. Should the roadmap's sub-project placement change (group commit was in sub-project 2, rewrite and
    multi-part in 4)? This spec assumes one durability project after encryption at rest.
+
+## 12. Tunable durability levels
+
+The aim is a durability choice like PostgreSQL's `synchronous_commit`, Cassandra's consistency levels and
+SQLite's `PRAGMA synchronous`: the user picks how much a write must survive and pays only for that. This
+uses the knobs Redis already has (no new config names); a per-connection level is a later, optional step.
+
+| Level | Set with | An acknowledged write survives | Lost on power loss | Closest equivalent |
+|---|---|---|---|---|
+| Memory only | `appendonly no` (snapshots only) | Nothing beyond the last snapshot | Everything since the last snapshot | SQLite `synchronous=OFF` without a journal |
+| Kernel | `appendfsync no` | Process crash (`kill -9`) | What the OS has not flushed (often about 30 s) | PG `synchronous_commit=off`, SQLite `OFF` |
+| Every second | `appendfsync everysec` (default) | Process crash | At most about 1 s; less with idle flush (phase 2) | SQLite `NORMAL` in WAL mode |
+| Every write | `appendfsync always` | Process crash and power loss | Nothing acknowledged | PG `synchronous_commit=local`, SQLite `FULL` |
+| Per write, on demand | `WAITAOF numlocal numreplicas timeout` after the write | As requested: local fsync and/or N replicas' fsync | Nothing the reply counts | PG `remote_write`/`on`, Cassandra `QUORUM`/`ALL` |
+| Per write, replicas in memory | `WAIT numreplicas timeout` | Loss of this node, if a counted replica survives | Depends on the replicas | Cassandra `ONE`/`QUORUM` for reads of replicated data |
+
+"Survives process crash" for `no` and `everysec` holds only from phase 1 on (G3); before that a reply
+could go out before `write(2)`.
+
+## 13. Phase plan
+
+Each phase ships on its own, with kill tests, and only shipped phases go into the README, video or posts.
+
+| Phase | Content | Gaps | Status |
+|---|---|---|---|
+| 1 | Reply after the AOF bytes reach the kernel for `everysec`/`no`; keep snapshot data when the AOF is turned on | G3, G6 | Done: branch `durability-dataloss-fixes`, merged into master locally at 80f0ca2 (not pushed). 0 of 20 kill runs lost writes vs 10 of 20 before |
+| 2 | Idle flush: under `everysec`, fsync as soon as the write stream goes quiet instead of waiting for the next tick, so at low load the power-loss window is about one fsync, not one second. Plus atomic `appendfsync` (G10), directory fsync for new files (G8) and the missing INFO persistence fields (G13) | G8, G10, G13 | Not started |
+| 3 | Group commit for `always` (6.1 A): one fsync per batch, no fsync under `p.mu` or shard locks; per-shard read watermark; pub/sub after durability | G1, G2 | Not started; after encryption at rest lands (it owns the `aofIOMu` split) |
+| 4 | Fsync and write errors never acknowledge a write (6.5); rewrite stall (G7); torn zero tail and `distcache-check-aof` (G9) | G5, G7, G9 | Not started |
+| 5 | `WAITAOF` with Redis 8.4 semantics, replies and errors (6.3) | G4 | Not started |
+| 6 | Optional: per-connection durability level (for example a client setting that turns `everysec` into `always` for one connection). Not in Redis, so it would be a documented extension; needs the user's decision | — | Proposal only |
+
+Phase 2 idle flush, in more detail: the `aofWriter` already wakes on every batch. After writing a batch
+under `everysec`, if no new bytes arrived since that write, it fsyncs right away (no lock held), and the
+1 s ticker stays as the upper bound under steady load. Under constant load nothing changes; when traffic
+pauses, the tail is on disk within one fsync. The test: a power-loss style check that the AOF is fsynced
+within a few milliseconds of the last write when the server is idle (fsync count from INFO or a test hook),
+and bench numbers for `everysec` at 1, 10 and 50 clients before and after, reported as measured.
