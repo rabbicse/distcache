@@ -22,7 +22,7 @@ const maxClientsQuery = 200
 // order, with their header text.
 var clientColumns = []struct{ Key, Title string }{
 	{"id", "ID"}, {"addr", "Address"}, {"name", "Name"}, {"db", "DB"}, {"age", "Age"},
-	{"idle", "Idle"}, {"cmd", "Command"}, {"flags", "Flags"}, {"mem", "Memory"},
+	{"idle", "Idle"}, {"cmd", "Command"}, {"flags", "Flags"},
 }
 
 // clientsQuery is the cleaned query string of the Clients tab.
@@ -95,7 +95,6 @@ type clientRow struct {
 	ID                                int64
 	Addr, Name, Cmd, Flags, Age, Idle string
 	DB                                int
-	Mem                               string
 }
 
 // consoleSessionRow is one browser session of the console.
@@ -126,7 +125,7 @@ func (c *Console) clientsView(q clientsQuery, d *server.Session) clientsView {
 	v.Sessions = c.consoleSessions()
 	r, err := d.Exec("CLIENT", "LIST")
 	if err != nil || isErrReply(r) {
-		c.log.Warn("web client list", "err", err)
+		c.log.Warn("web client list", "err", replyErr(r, err))
 		v.Error = "The client list could not be read."
 		return v
 	}
@@ -137,7 +136,7 @@ func (c *Console) clientsView(q clientsQuery, d *server.Session) clientsView {
 	for _, cl := range shown {
 		v.Rows = append(v.Rows, clientRow{
 			ID: cl.ID, Addr: cl.Addr, Name: cl.Name, DB: cl.DB, Cmd: cl.Cmd, Flags: cl.Flags,
-			Age: secondsText(cl.Age), Idle: secondsText(cl.Idle), Mem: fmt.Sprintf("%d B", cl.Mem),
+			Age: secondsText(cl.Age), Idle: secondsText(cl.Idle),
 		})
 	}
 	return v

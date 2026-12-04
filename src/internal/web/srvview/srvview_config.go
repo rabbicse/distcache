@@ -13,7 +13,7 @@ import (
 // Reasons a config row is read-only.
 const (
 	whyImmutable = "set at startup only"
-	whyProtected = "protected: CONFIG SET from the console is refused unless enable-protected-configs is yes"
+	whyProtected = "read-only in the console; set it in the config file"
 )
 
 // ConfigRow is one setting.

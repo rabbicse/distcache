@@ -81,7 +81,7 @@ func (c *Console) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 func (c *Console) configView(q string, d *server.Session) configView {
 	r, err := d.Exec("CONFIG", "GET", "*")
 	if err != nil || isErrReply(r) {
-		c.log.Warn("web config get", "err", err)
+		c.log.Warn("web config get", "err", replyErr(r, err))
 		return configView{Error: "The settings could not be read."}
 	}
 	// Secrets are masked before filtering, so a filter cannot probe them;

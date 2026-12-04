@@ -4,7 +4,8 @@
 # not in the default place). The live Pub/Sub page is captured with
 # src/cmd/democapture, the rest with Chrome's --screenshot. The Explore and edit pages are also captured with
 # democapture, which clicks Run first. The Server pages (slow log, clients,
-# config) are plain Chrome shots. Builds and starts
+# config) are plain Chrome shots; the Monitor page is captured with
+# democapture, which clicks Start while a background loop runs commands. Builds and starts
 # a throwaway server on ports 6390 and 7390, so those ports must be free.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/demo-env.sh"
@@ -104,5 +105,27 @@ cli EVAL "for i = 1, 1000000 do redis.call('SET', 'tmp:' .. i, i) end return 1" 
 cli EVAL "for i = 1, 1000000 do redis.call('GET', 'tmp:' .. i) end return 1" 0
 cli EVAL "for i = 1, 1000000 do redis.call('DEL', 'tmp:' .. i) end return 1" 0
 shot server-slowlog "$BASE/server/slowlog"
+
+# The Monitor shot: a background loop runs SET and INCR on user:* keys, and
+# democapture opens the Monitor tab, limits it to that key pattern, clicks
+# Start and waits for six masked lines.
+(
+  n=0
+  while :; do
+    n=$((n + 1))
+    "$BIN/distcache-cli" -p $RESP_PORT SET "user:$((n % 20)):session" "token-$n" >/dev/null 2>&1 || true
+    "$BIN/distcache-cli" -p $RESP_PORT INCR "user:$((n % 20)):visits" >/dev/null 2>&1 || true
+    sleep 0.1
+  done
+) &
+DEMO_PIDS+=($!)
+rm -f "$OUT/server-monitor.png"
+"$BIN/democapture" -chrome "$CHROME" -width 1440 -height 900 \
+  -url "$BASE/server/monitor" -shot "$OUT/server-monitor.png" \
+  -click 'form.monitor-start input[name=key]' \
+  -step 'fill:form.monitor-start input[name=key]=>user:*' \
+  -step 'click:form.monitor-start button[type=submit]' \
+  -wait "document.querySelectorAll('#monitor-log li').length >= 6 && document.documentElement.scrollHeight <= window.innerHeight"
+[ -s "$OUT/server-monitor.png" ] || { echo "screenshot server-monitor was not written" >&2; exit 1; }
 
 ls -l "$OUT"/*.png

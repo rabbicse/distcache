@@ -180,12 +180,11 @@ func TestServerAction_RefusesEmptySecret(t *testing.T) {
 	}
 }
 
-// TestServer_NoMonitorTab checks the Server page does not link to the
-// Monitor page, which a later task adds.
-func TestServer_NoMonitorTab(t *testing.T) {
+// TestServer_MonitorTab checks that the Server page links to the Monitor page.
+func TestServer_MonitorTab(t *testing.T) {
 	e := newConsoleEnv(t)
 	_, body := e.get("/server/slowlog", nil)
-	if strings.Contains(body, "/server/monitor") {
-		t.Errorf("page links to /server/monitor: %s", body)
+	if !strings.Contains(body, `href="/server/monitor"`) {
+		t.Errorf("page does not link to /server/monitor: %s", body)
 	}
 }

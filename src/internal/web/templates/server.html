@@ -4,7 +4,7 @@
     <a href="/server/clients"{{if eq .Tab "clients"}} aria-current="page"{{end}}>Clients</a>
     <a href="/server/config"{{if eq .Tab "config"}} aria-current="page"{{end}}>Config</a>
     <a href="/server/replication"{{if eq .Tab "replication"}} aria-current="page"{{end}}>Replication</a>
-    {{/* A later task adds the Monitor tab. */}}
+    <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
   </nav>
   <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
   {{if eq .Tab "slowlog"}}<form class="key-filter" hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML">
@@ -38,7 +38,7 @@
 {{define "server-clients-body"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p class="muted">{{len .Rows}} of {{.Total}} network clients.</p>
 {{if not .Rows}}<p class="muted">No clients match.</p>{{else}}<table class="slowlog clients">
   <thead><tr>{{range .Columns}}<th scope="col"><a href="{{.Href}}">{{.Title}}</a> {{.Mark}}</th>{{end}}<th scope="col"></th></tr></thead>
-  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td><td>{{.DB}}</td><td>{{.Age}}</td><td>{{.Idle}}</td><td class="mono">{{.Cmd}}</td><td class="mono">{{.Flags}}</td><td>{{.Mem}}</td>
+  <tbody>{{range .Rows}}<tr><td class="mono">{{.ID}}</td><td class="mono">{{.Addr}}</td><td>{{.Name}}</td><td>{{.DB}}</td><td>{{.Age}}</td><td>{{.Idle}}</td><td class="mono">{{.Cmd}}</td><td class="mono">{{.Flags}}</td>
     <td><form hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="kind" value="client-kill"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">Kill</button></form></td></tr>{{end}}</tbody>
 </table>{{end}}{{end}}
 <h2>Console sessions</h2>
@@ -64,3 +64,39 @@
 </table>{{end}}{{end}}
 <h2>Backlog</h2>
 {{if .Backlog.Active}}<p>Size <span class="mono">{{.Backlog.Size}}</span> B, first byte offset <span class="mono">{{.Backlog.FirstByte}}</span>, holding <span class="mono">{{.Backlog.HistLen}}</span> B.</p>{{else}}<p class="muted">No backlog yet (size {{.Backlog.Size}} B).</p>{{end}}{{end}}{{end}}
+
+{{define "server-monitor-body"}}<div class="msg msg-error" role="note">MONITOR costs server throughput while it runs.</div>
+<p class="muted">Values are hidden until you choose Show values. A run stops after the time you pick, when you leave the page or when your session ends. At most 50 lines a second are shown.</p>
+<form class="key-filter monitor-start" hx-post="/server/monitor/start" hx-target="#monitor-run" hx-swap="innerHTML">
+  <label>Command filter <input class="mono" type="text" name="cmd" maxlength="64" placeholder="SET" spellcheck="false" autocomplete="off"></label>
+  <label>Key pattern <input class="mono" type="text" name="key" maxlength="200" placeholder="user:*" spellcheck="false" autocomplete="off"></label>
+  <label>Run for <select name="limit"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300" selected>5 minutes</option></select></label>
+  <button type="submit">Start</button>
+</form>
+<p class="muted">MONITOR clients on this server: <span class="mono" id="monitor-count" data-monitors="{{.Running}}">{{.Running}}</span>.</p>
+<div id="monitor-run" aria-live="polite"></div>{{end}}
+
+{{define "server-monitor-run"}}<section class="panel monitor-live" id="monitor-stream" hx-ext="sse" sse-connect="/events/monitor?t={{.Token}}" sse-close="stopped" data-max="{{.MaxRows}}">
+  <p class="msg msg-error" role="note">MONITOR costs server throughput while it runs.</p>
+  <div class="pubsub-tools">
+    <button type="button" id="monitor-pause" aria-pressed="false">Pause</button>
+    <button type="button" id="monitor-stop" class="secondary">Stop</button>
+    <form hx-post="/server/monitor/reveal" hx-target="#monitor-revealed" hx-swap="innerHTML"><input type="hidden" name="t" value="{{.Token}}"><button type="submit" class="secondary">Show values</button></form>
+    <span class="muted" id="monitor-revealed" aria-live="polite"></span>
+    <span class="muted" id="monitor-state" aria-live="polite"></span>
+  </div>
+  <div sse-swap="monitors" hidden></div>
+  <div sse-swap="skipped" class="muted"></div>
+  <div sse-swap="stopped"></div>
+  <ol id="monitor-log" class="pubsub-log monitor-log" sse-swap="line" hx-swap="afterbegin" aria-label="Commands, newest first"></ol>
+</section>{{end}}
+
+{{define "server-monitor-line"}}<li class="pubsub-msg monitor-line"><time class="muted mono">{{.Time}}</time> <span class="muted mono">[{{.DB}} {{.Addr}}]</span> <span class="mono monitor-cmd">{{.Text}}</span></li>{{end}}
+
+{{define "server-monitor-count"}}<span class="mono" id="monitor-count" data-monitors="{{.}}" hx-swap-oob="true">{{.}}</span>{{end}}
+
+{{define "server-monitor-skipped"}}<span data-skipped="{{.}}">{{.}} lines skipped</span>{{end}}
+
+{{define "server-monitor-stopped"}}<p class="form-error" role="alert" data-stopped>Monitor stopped: {{.}}.</p>{{end}}
+
+{{define "server-monitor-revealed"}}Values are shown.{{end}}

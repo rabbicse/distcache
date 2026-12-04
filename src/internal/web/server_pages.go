@@ -52,8 +52,7 @@ func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
 // serverTitles are the page titles of the Server tabs.
 var serverTitles = map[string]string{
 	"slowlog": "Slow log", "clients": "Clients", "config": "Config",
-	"replication": "Replication",
-	// A later task adds "monitor".
+	"replication": "Replication", "monitor": "Monitor",
 }
 
 // serverPage renders the Server page for tab, reading its body on the
@@ -103,6 +102,8 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 		view = c.replicationView(d)
 	case "config":
 		view = c.configView(parseConfigQuery(q), d)
+	case "monitor":
+		view = c.monitorBodyView()
 	default:
 		return "", errors.New("web: unknown server page " + page)
 	}

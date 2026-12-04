@@ -130,6 +130,8 @@ type session struct {
 	streams       atomic.Int32 // open dashboard SSE streams on this session
 	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
 	serverStreams atomic.Int32 // open /events/server streams on this session
+	monitorMu     sync.Mutex   // guards monitor
+	monitor       *monitorRun  // the session's Monitor run; nil when none
 	inMulti       bool         // an open MULTI on console; guarded by mu
 	queued        int          // commands queued in that MULTI; guarded by mu
 }

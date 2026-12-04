@@ -30,7 +30,7 @@ func TestGroupConfig(t *testing.T) {
 	if r := g[1].Rows[0]; !r.ReadOnly || r.Why != "set at startup only" {
 		t.Errorf("port row: %+v", r)
 	}
-	if r := g[0].Rows[0]; !r.ReadOnly || r.Why != "protected: CONFIG SET from the console is refused unless enable-protected-configs is yes" {
+	if r := g[0].Rows[0]; !r.ReadOnly || r.Why != "read-only in the console; set it in the config file" {
 		t.Errorf("dir row: %+v", r)
 	}
 	f := GroupConfig(pairs, "SLOWER", mutable, protected)
