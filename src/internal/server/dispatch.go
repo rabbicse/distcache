@@ -283,7 +283,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	write := cmd.Has(FlagWrite)
 	s.initDB(&ctx.db, c, write, now.UnixMilli())
 	ctx.DB = &ctx.db
-	ctx.canBlock = cmd.Has(FlagBlocking) && !locked && c != nil
+	// Commands from the master link (and AOF replay) never block: a blocked
+	// master client would stall replication. Like a client inside MULTI, the
+	// command then answers as if it timed out. Redis 8.4 asserts instead.
+	ctx.canBlock = cmd.Has(FlagBlocking) && !locked && c != nil && !c.isMaster
 
 	if locked {
 		ctx.unit = unit

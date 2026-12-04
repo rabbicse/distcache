@@ -284,3 +284,30 @@ func TestReplicaStreamBulkLimit(t *testing.T) {
 		t.Fatalf("PING after an oversized stream bulk: got %s, want +PONG", got)
 	}
 }
+
+// TestReplicaMasterBlockingCommandDoesNotStall checks that a blocking command
+// on the master stream runs as non-blocking (as inside MULTI), so the
+// commands after it are still applied. Redis 8.4 asserts and aborts here.
+func TestReplicaMasterBlockingCommandDoesNotStall(t *testing.T) {
+	_, _, c := startLoggedServer(t)
+	snap := emptySnapshot(t)
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		msg := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n" + string(snap)
+		msg += "*3\r\n$5\r\nBLPOP\r\n$1\r\nk\r\n$1\r\n0\r\n"
+		msg += "*3\r\n$3\r\nSET\r\n$1\r\na\r\n$1\r\n1\r\n"
+		_, _ = conn.Write([]byte(msg))
+		_, _ = io.Copy(io.Discard, br) // keep the link open until cleanup
+	})
+	replicaOf(t, c, fm.addr)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := c.DoS("GET", "a")
+		if got == `"1"` {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET a on the replica: got %s, want \"1\" (stream stalled behind BLPOP)", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
