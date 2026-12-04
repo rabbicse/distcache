@@ -222,7 +222,19 @@ func (s *Server) Start() error {
 		_ = os.Remove(s.cfg.UnixSocket)
 		ln, err := net.Listen("unix", s.cfg.UnixSocket)
 		if err != nil {
+			for _, l := range lns {
+				_ = l.Close() // best-effort: cleanup after failure
+			}
 			return err
+		}
+		if perm := s.cfg.UnixSocketPerm; perm != 0 {
+			if err := os.Chmod(s.cfg.UnixSocket, perm); err != nil {
+				_ = ln.Close() // best-effort: cleanup after failure
+				for _, l := range lns {
+					_ = l.Close()
+				}
+				return fmt.Errorf("unixsocketperm: %w", err)
+			}
 		}
 		lns = append(lns, ln)
 	}

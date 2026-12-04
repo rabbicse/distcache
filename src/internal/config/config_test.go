@@ -711,3 +711,41 @@ func TestConfig_MutableProtected(t *testing.T) {
 		}
 	}
 }
+
+// TestTLSPortRefused checks that a non-zero tls-port fails at start-up while 0
+// is accepted, since this release has no TLS listener.
+func TestTLSPortRefused(t *testing.T) {
+	err := Default().ParseArgs([]string{"--tls-port", "6380"})
+	if err == nil || !strings.Contains(err.Error(), "TLS is not supported") {
+		t.Fatalf("tls-port 6380: got %v, want a \"TLS is not supported\" error", err)
+	}
+	if err := Default().ParseArgs([]string{"--tls-port", "0"}); err != nil {
+		t.Errorf("tls-port 0: %v", err)
+	}
+	if err := Default().Set("tls-port", "0", false); err == nil {
+		t.Error("CONFIG SET tls-port must fail as immutable")
+	}
+}
+
+// TestUnixSocketPermParam checks octal parsing, the CONFIG GET string and
+// rejection of values that are not octal permission bits.
+func TestUnixSocketPermParam(t *testing.T) {
+	c := Default()
+	if err := c.ParseArgs([]string{"--unixsocketperm", "700"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.UnixSocketPerm != 0o700 {
+		t.Errorf("UnixSocketPerm = %o, want 700", c.UnixSocketPerm)
+	}
+	if got := c.Get("unixsocketperm"); len(got) != 1 || got[0][1] != "700" {
+		t.Errorf("CONFIG GET = %v, want 700", got)
+	}
+	for _, bad := range []string{"999", "abc", "1000", "-1"} {
+		if err := Default().Set("unixsocketperm", bad, true); err == nil {
+			t.Errorf("unixsocketperm %q accepted", bad)
+		}
+	}
+	if err := Default().Set("unixsocketperm", "700", false); err == nil {
+		t.Error("CONFIG SET unixsocketperm must fail as immutable")
+	}
+}

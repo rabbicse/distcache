@@ -584,3 +584,13 @@ func TestStateLineTracking(t *testing.T) {
 		t.Fatalf("Line() inside a call on line 3 = %d", seen)
 	}
 }
+
+// TestStringRepOverflow checks that string.rep reports a Lua error, not an
+// integer-overflow wraparound or an internal failure, for oversized repeats.
+func TestStringRepOverflow(t *testing.T) {
+	checkErrCases(t, []struct{ src, want string }{
+		{`return string.rep('abcd', 2^62)`, "resulting string too large"},
+		{`return string.rep('abcd', 2^70)`, "resulting string too large"},
+		{`return string.rep('a', 1024*1024*1024)`, "resulting string too large"},
+	})
+}

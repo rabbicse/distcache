@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"net"
 	"os"
@@ -64,7 +65,10 @@ type Config struct {
 	Databases      int
 	Shards         int
 	UnixSocket     string
-	notifyFlagsStr string
+	// UnixSocketPerm is the mode applied to the Unix socket; 0 keeps the umask default.
+	UnixSocketPerm    fs.FileMode
+	unixSocketPermStr string
+	notifyFlagsStr    string
 	// pass and master are requirepass and masterauth with their sources.
 	pass   credential
 	master credential
@@ -421,8 +425,8 @@ var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threa
 	"stream-node-max-entries", "activerehashing", "dynamic-hz", "aof-rewrite-incremental-fsync",
 	"rdb-save-incremental-fsync", "jemalloc-bg-thread", "activedefrag", "crash-log-enabled",
 	"crash-memcheck-enabled", "syslog-enabled", "syslog-ident", "syslog-facility", "enable-module-command", "locale-collate", "appenddirname",
-	"cluster-enabled", "tls-port", "acllog-max-len", "tracking-table-max-keys", "active-expire-effort",
-	"close-on-oom", "unixsocketperm", "propagation-error-behavior", "lua-replicate-commands",
+	"cluster-enabled", "acllog-max-len", "tracking-table-max-keys", "active-expire-effort",
+	"close-on-oom", "propagation-error-behavior", "lua-replicate-commands",
 	"client-query-buffer-limit-ignored", "replica-announced", "maxmemory-clients", "maxmemory-eviction-tenacity"}
 
 func (c *Config) registerParams() {
@@ -492,6 +496,27 @@ func (c *Config) registerParams() {
 	c.strParam("logfile", false, &c.LogFile)
 	c.strParam("pidfile", false, &c.PidFile)
 	c.strParam("unixsocket", false, &c.UnixSocket)
+	c.add("unixsocketperm", false, func(c *Config) string {
+		if c.unixSocketPermStr == "" {
+			return "0"
+		}
+		return c.unixSocketPermStr
+	},
+		func(c *Config, v string) error {
+			n, err := strconv.ParseUint(v, 8, 32)
+			if err != nil || n > 0o777 {
+				return errors.New("argument must be an octal permission such as 700")
+			}
+			c.UnixSocketPerm, c.unixSocketPermStr = fs.FileMode(n), v
+			return nil
+		})
+	c.add("tls-port", false, func(c *Config) string { return "0" },
+		func(c *Config, v string) error {
+			if v == "0" {
+				return nil
+			}
+			return errors.New("tls-port: TLS is not supported in this release yet; terminate TLS in a proxy or keep the port on a private network")
+		})
 	c.add("loglevel", true, func(c *Config) string { return c.LogLevel },
 		func(c *Config, v string) error {
 			switch v {

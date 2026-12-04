@@ -18,6 +18,9 @@ func posrelat(pos, l int) int {
 	return pos
 }
 
+// maxStringRep is the largest result, in bytes, string.rep will build.
+const maxStringRep = 512 * 1024 * 1024
+
 func openString(L *State) {
 	s := NewTable(0, 16)
 	reg := func(name string, fn func(L *State, a []Value) []Value) {
@@ -28,14 +31,16 @@ func openString(L *State) {
 	reg("upper", func(L *State, a []Value) []Value { return one(strings.ToUpper(L.checkString(a, 0, "upper"))) })
 	reg("rep", func(L *State, a []Value) []Value {
 		str := L.checkString(a, 0, "rep")
-		n := L.checkInt(a, 1, "rep")
-		if n <= 0 {
+		count := L.checkNumber(a, 1, "rep")
+		if count < 1 {
 			return one("")
 		}
-		if len(str)*n > 512*1024*1024 {
+		// Compare as float64 before converting: the product len*n can wrap
+		// around an int, and a huge float converts to an unspecified int.
+		if len(str) > 0 && count > float64(maxStringRep/len(str)) {
 			L.RuntimeError("resulting string too large")
 		}
-		return one(strings.Repeat(str, n))
+		return one(strings.Repeat(str, int(count)))
 	})
 	reg("reverse", func(L *State, a []Value) []Value {
 		b := []byte(L.checkString(a, 0, "reverse"))
