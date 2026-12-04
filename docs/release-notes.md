@@ -52,6 +52,9 @@ one warning line.
   pubsub clients, with Redis's defaults. Client output counts in
   `used_memory`. INFO gains `mem_clients_normal`, `mem_clients_slaves` and
   `client_output_buffer_limit_disconnections`.
+- Output queued for normal and pubsub clients now counts against
+  `maxmemory`, as in Redis: with `maxmemory` set, a slow subscriber can make
+  the server evict keys or refuse writes, which 1.x never did.
 - AUTH waits after repeated failures from one source. Replies are unchanged.
   INFO gains `acl_access_denied_auth`.
 - A replica survives any bytes from its master: the full sync is bounded and

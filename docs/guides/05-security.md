@@ -106,13 +106,17 @@ client-output-buffer-limit pubsub 33554432 8388608 60
 ```
 
 - A client above the hard limit is closed at once.
-- A client above the soft limit for the soft number of seconds is closed.
+- A client that stays above the soft limit for more than the soft number of
+  seconds is closed. The timer counts whole seconds, as Redis's does.
 - Replica connections use `replica`. Clients with subscriptions use `pubsub`.
   `MONITOR` clients use `pubsub` too (Redis counts them as normal).
 - `pubsub-max-queued-messages` (default 100000) still caps the queue by
   count.
-- Queued output counts in `used_memory`. `INFO` shows `mem_clients_normal`,
-  `mem_clients_slaves` and `client_output_buffer_limit_disconnections`.
+- Queued output counts in `used_memory`. Output queued for normal and pubsub
+  clients also counts against `maxmemory`, as in Redis, so a slow subscriber
+  can make the server evict keys or refuse writes; replica output does not.
+  `INFO` shows `mem_clients_normal`, `mem_clients_slaves` and
+  `client_output_buffer_limit_disconnections`.
 - A close is logged as a warning.
 
 ## 5. AUTH pacing
