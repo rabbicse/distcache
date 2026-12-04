@@ -1,6 +1,6 @@
 # Web console project 3: team tool (editing and server pages)
 
-Status: draft, 2026-12-04. The user chose: two users (a developer fixing
+Status: draft, 2026-12-04, revised after a builder read-through. The user chose: two users (a developer fixing
 keys and someone debugging slowness), everyone who logs in can edit (option
 a), editing approach A with B and C after it, live server pages, editing
 first. Every other decision below marked *(my call)* was made by Claude and
@@ -64,8 +64,8 @@ overwrite a teammate's change, and every change is in the audit log.
 - An edit overwrites a change someone else made after the user loaded the
   value, without saying so.
 - A click changes data without a confirm step that shows the command.
-- Editing a large key loads the whole key into the browser or the server
-  process.
+- An edit reads or sends more than the element it changes; or editing a
+  large key loads the whole key into the browser.
 - MONITOR puts secrets (values, passwords in `AUTH`/`CONFIG SET
   requirepass`) on screen by default, or keeps running after the user
   leaves.
@@ -116,7 +116,10 @@ Every change goes through one component *(my call)*:
    commands, and re-renders the affected row or the whole key view.
 
 Commands run on the browser session's data session (`session.do` /
-`withData`), the same path as the Console, so they hit every server check
+`withData`, src/internal/web/keys.go), in the database the key browser has
+selected. That is not the Console page's session (`runConsole`), so an edit
+is never queued inside a `MULTI` the user left open in the Console. Like any
+client command they hit every server check
 (`READONLY` on a replica, OOM, protected configs) and their errors are
 shown in the panel. Each Confirm writes one audit line like the Console's
 (`web edit` with user, ip, command name, key count, never values).
@@ -165,8 +168,16 @@ Every type: TTL set (seconds, or an absolute date/time *(my call)*) or
 remove (PERSIST); rename; delete (UNLINK). Removing the last element of a
 collection deletes the key, as in Redis; the confirm panel says so.
 
-Large keys: edits work on the row the user sees, on the existing paged
-views. Nothing loads the whole key.
+Large keys: edits work on the row the user sees. Today's views differ by
+size (src/internal/web/keys.go): lists page with `LRANGE`; hashes, sets and
+sorted sets up to 10,000 elements are read with a full `HSCAN`/`SSCAN`/
+`ZSCAN` and paged in the console; above 10,000 hashes and sets show a random
+sample of 100 with no paging. So part 1 adds a **"find by name" box** on
+hash, set and sorted-set pages *(my call)*: it looks up one field or member
+directly (`HGET`, `SISMEMBER`, `ZSCORE`) at any size and shows it as an
+editable row. Any element can be reached and edited, whatever the key's
+size. The edit path itself reads only the element it changes; the 10,000
+full-read limit of the existing views is unchanged by this project.
 
 ### 5.4 Whole-value editing (C)
 
@@ -199,7 +210,7 @@ A **Server** link in the top bar opens a section with five tabs.
 | Page | Shows | Live | Actions |
 |---|---|---|---|
 | Slow log | `SLOWLOG GET 128`: time, duration, command (arguments shortened as the server does), client address and name; `slowlog-log-slower-than` and `slowlog-max-len` with links to Config | new entries appear (SSE poll of `SLOWLOG LEN`/`GET`, every 2 s *(my call)*) | SLOWLOG RESET |
-| Clients | `CLIENT LIST`: id, address, name, db, age, idle, last command, flags, memory; sortable; filter box; the console's own sessions marked | refresh every 2 s over SSE | CLIENT KILL ID (not the user's own session) |
+| Clients | `CLIENT LIST`: id, address, name, db, age, idle, last command, flags, memory; sortable; filter box. Below it, **Console sessions** from the web side (user, address, age, idle), since in-process sessions are not in `CLIENT LIST` (server/exec.go) and should not be *(my call)* | refresh every 2 s over SSE | CLIENT KILL ID on network clients |
 | Config | `CONFIG GET *`, searchable, grouped by prefix; values the server cannot change at runtime shown read-only | — | CONFIG SET per row; CONFIG REWRITE ("save to the config file") |
 | Replication | `INFO replication`: role, master link, connected replicas with offset and lag, backlog | every 2 s over SSE | none *(my call: REPLICAOF and FAILOVER stay in the Console)* |
 | Monitor | the live MONITOR stream | stream | Start, Pause, Stop, Show values |
@@ -210,8 +221,20 @@ A **Server** link in the top bar opens a section with five tabs.
 - **Values hidden by default**: the page shows the command and its key
   names (from the command table's key positions) and `…` for other
   arguments. "Show values" reveals them for that stream and writes an audit
-  line. `AUTH`, `HELLO … AUTH`, `MIGRATE … AUTH` and
-  `CONFIG SET requirepass` arguments are never shown.
+  line. (`CONFIG` is an admin command, which MONITOR already skips.)
+- **Server fix: MONITOR redacts `AUTH` and `HELLO … AUTH` the way Redis 8.4
+  does.** Today `feedMonitorsRaw` (server/dispatch.go) quotes every
+  argument, so any `redis-cli MONITOR` shows passwords. Part 2 fixes this in
+  the server, checked against a real Redis 8.4.8 in a differential test
+  *(my call: a Redis-compatibility bug, and the console page depends on
+  it)*.
+- **The console's own traffic is not shown** *(my call)*: the dashboard's
+  `INFO` ticks, the server pages' polls and the key browser's reads run on
+  in-process sessions, and MONITOR would otherwise be mostly the viewer's
+  own polling. Part 2 adds a server-side flag on `server.Session` that
+  keeps a session's commands out of MONITOR; the console sets it on its
+  polling and key-browser sessions. Edits and commands the user types on
+  the Console page stay visible, as they would from redis-cli.
 - Filter by command name or key pattern, applied in the console process.
 - At most 50 lines per second reach the browser; extra lines are counted
   and shown as "1,234 lines skipped". The server-side session uses the
@@ -250,9 +273,10 @@ no server.
 - Whole-value editor: parsing and size limits (1,000 elements, 64 KB),
   diff rendering.
 - Monitor line masking: key positions from the command table, `…` for
-  other arguments, `AUTH` / `HELLO … AUTH` / `MIGRATE … AUTH` /
-  `CONFIG SET requirepass` never revealed even with "Show values"; the
-  50-lines-per-second cap and the skipped counter.
+  other arguments; the 50-lines-per-second cap and the skipped counter.
+- Server: `AUTH` and `HELLO … AUTH` redacted in MONITOR exactly as Redis
+  8.4.8 does (differential test, `src/internal/server`); a session marked
+  to skip MONITOR never appears in it.
 
 **Integration** (`src/internal/web` against an in-process server over
 `httptest`, `make test-integration`):
@@ -266,14 +290,17 @@ no server.
   appear in the panel.
 - Large key: a 100,000-element list edits one element; the handler reads
   only one page (counted through a command-count hook).
-- Server pages render with live data; CLIENT KILL of the user's own
-  session is refused; CONFIG SET and REWRITE work and are audited; Monitor
+- Server pages render with live data; Console sessions are listed;
+  CLIENT KILL drops a network client; CONFIG SET and REWRITE work and are audited; Monitor
   stops after the time limit, when the SSE request ends, and when the
   session ends.
-- These tests are web package tests; `make test-integration` gains
-  `./src/internal/web` *(my call: today the Makefile counts web tests as
-  unit; the HTTP-level ones are integration by the docs/testing.md
-  definition)*.
+- **Where unit and integration tests live** *(my call)*: the new pure
+  logic (command builders, confirm tokens, guard comparison, whole-value
+  parsing, Monitor masking) goes in small subpackages under
+  `src/internal/web/` with no server, and those are the unit tests. The
+  `src/internal/web` package's own tests, which all start a server and go
+  through HTTP handlers, move from `UNIT_PKGS` to `make test-integration`,
+  like `src/internal/server`. docs/testing.md and CLAUDE.md follow.
 
 **Functional** (`src/test/functional`, user scenarios, `make
 test-functional`): two stories over the console's HTTP API on an
@@ -298,8 +325,9 @@ in-process server, with a RESP client playing the application.
   pages on master and replica show each other.
 - Monitor shows go-redis commands; CLIENT KILL drops a go-redis
   connection, which reconnects.
-- The console with `requirepass` from a non-loopback address: edits need
-  login and the CSRF token.
+- The console with `requirepass` from a non-loopback address (served over
+  the console's self-signed TLS, `web-tls auto`): edits need login and the
+  CSRF token.
 
 **Load** (`src/test/load`, `//go:build load`, `make test-load`; invariants,
 not throughput):
@@ -321,7 +349,9 @@ all. Standard library only (it lives in the root module).
 - By default it builds and starts `distcache-server` in a temp dir;
   with `SMOKE_ADDR` and `SMOKE_WEB_URL` (and `SMOKE_PASSWORD`) it runs
   against an already running server instead, e.g. a Docker container or a
-  Kubernetes pod *(my call)*.
+  Kubernetes pod *(my call)*. A console reached on a non-loopback address
+  serves self-signed TLS by default (src/internal/web/tls.go);
+  `SMOKE_INSECURE_TLS=1` accepts that certificate.
 - Checks: `PING`, `SET`/`GET`/`DEL` on a `smoke:` key; console reachable,
   login works; key page renders; one edit through confirm on a `smoke:`
   key; each Server page returns 200; Monitor starts and stops; all
@@ -329,9 +359,10 @@ all. Standard library only (it lives in the root module).
 - Wired into `make test-all`, documented in docs/testing.md and CLAUDE.md
   (five suites become six). CI's "Container image builds and answers" step
   (.github/workflows/ci.yml) runs it against the container instead of its
-  single `PING`; the container is started with `--web-bind 0.0.0.0` and a
-  `requirepass`, because the console answers only loopback browsers
-  without a password *(my call)*.
+  single `PING`. The container is started with `--web-bind 0.0.0.0`, a
+  `requirepass` and `-p 7380:7380` (the console answers only loopback
+  browsers without a password, and serves self-signed TLS off loopback);
+  the Dockerfile gains `EXPOSE 7380` *(my call)*.
 
 **Docs:** guide 02 gets "Editing keys" and "Server pages" sections;
 screenshots updated with `scripts/screenshots.sh`.
