@@ -49,11 +49,11 @@ func startChrome(ctx context.Context, path string, width, height int) (*chrome, 
 		fmt.Sprintf("--window-size=%d,%d", width, height), "about:blank")
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		os.RemoveAll(profile)
+		_ = os.RemoveAll(profile)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		os.RemoveAll(profile)
+		_ = os.RemoveAll(profile)
 		return nil, err
 	}
 	c := &chrome{cmd: cmd, profile: profile}
@@ -83,10 +83,10 @@ func startChrome(ctx context.Context, path string, width, height int) (*chrome, 
 // stop kills Chrome and removes its profile directory.
 func (c *chrome) stop() {
 	if c.cmd.Process != nil {
-		c.cmd.Process.Kill()
-		c.cmd.Wait()
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
 	}
-	os.RemoveAll(c.profile)
+	_ = os.RemoveAll(c.profile)
 }
 
 // pageURL asks Chrome's HTTP endpoint for the first page target's websocket URL.
@@ -108,7 +108,7 @@ func (c *chrome) pageURL(ctx context.Context) (string, error) {
 				WS   string `json:"webSocketDebuggerUrl"`
 			}
 			err = json.NewDecoder(resp.Body).Decode(&targets)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if err == nil {
 				for _, t := range targets {
 					if t.Type == "page" && t.WS != "" {

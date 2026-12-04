@@ -76,7 +76,10 @@ var hashNumericScript = []testutil.Step{
 	testutil.S("-ERR increment or decrement would overflow", "HINCRBY", "n", "big", "1"),
 	testutil.S(`"10.5"`, "HINCRBYFLOAT", "n", "f", "10.5"),
 	testutil.S(`"10.6"`, "HINCRBYFLOAT", "n", "f", "0.1"),
-	testutil.S(`"5010.6"`, "HINCRBYFLOAT", "n", "f", "5.0e3"),
+	// Exact in a double and in x86's 80-bit long double (see the string
+	// script), so Redis on any platform prints the same digits.
+	testutil.S(`"0"`, "HINCRBYFLOAT", "n", "f", "-10.6"),
+	testutil.S(`"5000"`, "HINCRBYFLOAT", "n", "f", "5.0e3"),
 	testutil.S(`"-4.5"`, "HINCRBYFLOAT", "n", "i", "0.5"),
 	testutil.S("-ERR hash value is not a float", "HINCRBYFLOAT", "n", "s", "1"),
 	testutil.S(errNotFloat, "HINCRBYFLOAT", "n", "f", "x"),

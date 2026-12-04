@@ -133,7 +133,7 @@ func run(ctx context.Context, o options) error {
 		}
 		old, _ := filepath.Glob(filepath.Join(o.out, "frame_*.png"))
 		for _, f := range old {
-			os.Remove(f)
+			_ = os.Remove(f)
 		}
 	}
 	ch, err := startChrome(ctx, o.chrome, o.width, o.height)
@@ -149,11 +149,11 @@ func run(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	defer pg.ws.close()
+	defer func() { _ = pg.ws.close() }()
 	go func() {
 		select {
 		case <-ctx.Done():
-			pg.ws.close()
+			_ = pg.ws.close()
 		case <-pg.done:
 		}
 	}()

@@ -159,8 +159,10 @@ var stringNumericScript = []testutil.Step{
 	testutil.S(errNotInt, "INCR", "sp"),
 	testutil.S(`"10.5"`, "INCRBYFLOAT", "f", "10.5"),
 	testutil.S(`"10.6"`, "INCRBYFLOAT", "f", "0.1"),
-	testutil.S(`"5010.6"`, "INCRBYFLOAT", "f", "5.0e3"),
-	testutil.S(`"5000"`, "INCRBYFLOAT", "f", "-10.6"),
+	// Every result below is exact in a double and in x86's 80-bit long
+	// double, so Redis on any platform prints the same digits.
+	testutil.S(`"0"`, "INCRBYFLOAT", "f", "-10.6"),
+	testutil.S(`"5000"`, "INCRBYFLOAT", "f", "5.0e3"),
 	testutil.S(`"4.5"`, "INCRBYFLOAT", "i3", "4.5"),
 	testutil.S("-ERR value is not a valid float", "INCRBYFLOAT", "f", "nan"),
 	testutil.S("-ERR value is not a valid float", "INCRBYFLOAT", "f", "abc"),

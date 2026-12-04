@@ -129,7 +129,7 @@ func dialWS(rawURL string) (*wsConn, error) {
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, err
 	}
 	key := base64.StdEncoding.EncodeToString(nonce[:])

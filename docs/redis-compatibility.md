@@ -132,6 +132,10 @@ Subcommands that reply with an error:
 - Some error messages are worded differently, for example when a script
   assigns to a global.
 - A script cannot use an expression nested more than 16,384 levels deep.
+- `INCRBYFLOAT` and `HINCRBYFLOAT` compute in 64-bit floats. Redis uses
+  `long double`, which is 80-bit on x86, so it can print more digits when a
+  result is not exact: `10.6` plus `5000` gives `5010.6` in DistCache (and in
+  Redis on Apple Silicon) but `5010.60000000000000009` in Redis on x86 Linux.
 
 ## How to check it yourself
 
