@@ -16,9 +16,9 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@8205c3eafa4c75218e6e206ed2837e427c9826c7/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@1774d857b51eabce8a72dfe8b056e4e2e42c0aaa/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@8205c3eafa4c75218e6e206ed2837e427c9826c7/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:44, MP4, 4.4 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, persistence and the web console.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@1774d857b51eabce8a72dfe8b056e4e2e42c0aaa/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:52, MP4, 5.0 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, persistence, and the web console with key editing and server pages.</sub>
 </p>
 
 > **Not single-threaded.** Redis executes every command on one main thread
