@@ -268,34 +268,41 @@ instead, plus Delete where the type allows it.
 key, read it again, compare it with what you opened, then `MULTI`/`EXEC`. If
 the key changed in the meantime nothing is written, and the page says
 "changed since you opened it, reload". A confirm id works once, only in the
-browser session that created it, and expires after 5 minutes. When the
-change is a single command, the panel also offers Open in console, which puts
-the command in the Console's box without running it. Removing the last
+browser session that created it, and expires after 5 minutes. When an
+element or key change is a single command, the panel also offers Open in
+console, which puts the command in the Console's box without running it; a
+flush and Edit as text do not offer it. Removing the last
 element of a collection deletes the key, and the panel says so.
 
 **Edit as text.** A string, hash, list, set or sorted set key of up to 1,000
 elements and 64 KB can be edited as one block of text; the confirm panel shows
-a diff. It checks the limits again on Confirm. It is not offered for hashes
-with field expiries (rewriting them would drop the expiries), for geo sets (edit the
-places on the map rows) or for values that are not valid UTF-8. The key's
+a diff. It checks the limits again on Confirm. The button is shown for
+these five types, but clicking it is refused for hashes with field expiries
+(rewriting them would drop the expiries) and for geo sets (edit the places on
+the map rows), each with a message, and for values that are not valid UTF-8,
+which get an Open in console link instead. The key's
 exact expiry is kept, and an expiry that changed since you opened the editor
 counts as a conflict.
 
 **Finding and adding.** Hashes, sets and sorted sets have a Find by name box
 that works at any size, including collections too big to page. New key (on the
-Keys page) creates a key of any type with a first element and an optional
+Keys page) creates a key of type string, hash, list, set, sorted set, stream or
+HyperLogLog with a first element and an optional
 expiry. Every key page has Expiry (set in seconds or at a Unix time, or
 remove it), Rename and Delete. Rename uses `RENAMENX` unless you tick
 "Replace an existing key"; when the name is taken it says "a key with that
-name already exists". Sorted-set scores and member names, geo positions,
-stream entries and HyperLogLog elements can be edited or added the same way.
+name already exists". Sorted-set scores and member names and geo positions can be
+edited, stream entries can be added or deleted, and HyperLogLog elements can
+be added.
 
 **Flush.** The Keyspace page has FLUSHDB and FLUSHALL. FLUSHDB needs `db<N>`
 typed (for example `db3`), FLUSHALL needs `all`; the confirm panel follows.
 
-**Audit log.** Each Confirm writes one line, message `web edit`, with the
+**Audit log.** Each Confirm that ran its plan, whether the change applied or the server
+refused it, writes one line, message `web edit`, with the
 attributes `user`, `ip`, `kind`, `cmds` (the command names) and `keys` (a
-count). Key names, values and arguments are never logged.
+count). Key names, values and arguments are never logged. A conflict or an expired confirm id changes nothing and is not
+logged.
 
 **Who can edit.** Everyone who can log in to the console. Editing follows the
 same access rules as the other pages, see

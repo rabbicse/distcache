@@ -14,7 +14,9 @@
 //
 // -click names a CSS selector to click after the page loads and before the
 // wait, so a page can be captured after an action, such as the Explore page
-// after a demo run.
+// after a demo run. Repeatable -step flags continue after the click
+// (click:SELECTOR, fill:SELECTOR=>text, wait:JS), so a page can be captured
+// after several actions, such as editing a hash row and pressing Save.
 //
 // It needs a running server with the console's sample data loaded.
 package main
