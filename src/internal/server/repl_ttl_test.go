@@ -100,7 +100,10 @@ func TestBacklogTTL_KeepsWhenInUse(t *testing.T) {
 		if err := s.propagator.openAOF(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { s.propagator.mu.Lock(); _ = s.propagator.aofFile.Close(); s.propagator.mu.Unlock() })
+		t.Cleanup(func() { // stops the aofWriter goroutine (it exits on server done)
+			s.propagator.closeAOF()
+			_ = s.Shutdown(false) // best-effort: test cleanup
+		})
 		if !s.replication.expireBacklog(1000) {
 			t.Fatal("stream not dropped")
 		}
