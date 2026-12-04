@@ -25,6 +25,8 @@ func (e *consoleEnv) seedStrings(t *testing.T, prefix string, n int) {
 	}
 }
 
+// TestKeyspace_ExactForSmallDB checks the exact type, memory, prefix and
+// expiry figures of a small database.
 func TestKeyspace_ExactForSmallDB(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.seedStrings(t, "user:", 40)
@@ -65,6 +67,8 @@ func TestKeyspace_ExactForSmallDB(t *testing.T) {
 	}
 }
 
+// TestKeyspace_SamplesLargeDB checks that a large database is sampled quickly
+// and marked as an estimate.
 func TestKeyspace_SamplesLargeDB(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.seedStrings(t, "big:", 50000)
@@ -105,6 +109,8 @@ func fmtSscan(s string, n, m *int) (int, error) {
 	return 2, nil
 }
 
+// TestKeyspace_VanishingKeysSkipped checks that keys deleted while sampling
+// are skipped.
 func TestKeyspace_VanishingKeysSkipped(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.seedStrings(t, "v:", 100)
@@ -129,6 +135,8 @@ func TestKeyspace_VanishingKeysSkipped(t *testing.T) {
 	}
 }
 
+// TestKeyspace_DatabaseSelector checks the database selector lists databases
+// with keys and switches the browser's database.
 func TestKeyspace_DatabaseSelector(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SELECT", "3")
@@ -150,6 +158,7 @@ func TestKeyspace_DatabaseSelector(t *testing.T) {
 	}
 }
 
+// TestKeyspace_PerDatabaseCounts checks the keys-per-database chart.
 func TestKeyspace_PerDatabaseCounts(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.seedStrings(t, "a:", 3)
@@ -170,6 +179,8 @@ func TestKeyspace_PerDatabaseCounts(t *testing.T) {
 	}
 }
 
+// TestKeyspace_BarsLinkToBrowser checks that the chart segments link to the
+// filtered key browser.
 func TestKeyspace_BarsLinkToBrowser(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.seedStrings(t, "user:", 3)
@@ -182,6 +193,8 @@ func TestKeyspace_BarsLinkToBrowser(t *testing.T) {
 	}
 }
 
+// TestKeyspace_HostilePrefixEscaped checks that a key prefix with markup is
+// escaped.
 func TestKeyspace_HostilePrefixEscaped(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", `<script>x</script>:1`, "v")
@@ -191,10 +204,105 @@ func TestKeyspace_HostilePrefixEscaped(t *testing.T) {
 	}
 }
 
+// TestKeyspace_DashboardTileLinks checks that the dashboard links to the
+// keyspace page.
 func TestKeyspace_DashboardTileLinks(t *testing.T) {
 	e := newConsoleEnv(t)
 	_, body := e.get("/", nil)
 	if !strings.Contains(body, `href="/keyspace"`) {
 		t.Fatal("dashboard lacks a keyspace link")
+	}
+}
+
+// flushForm is the keyspace page's flush form for kind in database db.
+func flushForm(kind, db, typed string) url.Values {
+	return url.Values{"kind": {kind}, "db": {db}, "typed": {typed}}
+}
+
+// TestKeyspace_FlushFlow drives FLUSHDB and FLUSHALL: the typed confirmation,
+// the panel, single-use ids, other databases kept, and refusal of a database
+// the server lacks.
+func TestKeyspace_FlushFlow(t *testing.T) {
+	e := newConsoleEnv(t)
+	e.seedStrings(t, "a:", 12)
+	e.must(t, "SELECT", "3")
+	e.seedStrings(t, "b:", 12)
+	e.must(t, "SELECT", "0")
+	dataDo(t, e.s, "SELECT", "5")
+	e.seedStrings(t, "c:", 16)
+	dataDo(t, e.s, "SELECT", "0")
+	_, body := e.get("/keyspace", nil)
+	if !strings.Contains(body, `hx-post="/keyspace/flush"`) {
+		t.Fatal("keyspace page has no flush form")
+	}
+
+	// A wrong name is refused and runs nothing.
+	rec := e.post(t, "/keyspace/flush", flushForm("flushdb", "3", "db2"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "type db3 to confirm") {
+		t.Fatalf("wrong name: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = e.post(t, "/keyspace/flush", flushForm("flushdb", "3", "db3"))
+	out := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(out, "Removes 12 keys in db3") || !strings.Contains(out, "FLUSHDB") {
+		t.Fatalf("flushdb panel: %d %s", rec.Code, out)
+	}
+	if strings.Contains(out, "Open in console") || strings.Contains(out, "Runs as one transaction") {
+		t.Error("flush panel has a console link or transaction note")
+	}
+	if !strings.Contains(out, "This will run in db 3:") {
+		t.Errorf("flush panel does not name the database: %s", out)
+	}
+	m := confirmIDRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no confirm id")
+	}
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), expiredEditText) {
+		t.Errorf("second confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 12 {
+		t.Errorf("db0 size = %d, want 12 (browser db untouched)", n.Int)
+	}
+	dataDo(t, e.s, "SELECT", "5")
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 16 {
+		t.Errorf("db5 size = %d, want 16 (other databases untouched)", n.Int)
+	}
+	dataDo(t, e.s, "SELECT", "0")
+	if got := int(e.s.selectedDB.Load()); got != 0 {
+		t.Errorf("selected db = %d, want 0", got)
+	}
+	dataDo(t, e.s, "SELECT", "3")
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 0 {
+		t.Errorf("db3 size = %d, want 0", n.Int)
+	}
+	dataDo(t, e.s, "SELECT", "0")
+
+	// A database the server does not have is refused at Save.
+	for _, kind := range []string{"flushdb", "flushall"} {
+		typed := map[string]string{"flushdb": "db16", "flushall": "all"}[kind]
+		rec := e.post(t, "/keyspace/flush", flushForm(kind, "16", typed))
+		if body := rec.Body.String(); rec.Code != http.StatusBadRequest || !strings.Contains(body, "There is no db16") || !strings.Contains(body, `class="edit-message"`) {
+			t.Errorf("%s db16: %d %s", kind, rec.Code, body)
+		}
+	}
+
+	// FLUSHALL: the panel counts keys and databases; confirm empties all.
+	if rec := e.post(t, "/keyspace/flush", flushForm("flushall", "0", "db0")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("flushall wrong name: %d", rec.Code)
+	}
+	rec = e.post(t, "/keyspace/flush", flushForm("flushall", "0", "all"))
+	out = rec.Body.String()
+	if !strings.Contains(out, "Removes 28 keys in 2 databases") {
+		t.Fatalf("flushall panel: %s", out)
+	}
+	m = confirmIDRe.FindStringSubmatch(out)
+	if rec := e.confirm(t, m[1]); rec.Code != http.StatusOK {
+		t.Fatalf("confirm all: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := dataDo(t, e.s, "DBSIZE"); n.Int != 0 {
+		t.Errorf("db0 size after flushall = %d", n.Int)
 	}
 }

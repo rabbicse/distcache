@@ -126,6 +126,7 @@ type page struct {
 	Memory    *memoryView   // dashboard memory control
 	Keys      *keysView     // key list
 	Key       *keyView      // key page
+	NewKey    *newKeyView   // new-key form
 	Keyspace  *keyspaceView // keyspace overview
 	PubSub    *pubsubView   // Pub/Sub page
 	Explore   *exploreView  // Explore page
@@ -178,8 +179,15 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /settings/memory", c.handleMemory)
 	c.mux.HandleFunc("GET /keys", c.handleKeys)
 	c.mux.HandleFunc("GET /key", c.handleKey)
+	c.mux.HandleFunc("GET /keys/new", c.handleKeysNew)
+	c.mux.HandleFunc("GET /key/find", c.handleKeyFind)
+	c.mux.HandleFunc("GET /key/form", c.handleKeyForm)
+	c.mux.HandleFunc("GET /key/whole", c.handleKeyWhole)
+	c.mux.HandleFunc("POST /key/edit", c.handleEditSave)
+	c.mux.HandleFunc("POST /key/confirm", c.handleEditConfirm)
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
+	c.mux.HandleFunc("POST /keyspace/flush", c.handleKeyspaceFlush)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)

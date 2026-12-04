@@ -48,6 +48,7 @@ import (
 // while no password is set.
 const remoteRefusal = "This console only answers browsers on the same machine until a password is set. Set requirepass (for example --requirepass <password>) and log in."
 
+// Cookie names, session lifetime and login lockout limits.
 const (
 	sessionCookie = "dc_session"
 	loginCookie   = "dc_login"
@@ -107,6 +108,9 @@ type session struct {
 	exKeys map[exKeyRef]struct{}
 	// newDB opens a temporary server session for cleanup; nil without a server.
 	newDB func() *server.Session
+	// log is the console's logger, for data session problems no request
+	// reports; nil in tests that build a bare session.
+	log *slog.Logger
 
 	// selectedDB is the database the browser chose, by a SELECT on either
 	// session or the keyspace selector; data pages always run on it.
@@ -114,6 +118,12 @@ type session struct {
 	// consoleDB mirrors the console session's database after each command,
 	// so pages can tell when the console did not follow selectedDB.
 	consoleDB atomic.Int32
+
+	// pending holds the edit plans awaiting Confirm, oldest first in
+	// pendingOrder; both are guarded by pendingMu.
+	pendingMu    sync.Mutex
+	pending      map[string]pendingPlan
+	pendingOrder []string
 
 	history       []string     // console history, newest first; guarded by mu
 	streams       atomic.Int32 // open dashboard SSE streams on this session
@@ -131,6 +141,7 @@ type lockout struct {
 	touched     time.Time // last update, for eviction and sweeping
 }
 
+// sessionKey is the request context key of the browser session.
 type sessionKey struct{}
 
 // sessionOf returns the session attached by the auth middleware, or nil.
@@ -171,6 +182,7 @@ func parsePrefixes(list []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// inPrefixes reports whether a is a valid address inside one of ps.
 func inPrefixes(a netip.Addr, ps []netip.Prefix) bool {
 	if !a.IsValid() {
 		return false
@@ -338,10 +350,14 @@ func (c *Console) cookieName(r *http.Request, base string) string {
 	return base
 }
 
+// cookie returns the request's cookie named base, under the name
+// cookieName gives it for this request.
 func (c *Console) cookie(r *http.Request, base string) (*http.Cookie, error) {
 	return r.Cookie(c.cookieName(r, base))
 }
 
+// setCookie sets the HttpOnly, SameSite=Strict cookie named base, Secure
+// over HTTPS, with the given value and max age.
 func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: c.cookieName(r, base), Value: value, Path: "/", MaxAge: maxAge,
@@ -354,7 +370,7 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 // sessions that were never reused (see evictionVictimLocked).
 func (c *Console) newSession(user string, passwordless bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, log: c.log}
 	if c.srv != nil {
 		s.newDB = c.srv.NewSession
 		s.console, s.data = c.newServerSession(), c.newServerSession()
@@ -431,6 +447,7 @@ func closeSession(s *session) {
 	if s == nil {
 		return
 	}
+	s.clearPending()
 	if s.console != nil {
 		s.console.Close()
 	}
@@ -512,6 +529,7 @@ func (c *Console) isPassive(r *http.Request) bool {
 	return c.passive[pattern]
 }
 
+// deleteSession removes the session id and closes its server sessions.
 func (c *Console) deleteSession(id string) {
 	c.authMu.Lock()
 	s := c.sessions[id]
@@ -673,6 +691,7 @@ func (c *Console) loginPage(w http.ResponseWriter, r *http.Request, status int, 
 	c.render(w, status, "login.html", page{Title: "Sign in", Active: "login", Insecure: c.insecure(), CSRF: tok, Message: msg})
 }
 
+// handleLoginGet renders the login form.
 func (c *Console) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 	// A passwordless session is void once a password is set, so it must not
 	// bounce the browser away from the login form.
@@ -683,6 +702,7 @@ func (c *Console) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 	c.loginPage(w, r, http.StatusOK, "")
 }
 
+// handleLoginPost checks the login form and, on success, starts a session.
 func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	lc, err := c.cookie(r, loginCookie)
@@ -731,6 +751,7 @@ func (c *Console) checkPassword(user, pass string) bool {
 	return ok && want != "" && user == defaultUser
 }
 
+// handleLogout ends the browser's session and returns to the login page.
 func (c *Console) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if s := sessionOf(r); s != nil {
 		c.deleteSession(s.id)

@@ -36,7 +36,7 @@ COPY --from=build /out/distcache-cli /distcache-cli
 # The data directory belongs to the unprivileged user (uid 65532, "nonroot").
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
-EXPOSE 6379
+EXPOSE 6379 7380
 VOLUME /data
 ENTRYPOINT ["/distcache-server"]
 # Inside a container every client arrives from a non-loopback address, so the

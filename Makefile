@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif help
+.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif help
 
 help:
-	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif"
+	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -14,11 +14,12 @@ build:
 #   integration  in-process server over TCP, one command family at a time
 #   functional   user scenarios (cache, queue, leaderboard, locks, restart, replica)
 #   e2e          the built binary driven by go-redis, in its own module
+#   smoke        a running server (local build or container): RESP, console, login, one edit
 #   load         sustained concurrent load with invariants; LOAD_* env vars
 # `make test` runs unit, integration and functional together.
 UNIT_PKGS = ./src/cmd/... ./src/internal/config/... ./src/internal/logger/... \
 	./src/internal/resp/... ./src/internal/storage/... ./src/internal/ds/... \
-	./src/internal/lua/... ./src/internal/web/... ./src/internal/term/...
+	./src/internal/lua/... ./src/internal/web/edit/... ./src/internal/term/...
 
 test:
 	go test -race -count=1 ./...
@@ -27,7 +28,7 @@ test-unit:
 	go test -race -count=1 $(UNIT_PKGS)
 
 test-integration:
-	go test -race -count=1 ./src/internal/server/... ./src/internal/testutil/... ./src/internal/cli/...
+	go test -race -count=1 ./src/internal/server/... ./src/internal/testutil/... ./src/internal/cli/... ./src/internal/web
 
 test-functional:
 	go test -race -count=1 ./src/test/functional/...
@@ -42,7 +43,12 @@ test-e2e:
 test-load:
 	go test -tags load -count=1 -timeout 60m -v ./src/test/load/...
 
-test-all: test test-e2e
+# Smoke: one short pass over a running server (RESP, console, login, one edit).
+# Without SMOKE_ADDR it builds and starts a local server; see docs/testing.md.
+test-smoke:
+	go test -tags smoke -count=1 -timeout 2m -v ./src/test/smoke/...
+
+test-all: test test-e2e test-smoke
 
 lint:
 	golangci-lint run ./...

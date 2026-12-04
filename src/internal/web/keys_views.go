@@ -73,6 +73,34 @@ type zsetRow struct {
 	// Lon and Lat are set for a geo key; HasPos is false when GEOPOS had none.
 	Lon, Lat string
 	HasPos   bool
+	// Geo is true when the key is a geo index, so the row has a position column.
+	Geo bool
+	// K is the encoded key name for edit forms; MemberRaw the member bytes;
+	// CanEdit says whether the member round-trips through a form.
+	K, MemberRaw string
+	CanEdit      bool
+	// DB is the database of the key, carried by the row's forms.
+	DB int
+	// FormURL loads the edit forms, which carry the score and its checksum.
+	FormURL string
+	// ConsoleLink opens ZSCORE for the row in the console.
+	ConsoleLink string
+}
+
+// newZsetRow builds the viewer row for one member and score of key in
+// database db.
+func newZsetRow(key string, db, rank int, member, score resp.Value) (zsetRow, bool) {
+	text, bin := cellText(member)
+	_, label, ok := scoreOf(score)
+	if !ok {
+		return zsetRow{}, false
+	}
+	m := string(member.Str)
+	return zsetRow{
+		Rank: rank, Member: text, Binary: bin, Score: label, K: encodeKey(key), MemberRaw: m, DB: db,
+		CanEdit: formSafeName(m) && !bin, FormURL: formURL("zset", key, db, "member", m),
+		ConsoleLink: consoleLink([]string{"ZSCORE", key, m}),
+	}, true
 }
 
 // zsetView is the sorted-set viewer: bar chart and table, plus a map for geo keys.
@@ -82,28 +110,31 @@ type zsetView struct {
 	// Geo is true when the key looks like a geo index and Map is filled.
 	Geo bool
 	Map scatterView
+	// K is the encoded key name and DB the database for edit forms.
+	K  string
+	DB int
 	pager
 }
 
 // loadZset reads one page of members, highest score first.
-func loadZset(s *session, h keyHeader, q keyQuery) (*zsetView, error) {
+func loadZset(s dbReader, h keyHeader, q keyQuery) (*zsetView, error) {
 	start := (q.Page - 1) * pageSize
 	v, err := s.doOK("ZRANGE", h.Key, strconv.Itoa(start), strconv.Itoa(start+pageSize-1), "REV", "WITHSCORES")
 	if err != nil {
 		return nil, err
 	}
 	flat := flattenPairs(v.Elems)
-	zv := &zsetView{pager: pager{Page: q.Page}}
+	zv := &zsetView{pager: pager{Page: q.Page}, K: encodeKey(h.Key), DB: s.db}
 	var items []barItem
 	var members []string
 	for i := 0; i+1 < len(flat); i += 2 {
-		text, bin := cellText(flat[i])
 		f, label, ok := scoreOf(flat[i+1])
-		if !ok {
+		row, rowOK := newZsetRow(h.Key, s.db, start+i/2+1, flat[i], flat[i+1])
+		if !ok || !rowOK {
 			return nil, fmt.Errorf("ZRANGE: bad score for member %d", start+i/2)
 		}
-		rank := start + i/2 + 1
-		zv.Rows = append(zv.Rows, zsetRow{Rank: rank, Member: text, Binary: bin, Score: label})
+		rank := row.Rank
+		zv.Rows = append(zv.Rows, row)
 		items = append(items, barItem{
 			Label: fmt.Sprintf("#%d %s", rank, displayName(string(flat[i].Str))), Text: label,
 			Value: f, Class: typeColor("zset"),
@@ -137,7 +168,7 @@ func loadZset(s *session, h keyHeader, q keyQuery) (*zsetView, error) {
 // timestamps land. Known false positive: sets scored with microsecond
 // timestamps (about 1.7e15) still pass and show a meaningless map. Only the
 // minimum and maximum score are checked, not every score.
-func isGeo(s *session, key string) (bool, error) {
+func isGeo(s dbReader, key string) (bool, error) {
 	for _, rev := range [][]string{nil, {"REV"}} {
 		args := append([]string{"ZRANGE", key, "0", "0"}, rev...)
 		v, err := s.doOK(append(args, "WITHSCORES")...)
@@ -191,7 +222,7 @@ func coordOf(v resp.Value) (float64, bool) {
 
 // fillGeo adds coordinates for the page's members and the scatter map.
 // Members without a position are left out of the map.
-func fillGeo(s *session, zv *zsetView, key string, members []string) error {
+func fillGeo(s dbReader, zv *zsetView, key string, members []string) error {
 	v, err := s.doOK(append([]string{"GEOPOS", key}, members...)...)
 	if err != nil {
 		return err
@@ -213,6 +244,9 @@ func fillGeo(s *session, zv *zsetView, key string, members []string) error {
 		zv.Rows[i].Lon = strconv.FormatFloat(lon, 'f', 5, 64)
 		zv.Rows[i].Lat = strconv.FormatFloat(lat, 'f', 5, 64)
 		pts = append(pts, geoPoint{Lon: lon, Lat: lat, Label: displayName(members[i])})
+	}
+	for i := range zv.Rows {
+		zv.Rows[i].Geo = true
 	}
 	zv.Geo = true
 	zv.Map = scatter("geo-scatter", pts, geoMapWidth, geoMapHeight)
@@ -239,8 +273,11 @@ type groupRow struct {
 // streamView is the stream viewer: a timeline, an entry table and the groups.
 type streamView struct {
 	Timeline timelineView
-	Rows     []streamRow
-	Groups   []groupRow
+	// K is the encoded key name and DB the database for edit forms.
+	K      string
+	DB     int
+	Rows   []streamRow
+	Groups []groupRow
 	// Next and First are paging links; either may be empty.
 	Next, First string
 }
@@ -253,7 +290,7 @@ func idMillis(id string) (int64, bool) {
 }
 
 // loadStream reads one page of entries after q.After, plus the groups.
-func loadStream(s *session, h keyHeader, q keyQuery) (*streamView, error) {
+func loadStream(s dbReader, h keyHeader, q keyQuery) (*streamView, error) {
 	start := "-"
 	if q.After != "" {
 		start = "(" + q.After
@@ -262,7 +299,7 @@ func loadStream(s *session, h keyHeader, q keyQuery) (*streamView, error) {
 	if err != nil {
 		return nil, err
 	}
-	sv := &streamView{}
+	sv := &streamView{K: encodeKey(h.Key), DB: s.db}
 	var pts []timePoint
 	for _, e := range v.Elems {
 		if e.Type != '*' || len(e.Elems) != 2 {
@@ -314,7 +351,7 @@ func plainText(v resp.Value) string {
 }
 
 // loadGroups reads the consumer groups of a stream.
-func loadGroups(s *session, key string) ([]groupRow, error) {
+func loadGroups(s dbReader, key string) ([]groupRow, error) {
 	v, err := s.doOK("XINFO", "GROUPS", key)
 	if err != nil {
 		return nil, err
@@ -334,11 +371,14 @@ func loadGroups(s *session, key string) ([]groupRow, error) {
 type hllView struct {
 	// Count is the PFCOUNT estimate.
 	Count int64
+	// K is the encoded key name and DB the database for edit forms.
+	K  string
+	DB int
 }
 
 // loadHLL returns the card for a string key, or nil when the value is not a
 // valid HyperLogLog (PFCOUNT refuses it) so the string viewer takes over.
-func loadHLL(s *session, key string) (*hllView, error) {
+func loadHLL(s dbReader, key string) (*hllView, error) {
 	v, err := s.do("PFCOUNT", key)
 	if err != nil {
 		return nil, err
@@ -346,12 +386,12 @@ func loadHLL(s *session, key string) (*hllView, error) {
 	if v.Type != ':' {
 		return nil, nil
 	}
-	return &hllView{Count: v.Int}, nil
+	return &hllView{Count: v.Int, K: encodeKey(key), DB: s.db}, nil
 }
 
 // isHLL reports whether the string at key starts with the HyperLogLog magic.
 // Only its first four bytes are read.
-func isHLL(s *session, key string) (bool, error) {
+func isHLL(s dbReader, key string) (bool, error) {
 	v, err := s.doOK("GETRANGE", key, "0", "3")
 	return err == nil && string(v.Str) == hllMagic, err
 }

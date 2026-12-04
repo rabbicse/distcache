@@ -3,6 +3,7 @@
     <label>Pattern <input class="mono" type="text" name="pattern" value="{{.Pattern}}" placeholder="*" spellcheck="false" autocomplete="off"></label>
     <label>Type <select name="type"><option value="">any</option>{{$cur := .Type}}{{range .Types}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
     <button type="submit">Filter</button>
+    <a class="button-link" href="/keys/new">New key</a>
   </form>
   <table class="key-table">
     <thead><tr><th scope="col">Key</th><th scope="col">Type</th><th scope="col">TTL</th><th scope="col">Memory</th></tr></thead>

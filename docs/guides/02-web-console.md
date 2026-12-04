@@ -2,7 +2,7 @@
 
 DistCache starts a web console next to the Redis port. It is a set of pages
 served by the server itself (htmx and the pages are embedded in the binary,
-nothing to install) for looking at a running server: live numbers, a browser for
+nothing to install) for looking at and changing a running server: live numbers, a browser and editor for
 keys and their values, an operation explorer, a command box and a Pub/Sub viewer. Every command it
 runs goes through the same code path as a command from any client.
 
@@ -248,6 +248,86 @@ Geo detection is a guess: a geo key is just a sorted set. A sorted set
 whose scores look like geohashes can show a Map tab that makes no sense, and
 sets that use microsecond timestamps as scores are a known false positive.
 The table view is always there.
+
+### Editing keys
+
+![Hash row in edit mode, with the confirm panel showing the command it will run](../assets/screenshots/edit.png)
+
+Keys can be changed from the key pages. Nothing runs when you press Save: the
+page first shows a confirm panel listing the exact commands and the database
+they run in ("in db 3"), and only Confirm runs them.
+
+**Which database.** A key page remembers the database it was opened in, and
+every form on it carries that database. If you switch to another database
+(with the selector, or `SELECT` in the console, in this tab or another)
+before pressing Save, Save refuses with "changed since you opened it,
+reload"; reload the page to edit the key in the database now selected. A
+change you already saved runs in the database it was saved for, even if you
+switch before pressing Confirm.
+
+**Rows.** Each row has an Edit button. The row's form is loaded from the
+server when you click, so the page never carries the values themselves. For
+an element, Delete is in that form. Strings are editable in place up to 64 KB.
+A value that a browser form cannot carry unchanged (not valid UTF-8, control
+bytes, a carriage return) or that is over 64 KB shows Open in console
+instead, plus Delete where the type allows it.
+
+**Confirm.** Confirm runs the commands as a guarded transaction: `WATCH` the
+key, read it again, compare it with what you opened, then `MULTI`/`EXEC`. If
+the key changed in the meantime nothing is written, and the page says
+"changed since you opened it, reload". A confirm id works once, only in the
+browser session that created it, and expires after 5 minutes. When an
+element or key change is a single command, the panel also offers Open in
+console, which puts the command in the Console's box without running it; a
+flush and Edit as text do not offer it. Removing the last
+element of a collection deletes the key, and the panel says so. A conflict
+offers Reload (the key page again) and Cancel. If Confirm fails part way, for
+example because the server went away, the page says "The change may or may
+not have been applied — reload the key."; check the key before trying again.
+
+**Edit as text.** A string, hash, list, set or sorted set key of up to 1,000
+elements and 64 KB can be edited as one block of text; the confirm panel shows
+a diff. It checks the limits again on Confirm. The button is shown for
+these five types, but clicking it is refused for hashes with field expiries
+(rewriting them would drop the expiries) and for geo sets (edit the places on
+the map rows), each with a message, and for values that are not valid UTF-8,
+which get an Open in console link instead. The key's
+exact expiry is kept, and an expiry that changed since you opened the editor
+counts as a conflict.
+
+**Finding and adding.** Hashes, sets and sorted sets have a Find by name box
+that works at any size, including collections too big to page. New key (on the
+Keys page) creates a key of type string, hash, list, set, sorted set, stream or
+HyperLogLog with a first element and an optional
+expiry. Adding a hash field, set member, sorted-set member or place to a key
+that was deleted after you opened its page creates the key again, with just
+that element, as the same command would in Redis (a list push, stream entry
+or HyperLogLog element is refused as a conflict instead). Every key page has Expiry (seconds from now, or a Unix time, not both;
+a time already past deletes the key, and the confirm panel warns about it),
+remove the expiry, Rename and Delete. Rename uses `RENAMENX` unless you tick
+"Replace an existing key"; when the name is taken it says "a key with that
+name already exists". A hash field's form can also rename the field and set
+or remove the field's own expiry (empty or 0 removes it). Sorted-set scores
+and member names and geo positions can be edited, stream entries can be added
+or deleted, and HyperLogLog elements can be added. Renaming a hash field or a
+sorted-set member never overwrites another one: if the new name exists, Save
+says "a field with that name already exists" (or "a member …"), and if it
+appears before Confirm, Confirm reports a conflict.
+
+**Flush.** The Keyspace page has FLUSHDB and FLUSHALL. FLUSHDB needs `db<N>`
+typed (for example `db3`), FLUSHALL needs `all`; the confirm panel follows
+and says how many keys go. A database number the server does not have is
+refused at Save.
+
+**Audit log.** Each Confirm that ran its plan, whether the change applied or the server
+refused it, writes one line, message `web edit`, with the
+attributes `user`, `ip`, `kind`, `cmds` (the command names) and `keys` (a
+count). Key names, values and arguments are never logged. A conflict or an expired confirm id changes nothing and is not
+logged.
+
+**Who can edit.** Everyone who can log in to the console. Editing follows the
+same access rules as the other pages, see
+[Who can open it](#2-who-can-open-it).
 
 ### Keyspace (`/keyspace`)
 

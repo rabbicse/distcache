@@ -13,6 +13,7 @@ import (
 	"testing"
 )
 
+// Patterns that find the More link and the key page links in the key list.
 var (
 	moreRe    = regexp.MustCompile(`id="more-keys"><td[^>]*><a href="([^"]+)"`)
 	keyLinkRe = regexp.MustCompile(`href="(/key\?k=[A-Za-z0-9_-]+)"`)
@@ -32,6 +33,8 @@ func (e *consoleEnv) get(path string, hdr map[string]string) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
+// TestKeys_ScanPagesThroughThousandKeys checks that the key list pages
+// through a thousand keys with More links, listing each once.
 func TestKeys_ScanPagesThroughThousandKeys(t *testing.T) {
 	e := newConsoleEnv(t)
 	for i := range 1000 {
@@ -72,6 +75,7 @@ func TestKeys_ScanPagesThroughThousandKeys(t *testing.T) {
 	}
 }
 
+// TestKeys_TypeFilter checks that the type filter lists only keys of that type.
 func TestKeys_TypeFilter(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", "s1", "v")
@@ -90,6 +94,8 @@ func TestKeys_TypeFilter(t *testing.T) {
 	}
 }
 
+// TestKeys_FragmentHasNoLayout checks that an htmx request gets the list
+// fragment without the page layout.
 func TestKeys_FragmentHasNoLayout(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", "k", "v")
@@ -105,6 +111,8 @@ func TestKeys_FragmentHasNoLayout(t *testing.T) {
 	}
 }
 
+// TestKeys_LargeValuesArePaged checks that large values and collections
+// are cut or paged on the key page.
 func TestKeys_LargeValuesArePaged(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", "big", strings.Repeat("a", 5<<20))
@@ -151,6 +159,8 @@ func TestKeys_LargeValuesArePaged(t *testing.T) {
 	}
 }
 
+// TestKeys_OddKeyNamesRoundTrip checks that key names with odd bytes reach
+// their key page through the encoded k parameter.
 func TestKeys_OddKeyNamesRoundTrip(t *testing.T) {
 	e := newConsoleEnv(t)
 	names := []string{"", "a/b", "x?y#z", "sp ace", "ключ", "\xff\xfe", `"\xff\xfe"`}
@@ -182,6 +192,8 @@ func TestKeys_OddKeyNamesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestKeys_HostileValuesEscaped checks that markup in names and values is
+// escaped.
 func TestKeys_HostileValuesEscaped(t *testing.T) {
 	e := newConsoleEnv(t)
 	name, val := `<script>alert(1)</script>`, `"><img src=x onerror=alert(1)>`
@@ -209,6 +221,7 @@ func TestKeys_HostileValuesEscaped(t *testing.T) {
 	}
 }
 
+// TestKeys_MissingKey404 checks that a missing key page is a 404.
 func TestKeys_MissingKey404(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", "gone", "v")
@@ -223,6 +236,7 @@ func TestKeys_MissingKey404(t *testing.T) {
 	}
 }
 
+// TestKeys_EachTypeRenders checks that every key type has its viewer.
 func TestKeys_EachTypeRenders(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "SET", "str", "hello world")
@@ -264,6 +278,8 @@ func TestKeys_EachTypeRenders(t *testing.T) {
 	}
 }
 
+// TestKeys_BigCollectionsAreSampled checks that hashes and sets over the
+// paging limit show a random sample.
 func TestKeys_BigCollectionsAreSampled(t *testing.T) {
 	e := newConsoleEnv(t)
 	fill := func(cmd, key string, n int, pair bool) {
@@ -299,11 +315,12 @@ func TestKeys_BigCollectionsAreSampled(t *testing.T) {
 	}
 }
 
+// TestKeys_HeaderCard checks the header card's type, TTL and TTL bar.
 func TestKeys_HeaderCard(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.must(t, "HSET", "h", "f", "v")
 	e.must(t, "EXPIRE", "h", "3600")
-	h, ok, err := loadHeader(e.s, "h")
+	h, ok, err := loadHeader(e.s.in(0), "h")
 	if err != nil || !ok {
 		t.Fatalf("loadHeader: %v %v", ok, err)
 	}
@@ -323,18 +340,19 @@ func TestKeys_HeaderCard(t *testing.T) {
 		t.Fatal("header card lacks the remaining time")
 	}
 	e.must(t, "SET", "long", "v", "EX", "999999")
-	if h, _, _ = loadHeader(e.s, "long"); h.TTLBar != 100 {
+	if h, _, _ = loadHeader(e.s.in(0), "long"); h.TTLBar != 100 {
 		t.Fatalf("bar %d, want capped at 100", h.TTLBar)
 	}
 	e.must(t, "SET", "forever", "v")
-	if h, _, _ = loadHeader(e.s, "forever"); h.TTLms != -1 || h.TTLBar != 0 {
+	if h, _, _ = loadHeader(e.s.in(0), "forever"); h.TTLms != -1 || h.TTLBar != 0 {
 		t.Fatalf("no-expiry header %+v", h)
 	}
-	if _, ok, _ := loadHeader(e.s, "nope"); ok {
+	if _, ok, _ := loadHeader(e.s.in(0), "nope"); ok {
 		t.Fatal("missing key reported present")
 	}
 }
 
+// TestKeys_FormatTTL checks the TTL wording.
 func TestKeys_FormatTTL(t *testing.T) {
 	for ms, want := range map[int64]string{-1: "no expiry", 500: "500 ms", 59_000: "59 s", 3_599_000: "59 m 59 s", 7_380_000: "2 h 3 m", 100_800_000: "1 d 4 h"} {
 		if got := formatTTL(ms); got != want {

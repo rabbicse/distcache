@@ -1,0 +1,75 @@
+// Key page editing: the Edit button swaps a row (or the string value) into its
+// form and Cancel swaps it back or clears the confirm panel. htmx posts the
+// forms (the CSRF header comes from hx-headers on the body). Loaded as an
+// external file because the CSP forbids inline scripts.
+(function () {
+  "use strict";
+
+  // scopeOf returns the row or block an Edit/Cancel button belongs to.
+  function scopeOf(el) {
+    return el.closest("[data-edit-scope]");
+  }
+
+  // setEditing hides the scope's read-only cell and Edit button while its
+  // form is showing; turning it off removes the form and restores the row.
+  function setEditing(scope, on) {
+    if (!on) scope.querySelectorAll(".edit-slot").forEach(function (s) { s.textContent = ""; });
+    scope.querySelectorAll(".cell-view, [data-edit-open], [data-whole-open]").forEach(function (v) { v.hidden = on; });
+    if (on) {
+      var field = scope.querySelector(".edit-form textarea, .edit-form input:not([type=hidden])");
+      if (field) field.focus();
+    }
+  }
+
+  // The Edit button fetches the form into the row's slot (hx-get); once it
+  // arrives the row switches to editing. A message in the slot (the element
+  // changed, or cannot be edited here) leaves the row as it was.
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail.target;
+    if (!(t instanceof Element) || !t.classList.contains("edit-slot")) return;
+    var scope = scopeOf(t);
+    if (scope && t.querySelector(".edit-form")) setEditing(scope, true);
+  });
+
+  document.addEventListener("click", function (e) {
+    var t = e.target instanceof Element ? e.target : null;
+    if (!t) return;
+    var cancel = t.closest("[data-edit-cancel]");
+    if (!cancel) return;
+    var panel = cancel.closest("#edit-panel");
+    if (panel) {
+      panel.textContent = "";
+      return;
+    }
+    var owner = scopeOf(cancel);
+    if (owner) setEditing(owner, false);
+  });
+
+  // The new-key form shows only the first-element fields of the chosen type.
+  // A hidden fieldset is also disabled, so its fields are not submitted.
+  document.addEventListener("change", function (e) {
+    var sel = e.target instanceof Element ? e.target.closest("[data-new-key-type]") : null;
+    if (!sel || !sel.form) return;
+    sel.form.querySelectorAll("[data-new-key-for]").forEach(function (fs) {
+      var on = fs.getAttribute("data-new-key-for") === sel.value;
+      fs.hidden = !on;
+      fs.disabled = !on;
+    });
+  });
+
+  // isEditPath reports whether path is an edit route: the key page routes
+  // under /key/ and the keyspace flush.
+  function isEditPath(path) {
+    return path.indexOf("/key/") === 0 || path.indexOf("/keyspace/flush") === 0;
+  }
+
+  // htmx does not swap error statuses; the edit routes answer every 4xx and
+  // 5xx with a message fragment that must be shown.
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    var cfg = e.detail.requestConfig;
+    if (cfg && cfg.path && isEditPath(cfg.path) && e.detail.xhr.status >= 400) {
+      e.detail.shouldSwap = true;
+      e.detail.isError = false;
+    }
+  });
+})();

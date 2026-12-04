@@ -211,3 +211,45 @@ textarea:focus-visible { outline: 2px solid var(--accent-a); outline-offset: 2px
 .bit-on { color: var(--text); background: var(--surface); }
 .bit-changed { outline: 2px solid #fbbf24; }
 @media (max-width: 800px) { .explore { grid-template-columns: minmax(0, 1fr); } }
+
+/* Key editing */
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.row-actions { white-space: nowrap; }
+.row-actions form.inline { display: inline; }
+.row-actions button, .edit-form button, .key-actions > button { padding: 4px 10px; }
+button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); font-weight: 400; }
+.edit-form textarea, .edit-add input { width: 100%; padding: 6px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.edit-add { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 8px; }
+.edit-add label { display: grid; gap: 2px; color: var(--muted); font-size: 0.85rem; }
+.key-actions { margin: 14px 0; }
+.edit-panel:empty { display: none; }
+.edit-panel { margin: 0 0 16px; }
+.edit-confirm, .edit-message { padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.edit-commands { margin: 6px 0; padding: 8px 10px; background: var(--bg); border-radius: 6px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.edit-warn { color: #fbbf24; }
+.edit-diff { margin: 6px 0; padding: 8px 10px; background: var(--bg); border-radius: 6px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24em; }
+.edit-diff .diff-add { color: #4ade80; }
+.edit-diff .diff-del { color: #f87171; }
+.edit-diff .diff-chg { color: #fbbf24; }
+.whole-form textarea { width: 100%; box-sizing: border-box; }
+.edit-actions { display: flex; gap: 10px; }
+.find-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 14px 0 6px; }
+.find-form label { display: grid; gap: 2px; color: var(--muted); font-size: 0.85rem; }
+.find-form input, .edit-form input:not([type=hidden]), .edit-add select, .new-key-form select { padding: 6px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.find-result:empty { display: none; }
+.key-ops { display: flex; flex-wrap: wrap; gap: 6px 24px; }
+.new-key-form fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; }
+.new-key-form textarea { width: 100%; }
+.button-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.edit-add .check { display: flex; align-items: center; gap: 6px; }
+/* Forms and messages fetched into a row sit inside a monospace data cell;
+   their buttons, labels and text use the UI font like the row's Edit button. */
+.edit-slot button, .edit-slot label, .edit-slot p, .edit-slot a { font-family: var(--sans); }
+
+/* Name cells keep short names whole while a row is being edited: the wide
+   editor must not squeeze them to a letter per line. overflow-wrap: anywhere
+   (inherited from the cell rule above) lowers the minimum width, so name
+   cells use break-word, which does not. Very long names wrap at the cap. */
+.key-table td.hash-field, .key-table td.set-member, .key-table td.zset-member { overflow-wrap: break-word; min-width: 6ch; max-width: 24rem; }
+.key-table tr > td:first-child:not(.data) { white-space: nowrap; }

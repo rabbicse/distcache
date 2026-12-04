@@ -25,6 +25,7 @@ import (
 
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/server"
+	"github.com/rabbicse/distcache/src/internal/web/edit"
 )
 
 const (
@@ -106,9 +107,65 @@ func (s *session) withData(fn func(db *server.Session) error) error {
 	return err
 }
 
+// withDataIn runs fn on the data session under its lock in database db,
+// then returns the session to the browser's selected database. It never
+// changes selectedDB: an edit or a key page read names its database, it does
+// not inherit or move the browser's. A failed return SELECT is logged and
+// otherwise harmless, since withData selects again before its next command.
+func (s *session) withDataIn(db int, fn func(d *server.Session) error) error {
+	if s.data == nil {
+		return errNoSession
+	}
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	if s.closed {
+		return errSessionClosed
+	}
+	if s.data.DB() != db {
+		if err := switchDB(s.data, db); err != nil {
+			return err
+		}
+	}
+	err := fn(s.data)
+	if want := int(s.selectedDB.Load()); s.data.DB() != want {
+		if rerr := switchDB(s.data, want); rerr != nil && s.log != nil {
+			s.log.Warn("web data session: could not return to the selected database", "db", want, "err", rerr)
+		}
+	}
+	return err
+}
+
+// dbReader runs commands on a session's data session in one named database,
+// whatever the browser selects meanwhile. The key page and its edit forms
+// read through it, so every row and form belongs to the database the page
+// shows.
+type dbReader struct {
+	s  *session
+	db int
+}
+
+// in returns a dbReader for database db of s.
+func (s *session) in(db int) dbReader { return dbReader{s: s, db: db} }
+
+// do runs one command in the reader's database.
+func (d dbReader) do(args ...string) (resp.Value, error) {
+	var v resp.Value
+	err := d.s.withDataIn(d.db, func(db *server.Session) error {
+		var err error
+		v, err = db.Exec(args...)
+		return err
+	})
+	return v, err
+}
+
 // doOK is do with error replies turned into Go errors.
-func (s *session) doOK(args ...string) (resp.Value, error) {
-	v, err := s.do(args...)
+func (d dbReader) doOK(args ...string) (resp.Value, error) {
+	return checkReply(args, d.do)
+}
+
+// checkReply runs args with do and turns an error reply into a Go error.
+func checkReply(args []string, do func(...string) (resp.Value, error)) (resp.Value, error) {
+	v, err := do(args...)
 	if err != nil {
 		return v, err
 	}
@@ -116,6 +173,21 @@ func (s *session) doOK(args ...string) (resp.Value, error) {
 		return v, fmt.Errorf("%s: %s", args[0], v.Str)
 	}
 	return v, nil
+}
+
+// parseDB parses the db parameter of an edit form or URL: the database the
+// page showed. It reports false when v is missing or not a database number.
+func parseDB(v string) (int, bool) {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || strconv.Itoa(n) != v {
+		return 0, false
+	}
+	return n, true
+}
+
+// doOK is do with error replies turned into Go errors.
+func (s *session) doOK(args ...string) (resp.Value, error) {
+	return checkReply(args, s.do)
 }
 
 // encodeKey encodes a key name for the k query parameter.
@@ -161,7 +233,7 @@ var countCommand = map[string]string{
 
 // loadHeader gathers the header for key. The bool is false when the key no
 // longer exists.
-func loadHeader(s *session, key string) (keyHeader, bool, error) {
+func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
 	h := keyHeader{Key: key, TTLms: -1}
 	v, err := s.doOK("TYPE", key)
 	if err != nil {
@@ -349,6 +421,11 @@ type keyView struct {
 	Header keyHeader
 	// Name is the displayable key name; TypeClass the badge colour class.
 	Name, TypeClass string
+	// K is the encoded key name for the key-level edit forms.
+	K string
+	// DB is the database the page shows; every edit form and form URL
+	// carries it, so an edit runs where the user looked.
+	DB int
 	// Empty marks a blank key name, shown as a placeholder label.
 	Empty      bool
 	TTLText    string
@@ -362,6 +439,15 @@ type keyView struct {
 	Zset   *zsetView
 	Stream *streamView
 	HLL    *hllView
+}
+
+// TTLState is "expiring" when the key has an expiry and "persistent" when not;
+// edit guards compare it against the live key.
+func (kv *keyView) TTLState() string {
+	if kv.Header.TTLms >= 0 {
+		return "expiring"
+	}
+	return "persistent"
 }
 
 // keyQuery carries the paging parameters of a key page request.
@@ -427,26 +513,9 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 		c.renderError(w, http.StatusBadRequest, "Invalid cursor")
 		return
 	}
-	h, ok, err := loadHeader(s, key)
-	if err != nil {
-		c.log.Warn("web key header", "err", err)
-		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
-		return
-	}
-	if !ok {
-		c.renderError(w, http.StatusNotFound, "Key not found; it may have expired or been deleted")
-		return
-	}
-	kv := &keyView{
-		Header: h, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
-		TTLText: formatTTL(h.TTLms), CountLabel: "Elements",
-	}
-	if h.Type == "string" {
-		kv.CountLabel = "Bytes"
-	}
-	if err := fillViewer(s, kv, q); err != nil {
-		c.log.Warn("web key viewer", "type", h.Type, "err", err)
-		c.renderError(w, http.StatusInternalServerError, "Could not read the key")
+	kv, status, msg := c.buildKeyView(s.in(int(s.selectedDB.Load())), q)
+	if kv == nil {
+		c.renderError(w, status, msg)
 		return
 	}
 	p := page{Title: "Key", Active: "keys", Insecure: c.insecure(), Key: kv}
@@ -454,10 +523,36 @@ func (c *Console) handleKey(w http.ResponseWriter, r *http.Request) {
 	c.render(w, http.StatusOK, "layout.html", p)
 }
 
+// buildKeyView loads the key page data for q from the database of s. It returns a nil view with an
+// HTTP status and message when the key cannot be shown.
+func (c *Console) buildKeyView(s dbReader, q keyQuery) (*keyView, int, string) {
+	key := q.Key
+	h, ok, err := loadHeader(s, key)
+	if err != nil {
+		c.log.Warn("web key header", "err", err)
+		return nil, http.StatusInternalServerError, "Could not read the key"
+	}
+	if !ok {
+		return nil, http.StatusNotFound, "Key not found; it may have expired or been deleted"
+	}
+	kv := &keyView{
+		Header: h, K: encodeKey(key), DB: s.db, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
+		TTLText: formatTTL(h.TTLms), CountLabel: "Elements",
+	}
+	if h.Type == "string" {
+		kv.CountLabel = "Bytes"
+	}
+	if err := fillViewer(s, kv, q); err != nil {
+		c.log.Warn("web key viewer", "type", h.Type, "err", err)
+		return nil, http.StatusInternalServerError, "Could not read the key"
+	}
+	return kv, http.StatusOK, ""
+}
+
 // fillViewer loads the type-specific part of the key page. A new viewer adds
 // a case here and a template under key.html. A string holding a HyperLogLog
 // switches kv.Viewer to "hll".
-func fillViewer(s *session, kv *keyView, q keyQuery) error {
+func fillViewer(s dbReader, kv *keyView, q keyQuery) error {
 	var err error
 	switch kv.Header.Type {
 	case "string":
@@ -576,17 +671,38 @@ type stringView struct {
 	Note string
 	// ToggleHref and ToggleLabel switch between hex and the automatic view.
 	ToggleHref, ToggleLabel string
+	// K is the encoded key name for edit forms.
+	K string
+	// FormURL loads the edit form, which carries the value and its checksum.
+	FormURL string
+	// Editable is set when the whole value is loaded and is text; EditNote
+	// says why not otherwise.
+	Editable bool
+	EditNote string
+	// ConsoleLink opens GET key in the console when the value is too large
+	// to edit here.
+	ConsoleLink string
 }
 
 // loadString reads at most stringCap bytes of the value.
-func loadString(s *session, h keyHeader, q keyQuery) (*stringView, error) {
+func loadString(s dbReader, h keyHeader, q keyQuery) (*stringView, error) {
 	v, err := s.doOK("GETRANGE", h.Key, "0", strconv.Itoa(stringCap-1))
 	if err != nil {
 		return nil, err
 	}
 	b := v.Str
 	cut := h.Count > int64(len(b))
-	sv := &stringView{}
+	sv := &stringView{K: encodeKey(h.Key)}
+	switch {
+	case cut:
+		sv.EditNote = "too large to edit here"
+		sv.ConsoleLink = consoleLink([]string{"GET", h.Key})
+	case !formSafe(string(b)):
+		sv.EditNote = "not editable here: binary or carriage-return value"
+		sv.ConsoleLink = consoleLink([]string{"GET", h.Key})
+	default:
+		sv.Editable, sv.FormURL = true, formURL("string", h.Key, s.db)
+	}
 	if cut {
 		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
 	}
@@ -638,6 +754,17 @@ type pager struct {
 type hashRow struct {
 	Field, Value string
 	Binary       bool
+	// FieldRaw is the field name bytes for edit forms. CanEdit and CanDelete
+	// say whether the row round-trips through a form.
+	FieldRaw           string
+	CanEdit, CanDelete bool
+	// FormURL loads the edit form, which carries the value and its checksum.
+	FormURL string
+	// K is the encoded key name and DB the database for the row's edit forms.
+	K  string
+	DB int
+	// ConsoleLink opens HGET for the row in the console; shown when it cannot be edited.
+	ConsoleLink string
 }
 
 // hashView is the hash viewer: a table plus a value-length chart.
@@ -646,13 +773,16 @@ type hashView struct {
 	Note  string
 	Rows  []hashRow
 	Chart barsView
+	// K is the encoded key name and DB the database for edit forms.
+	K  string
+	DB int
 	pager
 }
 
 // scanPage reads one page of HSCAN/SSCAN (unit is 2 for hash, 1 for set). A
 // server that answers the whole collection at cursor 0 is paged here instead,
 // in sorted order so pages stay stable.
-func scanPage(s *session, cmd string, unit int, q keyQuery) (elems []resp.Value, p pager, err error) {
+func scanPage(s dbReader, cmd string, unit int, q keyQuery) (elems []resp.Value, p pager, err error) {
 	v, err := s.doOK(cmd, q.Key, q.Cursor, "COUNT", strconv.Itoa(pageSize))
 	if err != nil {
 		return nil, p, err
@@ -717,10 +847,24 @@ func sortPairs(flat []resp.Value) {
 	copy(flat, out)
 }
 
+// newHashRow builds the viewer row for one field and value of key in
+// database db.
+func newHashRow(key string, db int, field, val resp.Value) hashRow {
+	text, bin := cellText(val)
+	raw, name := string(val.Str), string(field.Str)
+	nameOK := formSafeName(name)
+	return hashRow{
+		Field: displayName(name), Value: text, Binary: bin, FieldRaw: name,
+		CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin), K: encodeKey(key), DB: db,
+		FormURL:     formURL("hash", key, db, "field", name),
+		ConsoleLink: consoleLink([]string{"HGET", key, name}),
+	}
+}
+
 // loadHash reads one page of fields.
-func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
+func loadHash(s dbReader, h keyHeader, q keyQuery) (*hashView, error) {
 	var elems []resp.Value
-	hv := &hashView{}
+	hv := &hashView{K: encodeKey(h.Key), DB: s.db}
 	if h.Count > maxPagedElements {
 		v, err := s.doOK("HRANDFIELD", h.Key, strconv.Itoa(bigSampleSize), "WITHVALUES")
 		if err != nil {
@@ -737,11 +881,9 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 	}
 	var items []barItem
 	for i := 0; i+1 < len(elems); i += 2 {
-		f := displayName(string(elems[i].Str))
-		text, bin := cellText(elems[i+1])
-		hv.Rows = append(hv.Rows, hashRow{Field: f, Value: text, Binary: bin})
+		hv.Rows = append(hv.Rows, newHashRow(h.Key, s.db, elems[i], elems[i+1]))
 		items = append(items, barItem{
-			Label: f, Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
+			Label: displayName(string(elems[i].Str)), Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
 			Value: float64(len(elems[i+1].Str)), Class: typeColor("hash"),
 		})
 	}
@@ -751,9 +893,18 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 
 // listRow is one element of the list viewer.
 type listRow struct {
+	// Index is the absolute position in the list.
 	Index  int
 	Value  string
 	Binary bool
+	// OldSum is the checksum of the element as listed, which a delete checks;
+	// CanEdit says whether it round-trips through a form.
+	OldSum  string
+	CanEdit bool
+	// FormURL loads the edit form, which carries the element and its checksum.
+	FormURL string
+	// ConsoleLink opens LINDEX for the row in the console.
+	ConsoleLink string
 }
 
 // listView is the list viewer: a table and a strip locating the page in the list.
@@ -762,19 +913,26 @@ type listView struct {
 	Strip stackedView
 	pager
 	Range string
+	// K is the encoded key name and DB the database for edit forms.
+	K  string
+	DB int
 }
 
 // loadList reads one page of elements.
-func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
+func loadList(s dbReader, h keyHeader, q keyQuery) (*listView, error) {
 	start := (q.Page - 1) * pageSize
 	v, err := s.doOK("LRANGE", h.Key, strconv.Itoa(start), strconv.Itoa(start+pageSize-1))
 	if err != nil {
 		return nil, err
 	}
-	lv := &listView{pager: pager{Page: q.Page}}
+	lv := &listView{pager: pager{Page: q.Page}, K: encodeKey(h.Key), DB: s.db}
 	for i, e := range v.Elems {
 		text, bin := cellText(e)
-		lv.Rows = append(lv.Rows, listRow{Index: start + i, Value: text, Binary: bin})
+		lv.Rows = append(lv.Rows, listRow{
+			Index: start + i, Value: text, Binary: bin, OldSum: edit.Sum(e.Str), FormURL: formURL("list", h.Key, s.db, "index", strconv.Itoa(start+i)),
+			CanEdit:     editableText(string(e.Str), bin),
+			ConsoleLink: consoleLink([]string{"LINDEX", h.Key, strconv.Itoa(start + i)}),
+		})
 	}
 	shown := int64(len(lv.Rows))
 	before := min(int64(start), h.Count)
@@ -802,6 +960,27 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 type setRow struct {
 	Member string
 	Binary bool
+	// Raw is the member name for edit forms and CanEdit whether it
+	// round-trips through a form.
+	Raw     string
+	CanEdit bool
+	// FormURL loads the edit form.
+	FormURL string
+	// K is the encoded key name for the row's edit forms.
+	K string
+	// ConsoleLink opens SISMEMBER for the row in the console.
+	ConsoleLink string
+}
+
+// newSetRow builds the viewer row for one member of key in database db.
+func newSetRow(key string, db int, member resp.Value) setRow {
+	text, bin := cellText(member)
+	m := string(member.Str)
+	return setRow{
+		Member: text, Binary: bin, Raw: m, K: encodeKey(key), FormURL: formURL("set", key, db, "member", m),
+		CanEdit:     formSafeName(m) && editableText(m, bin),
+		ConsoleLink: consoleLink([]string{"SISMEMBER", key, m}),
+	}
 }
 
 // setView is the set viewer: a member table, plus a random sample on page 1.
@@ -810,12 +989,15 @@ type setView struct {
 	Note   string
 	Rows   []setRow
 	Sample []setRow
+	// K is the encoded key name and DB the database for edit forms.
+	K  string
+	DB int
 	pager
 }
 
 // loadSet reads one page of members.
-func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
-	sv := &setView{}
+func loadSet(s dbReader, h keyHeader, q keyQuery) (*setView, error) {
+	sv := &setView{K: encodeKey(h.Key), DB: s.db}
 	var elems []resp.Value
 	if h.Count > maxPagedElements {
 		v, err := s.doOK("SRANDMEMBER", h.Key, strconv.Itoa(bigSampleSize))
@@ -832,8 +1014,7 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		}
 	}
 	for _, e := range elems {
-		text, bin := cellText(e)
-		sv.Rows = append(sv.Rows, setRow{Member: text, Binary: bin})
+		sv.Rows = append(sv.Rows, newSetRow(h.Key, s.db, e))
 	}
 	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
 		v, err := s.doOK("SRANDMEMBER", h.Key, setSampleSize)
@@ -846,4 +1027,34 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		}
 	}
 	return sv, nil
+}
+
+// formURL returns the URL that loads the edit form of one element of key in
+// database db: kind is string, hash, list, set or zset and kv alternates
+// parameter names and values that locate the element.
+func formURL(kind, key string, db int, kv ...string) string {
+	q := url.Values{"k": {encodeKey(key)}, "kind": {kind}, "db": {strconv.Itoa(db)}}
+	for i := 0; i+1 < len(kv); i += 2 {
+		q.Set(kv[i], kv[i+1])
+	}
+	return "/key/form?" + q.Encode()
+}
+
+// editableText reports whether a cell value can be edited in a form: shown in
+// not binary and valid UTF-8 so it survives the round trip through HTML. The
+// size limit is checked when the form is saved.
+func editableText(raw string, binary bool) bool {
+	return !binary && formSafe(raw)
+}
+
+// formSafe reports whether raw survives a round trip through an HTML form
+// field: printable UTF-8 without a carriage return, which browsers rewrite.
+func formSafe(raw string) bool {
+	return isPrintable([]byte(raw), false) && !strings.Contains(raw, "\r")
+}
+
+// formSafeName is formSafe for a field or member name, which must also be
+// non-empty and a single line (it travels in a hidden input).
+func formSafeName(name string) bool {
+	return name != "" && formSafe(name) && !strings.Contains(name, "\n")
 }

@@ -89,14 +89,18 @@ jobs:
       - name: Container image builds and answers
         run: |
           make docker
-          docker run -d --name dc -p 6379:6379 distcache:dev
-          make build
+          pw=smoke-$RANDOM$RANDOM
+          docker run -d --name dc -p 6379:6379 -p 7380:7380 distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0 --requirepass "$pw"
+          ready=
           for i in $(seq 1 20); do
-            if bin/distcache-bench -p 6379 -c 1 -n 1 -t ping -q; then exit 0; fi
+            if printf 'AUTH %s\r\nPING\r\n' "$pw" | timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/6379; cat >&3; head -c 16 <&3' 2>/dev/null | grep -q PONG; then ready=1; break; fi
             sleep 0.5
           done
-          docker logs dc
-          exit 1
+          if [ -z "$ready" ]; then docker logs dc; exit 1; fi
+          if ! SMOKE_ADDR=127.0.0.1:6379 SMOKE_WEB_URL=https://127.0.0.1:7380 SMOKE_PASSWORD="$pw" SMOKE_INSECURE_TLS=1 make test-smoke; then
+            docker logs dc
+            exit 1
+          fi
       - name: Kubernetes manifests render
         run: |
           kubectl kustomize deploy/kubernetes/base >/dev/null
