@@ -83,6 +83,31 @@ func TestDurability_AppendOnlyReplay(t *testing.T) {
 	verify(t, c2)
 }
 
+// TestDurability_SwitchSnapshotToAppendOnly: an operator who ran on snapshots
+// restarts with appendonly yes. The snapshot's data must be served and must
+// still be there after the next restart, which loads only the AOF.
+func TestDurability_SwitchSnapshotToAppendOnly(t *testing.T) {
+	dir := t.TempDir()
+	s, c := startOn(t, dir, false)
+	populate(t, c)
+	expect(t, c, "+OK", "SAVE")
+	if err := s.Shutdown(false); err != nil {
+		t.Fatal(err)
+	}
+
+	s, c = startOn(t, dir, true)
+	verify(t, c)
+	expect(t, c, "+OK", "SET", "written-with-aof", "1")
+	if err := s.Shutdown(false); err != nil {
+		t.Fatal(err)
+	}
+
+	_, c = startOn(t, dir, true)
+	expect(t, c, `"1"`, "GET", "written-with-aof")
+	c.DoS("DEL", "written-with-aof")
+	verify(t, c)
+}
+
 func TestDurability_RewriteThenRestart(t *testing.T) {
 	dir := t.TempDir()
 	s, c := startOn(t, dir, true)
