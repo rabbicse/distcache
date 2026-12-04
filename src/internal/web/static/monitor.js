@@ -6,6 +6,7 @@
 (function () {
   "use strict";
   var held = [];
+  var dropped = 0; // held rows discarded past data-max while paused
   var paused = false;
 
   function el(id) { return document.getElementById(id); }
@@ -21,7 +22,11 @@
 
   function showState() {
     var state = el("monitor-state");
-    if (state) state.textContent = paused ? "paused, " + held.length + " held" : "";
+    if (state) {
+      state.textContent = paused
+        ? "paused, " + held.length + " held" + (dropped ? " (" + dropped + " dropped)" : "")
+        : "";
+    }
   }
 
   // While paused, line events are kept aside instead of being appended.
@@ -30,11 +35,28 @@
     if (paused && d && d.type === "line" && e.target && e.target.id === "monitor-log") {
       e.preventDefault();
       held.push(d.data);
+      var stream = el("monitor-stream");
+      var max = (stream && parseInt(stream.getAttribute("data-max"), 10)) || 500;
+      while (held.length > max) { held.shift(); dropped++; }
       showState();
     }
   });
   document.body.addEventListener("htmx:sseMessage", function (e) {
     if (e.target && e.target.id === "monitor-log") trim();
+    // A stopped run keeps its rows on screen but no longer blocks Start.
+    if (e.detail && e.detail.type === "stopped") {
+      var stream = el("monitor-stream");
+      if (stream) stream.classList.add("ended");
+    }
+  });
+
+  // A new run starts with a clean pause state.
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    if (e.target && e.target.id === "monitor-run") {
+      held = [];
+      dropped = 0;
+      paused = false;
+    }
   });
 
   // end tears the stream down and says why in its place.
@@ -44,8 +66,12 @@
     var note = document.createElement("p");
     note.className = "muted";
     note.textContent = text;
+    // replaceWith alone skips htmx cleanup, which is what makes the SSE
+    // extension close its EventSource; trigger it first.
+    htmx.trigger(stream, "htmx:beforeCleanupElement");
     stream.replaceWith(note);
     held = [];
+    dropped = 0;
     paused = false;
   }
 

@@ -198,6 +198,9 @@ func TestMonitor_OnePerSession(t *testing.T) {
 	if token != "" || code != http.StatusConflict || !strings.Contains(body, "Monitor is already running in another tab. Stop it there first.") {
 		t.Fatalf("second start: status %d token %q body %s", code, token, body)
 	}
+	if rec := e.post(t, "/server/monitor/start", url.Values{}); rec.Header().Get("HX-Retarget") != "#edit-panel" {
+		t.Errorf("409 lacks HX-Retarget #edit-panel: %v", rec.Header())
+	}
 	ck2 := loginCookieOK(t, e.c)
 	s2 := e.c.sessionByID(ck2.Value)
 	rec := e.postAs(t, "/server/monitor/start", url.Values{}, s2, ck2, true)
@@ -255,6 +258,17 @@ func TestMonitor_TokenSingleUse(t *testing.T) {
 	}
 	if again := openMonitor(t, ts.URL, e.ck, token); again.resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("second use: status %d, want 404", again.resp.StatusCode)
+	}
+}
+
+// TestMonitor_TokenOtherSession checks that another browser session cannot use
+// a token it was not given.
+func TestMonitor_TokenOtherSession(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	token, _, _ := startMonitor(t, e, url.Values{})
+	ck2 := loginCookieOK(t, e.c)
+	if st := openMonitor(t, ts.URL, ck2, token); st.resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("other session: status %d, want 404", st.resp.StatusCode)
 	}
 }
 

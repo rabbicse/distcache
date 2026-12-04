@@ -86,10 +86,14 @@ type monitorRunView struct {
 
 // monitorLineView is the data for "server-monitor-line".
 type monitorLineView struct {
-	Time string // wall-clock time of day
-	DB   int
+	// Time is the wall-clock time of day.
+	Time string
+	// DB is the database the command ran in.
+	DB int
+	// Addr is the client address, or "lua" for a script.
 	Addr string
-	Text string // the command, quoted for display
+	// Text is the command, quoted for display.
+	Text string
 }
 
 // handleServerMonitor renders the Monitor tab.
@@ -144,6 +148,9 @@ func (c *Console) handleMonitorStart(w http.ResponseWriter, r *http.Request) {
 	s.monitorMu.Lock()
 	if cur := s.monitor; cur != nil && (cur.used || time.Since(cur.created) < monitorConnectGrace) {
 		s.monitorMu.Unlock()
+		// Show the message in the page's message area, not over the live run.
+		w.Header().Set("HX-Retarget", "#edit-panel")
+		w.Header().Set("HX-Reswap", "innerHTML")
 		c.editMsg(w, http.StatusConflict, "edit-message", editMessage{Text: monitorBusy})
 		return
 	}
