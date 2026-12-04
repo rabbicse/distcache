@@ -593,4 +593,7 @@ func TestStringRepOverflow(t *testing.T) {
 		{`return string.rep('abcd', 2^70)`, "resulting string too large"},
 		{`return string.rep('a', 1024*1024*1024)`, "resulting string too large"},
 	})
+	if got := run(t, `return string.rep('a', 0/0) == ""`); len(got) != 1 || got[0] != true {
+		t.Errorf("string.rep('a', NaN) == \"\" gave %v, want true", got)
+	}
 }

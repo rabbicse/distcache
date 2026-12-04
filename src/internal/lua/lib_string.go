@@ -32,7 +32,7 @@ func openString(L *State) {
 	reg("rep", func(L *State, a []Value) []Value {
 		str := L.checkString(a, 0, "rep")
 		count := L.checkNumber(a, 1, "rep")
-		if count < 1 {
+		if !(count >= 1) { // also true for NaN
 			return one("")
 		}
 		// Compare as float64 before converting: the product len*n can wrap
