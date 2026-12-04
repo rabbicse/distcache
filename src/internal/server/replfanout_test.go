@@ -217,20 +217,39 @@ func TestPsync_PartialResyncDoesNotStallWriters(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	var all []time.Duration
-	for w := 0; w < writers; w++ {
-		all = append(all, lat[w]...)
-		for win := time.Duration(0); win+window <= run; win += window {
-			ok := slices.ContainsFunc(done[w], func(d time.Duration) bool { return d >= win && d < win+window })
-			if !ok {
-				t.Fatalf("writer %d completed no SET in [%v, %v) (%d SETs in all)", w, win, win+window, len(done[w]))
+	// In every build: no global stall, a sliding 100 ms window (10 ms
+	// steps) in which more than half the writers made no progress. That is
+	// the signature of a lock every writer needs being held, as p.mu was
+	// while a partial resync copied the backlog.
+	for win := time.Duration(0); win+window <= run; win += 10 * time.Millisecond {
+		idle := 0
+		for w := 0; w < writers; w++ {
+			if !slices.ContainsFunc(done[w], func(d time.Duration) bool { return d >= win && d < win+window }) {
+				idle++
 			}
 		}
+		if idle > writers/2 {
+			t.Fatalf("global stall: %d of %d writers completed no SET in [%v, %v)", idle, writers, win, win+window)
+		}
 	}
-	slices.Sort(all)
-	p99 := all[len(all)*99/100]
-	if p99 > 20*time.Millisecond {
-		t.Fatalf("writer p99 latency %v over %d SETs, want at most 20ms (max %v)", p99, len(all), all[len(all)-1])
+	// Per-writer progress and the latency bound are timing-sensitive, so
+	// they are checked only without the race detector.
+	if !raceEnabled {
+		var all []time.Duration
+		for w := 0; w < writers; w++ {
+			all = append(all, lat[w]...)
+			for win := time.Duration(0); win+window <= run; win += window {
+				ok := slices.ContainsFunc(done[w], func(d time.Duration) bool { return d >= win && d < win+window })
+				if !ok {
+					t.Fatalf("writer %d completed no SET in [%v, %v) (%d SETs in all)", w, win, win+window, len(done[w]))
+				}
+			}
+		}
+		slices.Sort(all)
+		p99 := all[len(all)*99/100]
+		if p99 > 20*time.Millisecond {
+			t.Fatalf("writer p99 latency %v over %d SETs, want at most 20ms (max %v)", p99, len(all), all[len(all)-1])
+		}
 	}
 	if n := infoInt(t, ctl, "replication", "connected_slaves"); n < 21 {
 		t.Fatalf("connected_slaves %d, want the recorder and 20 partial resyncs", n)

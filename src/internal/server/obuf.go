@@ -8,10 +8,10 @@
 // replication stream: a replica's pending output is the stream between its
 // cursor and the end, checked against the replica limit by the cron every
 // ~100 ms (checkReplicaLimits), so a stalled replica can overshoot its limit
-// by at most the stream rate times 100 ms. Normal replies are written synchronously by the
-// client's resp.Writer, which flushes every 64 KiB, so for a normal client
-// the limit bounds one buffered reply (plus any queued pushes) rather than a
-// backlog of replies. mem_clients_normal counts queued push bytes plus reply
+// by at most the stream rate times 100 ms. Normal replies are written
+// synchronously by the client's resp.Writer, which flushes every 64 KiB, so
+// for a normal client the limit bounds one buffered reply (plus any queued
+// pushes) rather than a backlog of replies. mem_clients_normal counts queued push bytes plus reply
 // buffers of 64 KiB or more while they are being written. The web console's
 // in-process sessions have no reply meter, because the console reads each
 // reply synchronously; only their pushes are metered.

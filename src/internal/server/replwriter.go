@@ -23,6 +23,14 @@ const (
 	maxWriteSlices = 64
 )
 
+// shouldHold reports whether a writer with pending bytes ready should wait
+// coalesceWait for more before writing: only a small batch (under
+// coalesceBytes), not already held once, when the last write was less than
+// coalesceWait ago. An idle writer never holds.
+func shouldHold(pending int64, held bool, sinceLastWrite time.Duration) bool {
+	return pending < coalesceBytes && !held && sinceLastWrite < coalesceWait
+}
+
 // replicaConn is the master-side view of a connected replica. Its output is
 // the shared stream from its cursor on: nothing is queued per replica.
 type replicaConn struct {
@@ -128,7 +136,7 @@ func (r *replicaConn) writeLoop() {
 			r.stream.wait(r.cur.pos, &r.dead)
 			continue
 		}
-		if e-r.cur.pos < coalesceBytes && !held && time.Since(lastWrite) < coalesceWait {
+		if shouldHold(e-r.cur.pos, held, time.Since(lastWrite)) {
 			time.Sleep(coalesceWait)
 			held = true
 			continue

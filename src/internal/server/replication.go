@@ -215,8 +215,11 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	p := s.propagator
 	go rc.writeLoop()
 	// Partial resync attempt. replication.mu is held across the check (it
-	// orders before p.mu), so the ids and the stream cannot change between
-	// them: discardHistory changes both.
+	// orders before p.mu), so the ids read here are current when the cursor
+	// is taken. discardHistory changes the ids under replication.mu and
+	// resets the stream later under p.mu alone; a PSYNC that slips into
+	// that gap is attached to the old stream and then closed by the detach
+	// that precedes the reset.
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	preamble := []byte("+CONTINUE " + id + "\r\n")
@@ -245,6 +248,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	// Full resync with a copy-on-write snapshot.
 	s.stats.syncFull.Add(1)
 	var startOff int64
+	var cutErr error
 	var buf bytes.Buffer
 	err := s.writeSnapshot(&buf, func() {
 		p.mu.Lock()
@@ -254,11 +258,22 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 		}
 		p.lastDB = -1
 		startOff = p.offset
-		rc.cur, _ = p.stream.cursorAt(startOff)
+		// Invariant: while the stream is on, p.offset == stream.end, so
+		// the cursor at startOff always exists.
+		cur, ok := p.stream.cursorAt(startOff)
+		if !ok {
+			cutErr = fmt.Errorf("replication stream does not hold offset %d (end %d)", startOff, p.stream.end.Load())
+			p.mu.Unlock()
+			return
+		}
+		rc.cur = cur
 		rc.sent.Store(startOff)
 		p.addReplicaLocked(rc)
 		p.mu.Unlock()
 	})
+	if err == nil {
+		err = cutErr
+	}
 	if err != nil {
 		s.log.Warn("full sync snapshot failed", "err", err)
 		r.removeReplica(rc)

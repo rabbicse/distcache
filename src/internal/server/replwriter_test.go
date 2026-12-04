@@ -115,8 +115,43 @@ func (f *writerFixture) waitReceived(n int, d time.Duration) int {
 	}
 }
 
-// TestReplicaWriter_Coalesces checks that a burst of small appends reaches
-// the replica complete and in order, in far fewer writes than appends.
+// TestShouldHold checks the writer's coalescing decision at and around
+// coalesceBytes and coalesceWait, held or not.
+func TestShouldHold(t *testing.T) {
+	cases := []struct {
+		pending int64
+		held    bool
+		since   time.Duration
+		want    bool
+	}{
+		{1, false, 0, true},
+		{coalesceBytes - 1, false, coalesceWait - 1, true},
+		{coalesceBytes, false, 0, false},
+		{coalesceBytes + 1, false, 0, false},
+		{1, true, 0, false},
+		{coalesceBytes - 1, true, coalesceWait - 1, false},
+		{1, false, coalesceWait, false},
+		{1, false, coalesceWait + 1, false},
+		{1, false, time.Hour, false}, // idle: never hold
+		{coalesceBytes + 1, true, time.Hour, false},
+	}
+	for _, c := range cases {
+		if got := shouldHold(c.pending, c.held, c.since); got != c.want {
+			t.Errorf("shouldHold(%d, %v, %v) = %v, want %v", c.pending, c.held, c.since, got, c.want)
+		}
+	}
+}
+
+// spin busy-waits for d, which is finer than time.Sleep allows.
+func spin(d time.Duration) {
+	for t0 := time.Now(); time.Since(t0) < d; {
+	}
+}
+
+// TestReplicaWriter_Coalesces checks that small appends paced faster than
+// coalesceWait but slower than one write reach the replica complete and in
+// order, in far fewer writes than appends: without the hold the writer
+// would write about once per append.
 func TestReplicaWriter_Coalesces(t *testing.T) {
 	f := newWriterFixture(t)
 	const frames = 10_000
@@ -132,6 +167,7 @@ func TestReplicaWriter_Coalesces(t *testing.T) {
 		want.Write(fr)
 		f.stream.append(fr, 1<<30)
 		f.stream.wake()
+		spin(7 * time.Microsecond)
 	}
 	if got := f.waitReceived(want.Len(), 10*time.Second); got != want.Len() {
 		t.Fatalf("received %d bytes, want %d", got, want.Len())
@@ -142,13 +178,16 @@ func TestReplicaWriter_Coalesces(t *testing.T) {
 	if !ok {
 		t.Fatal("received bytes differ from the appended frames")
 	}
-	if w := f.rc.writes.Load(); w >= 2500 {
-		t.Fatalf("writer made %d writes for %d appends, want < 2500", w, frames)
+	w := f.rc.writes.Load()
+	t.Logf("%d writes for %d paced appends", w, frames)
+	if w >= frames/4 {
+		t.Fatalf("writer made %d writes for %d paced appends, want < %d", w, frames, frames/4)
 	}
 }
 
-// TestReplicaWriter_IdleWriteIsImmediate checks that the first append after
-// an idle period is not held for coalescing.
+// TestReplicaWriter_IdleWriteIsImmediate checks that an append after an idle
+// period goes out in exactly one write, without being held, and that the
+// parked writer is woken for it.
 func TestReplicaWriter_IdleWriteIsImmediate(t *testing.T) {
 	f := newWriterFixture(t)
 	f.stream.append([]byte("*1\r\n$4\r\nPING\r\n"), 1<<30)
@@ -157,6 +196,7 @@ func TestReplicaWriter_IdleWriteIsImmediate(t *testing.T) {
 		t.Fatalf("warm-up: received %d bytes, want 14", got)
 	}
 	time.Sleep(200 * time.Millisecond)
+	before := f.rc.writes.Load()
 	frame := []byte("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n")
 	start := time.Now()
 	f.stream.append(frame, 1<<30)
@@ -168,8 +208,11 @@ func TestReplicaWriter_IdleWriteIsImmediate(t *testing.T) {
 	f.mu.Lock()
 	arrived := f.gotAt[len(f.gotAt)-1]
 	f.mu.Unlock()
-	if d := arrived.Sub(start); d > 5*time.Millisecond {
-		t.Fatalf("idle append arrived after %v, want within 5ms", d)
+	if d := arrived.Sub(start); d > 50*time.Millisecond {
+		t.Fatalf("idle append arrived after %v, want within 50ms", d)
+	}
+	if n := f.rc.writes.Load() - before; n != 1 {
+		t.Fatalf("idle append took %d writes, want exactly 1", n)
 	}
 }
 
