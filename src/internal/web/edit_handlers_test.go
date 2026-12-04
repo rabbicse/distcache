@@ -772,6 +772,7 @@ func TestWhole_ReplaceKeepsTTL(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "a", "1", "b", "2")
 	dataDo(t, e.s, "PEXPIRE", "h", "600000")
+	at := dataDo(t, e.s, "PEXPIRETIME", "h").Int
 	page := getBody(e, "/key?k="+encodeKey("h"))
 	if !strings.Contains(page, "Edit as text") || !strings.Contains(page, "data-whole-open") || strings.Contains(page, `"a"`) && strings.Contains(page, "whole-form") {
 		t.Fatalf("page: want only the button")
@@ -780,7 +781,7 @@ func TestWhole_ReplaceKeepsTTL(t *testing.T) {
 	if !strings.Contains(body, "&#34;a&#34;: &#34;1&#34;") {
 		t.Fatalf("editor lacks canonical text: %s", body)
 	}
-	form := url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"600000"}, "oldsum": {wholeSum(t, body)},
+	form := url.Values{"kind": {"replace"}, "type": {"hash"}, "expireat": {strconv.FormatInt(at, 10)}, "oldsum": {wholeSum(t, body)},
 		"text": {"{\r\n  \"a\": \"1\",\r\n  \"b\": \"changed\",\r\n  \"c\": \"3\"\r\n}"}}
 	rec, id := e.saveEdit(t, "h", form)
 	if rec.Code != 200 || id == "" {
@@ -798,10 +799,10 @@ func TestWhole_ReplaceKeepsTTL(t *testing.T) {
 	if got := hget(t, e.s, "h", "c"); got != "3" {
 		t.Fatalf("c = %q", got)
 	}
-	if ttl := dataDo(t, e.s, "PTTL", "h").Int; ttl <= 0 || ttl > 600000 {
-		t.Fatalf("PTTL = %d, want the TTL kept", ttl)
+	if got := dataDo(t, e.s, "PEXPIRETIME", "h").Int; got != at {
+		t.Fatalf("PEXPIRETIME = %d, want %d kept", got, at)
 	}
-	if log := e.lb.String(); !strings.Contains(log, "kind=replace cmds=DEL,HSET,PEXPIRE keys=1") {
+	if log := e.lb.String(); !strings.Contains(log, "kind=replace cmds=DEL,HSET,PEXPIREAT keys=1") {
 		t.Fatalf("audit: %s", log)
 	}
 }
@@ -816,7 +817,7 @@ func TestWhole_ReplaceEachType(t *testing.T) {
 		{"s", "string", "new\nvalue"}, {"l", "list", `["x","y","x"]`}, {"set", "set", `["p","q"]`}, {"z", "zset", `{"m":2.5,"n":"-inf"}`},
 	} {
 		sum := wholeSum(t, getBody(e, wholePath(c.key)))
-		rec, id := e.saveEdit(t, c.key, url.Values{"kind": {"replace"}, "type": {c.typ}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {c.text}})
+		rec, id := e.saveEdit(t, c.key, url.Values{"kind": {"replace"}, "type": {c.typ}, "expireat": {"-1"}, "oldsum": {sum}, "text": {c.text}})
 		if id == "" {
 			t.Fatalf("%s save: %d %s", c.typ, rec.Code, rec.Body)
 		}
@@ -842,7 +843,7 @@ func TestWhole_ConflictWhenChanged(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "RPUSH", "l", "a", "b")
 	sum := wholeSum(t, getBody(e, wholePath("l")))
-	_, id := e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["a","c"]`}})
+	_, id := e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "expireat": {"-1"}, "oldsum": {sum}, "text": {`["a","c"]`}})
 	if id == "" {
 		t.Fatal("save failed")
 	}
@@ -855,13 +856,13 @@ func TestWhole_ConflictWhenChanged(t *testing.T) {
 		t.Fatalf("LLEN = %d, the list was rewritten", n)
 	}
 	// A type change is a conflict too, and so is a stale sum at Save time.
-	_, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, getBody(e, wholePath("l")))}, "text": {`["z"]`}})
+	_, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "expireat": {"-1"}, "oldsum": {wholeSum(t, getBody(e, wholePath("l")))}, "text": {`["z"]`}})
 	dataDo(t, e.s, "DEL", "l")
 	dataDo(t, e.s, "SET", "l", "str")
 	if rec = e.confirm(t, id); rec.Code != http.StatusConflict {
 		t.Fatalf("type change: %d %s", rec.Code, rec.Body)
 	}
-	rec, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["z"]`}})
+	rec, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "expireat": {"-1"}, "oldsum": {sum}, "text": {`["z"]`}})
 	if id != "" || rec.Code != http.StatusConflict {
 		t.Fatalf("stale save: %d %s", rec.Code, rec.Body)
 	}
@@ -927,7 +928,7 @@ func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
 	text := html.UnescapeString(regexp.MustCompile(`(?s)<textarea[^>]*>\n(.*?)</textarea>`).FindStringSubmatch(body)[1])
 	text = strings.Replace(text, `"f0001": "v"`, `"f0001": "changed"`, 1)
 	text = strings.Replace(text, `"f0002": "v",`, "", 1)
-	rec, id := e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {text}})
+	rec, id := e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "expireat": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {text}})
 	panel := rec.Body.String()
 	if id == "" {
 		t.Fatalf("save: %d %s", rec.Code, panel)
@@ -941,7 +942,7 @@ func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
 		t.Errorf("panel lists the whole key (%d bytes)", len(panel))
 	}
 	// No change: nothing to confirm.
-	rec, id = e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {html.UnescapeString(regexp.MustCompile(`(?s)<textarea[^>]*>\n(.*?)</textarea>`).FindStringSubmatch(body)[1])}})
+	rec, id = e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "expireat": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {html.UnescapeString(regexp.MustCompile(`(?s)<textarea[^>]*>\n(.*?)</textarea>`).FindStringSubmatch(body)[1])}})
 	if id != "" || !strings.Contains(rec.Body.String(), "No changes") {
 		t.Fatalf("no-op save: %d %s", rec.Code, rec.Body.String()[:200])
 	}
@@ -951,8 +952,41 @@ func TestWhole_RejectsBadText(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "SADD", "s", "a")
 	sum := wholeSum(t, getBody(e, wholePath("s")))
-	rec, id := e.saveEdit(t, "s", url.Values{"kind": {"replace"}, "type": {"set"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["a","a"]`}})
+	rec, id := e.saveEdit(t, "s", url.Values{"kind": {"replace"}, "type": {"set"}, "expireat": {"-1"}, "oldsum": {sum}, "text": {`["a","a"]`}})
 	if id != "" || rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "duplicate") {
 		t.Fatalf("duplicate: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestWhole_ConflictWhenTTLChanged(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "RPUSH", "l", "a")
+	dataDo(t, e.s, "PEXPIRE", "l", "600000")
+	body := getBody(e, wholePath("l"))
+	at := dataDo(t, e.s, "PEXPIRETIME", "l").Int
+	_, id := e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "expireat": {strconv.FormatInt(at, 10)}, "oldsum": {wholeSum(t, body)}, "text": {`["b"]`}})
+	if id == "" {
+		t.Fatal("save failed")
+	}
+	dataDo(t, e.s, "EXPIRE", "l", "3000")
+	rec := e.confirm(t, id)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened it, reload") {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if got := string(dataDo(t, e.s, "LINDEX", "l", "0").Str); got != "a" {
+		t.Fatalf("list rewritten: %q", got)
+	}
+}
+
+func TestWhole_NotOfferedForGeo(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "GEOADD", "places", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania")
+	body := getBody(e, wholePath("places"))
+	if strings.Contains(body, "<textarea") || !strings.Contains(body, "Edit places on the map rows instead.") {
+		t.Fatalf("geo set: %s", body)
+	}
+	dataDo(t, e.s, "ZADD", "plain", "1", "a", "2", "b")
+	if body = getBody(e, wholePath("plain")); !strings.Contains(body, "<textarea") {
+		t.Fatalf("plain zset refused: %s", body)
 	}
 }

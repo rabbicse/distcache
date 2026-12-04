@@ -116,16 +116,16 @@ func TestWhole_DiffOthers(t *testing.T) {
 }
 
 func TestBuild_Replace(t *testing.T) {
-	c := Change{Kind: KindReplace, Key: "h", Old: "abc", Args: map[string]string{"type": "hash", "text": `{"f":"v"}`, "ttlms": "5000"}}
+	c := Change{Kind: KindReplace, Key: "h", Old: "abc", Args: map[string]string{"type": "hash", "text": `{"f":"v"}`, "expireat": "1900000000000"}}
 	p, err := Build(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := [][]string{{"DEL", "h"}, {"HSET", "h", "f", "v"}, {"PEXPIRE", "h", "5000"}}
-	if !reflect.DeepEqual(p.Commands, want) || p.Guard.Mode != GuardWhole || p.Guard.Sum != "abc" || p.WholeType != "hash" {
+	want := [][]string{{"DEL", "h"}, {"HSET", "h", "f", "v"}, {"PEXPIREAT", "h", "1900000000000"}}
+	if !reflect.DeepEqual(p.Commands, want) || p.Guard.Mode != GuardWhole || p.Guard.Sum != "abc@1900000000000" || p.WholeType != "hash" {
 		t.Fatalf("plan = %+v", p)
 	}
-	c.Args["ttlms"] = "-1"
+	c.Args["expireat"] = "-1"
 	if p, _ = Build(c); len(p.Commands) != 2 {
 		t.Fatalf("persistent key got %v", p.Commands)
 	}
@@ -133,11 +133,11 @@ func TestBuild_Replace(t *testing.T) {
 	if p, _ = Build(c); !reflect.DeepEqual(p.Commands[1], []string{"ZADD", "h", "1.5", "m"}) {
 		t.Fatalf("zset = %v", p.Commands)
 	}
-	c.Args["ttlms"] = "-2"
+	c.Args["expireat"] = "-2"
 	if _, err = Build(c); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("ttlms -2: %v", err)
+		t.Fatalf("expireat -2: %v", err)
 	}
-	c.Args["ttlms"], c.Old = "-1", ""
+	c.Args["expireat"], c.Old = "-1", ""
 	if _, err = Build(c); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no old sum: %v", err)
 	}

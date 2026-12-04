@@ -28,6 +28,7 @@ const (
 // Texts shown when the editor is refused.
 const (
 	wholeTooBigText  = "This key is too large to edit as text (limit 1,000 elements and 64 KB)."
+	wholeGeoText     = "Edit places on the map rows instead."
 	wholeFieldTTLTxt = "This hash has field expiries, which rewriting it would drop."
 )
 
@@ -37,8 +38,8 @@ type wholeLoad struct {
 	Whole   edit.Whole
 	// Text is the canonical editor text and Sum its checksum.
 	Text, Sum string
-	// TTLms is the key's PTTL when read.
-	TTLms int64
+	// ExpireAt is the key's PEXPIRETIME when read: ms, or -1 for none.
+	ExpireAt int64
 }
 
 // execFunc runs one command on a data session.
@@ -94,14 +95,14 @@ func loadWhole(exec execFunc, key string) (wholeLoad, error) {
 	if len(text) > edit.MaxWholeBytes {
 		return wholeLoad{Refusal: wholeTooBig}, nil
 	}
-	pt, err := exec("PTTL", key)
+	pt, err := exec("PEXPIRETIME", key)
 	if err != nil {
 		return wholeLoad{}, err
 	}
-	if pt.Type != ':' || pt.Int == -2 {
+	if pt.Type != ':' || pt.Int == -2 || isErrReply(pt) {
 		return wholeLoad{Refusal: wholeGone}, nil
 	}
-	return wholeLoad{Whole: *w, Text: text, Sum: edit.Sum([]byte(text)), TTLms: pt.Int}, nil
+	return wholeLoad{Whole: *w, Text: text, Sum: edit.Sum([]byte(text)), ExpireAt: pt.Int}, nil
 }
 
 // wholeUTF8 reports whether every string of w is valid UTF-8, so it survives
@@ -216,13 +217,13 @@ func wholeGuardRead(exec execFunc, p edit.Plan) (resp.Value, error) {
 	if l.Refusal != wholeOK || l.Whole.Type != p.WholeType {
 		return resp.Value{Type: '-', Str: []byte("ERR whole value changed")}, nil
 	}
-	return resp.Value{Type: '$', Str: []byte(l.Text)}, nil
+	return resp.Value{Type: '$', Str: []byte(l.Sum + "@" + strconv.FormatInt(l.ExpireAt, 10))}, nil
 }
 
 // wholeEditorView is the data of the whole-editor fragment.
 type wholeEditorView struct {
 	K, Type, Text, OldSum string
-	TTLms                 int64
+	ExpireAt              int64
 }
 
 // handleKeyWhole answers GET /key/whole with the editor for the key, or the
@@ -257,7 +258,17 @@ func (c *Console) handleKeyWhole(w http.ResponseWriter, r *http.Request) {
 			Link: consoleLink([]string{"TYPE", key})}
 		c.renderFragment(w, "form-open-console", cv)
 	default:
-		c.renderFragment(w, "whole-editor", wholeEditorView{K: enc, Type: l.Whole.Type, Text: l.Text, OldSum: l.Sum, TTLms: l.TTLms})
+		if l.Whole.Type == "zset" {
+			if geo, err := isGeo(s, key); err != nil {
+				c.log.Warn("web key whole geo", "err", err)
+				c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that key."})
+				return
+			} else if geo {
+				c.editMsg(w, http.StatusOK, "edit-message", editMessage{Text: wholeGeoText})
+				return
+			}
+		}
+		c.renderFragment(w, "whole-editor", wholeEditorView{K: enc, Type: l.Whole.Type, Text: l.Text, OldSum: l.Sum, ExpireAt: l.ExpireAt})
 	}
 }
 
@@ -267,13 +278,13 @@ const wholeDiffMax = 200
 // wholeConfirm prepares the confirm view of a Saved replace plan: the diff of
 // the posted text against the key as it is now, and one summary line per
 // command. It returns a message instead when the key changed or nothing does.
-func (c *Console) wholeConfirm(s *session, db int, plan edit.Plan, oldSum, text string) (*editConfirmView, string, int) {
+func (c *Console) wholeConfirm(s *session, db int, plan edit.Plan, oldSum, expireAt, text string) (*editConfirmView, string, int) {
 	l, err := loadWhole(func(args ...string) (resp.Value, error) { return s.doInDB(db, args...) }, plan.Key)
 	if err != nil {
 		c.log.Warn("web key whole", "err", err)
 		return nil, "The change could not be prepared.", http.StatusInternalServerError
 	}
-	if l.Refusal != wholeOK || l.Sum != oldSum || l.Whole.Type != plan.WholeType {
+	if l.Refusal != wholeOK || l.Sum+"@"+strconv.FormatInt(l.ExpireAt, 10) != oldSum+"@"+expireAt || l.Whole.Type != plan.WholeType {
 		return nil, changedText, http.StatusConflict
 	}
 	nw, err := edit.ParseWhole(plan.WholeType, text)

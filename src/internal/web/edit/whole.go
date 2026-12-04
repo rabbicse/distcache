@@ -25,12 +25,13 @@ const (
 	MaxWholeBytes = 64 << 10
 )
 
-// KindReplace rewrites a whole small key. Args: type, text, ttlms (the key's
-// PTTL when the editor opened, -1 for none).
+// KindReplace rewrites a whole small key. Args: type, text, expireat (the
+// key's absolute PEXPIRETIME in ms when the editor opened, -1 for none).
 const KindReplace Kind = "replace"
 
 // GuardWhole is a GuardMode: the key's type, size and canonical text must
-// still match what the editor showed. Sum is Sum([]byte(RenderWhole(current))).
+// still match what the editor showed. Sum is Sum([]byte(RenderWhole(current)))
+// + "@" + the key's PEXPIRETIME (-1 for none).
 // The web layer does the read; Guard.Read is only TYPE for display.
 const GuardWhole GuardMode = GuardType + 1
 
@@ -369,19 +370,19 @@ func diffList(old, new []string) []DiffLine {
 }
 
 // buildReplace plans DEL, the rebuild of the key from the edited text, and
-// PEXPIRE when the key had an expiry.
+// PEXPIREAT when the key had an expiry.
 func buildReplace(c Change) (Plan, error) {
 	typ := c.Args["type"]
 	text, err := value(c, "text")
 	if err != nil {
 		return Plan{}, err
 	}
-	ttl, err := integer(c, "ttlms")
+	at, err := integer(c, "expireat")
 	if err != nil {
 		return Plan{}, err
 	}
-	if n, _ := strconv.ParseInt(ttl, 10, 64); n < -1 {
-		return Plan{}, invalid("ttlms must be -1 or more")
+	if n, _ := strconv.ParseInt(at, 10, 64); n < -1 {
+		return Plan{}, invalid("expireat must be -1 or more")
 	}
 	sum, err := oldSum(c)
 	if err != nil {
@@ -392,12 +393,12 @@ func buildReplace(c Change) (Plan, error) {
 		return Plan{}, err
 	}
 	cmds := [][]string{{"DEL", c.Key}, rebuildCommand(c.Key, w)}
-	if ttl != "-1" {
-		cmds = append(cmds, []string{"PEXPIRE", c.Key, ttl})
+	if at != "-1" {
+		cmds = append(cmds, []string{"PEXPIREAT", c.Key, at})
 	}
 	return Plan{
 		Commands:  cmds,
-		Guard:     Guard{GuardWhole, []string{"TYPE", c.Key}, sum},
+		Guard:     Guard{GuardWhole, []string{"TYPE", c.Key}, sum + "@" + at},
 		WholeType: typ,
 	}, nil
 }

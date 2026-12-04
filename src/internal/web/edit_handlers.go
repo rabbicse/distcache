@@ -28,7 +28,7 @@ var editArgNames = formArgNames()
 func formArgNames() []string {
 	names := []string{"value", "field", "newfield", "seconds", "index", "end", "member", "newmember",
 		"score", "lon", "lat", "id", "element", "at", "oldttl", "oldtype", "newname", "replace", "type",
-		"text", "ttlms"}
+		"text", "expireat"}
 	for i := 1; i <= maxStreamFormPairs; i++ {
 		names = append(names, "field"+strconv.Itoa(i), "value"+strconv.Itoa(i))
 	}
@@ -143,7 +143,7 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 	}
 	db := int(s.selectedDB.Load())
 	if plan.Kind == edit.KindReplace {
-		wv, msg, status := c.wholeConfirm(s, db, plan, ch.Old, ch.Args["text"])
+		wv, msg, status := c.wholeConfirm(s, db, plan, ch.Old, ch.Args["expireat"], ch.Args["text"])
 		if wv == nil {
 			c.editMsg(w, status, "edit-message", editMessage{Text: msg})
 			return

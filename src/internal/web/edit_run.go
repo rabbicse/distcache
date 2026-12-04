@@ -41,7 +41,11 @@ func guardHolds(g edit.Guard, v resp.Value) bool {
 	switch g.Mode {
 	case edit.GuardNone:
 		return true
-	case edit.GuardSum, edit.GuardWhole:
+	case edit.GuardWhole:
+		// The read is "<sum of the canonical text>@<PEXPIRETIME>" (see
+		// wholeGuardRead), compared whole so a changed expiry fails too.
+		return v.Type == '$' && string(v.Str) == g.Sum
+	case edit.GuardSum:
 		if v.Null || (v.Type != '$' && v.Type != '+' && v.Type != '=' && v.Type != ',') {
 			return false
 		}

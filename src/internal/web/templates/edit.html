@@ -88,7 +88,7 @@
     <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-del"><input type="hidden" name="member" value="{{.Member}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
 
 
-{{define "whole-editor"}}<form class="edit-form whole-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="replace"><input type="hidden" name="type" value="{{.Type}}"><input type="hidden" name="ttlms" value="{{.TTLms}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+{{define "whole-editor"}}<form class="edit-form whole-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="replace"><input type="hidden" name="type" value="{{.Type}}"><input type="hidden" name="expireat" value="{{.ExpireAt}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
       <textarea name="text" rows="16" class="mono" spellcheck="false" aria-label="Whole value">
 {{.Text}}</textarea>
       <button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}
