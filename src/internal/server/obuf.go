@@ -202,7 +202,7 @@ func (s *Server) closeForOutputLimit(c *Client) {
 	if !c.obufClosed.CompareAndSwap(false, true) {
 		return
 	}
-	s.stats.obufDisconnections.Add(1)
+	s.obufDisconnections.Add(1)
 	s.log.Warn("Client " + c.limitInfo() + " scheduled to be closed ASAP for overcoming of output buffer limits.")
 	c.dropOutput()
 }

@@ -79,9 +79,6 @@ type Client struct {
 	noEvict         bool
 	noTouch         bool
 	addr, laddr     string
-	// authSrc is the AUTH throttle source of the peer; zero for clients
-	// without a socket.
-	authSrc         netip.Prefix
 	closeAfterReply bool
 	// shutdownReq is set by SHUTDOWN; the caller of processCommand runs the
 	// shutdown (saving when shutdownSave) after leaving execGate.
@@ -107,6 +104,10 @@ type Client struct {
 	obufClosed atomic.Bool
 	// replicaLink is replica, readable from other goroutines (CLIENT LIST).
 	replicaLink atomic.Pointer[replicaConn]
+	// authSrc is the AUTH throttle source of the peer; zero for clients
+	// without a socket. Like the fields above it, it comes after master's
+	// fields so their offsets are unchanged.
+	authSrc netip.Prefix
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {

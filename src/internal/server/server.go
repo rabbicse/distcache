@@ -65,16 +65,6 @@ type stats struct {
 	lastBgsaveSeconds atomic.Int64
 	aofRewrites       atomic.Int64
 	lastAofRewriteOK  atomic.Bool
-
-	// The counters below come last so the fields above keep their offsets
-	// and cache lines.
-
-	// obufDisconnections counts clients closed for going over their output
-	// buffer limit (client_output_buffer_limit_disconnections).
-	obufDisconnections atomic.Int64
-	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
-	// (acl_access_denied_auth).
-	aclDeniedAuth atomic.Int64
 }
 
 // Server is a DistCache instance.
@@ -163,6 +153,14 @@ type Server struct {
 	// pushSessions holds the in-process sessions that receive pushes, so
 	// clientOutput counts their queued output. clientsMu guards it.
 	pushSessions map[*Client]struct{}
+	// obufDisconnections counts clients closed for going over their output
+	// buffer limit (client_output_buffer_limit_disconnections). It and
+	// aclDeniedAuth live here rather than in stats, so stats keeps its size
+	// and every field after it keeps its offset.
+	obufDisconnections atomic.Int64
+	// aclDeniedAuth counts failed AUTH and HELLO AUTH attempts
+	// (acl_access_denied_auth).
+	aclDeniedAuth atomic.Int64
 }
 
 // New creates a server from a configuration.

@@ -1255,8 +1255,8 @@ func cmdInfo(c *Ctx) {
 			"total_blocking_keys", s.blocker.count.Load(),
 			"total_error_replies", s.stats.errorReplies.Load(),
 			"total_writes_processed", s.stats.totalWritesProc.Load(),
-			"client_output_buffer_limit_disconnections", s.stats.obufDisconnections.Load(),
-			"acl_access_denied_auth", s.stats.aclDeniedAuth.Load(),
+			"client_output_buffer_limit_disconnections", s.obufDisconnections.Load(),
+			"acl_access_denied_auth", s.aclDeniedAuth.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 		)
 	}

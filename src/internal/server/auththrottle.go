@@ -384,7 +384,7 @@ func (s *Server) paceAuth(c *Client) bool {
 // authFailed counts a failed AUTH or HELLO AUTH by c for user in INFO
 // (acl_access_denied_auth) and in the throttle.
 func (s *Server) authFailed(c *Client, user string) {
-	s.stats.aclDeniedAuth.Add(1)
+	s.aclDeniedAuth.Add(1)
 	addr := c.addr
 	if addr == "" {
 		addr = "(internal)"

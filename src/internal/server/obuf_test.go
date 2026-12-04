@@ -89,7 +89,7 @@ func TestSessionByteLimitCountedOnce(t *testing.T) {
 	if _, err := ss.Exec("PING"); !errors.Is(err, ErrSessionOverflow) {
 		t.Fatalf("Exec after the limit: got %v, want ErrSessionOverflow", err)
 	}
-	if got := s.stats.obufDisconnections.Load(); got != 1 {
+	if got := s.obufDisconnections.Load(); got != 1 {
 		t.Fatalf("got client_output_buffer_limit_disconnections %d, want 1", got)
 	}
 	if got := s.stats.evictedClients.Load(); got != 0 {
