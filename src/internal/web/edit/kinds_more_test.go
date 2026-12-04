@@ -140,6 +140,9 @@ func TestBuildMore_Refuses(t *testing.T) {
 		c    Change
 	}{
 		{"bad score", Change{Kind: KindZsetAdd, Key: "z", Args: argMap("member", "m", "score", "abc")}},
+		{"underscore score", Change{Kind: KindZsetScore, Key: "z", Args: argMap("member", "m", "score", "1_0"), Old: old}},
+		{"hex score", Change{Kind: KindZsetAdd, Key: "z", Args: argMap("member", "m", "score", "0x1p4")}},
+		{"hex lon", Change{Kind: KindGeoAdd, Key: "g", Args: argMap("member", "m", "lon", "0x1", "lat", "0")}},
 		{"nan score", Change{Kind: KindZsetAdd, Key: "z", Args: argMap("member", "m", "score", "nan")}},
 		{"score missing", Change{Kind: KindZsetScore, Key: "z", Args: argMap("member", "m"), Old: old}},
 		{"zset score without old sum", Change{Kind: KindZsetScore, Key: "z", Args: argMap("member", "m", "score", "1")}},

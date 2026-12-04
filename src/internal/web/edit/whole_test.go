@@ -69,6 +69,10 @@ func TestWhole_Refusals(t *testing.T) {
 		{"zset", `{"a":1,"a":2}`, "duplicate"},
 		{"zset", `{"a":"high"}`, "score"},
 		{"zset", `{"a":true}`, "string"},
+		{"zset", `{"m":"0x1p4"}`, "score"},
+		{"zset", `{"m":"1_0"}`, "score"},
+		{"zset", `{"m":"nan"}`, "score"},
+		{"zset", `{"m":" 1"}`, "score"},
 		{"hash", `{"a":1}`, "string"},
 		{"list", `[1]`, "string"},
 		{"list", `[]`, "at least one"},
@@ -140,5 +144,13 @@ func TestBuild_Replace(t *testing.T) {
 	c.Args["expireat"], c.Old = "-1", ""
 	if _, err = Build(c); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no old sum: %v", err)
+	}
+}
+
+func TestWhole_AcceptsInfScores(t *testing.T) {
+	for _, s := range []string{`{"m":"inf"}`, `{"m":"-Infinity"}`, `{"m":"+inf"}`, `{"m":1e3}`} {
+		if _, err := ParseWhole("zset", s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
 	}
 }

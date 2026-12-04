@@ -32,10 +32,25 @@ func float(c Change, field string) (string, error) {
 	return checkFloat(field, v)
 }
 
-// checkFloat validates v as a float named field.
-func checkFloat(field, v string) (string, error) {
+// parseScore parses v by the server's rules for scores and coordinates: Go's
+// ParseFloat, but no NaN, no surrounding space and none of the hex-float or
+// underscore forms (any of _xXpP) that Go accepts and the server rejects.
+// A plan that passed this check cannot fail in the server for a bad number,
+// which matters when it runs after a DEL.
+func parseScore(v string) (float64, bool) {
+	if v == "" || strings.ContainsAny(v, "_xXpP \t\n\r\x00") {
+		return 0, false
+	}
 	f, err := strconv.ParseFloat(v, 64)
 	if err != nil || math.IsNaN(f) {
+		return 0, false
+	}
+	return f, true
+}
+
+// checkFloat validates v as a float named field.
+func checkFloat(field, v string) (string, error) {
+	if _, ok := parseScore(v); !ok {
 		return "", invalid("%s must be a number", field)
 	}
 	return v, nil
@@ -47,8 +62,8 @@ func coordinate(c Change, field string, limit float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+	f, ok := parseScore(v)
+	if !ok || math.IsInf(f, 0) {
 		return "", invalid("%s must be a number", field)
 	}
 	if f < -limit || f > limit {

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,7 +125,7 @@ func parseObject(text string, scores bool) ([][2]string, error) {
 			return nil, invalid("the value of %q must be a string", k)
 		}
 		if scores {
-			if f, err := strconv.ParseFloat(v, 64); err != nil || math.IsNaN(f) {
+			if _, ok := parseScore(v); !ok {
 				return nil, invalid("the score of %q is not a number", k)
 			}
 		}
