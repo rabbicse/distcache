@@ -34,11 +34,12 @@ func float(c Change, field string) (string, error) {
 
 // parseScore parses v by the server's rules for scores and coordinates: Go's
 // ParseFloat, but no NaN, no surrounding space and none of the hex-float or
-// underscore forms (any of _xXpP) that Go accepts and the server rejects.
+// underscore forms (any of _xXpP) that Go accepts and the server rejects, and
+// no string longer than 5000 bytes (the server's parseFloat limit).
 // A plan that passed this check cannot fail in the server for a bad number,
 // which matters when it runs after a DEL.
 func parseScore(v string) (float64, bool) {
-	if v == "" || strings.ContainsAny(v, "_xXpP \t\n\r\x00") {
+	if v == "" || len(v) > 5000 || strings.ContainsAny(v, "_xXpP \t\n\r\x00") {
 		return 0, false
 	}
 	f, err := strconv.ParseFloat(v, 64)

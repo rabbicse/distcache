@@ -73,6 +73,7 @@ func TestWhole_Refusals(t *testing.T) {
 		{"zset", `{"m":"1_0"}`, "score"},
 		{"zset", `{"m":"nan"}`, "score"},
 		{"zset", `{"m":" 1"}`, "score"},
+		{"zset", `{"m":"` + strings.Repeat("1", 5001) + `"}`, "score"},
 		{"hash", `{"a":1}`, "string"},
 		{"list", `[1]`, "string"},
 		{"list", `[]`, "at least one"},

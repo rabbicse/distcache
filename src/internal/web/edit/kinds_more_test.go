@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -189,5 +190,15 @@ func TestBuildStream_ThirtyTwoPairs(t *testing.T) {
 	}
 	if got := len(p.Commands[0]); got != 3+64 {
 		t.Fatalf("XADD has %d args", got)
+	}
+}
+
+// TestParseScore_Length checks the 5000-byte cap shared with the server.
+func TestParseScore_Length(t *testing.T) {
+	if _, ok := parseScore(strings.Repeat("0", 5000)); !ok {
+		t.Error("5000 digits refused")
+	}
+	if _, ok := parseScore(strings.Repeat("0", 5001)); ok {
+		t.Error("5001 digits accepted")
 	}
 }

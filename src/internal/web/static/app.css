@@ -243,3 +243,10 @@ button.secondary { background: var(--surface); color: var(--text); border: 1px s
 .new-key-form textarea { width: 100%; }
 .button-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; }
 .edit-add .check { display: flex; align-items: center; gap: 6px; }
+
+/* Name cells keep short names whole while a row is being edited: the wide
+   editor must not squeeze them to a letter per line. overflow-wrap: anywhere
+   (inherited from the cell rule above) lowers the minimum width, so name
+   cells use break-word, which does not. Very long names wrap at the cap. */
+.key-table td.hash-field, .key-table td.set-member, .key-table td.zset-member { overflow-wrap: break-word; min-width: 6ch; max-width: 24rem; }
+.key-table tr > td:first-child:not(.data) { white-space: nowrap; }
