@@ -57,6 +57,10 @@ func (c *Console) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			ch.Args[n] = strings.ReplaceAll(vals[0], "\r\n", "\n")
 		}
 	}
+	if kind == edit.KindConfigSet && secretConfig(ch.Args["name"]) && ch.Args["value"] == "" {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "A password can't be set to empty from the console. To remove it, use CONFIG SET from distcache-cli."})
+		return
+	}
 	plan, err := edit.Build(ch)
 	if err != nil {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: strings.TrimPrefix(err.Error(), edit.ErrInvalid.Error()+": ")})

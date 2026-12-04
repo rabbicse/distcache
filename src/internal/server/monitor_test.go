@@ -177,7 +177,7 @@ func TestMonitor_SkipsAdminClientSubcommands(t *testing.T) {
 // requires the monitor to have printed exactly the shown ones plus PING.
 func runClientCases(t *testing.T, c *testutil.Client, next func() []string) {
 	t.Helper()
-	hidden := [][]string{{"CLIENT", "LIST"}, {"CLIENT", "KILL", "ID", "99999"}, {"CLIENT", "NO-EVICT", "on"}, {"CLIENT", "PAUSE", "1"}, {"CLIENT", "UNPAUSE"}}
+	hidden := [][]string{{"CLIENT", "LIST"}, {"CLIENT", "KILL", "ID", "99999"}, {"CLIENT", "NO-EVICT", "on"}, {"CLIENT", "PAUSE", "1"}, {"CLIENT", "UNPAUSE"}, {"CLIENT", "UNBLOCK", "99999"}}
 	shown := []string{`"CLIENT" "ID"`, `"CLIENT" "GETNAME"`, `"CLIENT" "SETNAME" "x"`, `"CLIENT" "INFO"`}
 	for _, h := range hidden {
 		_, _ = c.Do(h...)

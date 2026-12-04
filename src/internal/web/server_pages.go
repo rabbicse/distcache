@@ -52,7 +52,8 @@ func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
 // serverTitles are the page titles of the Server tabs.
 var serverTitles = map[string]string{
 	"slowlog": "Slow log", "clients": "Clients", "config": "Config",
-	"replication": "Replication", "monitor": "Monitor",
+	"replication": "Replication",
+	// A later task adds "monitor".
 }
 
 // serverPage renders the Server page for tab, reading its body on the

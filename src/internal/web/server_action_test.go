@@ -146,13 +146,46 @@ func TestServerPageFor(t *testing.T) {
 	}
 }
 
-// TestEditJS_SwapsServerPaths checks edit.js treats /server/ as an edit route.
+// TestEditJS_SwapsServerPaths checks edit.js treats only /server/action as a
+// server edit route, so a failed GET filter never blanks a table.
 func TestEditJS_SwapsServerPaths(t *testing.T) {
 	js, err := os.ReadFile("static/edit.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(js), `"/server/"`) {
-		t.Error(`isEditPath does not match "/server/"`)
+	if !strings.Contains(string(js), `"/server/action"`) {
+		t.Error(`isEditPath does not match "/server/action"`)
+	}
+	if strings.Contains(string(js), `"/server/"`) {
+		t.Error(`isEditPath still matches every "/server/" path`)
+	}
+}
+
+// TestServerAction_RefusesEmptySecret checks an empty password is refused
+// before any pending action exists, and the setting is left alone.
+func TestServerAction_RefusesEmptySecret(t *testing.T) {
+	e := newConsoleEnv(t)
+	for _, name := range []string{"requirepass", "masterauth", "RequirePass"} {
+		rec := e.post(t, "/server/action", url.Values{"kind": {"config-set"}, "name": {name}, "value": {""}})
+		out := rec.Body.String()
+		if rec.Code != http.StatusBadRequest || !strings.Contains(out, "can&#39;t be set to empty") || strings.Contains(out, `hx-post="/key/confirm"`) {
+			t.Fatalf("%s: %d %s", name, rec.Code, out)
+		}
+	}
+	e.s.pendingMu.Lock()
+	n := len(e.s.pending)
+	e.s.pendingMu.Unlock()
+	if n != 0 {
+		t.Errorf("%d pending actions after refused saves", n)
+	}
+}
+
+// TestServer_NoMonitorTab checks the Server page does not link to the
+// Monitor page, which a later task adds.
+func TestServer_NoMonitorTab(t *testing.T) {
+	e := newConsoleEnv(t)
+	_, body := e.get("/server/slowlog", nil)
+	if strings.Contains(body, "/server/monitor") {
+		t.Errorf("page links to /server/monitor: %s", body)
 	}
 }

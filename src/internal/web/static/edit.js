@@ -58,10 +58,11 @@
   });
 
   // isEditPath reports whether path is an edit route: the key page routes
-  // under /key/, the keyspace flush and the server page actions.
+  // under /key/, the keyspace flush and the server page actions (POST
+  // /server/action only; the GET filters on the server pages swap normally).
   function isEditPath(path) {
     return path.indexOf("/key/") === 0 || path.indexOf("/keyspace/flush") === 0 ||
-      path.indexOf("/server/") === 0;
+      path.indexOf("/server/action") === 0;
   }
 
   // htmx does not swap error statuses; the edit routes answer every 4xx and

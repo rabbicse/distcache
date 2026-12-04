@@ -592,7 +592,7 @@ func (s *Server) feedMonitors(c *Client, args [][]byte) {
 	}
 	if cmd != nil && cmd.Name == "client" && len(args) > 1 {
 		switch strings.ToLower(string(args[1])) {
-		case "list", "kill", "no-evict", "pause", "unpause":
+		case "list", "kill", "no-evict", "pause", "unpause", "unblock":
 			return
 		}
 	}
@@ -623,15 +623,30 @@ func redactArgs(cmd *Command, args [][]byte) [][]byte {
 		}
 		return out
 	case "hello":
-		for i := 1; i < len(args); i++ {
-			if strings.EqualFold(string(args[i]), "auth") {
-				out := append([][]byte(nil), args...)
-				for j := i + 1; j <= i+2 && j < len(out); j++ {
-					out[j] = redactedArg
-				}
-				return out
+		// Walk the options as Redis does: an optional numeric protover, then
+		// AUTH user pass and SETNAME name; anything else ends the walk.
+		i := 1
+		if i < len(args) {
+			if _, err := strconv.Atoi(string(args[i])); err == nil {
+				i++
 			}
 		}
+		for i < len(args) {
+			switch strings.ToLower(string(args[i])) {
+			case "auth":
+				if i+2 >= len(args) {
+					return args
+				}
+				out := append([][]byte(nil), args...)
+				out[i+1], out[i+2] = redactedArg, redactedArg
+				return out
+			case "setname":
+				i += 2
+			default:
+				return args
+			}
+		}
+		return args
 	case "config":
 		if len(args) < 4 || !strings.EqualFold(string(args[1]), "set") {
 			return args
