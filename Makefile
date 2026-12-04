@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif help
+.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif"
+	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -88,3 +88,14 @@ screenshots:
 
 demo-gif:
 	scripts/demo-gif.sh
+
+# Fuzz targets run one after another for FUZZTIME each. Patterns are anchored
+# so FuzzDecode does not also match FuzzDecodeValue (go test refuses that).
+FUZZTIME ?= 30s
+fuzz:
+	go test -run '^$$' -fuzz '^FuzzDecodeValue$$' -fuzztime $(FUZZTIME) ./src/internal/storage
+	go test -run '^$$' -fuzz '^FuzzDecode$$' -fuzztime $(FUZZTIME) ./src/internal/storage
+	go test -run '^$$' -fuzz '^FuzzLoadAOF$$' -fuzztime $(FUZZTIME) ./src/internal/server
+	go test -run '^$$' -fuzz '^FuzzReplicaSync$$' -fuzztime $(FUZZTIME) ./src/internal/server
+	go test -run '^$$' -fuzz '^FuzzReadValue$$' -fuzztime $(FUZZTIME) ./src/internal/resp
+	go test -run '^$$' -fuzz '^FuzzReadCommand$$' -fuzztime $(FUZZTIME) ./src/internal/resp

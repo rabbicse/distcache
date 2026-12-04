@@ -13,7 +13,7 @@
 # cross-compiles, so a multi-architecture build (make docker-multiarch) needs
 # no emulation. The result is one static binary on a distroless base, running
 # as an unprivileged user with /data as its only writable path.
-FROM --platform=$BUILDPLATFORM golang:1.27.3 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.3@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e AS build
 ARG TARGETOS
 ARG TARGETARCH
 # Optional: --build-arg VERSION=1.2.0 stamps the version the server reports.
@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/cli.Version=$VERSION}" \
       -o /out/distcache-cli ./src/cmd/distcache-cli
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.title="DistCache" \
       org.opencontainers.image.description="Redis-compatible multi-core in-memory server written in Go" \
       org.opencontainers.image.source="https://github.com/rabbicse/distcache" \
