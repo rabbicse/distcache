@@ -964,8 +964,8 @@ git commit -m "test: e2e, functional and load coverage for credentials, output l
   `docs/testing.md` (fuzz targets, `make fuzz`), `CLAUDE.md` (new env vars, `secretfile`, generated password
   rule for tests: "bind 127.0.0.1 or set allow-no-auth")
 
-- [ ] **Step 1: Write** per spec section 11: `SECURITY.md` (GitHub private vulnerability reporting link,
-  fallback `rabbi.se@gmail.com`, acknowledge within 7 days, fix target 90 days, supported: latest minor
+- [ ] **Step 1: Write** per spec section 11: `SECURITY.md` (GitHub private vulnerability reporting link only, no email address,
+  acknowledge within 7 days, fix target 90 days, supported: latest minor
   release line); `docs/threat-model.md` (spec section 2 plus trust boundaries as a Mermaid diagram and the
   audit findings table with their status after part A); `05-security.md` (sources table from 6.1, the
   generated-password table from 6.2, output limits, AUTH pacing, hardening checklist: `timeout`,
