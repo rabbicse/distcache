@@ -206,6 +206,23 @@ func (c *Client) flush() error {
 
 func (c *Client) inPubSub() bool { return c.subCount.Load() > 0 }
 
+// flushBatch writes the buffered replies once no more input is buffered (the
+// end of a pipelined batch) or once they pass 64 KiB. It reports false when
+// the flush failed and the connection must close; a flush over the output
+// limit closes the client for it first.
+func (s *Server) flushBatch(c *Client) bool {
+	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 {
+		return true
+	}
+	if err := c.flush(); err != nil {
+		if errors.Is(err, resp.ErrOutputLimit) {
+			s.closeForOutputLimit(c)
+		}
+		return false
+	}
+	return true
+}
+
 // serveClient runs the read-execute-reply loop for one connection. A panic
 // outside command handlers (parsing, reply writing, replication hand-over) is
 // logged and closes only this client, never the process. Limit: such a panic
@@ -237,7 +254,13 @@ func (s *Server) serveClient(c *Client) {
 			return
 		}
 		if len(args) == 0 {
-			// Blank inline lines and "*0" carry no command.
+			// Blank inline lines and "*0" carry no command, but they can end
+			// a batch: send what earlier commands in it replied, as Redis
+			// does, through the same flush as after a command.
+			c.lastInteraction.Store(s.unixTime.Load())
+			if !s.flushBatch(c) {
+				return
+			}
 			continue
 		}
 		// Seconds are enough for idle time, so use the cron's cached clock.
@@ -275,13 +298,8 @@ func (s *Server) serveClient(c *Client) {
 			_ = c.flush()
 			return
 		}
-		if c.reader.Buffered() == 0 || c.writer.Len() > 64*1024 {
-			if err := c.flush(); err != nil {
-				if errors.Is(err, resp.ErrOutputLimit) {
-					s.closeForOutputLimit(c)
-				}
-				return
-			}
+		if !s.flushBatch(c) {
+			return
 		}
 		if c.isReplica {
 			// Connection handed over to replication streaming.

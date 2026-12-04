@@ -5,6 +5,7 @@ package server_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/testutil"
@@ -53,5 +54,28 @@ func TestBlankInlineLineBeforeAuth(t *testing.T) {
 	}
 	if n := s.UnexpectedErrors(); n != 0 {
 		t.Fatalf("unexpected errors = %d, want 0", n)
+	}
+}
+
+// TestBlankLineEndsBatch sends a command and a trailing blank line in one
+// write: the blank line is the last input buffered, so the PING's reply must
+// be flushed then, not held until more input arrives.
+func TestBlankLineEndsBatch(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	for _, in := range []string{"PING\r\n\r\n", "PING\r\n\n", "PING\r\n*0\r\n"} {
+		c := testutil.MustDial(t, addr)
+		if _, err := c.Conn.Write([]byte(in)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		v, err := c.Read()
+		if err != nil {
+			t.Fatalf("%q: no reply: %v", in, err)
+		}
+		if got := testutil.Render(v, false); got != "+PONG" {
+			t.Fatalf("%q: got %q, want +PONG", in, got)
+		}
 	}
 }
