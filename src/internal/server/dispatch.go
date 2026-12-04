@@ -416,7 +416,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	}
 	if c != nil {
 		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
-			s.slowlog.maybeAdd(s, c, args, dur)
+			s.slowlog.maybeAdd(s, c, redactArgs(cmd, args), dur)
 		}
 		if !locked {
 			// Cleared so an idle client does not keep its last command's
@@ -596,21 +596,30 @@ func (s *Server) feedMonitors(c *Client, args [][]byte) {
 			return
 		}
 	}
-	s.feedMonitorsRaw(c.db, c.addr, redactForMonitor(cmd, args), false)
+	s.feedMonitorsRaw(c.db, c.addr, redactArgs(cmd, args), false)
 }
 
-// redactForMonitor returns args with secrets masked for MONITOR. The slice
-// handed in is never modified: the command runs with its real arguments.
-func redactForMonitor(cmd *Command, args [][]byte) [][]byte {
+// redactedArg replaces a secret in what SLOWLOG and MONITOR record.
+var redactedArg = []byte("(redacted)")
+
+// sensitiveConfigs are the CONFIG SET parameters whose values are secrets.
+var sensitiveConfigs = map[string]bool{"requirepass": true, "masterauth": true, "masteruser": true,
+	"tls-key-file-pass": true, "tls-client-key-file-pass": true}
+
+// redactArgs returns args with secrets masked for SLOWLOG and MONITOR: the
+// AUTH and HELLO ... AUTH credentials and the values CONFIG SET gives to
+// sensitive parameters. The slice handed in is never modified, since the
+// command runs with its real arguments; when nothing needs masking it is
+// returned as is.
+func redactArgs(cmd *Command, args [][]byte) [][]byte {
 	if cmd == nil {
 		return args
 	}
-	redacted := []byte("(redacted)")
 	switch cmd.Name {
 	case "auth":
 		out := append([][]byte(nil), args...)
 		for i := 1; i < len(out); i++ {
-			out[i] = redacted
+			out[i] = redactedArg
 		}
 		return out
 	case "hello":
@@ -618,10 +627,27 @@ func redactForMonitor(cmd *Command, args [][]byte) [][]byte {
 			if strings.EqualFold(string(args[i]), "auth") {
 				out := append([][]byte(nil), args...)
 				for j := i + 1; j <= i+2 && j < len(out); j++ {
-					out[j] = redacted
+					out[j] = redactedArg
 				}
 				return out
 			}
+		}
+	case "config":
+		if len(args) < 4 || !strings.EqualFold(string(args[1]), "set") {
+			return args
+		}
+		var out [][]byte
+		for i := 2; i+1 < len(args); i += 2 {
+			if !sensitiveConfigs[strings.ToLower(string(args[i]))] {
+				continue
+			}
+			if out == nil {
+				out = append([][]byte(nil), args...)
+			}
+			out[i+1] = redactedArg
+		}
+		if out != nil {
+			return out
 		}
 	}
 	return args

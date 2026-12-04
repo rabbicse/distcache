@@ -181,3 +181,24 @@ func TestDurationText(t *testing.T) {
 		}
 	}
 }
+
+// TestServer_SlowlogHidesPasswords checks the Slow log page shows (redacted)
+// for an AUTH password a network client sent, never the password itself.
+func TestServer_SlowlogHidesPasswords(t *testing.T) {
+	const secret = "hunter2-distinctive-pw"
+	e, addr := newClientsEnv(t)
+	e.must(t, "CONFIG", "SET", "slowlog-log-slower-than", "0")
+	cl := dialClient(t, addr)
+	cl.DoS("AUTH", secret)
+	cl.DoS("CONFIG", "SET", "masterauth", secret)
+	code, body := e.get("/server/slowlog", nil)
+	if code != http.StatusOK {
+		t.Fatalf("got status %d, want 200", code)
+	}
+	if strings.Contains(body, secret) || strings.Contains(body, testPass) {
+		t.Errorf("Slow log page leaks a password:\n%s", body)
+	}
+	if !strings.Contains(body, "(redacted)") {
+		t.Errorf("Slow log page lacks (redacted):\n%s", body)
+	}
+}

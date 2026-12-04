@@ -541,7 +541,7 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	}
 	w := resp.NewWriter(nil, vm.resp)
 	if !vm.sc.monitorHidden.Load() {
-		s.feedMonitorsRaw(vm.sc.db, "", redactForMonitor(cmd, args), true)
+		s.feedMonitorsRaw(vm.sc.db, "", redactArgs(cmd, args), true)
 	}
 	ctx := s.call(vm.sc, cmd, args, w, vm.ctx.unit, true, true)
 	if ctx.dirty > 0 && cmd.Has(FlagWrite) {
