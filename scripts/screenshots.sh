@@ -62,7 +62,8 @@ rm -f "$OUT/pubsub.png"
 [ -s "$OUT/pubsub.png" ] || { echo "screenshot pubsub was not written" >&2; exit 1; }
 
 # The Explore shot is the ZINCRBY demo after a run: democapture clicks Run
-# and waits for the before and after views, so the changed bar is marked.
+# and waits for the before and after views, which highlight the changed rows
+# of the diff and the table.
 rm -f "$OUT/explore.png"
 "$BIN/democapture" -chrome "$CHROME" -width 1440 -height 1100 \
   -url "$BASE/explore/op?name=ZINCRBY" \

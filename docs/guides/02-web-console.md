@@ -267,8 +267,8 @@ running there; then it stays on its database and the page says so (run
 ![Explore: ZINCRBY on a sorted set, with the key before and after the run](../assets/screenshots/explore.png)
 
 A catalogue of the commands, grouped by family, with a filter box. Pick one
-to see what it does. The catalogue covers every command in `COMMAND LIST`
-except those the server does not implement (`FAILOVER`). Each command's
+to see what it does. The catalogue covers every command the server lists in
+`COMMAND LIST`. Each command's
 panel has a summary, a syntax line and one to three examples, and each
 panel has an address of its own (`/explore/op?name=ZINCRBY`) you can link
 to. There are two kinds of entry.
@@ -279,7 +279,7 @@ transactions and scripts that use keys. A demo shows its setup commands,
 then the steps. The last step is a text box you can edit, so you can try
 other arguments. Run builds the example's small sample data, shows the
 affected keys before, runs the steps, and shows the keys after, with the
-change marked: a one-line summary (for example `bob: 250 -> 350, rank 2 ->
+change marked: a one-line summary (for example `bob: 250 → 350, rank 2 →
 1`), the added, removed and changed elements, and the reply next to it. A
 demo that deliberately changes nothing (such as `ZADD NX` on an existing
 member) says so.
@@ -297,7 +297,7 @@ key; the page marks them "(second client)".
 commands, where before and after means little: a summary, the syntax and
 examples. Read-only examples (`INFO`, `TIME`, `PING`, `CONFIG GET`,
 `CLIENT LIST`, `SLOWLOG GET`, `MEMORY STATS`, `PUBSUB CHANNELS` and the
-like, plus `PUBLISH`) have a Run button that shows the reply in place.
+like, plus `PUBLISH` and `SPUBLISH`) have a Run button that shows the reply in place.
 Commands that change server state (`FLUSHALL`, `CONFIG SET`, `SAVE`,
 `SHUTDOWN`, `REPLICAOF`, `ACL` changes and so on) are never run here: each
 example line has an Open in Console link that puts it in the Console's
@@ -310,18 +310,35 @@ your browser session, so two people exploring the same server do not meet.
 Before a run, the explorer asks the server which keys the step touches
 (`COMMAND GETKEYS`); if any is outside your namespace the run is refused
 and nothing executes. Commands with no keys are allowed. Commands that read
-the keyspace, such as `SCAN` or `KEYS`, are limited to your namespace in
-their demos, but an edited step could still show other key names, as the
-Console can; the guard is about never changing data that is not the
-explorer's.
+the keyspace without naming a key (`KEYS`, `SCAN`, `RANDOMKEY`) have no key
+for that check to test, so an edited step can list other key names, as the
+Console can. Their demos match only `ex:<tag>:*`. `SORT` is stricter: its
+`BY` and `GET` patterns read other keys, so each must start with your
+`ex:<tag>:` prefix (or be `#` for `GET`, or a `BY` pattern with no `*`,
+which reads nothing). The guard is about never changing or reading the
+values of data that is not the explorer's.
 
 **Clean-up.** After each run every explorer key your session has used gets
 a 15-minute expiry (`PEXPIRE`), set after the after-view is taken so TTL
 demos such as `PERSIST` and `EXPIRE` show their real effect. The Reset
 explorer keys button deletes all of them at once. When your browser session
 ends (logout, timeout or eviction), the explorer deletes its keys on a
-best-effort basis. The session remembers the keys it touched, so none of this
+best-effort basis, and a run that was already under way when the session
+ended is refused. The session remembers the keys it touched, so none of this
 scans the keyspace.
+
+**Things a demo leaves behind.** Reset does not undo everything. The
+`FCALL` and `FCALL_RO` demos load the function library
+`distcache_explorer` (functions `ex_bump` and `ex_peek`) the first time and
+leave it loaded; later runs reuse it. The explorer never replaces a library:
+if a library with that name holds other code, the run is refused until you
+delete it in the Console. The `EVALSHA` and `EVALSHA_RO` demos add their
+script to the script cache (`SCRIPT LOAD`), and `PUBLISH` and `SPUBLISH`
+examples send on the channel `explorer:demo`.
+
+**Audit log.** Each explorer run is logged like a Console command, as a
+`web explore` line with the user, client address, operation, example number
+and whether the last step was edited. Arguments are never logged.
 
 **Writes are real writes.** Demos run through the normal command path on
 your session's selected database, so they reach the append-only file, the
