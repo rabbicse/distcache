@@ -29,7 +29,14 @@ type editFormView struct {
 // consoleFormView is the data of the form-open-console fragment.
 type consoleFormView struct {
 	Why, Link string
+	// DelKind is the delete edit kind offered beside the link ("" for none)
+	// and Del the element it deletes.
+	DelKind string
+	Del     editFormView
 }
+
+// deleteKinds maps a form kind to the edit kind that deletes its element.
+var deleteKinds = map[string]string{"hash": "hash-del", "list": "list-del", "set": "set-del", "zset": "zset-del"}
 
 // changedText is shown when the element is gone or the key changed type.
 const changedText = "changed since you opened it, reload"
@@ -97,7 +104,15 @@ func (c *Console) renderEditForm(w http.ResponseWriter, s *session, key, kind st
 		if loc := fv.locator(); loc != "" {
 			args = append(args, loc)
 		}
-		c.renderFragment(w, "form-open-console", consoleFormView{Why: why, Link: consoleLink(args)})
+		cv := consoleFormView{Why: why, Link: consoleLink(args)}
+		// An element that cannot be edited here can still be deleted.
+		nameOK := (kind == "hash" && formSafeName(fv.Field)) || kind == "list" ||
+			((kind == "set" || kind == "zset") && formSafeName(fv.Member))
+		if nameOK {
+			fv.OldSum = edit.Sum(v.Str)
+			cv.DelKind, cv.Del = deleteKinds[kind], fv
+		}
+		c.renderFragment(w, "form-open-console", cv)
 	}
 	switch kind {
 	case "set":
@@ -125,6 +140,8 @@ func (c *Console) renderEditForm(w http.ResponseWriter, s *session, key, kind st
 		}
 		if err != nil {
 			c.log.Warn("web key form geo", "err", err)
+			c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not read that element."})
+			return
 		}
 	default:
 		if kind == "hash" && !formSafeName(fv.Field) {

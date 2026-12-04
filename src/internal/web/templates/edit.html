@@ -56,7 +56,8 @@
   </form>
 </section>{{end}}
 
-{{define "form-open-console"}}<p class="muted">Not editable here: {{.Why}} &mdash; use <a class="open-console" href="{{.Link}}">Open in console</a></p>{{end}}
+{{define "form-open-console"}}<p class="muted">Not editable here: {{.Why}} &mdash; use <a class="open-console" href="{{.Link}}">Open in console</a></p>{{if .DelKind}}
+    <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.Del.K}}"><input type="hidden" name="kind" value="{{.DelKind}}">{{if eq .DelKind "hash-del"}}<input type="hidden" name="field" value="{{.Del.Field}}">{{else if eq .DelKind "list-del"}}<input type="hidden" name="index" value="{{.Del.Index}}"><input type="hidden" name="oldsum" value="{{.Del.OldSum}}">{{else}}<input type="hidden" name="member" value="{{.Del.Member}}">{{end}}<button type="submit" class="secondary">Delete</button> {{template "edit-cancel"}}</form>{{end}}{{end}}
 
 {{define "form-string"}}<form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="string-set"><input type="hidden" name="oldsum" value="{{.OldSum}}">
       <textarea name="value" rows="6" class="mono" aria-label="New value">

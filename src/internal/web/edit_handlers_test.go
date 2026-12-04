@@ -679,7 +679,7 @@ func TestEdit_FormForBinaryValueLinksToConsole(t *testing.T) {
 	e := newConsoleEnv(t)
 	dataDo(t, e.s, "HSET", "h", "f", "\xff\xfe")
 	body := getBody(e, formPath("hash", "h", "field", "f"))
-	if strings.Contains(body, "<form") || !strings.Contains(body, "Open in console") {
+	if strings.Contains(body, `name="value"`) || !strings.Contains(body, "Open in console") || !strings.Contains(body, `value="hash-del"`) {
 		t.Fatalf("binary form: %s", body)
 	}
 }
@@ -716,5 +716,40 @@ func TestEdit_FormsCarryDeleteAndFreshSum(t *testing.T) {
 	e.confirmOK(t, "l", url.Values{"kind": {"list-del"}, "index": {"1"}, "oldsum": {sumOf("b")}})
 	if n := dataDo(t, e.s, "LLEN", "l").Int; n != 1 {
 		t.Fatalf("LLEN = %d", n)
+	}
+}
+
+func TestEdit_OversizeElementsStayDeletable(t *testing.T) {
+	e := newConsoleEnv(t)
+	big := strings.Repeat("z", 70000)
+	dataDo(t, e.s, "HSET", "h", "f", big, "keep", "1")
+	dataDo(t, e.s, "RPUSH", "l", "first", big)
+	for _, tc := range []struct {
+		key, path, kind string
+		fields          url.Values
+		left            func() int64
+	}{
+		{"h", formPath("hash", "h", "field", "f"), "hash-del", url.Values{}, func() int64 { return dataDo(t, e.s, "HLEN", "h").Int }},
+		{"l", formPath("list", "l", "index", "1"), "list-del", url.Values{}, func() int64 { return dataDo(t, e.s, "LLEN", "l").Int }},
+	} {
+		body := getBody(e, tc.path)
+		if !strings.Contains(body, "Open in console") || !strings.Contains(body, `value="`+tc.kind+`"`) || !strings.Contains(body, "too large to edit here") {
+			t.Fatalf("%s fragment: %.300s", tc.kind, body)
+		}
+		form := url.Values{"kind": {tc.kind}}
+		if tc.kind == "hash-del" {
+			form.Set("field", "f")
+		} else {
+			form.Set("index", "1")
+			m := oldSumRe.FindStringSubmatch(body)
+			if m == nil {
+				t.Fatalf("list delete form has no oldsum: %s", body)
+			}
+			form.Set("oldsum", m[1])
+		}
+		e.confirmOK(t, tc.key, form)
+		if n := tc.left(); n != 1 {
+			t.Fatalf("%s: %d elements left, want 1", tc.kind, n)
+		}
 	}
 }
