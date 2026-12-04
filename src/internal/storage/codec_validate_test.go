@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/ds"
 )
@@ -61,24 +63,25 @@ type rawStream struct {
 	groups    []rawGroup
 }
 
-// body encodes rs in the DUMP stream layout, without the type byte.
+// body encodes rs in the DUMP stream layout, without the type byte. It
+// appends in place so large test streams build in linear time.
 func (rs rawStream) body() []byte {
 	out := uv(uint64(len(rs.entries)))
 	for _, e := range rs.entries {
-		out = cat(out, rawID(e.id.Ms, e.id.Seq), uv(uint64(len(e.fields))))
+		out = append(out, cat(rawID(e.id.Ms, e.id.Seq), uv(uint64(len(e.fields))))...)
 		for _, f := range e.fields {
-			out = cat(out, rawStr(f))
+			out = append(out, rawStr(f)...)
 		}
 	}
-	out = cat(out, rawID(rs.last.Ms, rs.last.Seq), rawID(rs.del.Ms, rs.del.Seq), uv(rs.added), uv(uint64(len(rs.groups))))
+	out = append(out, cat(rawID(rs.last.Ms, rs.last.Seq), rawID(rs.del.Ms, rs.del.Seq), uv(rs.added), uv(uint64(len(rs.groups))))...)
 	for _, g := range rs.groups {
-		out = cat(out, rawStr(g.name), rawID(g.last.Ms, g.last.Seq), rawVarint(-1), uv(uint64(len(g.consumers))))
+		out = append(out, cat(rawStr(g.name), rawID(g.last.Ms, g.last.Seq), rawVarint(-1), uv(uint64(len(g.consumers))))...)
 		for _, c := range g.consumers {
-			out = cat(out, rawStr(c.name), rawVarint(100), rawVarint(200))
+			out = append(out, cat(rawStr(c.name), rawVarint(100), rawVarint(200))...)
 		}
-		out = cat(out, uv(uint64(len(g.pending))))
+		out = append(out, uv(uint64(len(g.pending)))...)
 		for _, p := range g.pending {
-			out = cat(out, rawID(p.id.Ms, p.id.Seq), rawStr(p.consumer), rawVarint(300), rawVarint(1))
+			out = append(out, cat(rawID(p.id.Ms, p.id.Seq), rawStr(p.consumer), rawVarint(300), rawVarint(1))...)
 		}
 	}
 	return out
@@ -145,7 +148,9 @@ func rejectCases() []struct {
 		{"stream duplicate PEL ID", streamWith(func(rs *rawStream) {
 			rs.groups[0].pending = append(rs.groups[0].pending, rs.groups[0].pending[0])
 		})},
-		{"stream PEL ID above last-delivered", streamWith(func(rs *rawStream) { rs.groups[0].last = sid(0, 5) })},
+		{"stream PEL IDs descending", streamWith(func(rs *rawStream) {
+			rs.groups[0].pending = []rawPending{{sid(2, 0), "alice"}, {sid(1, 0), "alice"}}
+		})},
 		{"unknown type code", cat([]byte{tStream + 1}, rawStr("x"))},
 		{"empty list", cat([]byte{tList}, uv(0))},
 		{"empty set", cat([]byte{tSet}, uv(0))},
@@ -239,5 +244,94 @@ func TestDecodeValueAcceptsDeletedPEL(t *testing.T) {
 	pe, ok := g.PEL[sid(2, 0)]
 	if !ok || pe.Consumer == nil || pe.Consumer.Name != "alice" || pe.Consumer.PEL[sid(2, 0)] != pe {
 		t.Fatalf("PEL entry 2-0: got %+v, want one owned by alice", pe)
+	}
+}
+
+// TestDecodeValueAcceptsPELAboveLastDelivered checks that PEL entries above
+// the group's last-delivered ID load: XGROUP SETID can move the ID back below
+// pending entries and XCLAIM FORCE can claim an ID the group never read, and
+// Redis accepts both.
+func TestDecodeValueAcceptsPELAboveLastDelivered(t *testing.T) {
+	body := streamWith(func(rs *rawStream) {
+		rs.groups[0].last = sid(0, 0)
+		rs.groups[0].pending = []rawPending{{sid(1, 0), "alice"}, {sid(2, 0), "alice"}, {sid(5, 0), "alice"}}
+	})
+	v, err := DecodeValue(forgeDump(body))
+	if err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+	if g := v.(*ds.Stream).Groups["g"]; len(g.PEL) != 3 || !g.LastID.IsZero() {
+		t.Fatalf("got %d pending, last %v; want 3, 0-0", len(g.PEL), g.LastID)
+	}
+}
+
+// TestDecodeValueLargePELIsLinear decodes a group with 200,000 pending
+// entries in ascending order, as the encoder writes them. Building the PEL
+// is then linear: about 0.25 s, or 2.5 s under -race. A quadratic build (the
+// insert-sorted cost of descending input, which is why that order is
+// rejected) took about 13 s without -race, so the 10 s bound tells them apart.
+func TestDecodeValueLargePELIsLinear(t *testing.T) {
+	const n = 200_000
+	rs := validStream()
+	rs.groups[0].pending = make([]rawPending, n)
+	for i := range rs.groups[0].pending {
+		rs.groups[0].pending[i] = rawPending{sid(uint64(i+1), 0), "alice"}
+	}
+	payload := forgeDump(cat([]byte{tStream}, rs.body()))
+	start := time.Now()
+	v, err := DecodeValue(payload)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+	if got := len(v.(*ds.Stream).Groups["g"].PEL); got != n {
+		t.Fatalf("got %d pending entries, want %d", got, n)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("decoding %d pending entries took %v, want linear time", n, elapsed)
+	}
+}
+
+// TestDecodeValueRoundTripsBusyStream encodes a stream built through the ds
+// API, with deleted entries, several groups and consumers and pending
+// entries for deleted and above-last-delivered IDs, and checks that it
+// decodes to the same value, alone and inside a snapshot.
+func TestDecodeValueRoundTripsBusyStream(t *testing.T) {
+	st := ds.NewStream()
+	for i := uint64(1); i <= 6; i++ {
+		st.Append(sid(i, 0), [][]byte{[]byte("f"), []byte("v")})
+	}
+	st.Delete(sid(2, 0))
+	st.Delete(sid(4, 0))
+	st.MaxDeletedID = sid(4, 0)
+	for _, gn := range []string{"g1", "g2", "g3"} {
+		g, _ := st.CreateGroup(gn, sid(3, 0), 3)
+		for _, cn := range []string{"alice", "bob", "carol"} {
+			c, _ := g.Consumer(cn, 10, true)
+			c.ActiveTime = 20
+		}
+	}
+	g1 := st.Groups["g1"]
+	for i, id := range []ds.StreamID{sid(1, 0), sid(2, 0), sid(3, 0), sid(6, 0)} {
+		c := g1.Consumers[[]string{"alice", "bob", "carol"}[i%3]]
+		g1.AddPending(&ds.PendingEntry{ID: id, Consumer: c, DeliveryTime: 30, DeliveryCount: int64(i + 1)})
+	}
+	v, err := DecodeValue(EncodeValue(st))
+	if err != nil {
+		t.Fatalf("DecodeValue: %v", err)
+	}
+	if !reflect.DeepEqual(normalize(v), normalize(st)) {
+		t.Fatalf("round trip changed the stream:\n got %#v\nwant %#v", normalize(v), normalize(st))
+	}
+	snap := encodeAll(t, map[string]*Entry{"s": {Value: st}})
+	var loaded any
+	err = Decode(bufio.NewReader(bytes.NewReader(snap)), func(_ int, key string, v any, _ int64) error {
+		if key == "s" {
+			loaded = v
+		}
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(normalize(loaded), normalize(st)) {
+		t.Fatalf("snapshot round trip: err %v, equal %v", err, reflect.DeepEqual(normalize(loaded), normalize(st)))
 	}
 }

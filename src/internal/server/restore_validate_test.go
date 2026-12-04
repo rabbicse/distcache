@@ -145,3 +145,52 @@ func TestReplicaRejectsInvalidValueSnapshot(t *testing.T) {
 		t.Errorf("temp sync files after a rejected full sync: got %v, want none", m)
 	}
 }
+
+// TestStreamPELAboveLastDeliveredSurvives builds the two states DistCache
+// produces with pending entries above a group's last-delivered ID (XGROUP
+// SETID back to 0 after a read, and XCLAIM FORCE of an entry the group never
+// read) and checks
+// that they survive DUMP and RESTORE and a snapshot save and load (DEBUG
+// RELOAD), as they do in Redis.
+func TestStreamPELAboveLastDeliveredSurvives(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	for _, cmd := range [][]string{
+		{"XADD", "s", "1-0", "f", "v"},
+		{"XADD", "s", "2-0", "f", "v"},
+		{"XGROUP", "CREATE", "s", "g", "0"},
+		{"XREADGROUP", "GROUP", "g", "c", "STREAMS", "s", ">"},
+		{"XGROUP", "SETID", "s", "g", "0"},
+		{"XADD", "t", "5-0", "f", "v"},
+		{"XGROUP", "CREATE", "t", "g2", "0"},
+		{"XCLAIM", "t", "g2", "c2", "0", "5-0", "FORCE", "JUSTID"},
+	} {
+		if got := c.DoS(cmd...); strings.HasPrefix(got, "-") {
+			t.Fatalf("%v: got %s", cmd, got)
+		}
+	}
+	pending := map[string][]string{"s": {"XPENDING", "s", "g"}, "t": {"XPENDING", "t", "g2"}}
+	want := map[string]string{}
+	for key, cmd := range pending {
+		want[key] = c.DoS(cmd...)
+		if !strings.HasPrefix(want[key], "*[") || strings.HasPrefix(want[key], "*[:0") {
+			t.Fatalf("XPENDING %s before: got %s, want pending entries", key, want[key])
+		}
+		payload := dumpOf(t, c, key)
+		if got := c.DoS("RESTORE", key+"-copy", "0", string(payload)); got != "+OK" {
+			t.Fatalf("RESTORE of %s: got %s, want +OK", key, got)
+		}
+	}
+	if got := c.DoS("DEBUG", "RELOAD"); got != "+OK" {
+		t.Fatalf("DEBUG RELOAD: got %s, want +OK", got)
+	}
+	for key, cmd := range pending {
+		if got := c.DoS(cmd...); got != want[key] {
+			t.Errorf("XPENDING %s after reload: got %s, want %s", key, got, want[key])
+		}
+		copyCmd := append([]string{cmd[0], key + "-copy"}, cmd[2:]...)
+		if got := c.DoS(copyCmd...); got != want[key] {
+			t.Errorf("XPENDING %s-copy after reload: got %s, want %s", key, got, want[key])
+		}
+	}
+}

@@ -93,9 +93,12 @@ func validateStream(s *ds.Stream, groups []decodedGroup) error {
 }
 
 // validateGroup checks one consumer group: unique consumer names, and PEL
-// entries with unique IDs at or below the group's last-delivered ID, each
-// owned by a declared consumer. A PEL ID need not be in the stream, since
-// XDEL keeps the pending entries of deleted messages.
+// entries in strictly ascending ID order, each owned by a declared consumer.
+// The encoder writes the PEL in order, and the order keeps buildGroups
+// linear: ds.AddPending inserts sorted, which costs O(n) per entry for input
+// in any other order. A PEL ID need not be in the stream (XDEL keeps the
+// pending entries of deleted messages) and may be above the group's
+// last-delivered ID (XGROUP SETID backwards, XCLAIM FORCE), as in Redis.
 func validateGroup(g *decodedGroup) error {
 	consumers := make(map[string]struct{}, len(g.consumers))
 	for _, c := range g.consumers {
@@ -104,18 +107,13 @@ func validateGroup(g *decodedGroup) error {
 		}
 		consumers[c.name] = struct{}{}
 	}
-	ids := make(map[ds.StreamID]struct{}, len(g.pending))
-	for _, p := range g.pending {
+	for i, p := range g.pending {
 		if _, ok := consumers[p.consumer]; !ok {
 			return ErrInvalidValue
 		}
-		if _, dup := ids[p.id]; dup {
+		if i > 0 && p.id.Cmp(g.pending[i-1].id) <= 0 {
 			return ErrInvalidValue
 		}
-		if p.id.Cmp(g.lastID) > 0 {
-			return ErrInvalidValue
-		}
-		ids[p.id] = struct{}{}
 	}
 	return nil
 }
