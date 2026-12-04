@@ -267,7 +267,13 @@ func (c *Console) handlePublish(w http.ResponseWriter, r *http.Request) {
 	case ch == "":
 		v.Error = "enter a channel"
 	default:
-		res, err := s.do("PUBLISH", ch, msg)
+		var res resp.Value
+		err := s.withData(func(db *server.Session) error {
+			return showInMonitor(db, func() (perr error) {
+				res, perr = db.Exec("PUBLISH", ch, msg)
+				return perr
+			})
+		})
 		switch {
 		case err != nil:
 			c.log.Warn("web publish", "err", err)
@@ -320,7 +326,7 @@ func (c *Console) handlePubSubStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.pubsubStreams.Add(-1)
-	db := c.srv.NewSession()
+	db := c.newHiddenSession()
 	defer db.Close()
 	if c.streamPushLimit > 0 {
 		db.SetPushLimit(c.streamPushLimit)

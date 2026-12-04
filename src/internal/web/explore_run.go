@@ -358,7 +358,7 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 			sr := stepResult{Line: quoteLine(a), Other: example.Steps[i].Other}
 			runner := db
 			if sr.Other {
-				runner = c.newServerSession()
+				runner = c.newServerSession(true)
 				selectDB(runner, db.DB())
 			}
 			v, err := runner.Exec(a...)

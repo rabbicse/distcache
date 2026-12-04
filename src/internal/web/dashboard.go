@@ -153,7 +153,7 @@ func (c *Console) startSampler() {
 	}
 	s := newSampler()
 	s.render = c.renderFrame
-	db := c.srv.NewSession() // dedicated: INFO must not contend with browser sessions
+	db := c.newHiddenSession() // dedicated: INFO must not contend with browser sessions
 	ticks, stopTick := c.sampleTick()
 	done, finished := make(chan struct{}), make(chan struct{})
 	src := func() (server.StatsSnapshot, latency) {

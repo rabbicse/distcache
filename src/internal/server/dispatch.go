@@ -254,6 +254,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	// One clock read serves the whole command: its duration, the keyspace
 	// time for expiry, and the LFU clock.
 	start := time.Now()
+	if c != nil {
+		// Recorded before the handler runs, as Redis does, so CLIENT LIST
+		// shows a blocked client's blocking command.
+		c.lastCmd.Store(&cmd.Name)
+	}
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
 	var ctx *Ctx
@@ -410,9 +415,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		s.stats.errorReplies.Add(1)
 	}
 	if c != nil {
-		c.lastCmd.Store(&cmd.Name)
 		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
-			s.slowlog.maybeAdd(s, c, args, dur)
+			s.slowlog.maybeAdd(s, c, redactArgs(cmd, args), dur)
 		}
 		if !locked {
 			// Cleared so an idle client does not keep its last command's
@@ -574,15 +578,94 @@ func (s *Server) onKeyExpired(db int, key string) {
 
 // ---- MONITOR ----
 
+// feedMonitors shows one command to the MONITOR clients the way Redis 8.4
+// does: nothing for replication links, hidden sessions, commands flagged
+// skip-monitor or admin, and the administrative CLIENT subcommands; AUTH and
+// HELLO ... AUTH credentials are replaced by "(redacted)" in the copy fed.
 func (s *Server) feedMonitors(c *Client, args [][]byte) {
-	if s.monitorN.Load() == 0 || c.isMaster {
+	if s.monitorN.Load() == 0 || c.isMaster || c.monitorHidden.Load() {
 		return
 	}
 	cmd := s.lookupCommand(args[0])
 	if cmd != nil && (cmd.Has(FlagSkipMonitor) || cmd.Has(FlagAdmin)) {
 		return
 	}
-	s.feedMonitorsRaw(c.db, c.addr, args, false)
+	if cmd != nil && cmd.Name == "client" && len(args) > 1 {
+		switch strings.ToLower(string(args[1])) {
+		case "list", "kill", "no-evict", "pause", "unpause", "unblock":
+			return
+		}
+	}
+	s.feedMonitorsRaw(c.db, c.addr, redactArgs(cmd, args), false)
+}
+
+// redactedArg replaces a secret in what SLOWLOG and MONITOR record.
+var redactedArg = []byte("(redacted)")
+
+// sensitiveConfigs are the CONFIG SET parameters whose values are secrets.
+var sensitiveConfigs = map[string]bool{"requirepass": true, "masterauth": true, "masteruser": true,
+	"tls-key-file-pass": true, "tls-client-key-file-pass": true}
+
+// redactArgs returns args with secrets masked for SLOWLOG and MONITOR: the
+// AUTH and HELLO ... AUTH credentials and the values CONFIG SET gives to
+// sensitive parameters. The slice handed in is never modified, since the
+// command runs with its real arguments; when nothing needs masking it is
+// returned as is.
+func redactArgs(cmd *Command, args [][]byte) [][]byte {
+	if cmd == nil {
+		return args
+	}
+	switch cmd.Name {
+	case "auth":
+		out := append([][]byte(nil), args...)
+		for i := 1; i < len(out); i++ {
+			out[i] = redactedArg
+		}
+		return out
+	case "hello":
+		// Walk the options as Redis does: an optional numeric protover, then
+		// AUTH user pass and SETNAME name; anything else ends the walk.
+		i := 1
+		if i < len(args) {
+			if _, err := strconv.Atoi(string(args[i])); err == nil {
+				i++
+			}
+		}
+		for i < len(args) {
+			switch strings.ToLower(string(args[i])) {
+			case "auth":
+				if i+2 >= len(args) {
+					return args
+				}
+				out := append([][]byte(nil), args...)
+				out[i+1], out[i+2] = redactedArg, redactedArg
+				return out
+			case "setname":
+				i += 2
+			default:
+				return args
+			}
+		}
+		return args
+	case "config":
+		if len(args) < 4 || !strings.EqualFold(string(args[1]), "set") {
+			return args
+		}
+		var out [][]byte
+		for i := 2; i+1 < len(args); i += 2 {
+			if !sensitiveConfigs[strings.ToLower(string(args[i]))] {
+				continue
+			}
+			if out == nil {
+				out = append([][]byte(nil), args...)
+			}
+			out[i+1] = redactedArg
+		}
+		if out != nil {
+			return out
+		}
+	}
+	return args
 }
 
 func (s *Server) feedMonitorsRaw(db int, addr string, args [][]byte, lua bool) {

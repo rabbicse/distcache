@@ -5,12 +5,12 @@
     <p class="muted">of {{.MemMax}}{{if .MemPct}} ({{.MemPct}}){{end}}</p>
     {{if .MemPct}}<svg class="meter" viewBox="0 0 {{.MeterW}} 6" role="meter" aria-valuenow="{{.MemPctInt}}" aria-valuemin="0" aria-valuemax="100" aria-label="Memory used, percent of maxmemory"><rect class="meter-bg" width="{{.MeterW}}" height="6" rx="3"/><rect class="meter-fill" width="{{.MeterFill}}" height="6" rx="3"/></svg>{{end}}
   </section>
-  <section class="tile"><h2>clients</h2><p class="big mono">{{template "stat" .Clients}}</p></section>
+  <section class="tile"><h2>clients</h2><p class="big mono">{{template "stat" .Clients}}</p><p><a href="/server/clients">Clients</a></p></section>
   <section class="tile"><h2>hit rate</h2><p class="big mono">{{template "stat" .HitRate}}</p></section>
   <section class="tile"><h2>evictions</h2><p class="big mono">{{template "stat" .Evicted}}</p></section>
   <section class="tile"><h2>expired</h2><p class="big mono">{{template "stat" .Expired}}</p></section>
   <section class="tile"><h2>keys</h2><p class="big mono">{{template "stat" .Keys}}</p><p><a href="/keyspace">Keyspace overview</a></p></section>
-  <section class="tile"><h2>role</h2><p class="big mono">{{template "stat" .Role}}</p></section>
+  <section class="tile"><h2>role</h2><p class="big mono">{{template "stat" .Role}}</p><p><a href="/server/replication">Replication</a></p></section>
 </div>
 <div class="sparks">{{range .Sparks}}
   {{template "spark" .}}{{end}}

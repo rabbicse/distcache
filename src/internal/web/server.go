@@ -103,6 +103,9 @@ type Console struct {
 	// streamPushLimit, when positive, overrides the server's unread-push
 	// limit on Pub/Sub stream sessions; tests lower it to force an overflow.
 	streamPushLimit int
+	// serverEvery is the refresh period of the Server pages' stream; tests
+	// shorten it.
+	serverEvery time.Duration
 
 	// done is closed (once, by Close) to end every Pub/Sub stream, which
 	// closes its dedicated server session on the way out.
@@ -130,6 +133,7 @@ type page struct {
 	Keyspace  *keyspaceView // keyspace overview
 	PubSub    *pubsubView   // Pub/Sub page
 	Explore   *exploreView  // Explore page
+	Server    *serverView   // Server section page
 	Line      string        // console input pre-fill (GET /console?line=)
 }
 
@@ -167,7 +171,7 @@ func New(o Options) (*Console, error) {
 		now: time.Now, trusted: trusted,
 		sessions: make(map[string]*session), lockouts: make(map[netip.Prefix]*lockout),
 		newTicker: defaultTicker,
-		keepalive: keepaliveEvery, writeTimeout: streamWriteTimeout,
+		keepalive: keepaliveEvery, writeTimeout: streamWriteTimeout, serverEvery: serverRefreshEvery,
 		done:       make(chan struct{}),
 		sampleTick: func() (<-chan time.Time, func()) { return defaultTicker(sampleEvery) },
 	}
@@ -188,6 +192,13 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
 	c.mux.HandleFunc("POST /keyspace/flush", c.handleKeyspaceFlush)
+	c.mux.HandleFunc("GET /server", c.handleServer)
+	c.mux.HandleFunc("GET /server/slowlog", c.handleServerSlowlog)
+	c.mux.HandleFunc("GET /server/clients", c.handleServerClients)
+	c.mux.HandleFunc("GET /server/config", c.handleServerConfig)
+	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
+	c.mux.HandleFunc("GET /events/server", c.handleServerStream)
+	c.mux.HandleFunc("POST /server/action", c.handleServerAction)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)

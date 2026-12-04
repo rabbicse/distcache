@@ -45,6 +45,10 @@ const (
 	KindCreate          Kind = "create"            // type, the first element's args, optional seconds
 	KindFlushDB         Kind = "flushdb"           // db, typed ("db<N>"); no key
 	KindFlushAll        Kind = "flushall"          // typed ("all"); no key
+	KindSlowlogReset    Kind = "slowlog-reset"     // (none); no key
+	KindClientKill      Kind = "client-kill"       // id (a client id); no key
+	KindConfigSet       Kind = "config-set"        // name, value; no key
+	KindConfigRewrite   Kind = "config-rewrite"    // (none); no key
 )
 
 // GuardMode selects how a Guard's Read reply is checked.
@@ -131,8 +135,9 @@ func Build(c Change) (Plan, error) {
 	return p, nil
 }
 
-// keyless are the kinds that act on a database, not a key.
-var keyless = map[Kind]bool{KindFlushDB: true, KindFlushAll: true}
+// keyless are the kinds that act on a database or the server, not a key.
+var keyless = map[Kind]bool{KindFlushDB: true, KindFlushAll: true,
+	KindSlowlogReset: true, KindClientKill: true, KindConfigSet: true, KindConfigRewrite: true}
 
 // builders maps each Kind to the function that plans it.
 var builders = map[Kind]func(Change) (Plan, error){
@@ -165,6 +170,10 @@ var builders = map[Kind]func(Change) (Plan, error){
 	KindFlushDB:         buildFlushDB,
 	KindFlushAll:        buildFlushAll,
 	KindReplace:         buildReplace,
+	KindSlowlogReset:    buildSlowlogReset,
+	KindClientKill:      buildClientKill,
+	KindConfigSet:       buildConfigSet,
+	KindConfigRewrite:   buildConfigRewrite,
 }
 
 // invalid returns an ErrInvalid wrapped with a formatted reason.

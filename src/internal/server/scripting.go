@@ -540,7 +540,9 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 		}
 	}
 	w := resp.NewWriter(nil, vm.resp)
-	s.feedMonitorsRaw(vm.sc.db, "", args, true)
+	if !vm.sc.monitorHidden.Load() {
+		s.feedMonitorsRaw(vm.sc.db, "", redactArgs(cmd, args), true)
+	}
 	ctx := s.call(vm.sc, cmd, args, w, vm.ctx.unit, true, true)
 	if ctx.dirty > 0 && cmd.Has(FlagWrite) {
 		vm.run.wrote.Store(true)
@@ -620,6 +622,7 @@ func (e *scriptEngine) scriptClient(c *Ctx) *Client {
 		sc.isMaster = c.client.isMaster
 		sc.addr = c.client.addr
 		sc.noTouch = c.client.noTouch
+		sc.monitorHidden.Store(c.client.monitorHidden.Load())
 	}
 	sc.name.Store("")
 	sc.libName.Store("")

@@ -226,7 +226,7 @@ func TestConsole_HistoryPerSession(t *testing.T) {
 	if h[0] != "ECHO 104" || h[99] != "ECHO 5" {
 		t.Fatalf("got first %q last %q, want newest first", h[0], h[99])
 	}
-	other := e.c.newSession("default", false)
+	other := e.c.newSession("default", false, "")
 	other.mu.Lock()
 	n := len(other.history)
 	other.mu.Unlock()

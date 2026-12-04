@@ -95,6 +95,7 @@ type session struct {
 	reused         bool   // seen on a request after the one that created it
 	passwordless   bool   // created without login because no password was set
 	exTag          string // explorer key namespace tag, random per session
+	ip             string // the browser's address when the session was created
 
 	mu      sync.Mutex      // serialises console.Exec; server.Session is single-goroutine
 	console *server.Session // nil when the console has no server (tests)
@@ -128,6 +129,7 @@ type session struct {
 	history       []string     // console history, newest first; guarded by mu
 	streams       atomic.Int32 // open dashboard SSE streams on this session
 	pubsubStreams atomic.Int32 // open /events/pubsub streams on this session
+	serverStreams atomic.Int32 // open /events/server streams on this session
 	inMulti       bool         // an open MULTI on console; guarded by mu
 	queued        int          // commands queued in that MULTI; guarded by mu
 }
@@ -368,12 +370,12 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 // newSession creates and stores a browser session with its console and data
 // server sessions. When the cap is reached it evicts one session, preferring
 // sessions that were never reused (see evictionVictimLocked).
-func (c *Console) newSession(user string, passwordless bool) *session {
+func (c *Console) newSession(user string, passwordless bool, ip string) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, log: c.log}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, ip: ip, log: c.log}
 	if c.srv != nil {
-		s.newDB = c.srv.NewSession
-		s.console, s.data = c.newServerSession(), c.newServerSession()
+		s.newDB = c.newHiddenSession
+		s.console, s.data = c.newServerSession(false), c.newServerSession(true)
 	}
 	var evicted *session
 	c.authMu.Lock()
@@ -412,13 +414,33 @@ func (c *Console) freeExploreTagLocked(evicted *session) string {
 
 // newServerSession opens an in-process server session for a browser session.
 // RESP3 lets the console show maps, doubles and booleans natively. A HELLO
-// failure only degrades display to RESP2 shapes, so it is not fatal.
-func (c *Console) newServerSession() *server.Session {
+// failure only degrades display to RESP2 shapes, so it is not fatal. A hidden
+// session stays out of MONITOR from its first command; the Console page's
+// session is the one that is not hidden, as its commands are the user's own.
+func (c *Console) newServerSession(hidden bool) *server.Session {
 	db := c.srv.NewSession()
+	db.SetMonitorHidden(hidden)
 	if _, err := db.Exec("HELLO", "3"); err != nil {
 		c.log.Warn("web session HELLO 3", "err", err)
 	}
 	return db
+}
+
+// newHiddenSession opens a plain server session that MONITOR never shows, for
+// samplers, streams and short-lived reads of the console itself.
+func (c *Console) newHiddenSession() *server.Session {
+	db := c.srv.NewSession()
+	db.SetMonitorHidden(true)
+	return db
+}
+
+// showInMonitor runs fn with d visible to MONITOR, then hides d again. It is
+// for the commands a person asked for (an edit, a publish), not for the reads
+// the console makes around them. The caller owns d, as with any session use.
+func showInMonitor(d *server.Session, fn func() error) error {
+	d.SetMonitorHidden(false)
+	defer d.SetMonitorHidden(true)
+	return fn()
 }
 
 // evictionVictimLocked picks the session to drop when the cap is reached: the
@@ -585,7 +607,7 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 					c.notFound(w, r) // a stray path must not mint a session
 					return
 				}
-				s = c.newSession(defaultUser, true)
+				s = c.newSession(defaultUser, true, clientIP(r, c.trusted).String())
 				c.setCookie(w, r, sessionCookie, s.id, 0)
 			}
 		}
@@ -735,7 +757,7 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if ck, err := c.cookie(r, sessionCookie); err == nil {
 		c.deleteSession(ck.Value)
 	}
-	s := c.newSession(defaultUser, false)
+	s := c.newSession(defaultUser, false, ip.String())
 	c.setCookie(w, r, sessionCookie, s.id, 0)
 	c.setCookie(w, r, loginCookie, "", -1)
 	c.log.Info("web login ok", "user", auditUser, "ip", ip.String())
