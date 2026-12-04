@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/rabbicse/distcache/src/internal/config"
@@ -66,6 +68,64 @@ func TestAOF_ReplyAfterKernelWrite(t *testing.T) {
 				t.Fatalf("EVAL: got %s", got)
 			}
 			requireInAOF(t, aof, "ack:lua")
+		})
+	}
+}
+
+// TestAOF_BatchesKeepOrder: under everysec and no, clients write AOF batches
+// outside the propagator lock. With concurrent writers and rewrites, the
+// replayed file must still hold every write once, in order.
+func TestAOF_BatchesKeepOrder(t *testing.T) {
+	for _, fsync := range []string{"everysec", "no"} {
+		t.Run(fsync, func(t *testing.T) {
+			const writers, pushes = 8, 300
+			dir := t.TempDir()
+			mutate := func(c *config.Config) {
+				c.Dir = dir
+				c.AppendOnly.Store(true)
+				c.AppendFsync = fsync
+			}
+			s, addr := testutil.StartServer(t, mutate)
+			admin := testutil.MustDial(t, addr)
+			var wg sync.WaitGroup
+			for w := range writers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					c := testutil.MustDial(t, addr)
+					for i := range pushes {
+						c.DoS("RPUSH", "order:"+strconv.Itoa(w), strconv.Itoa(i))
+						c.DoS("INCR", "order:total")
+					}
+				}()
+			}
+			for range 3 {
+				admin.DoS("BGREWRITEAOF")
+				waitInfoField(t, admin, "persistence", "aof_rewrite_in_progress:0")
+			}
+			wg.Wait()
+			if err := s.Shutdown(false); err != nil {
+				t.Fatal(err)
+			}
+			_, addr = testutil.StartServer(t, mutate)
+			c := testutil.MustDial(t, addr)
+			if got, want := c.DoS("GET", "order:total"), strconv.Quote(strconv.Itoa(writers*pushes)); got != want {
+				t.Errorf("GET order:total after restart: got %s, want %s", got, want)
+			}
+			for w := range writers {
+				v, err := c.Do("LRANGE", "order:"+strconv.Itoa(w), "0", "-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(v.Elems) != pushes {
+					t.Fatalf("writer %d: %d elements after restart, want %d", w, len(v.Elems), pushes)
+				}
+				for i, e := range v.Elems {
+					if string(e.Str) != strconv.Itoa(i) {
+						t.Fatalf("writer %d: element %d is %q after restart, want %d", w, i, e.Str, i)
+					}
+				}
+			}
 		})
 	}
 }

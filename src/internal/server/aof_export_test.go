@@ -4,6 +4,8 @@ package server
 // every later AOF write fails as it would on a dead disk.
 func (s *Server) BreakAOF() error {
 	p := s.propagator
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.aofFile.Close()

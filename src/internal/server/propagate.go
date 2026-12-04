@@ -27,6 +27,10 @@ import (
 type propagator struct {
 	server *Server
 	mu     sync.Mutex
+	// ioMu orders write(2) calls on aofFile and guards replacing or closing
+	// it, so a batch can be written outside mu while commands keep appending
+	// to the next one. It is always taken before mu, never after.
+	ioMu sync.Mutex
 
 	lastDB int
 	offset int64 // master_repl_offset
@@ -34,8 +38,10 @@ type propagator struct {
 	backlog  *backlog
 	replicas map[*replicaConn]struct{}
 
-	aofFile   *os.File
-	aofBuf    []byte
+	aofFile *os.File
+	aofBuf  []byte
+	// aofSpare is the buffer of the batch last written, reused as aofBuf.
+	aofSpare  []byte
 	aofSignal chan struct{}
 	aofErr    error
 	// aofErrMsg mirrors aofErr for the lock-free MISCONF check on the
@@ -44,8 +50,9 @@ type propagator struct {
 	aofSize   int64
 	// aofQueued counts every byte ever handed to the AOF (buffered or
 	// written), aofWritten those of them already passed to write(2), or
-	// dropped because the write failed or the AOF was closed. Both only grow
-	// and change under mu; ackGate reads them lock-free. A reply may go out
+	// dropped because the write failed or the AOF was closed. Both only grow;
+	// aofQueued changes under mu, aofWritten under ioMu and mu; ackGate reads
+	// them lock-free. A reply may go out
 	// once aofWritten has reached the aofQueued value seen after its command
 	// ran, so kill -9 cannot lose an acknowledged write.
 	aofQueued  atomic.Int64
@@ -88,6 +95,11 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 	if len(cmds) == 0 || !p.everActive.Load() {
 		return
 	}
+	inline := p.server.cfg.AppendFsync == "always"
+	if inline {
+		p.ioMu.Lock()
+		defer p.ioMu.Unlock()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.active() {
@@ -115,12 +127,17 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 	if wrap {
 		buf = resp.AppendCommand(buf, bExec)
 	}
-	p.feedLocked(buf)
+	p.feedLocked(buf, inline)
 }
 
 // feedRaw forwards bytes received from our master verbatim (replica side),
 // tracking SELECTs so the database context stays consistent.
 func (p *propagator) feedRaw(buf []byte, selectDB int) {
+	inline := p.server.cfg.AppendFsync == "always"
+	if inline {
+		p.ioMu.Lock()
+		defer p.ioMu.Unlock()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if selectDB >= 0 {
@@ -130,13 +147,15 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 		p.offset += int64(len(buf))
 		return
 	}
-	p.feedLocked(buf)
+	p.feedLocked(buf, inline)
 }
 
-func (p *propagator) feedLocked(buf []byte) {
+// feedLocked appends buf to the stream. mu is held, and ioMu too when inline
+// (appendfsync always) asks for the AOF to be written and fsynced now.
+func (p *propagator) feedLocked(buf []byte, inline bool) {
 	p.offset += int64(len(buf))
 	if p.aofFile != nil {
-		p.writeAOF(buf)
+		p.writeAOF(buf, inline)
 	}
 	if p.rewrite != nil {
 		p.rewrite.Write(buf)
@@ -176,8 +195,10 @@ func (p *propagator) openAOF() error {
 	return nil
 }
 
-func (p *propagator) writeAOF(buf []byte) {
-	if p.server.cfg.AppendFsync == "always" {
+// writeAOF hands buf to the AOF: written and fsynced at once when inline
+// (ioMu held), otherwise buffered for the next batch. mu is held.
+func (p *propagator) writeAOF(buf []byte, inline bool) {
+	if inline {
 		if len(p.aofBuf) > 0 {
 			p.flushAOFLocked()
 		}
@@ -201,6 +222,9 @@ func (p *propagator) writeAOF(buf []byte) {
 	}
 }
 
+// flushAOFLocked writes the buffer while holding both ioMu and mu, for the
+// paths that must finish with nothing buffered (closing or swapping the file,
+// a change to always, WAITAOF).
 func (p *propagator) flushAOFLocked() {
 	// Whatever happens below, nothing buffered is left to wait for.
 	defer p.aofWritten.Store(p.aofQueued.Load())
@@ -232,7 +256,7 @@ func (p *propagator) flushAOFLocked() {
 // Only everysec and no ever have bytes buffered; always writes inline.
 //
 // With wait set (an explicit flush, no shard locks held) a client that finds
-// bytes pending writes the whole buffer itself under mu, so the clients
+// bytes pending writes the whole buffer itself (writeBatch), so the clients
 // waiting at the same moment share one write(2): the first one in writes for
 // all, the rest find their bytes written. Without wait (the auto-flush of a
 // large reply, which can run under shard locks) it only reports whether
@@ -245,12 +269,45 @@ func (p *propagator) ackGate(wait bool) bool {
 	if !wait {
 		return false
 	}
-	p.mu.Lock()
-	if p.aofWritten.Load() < queued {
-		p.flushAOFLocked()
-	}
-	p.mu.Unlock()
+	p.writeBatch(queued)
 	return true
+}
+
+// writeBatch writes everything buffered, unless the first target bytes are
+// already written by the time ioMu is free. The write(2) runs outside mu:
+// the buffer is swapped out first, so commands keep running and fill the
+// next batch meanwhile. ioMu keeps batches in order.
+func (p *propagator) writeBatch(target int64) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
+	if p.aofWritten.Load() >= target {
+		return
+	}
+	p.mu.Lock()
+	f, buf, end := p.aofFile, p.aofBuf, p.aofQueued.Load()
+	if f == nil || len(buf) == 0 {
+		p.flushAOFLocked()
+		p.mu.Unlock()
+		return
+	}
+	p.aofBuf, p.aofSpare = p.aofSpare[:0], nil
+	p.mu.Unlock()
+
+	n, err := f.Write(buf)
+
+	p.mu.Lock()
+	p.aofSize += int64(n)
+	if err != nil {
+		// Cleared only once a later write is fsynced (setAOFErrLocked(nil)).
+		p.setAOFErrLocked(err)
+	} else if p.server.cfg.AppendFsync == "no" {
+		p.setAOFErrLocked(nil)
+	}
+	if cap(buf) <= 4<<20 {
+		p.aofSpare = buf[:0]
+	}
+	p.aofWritten.Store(end)
+	p.mu.Unlock()
 }
 
 // aofWriter performs group commit: buffered commands are written as soon as
@@ -266,15 +323,13 @@ func (p *propagator) aofWriter() {
 			if p.writerPaused.Load() {
 				continue
 			}
-			p.mu.Lock()
-			p.flushAOFLocked()
-			p.mu.Unlock()
+			p.writeBatch(p.aofQueued.Load())
 		case <-t.C:
 			if p.writerPaused.Load() {
 				continue
 			}
+			p.writeBatch(p.aofQueued.Load())
 			p.mu.Lock()
-			p.flushAOFLocked()
 			f := p.aofFile
 			fsync := p.server.cfg.AppendFsync == "everysec"
 			p.mu.Unlock()
@@ -294,6 +349,8 @@ func (p *propagator) aofWriter() {
 func (p *propagator) cron() {}
 
 func (p *propagator) closeAOF() {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.aofFile != nil {
@@ -378,6 +435,7 @@ func (s *Server) rewriteAOF() error {
 	if err == nil {
 		// Drain the rewrite buffer in steps to keep the final switch short.
 		for {
+			p.ioMu.Lock() // swapAOFLocked replaces aofFile
 			p.mu.Lock()
 			if p.rewrite.Len() < 1<<20 {
 				_, err = f.Write(p.rewrite.Bytes())
@@ -389,8 +447,10 @@ func (s *Server) rewriteAOF() error {
 				}
 				p.rewrite = nil
 				p.mu.Unlock()
+				p.ioMu.Unlock()
 				break
 			}
+			p.ioMu.Unlock()
 			chunk := append([]byte(nil), p.rewrite.Bytes()...)
 			p.rewrite.Reset()
 			p.mu.Unlock()
@@ -415,6 +475,7 @@ func (s *Server) rewriteAOF() error {
 	}
 	if !s.cfg.AppendOnly.Load() {
 		// Rewrite requested while AOF is off: keep the file but stop logging.
+		p.ioMu.Lock()
 		p.mu.Lock()
 		if f := p.aofFile; f != nil {
 			p.flushAOFLocked()
@@ -424,6 +485,7 @@ func (s *Server) rewriteAOF() error {
 			}
 		}
 		p.mu.Unlock()
+		p.ioMu.Unlock()
 	}
 	s.stats.aofRewrites.Add(1)
 	s.stats.lastAofRewriteOK.Store(true)
@@ -433,8 +495,8 @@ func (s *Server) rewriteAOF() error {
 
 // swapAOFLocked installs the finished rewrite tmp (written through f) as the
 // AOF. Every handle on either file is closed before the rename, which Windows
-// requires, and the AOF is reopened for appending afterwards. p.mu is held
-// throughout, so no write can land between the two files: the bytes still
+// requires, and the AOF is reopened for appending afterwards. p.ioMu and p.mu
+// are held throughout, so no write can land between the two files: the bytes still
 // buffered for the old file are already part of the rewrite.
 func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
 	if err := f.Close(); err != nil {
