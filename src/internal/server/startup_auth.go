@@ -87,6 +87,38 @@ func (s *Server) wouldOpen(change func(view *authView)) bool {
 	return v.open()
 }
 
+// configSetOpens judges the name/value pairs of a CONFIG SET before any is
+// applied. It returns the name, as the client gave it, of the last
+// requirepass or protected-mode pair that makes the server reachable without
+// a password while allow-no-auth is off, or "" when the pairs are safe. A
+// value that does not parse is left to the setter to reject.
+func (s *Server) configSetOpens(pairs [][]byte) string {
+	culprit := ""
+	opens := s.wouldOpen(func(v *authView) {
+		for i := 0; i+1 < len(pairs); i += 2 {
+			switch strings.ToLower(string(pairs[i])) {
+			case "requirepass":
+				v.hasPassword = len(pairs[i+1]) > 0
+				culprit = string(pairs[i])
+			case "protected-mode":
+				switch strings.ToLower(string(pairs[i+1])) {
+				case "yes":
+					v.protected = true
+				case "no":
+					v.protected = false
+				default:
+					continue
+				}
+				culprit = string(pairs[i])
+			}
+		}
+	})
+	if !opens {
+		return ""
+	}
+	return culprit
+}
+
 // exposedBind reports whether any address in bind is not loopback. Each
 // element may hold several space-separated addresses, as a config line does;
 // Redis's leading "-" (optional address) is stripped first. Loopback is an IP

@@ -566,6 +566,11 @@ func cmdConfig(c *Ctx) {
 			c.WrongSubArgs()
 			return
 		}
+		if name := c.server.configSetOpens(c.Args[2:]); name != "" {
+			c.Err("ERR " + name + " would let clients from other hosts connect without a password; " +
+				"set allow-no-auth yes at startup to allow it")
+			return
+		}
 		for i := 2; i < len(c.Args); i += 2 {
 			name := strings.ToLower(c.Arg(i))
 			if err := cfg.SetFromClient(c.Arg(i), c.Arg(i+1), c.client.isLocal()); err != nil {

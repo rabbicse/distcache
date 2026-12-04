@@ -5,6 +5,7 @@ package server_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,76 @@ func TestOptionalBindAddress(t *testing.T) {
 	}})
 	if got := testutil.MustDial(t, addr).DoS("PING"); got != "+PONG" {
 		t.Fatalf("PING on -127.0.0.1 = %s", got)
+	}
+}
+
+// TestConfigSetCannotOpenServer: CONFIG SET refuses an empty requirepass or
+// protected-mode no that would leave a reachable server password-less,
+// refuses a multi-parameter call as a whole (the refused pair comes last),
+// and allows both with allow-no-auth yes.
+func TestConfigSetCannotOpenServer(t *testing.T) {
+	const refusal = "-ERR %s would let clients from other hosts connect without a password; set allow-no-auth yes at startup to allow it"
+	withPassword := func(allow bool) func(c *config.Config) {
+		return func(c *config.Config) {
+			openNoPassword(t.TempDir())(c)
+			if err := c.Set("requirepass", "pw", true); err != nil {
+				t.Fatal(err)
+			}
+			if allow {
+				if err := c.Set("allow-no-auth", "yes", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	protectedNoPassword := func(allow bool) func(c *config.Config) {
+		return func(c *config.Config) {
+			openNoPassword(t.TempDir())(c)
+			c.ProtectedMode.Store(true)
+			if allow {
+				if err := c.Set("allow-no-auth", "yes", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	_, addr := testutil.StartServer(t, withPassword(false))
+	c := testutil.MustDial(t, addr)
+	if got := c.DoS("AUTH", "pw"); got != "+OK" {
+		t.Fatalf("AUTH = %s", got)
+	}
+	if got := c.DoS("CONFIG", "SET", "requirepass", ""); got != fmt.Sprintf(refusal, "requirepass") {
+		t.Fatalf("CONFIG SET requirepass \"\" = %s", got)
+	}
+	before := c.DoS("CONFIG", "GET", "maxmemory")
+	if got := c.DoS("CONFIG", "SET", "maxmemory", "1mb", "requirepass", ""); got != fmt.Sprintf(refusal, "requirepass") {
+		t.Fatalf("multi-parameter CONFIG SET = %s", got)
+	}
+	if got := c.DoS("CONFIG", "GET", "maxmemory"); got != before {
+		t.Fatalf("maxmemory changed to %s from %s after a refused CONFIG SET", got, before)
+	}
+	if got := c.DoS("CONFIG", "GET", "requirepass"); !strings.Contains(got, "pw") {
+		t.Fatalf("requirepass changed: %s", got)
+	}
+
+	_, addr = testutil.StartServer(t, protectedNoPassword(false))
+	c = testutil.MustDial(t, addr)
+	if got := c.DoS("CONFIG", "SET", "protected-mode", "no"); got != fmt.Sprintf(refusal, "protected-mode") {
+		t.Fatalf("CONFIG SET protected-mode no = %s", got)
+	}
+
+	_, addr = testutil.StartServer(t, withPassword(true))
+	c = testutil.MustDial(t, addr)
+	if got := c.DoS("AUTH", "pw"); got != "+OK" {
+		t.Fatalf("AUTH = %s", got)
+	}
+	if got := c.DoS("CONFIG", "SET", "requirepass", ""); got != "+OK" {
+		t.Fatalf("allow-no-auth: CONFIG SET requirepass \"\" = %s", got)
+	}
+	_, addr = testutil.StartServer(t, protectedNoPassword(true))
+	c = testutil.MustDial(t, addr)
+	if got := c.DoS("CONFIG", "SET", "protected-mode", "no"); got != "+OK" {
+		t.Fatalf("allow-no-auth: CONFIG SET protected-mode no = %s", got)
 	}
 }
