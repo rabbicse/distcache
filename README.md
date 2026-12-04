@@ -16,9 +16,9 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f6451972cbbd2e0408719fc5d7f77a69b37d977e/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f6451972cbbd2e0408719fc5d7f77a69b37d977e/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:59, MP4, 6.3 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, durability you choose (three fsync levels), and the web console with key editing and server pages. Also with a <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f6451972cbbd2e0408719fc5d7f77a69b37d977e/docs/assets/video/distcache-explainer-male-voice.mp4">male voice</a>.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:59, MP4, 6.3 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, durability you choose (three fsync levels), and the web console with key editing and server pages. Also with a <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer-male-voice.mp4">male voice</a>.</sub>
 </p>
 
 > **Not single-threaded.** Redis executes every command on one main thread
