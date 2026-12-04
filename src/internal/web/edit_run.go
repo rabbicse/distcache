@@ -41,7 +41,7 @@ func guardHolds(g edit.Guard, v resp.Value) bool {
 	switch g.Mode {
 	case edit.GuardNone:
 		return true
-	case edit.GuardSum:
+	case edit.GuardSum, edit.GuardWhole:
 		if v.Null || (v.Type != '$' && v.Type != '+' && v.Type != '=' && v.Type != ',') {
 			return false
 		}
@@ -147,7 +147,12 @@ func guardedRun(db *server.Session, pp pendingPlan) (editResult, error) {
 	var gv resp.Value
 	if p.Guard.Mode != edit.GuardNone {
 		var err error
-		if gv, err = db.Exec(p.Guard.Read...); err != nil {
+		if p.Guard.Mode == edit.GuardWhole {
+			gv, err = wholeGuardRead(db.Exec, p)
+		} else {
+			gv, err = db.Exec(p.Guard.Read...)
+		}
+		if err != nil {
 			unwatch()
 			return editResult{}, err
 		}

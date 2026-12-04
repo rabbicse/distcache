@@ -2,6 +2,8 @@
   <p>This will run:</p>
   <pre class="mono edit-commands">{{range .Commands}}{{.}}
 {{end}}</pre>
+  {{if .Diff}}<pre class="mono edit-diff" aria-label="Changes">{{range .Diff}}<span class="diff-{{if eq .Op "+"}}add{{else if eq .Op "-"}}del{{else}}chg{{end}}">{{.Op}} {{.Text}}</span>
+{{end}}</pre>{{if .DiffMore}}<p class="muted">and {{.DiffMore}} more changes</p>{{end}}{{end}}
   {{if .LastElement}}<p class="edit-warn">This removes the last element, so the key will be deleted.</p>{{end}}
   {{if .Replaces}}<p class="edit-warn">This replaces the existing key.</p>{{end}}
   {{if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
@@ -84,3 +86,9 @@
     <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-rename"><input type="hidden" name="member" value="{{.Member}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
       <input name="newmember" class="mono" value="{{.Member}}" aria-label="New member name" required><button type="submit">Rename</button></form>
     <form class="edit-form edit-delete" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="zset-del"><input type="hidden" name="member" value="{{.Member}}"><button type="submit" class="secondary">Delete</button></form>{{end}}
+
+
+{{define "whole-editor"}}<form class="edit-form whole-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="replace"><input type="hidden" name="type" value="{{.Type}}"><input type="hidden" name="ttlms" value="{{.TTLms}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
+      <textarea name="text" rows="16" class="mono" spellcheck="false" aria-label="Whole value">
+{{.Text}}</textarea>
+      <button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}

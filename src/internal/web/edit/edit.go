@@ -88,6 +88,8 @@ type Plan struct {
 	Commands       [][]string
 	Guard          Guard
 	RemovesElement bool // a remove that may empty the key
+	// WholeType is the key type of a KindReplace plan.
+	WholeType string
 }
 
 // ErrInvalid is wrapped by every error Build returns for bad input.
@@ -151,6 +153,7 @@ var builders = map[Kind]func(Change) (Plan, error){
 	KindRename:          buildRename,
 	KindDelete:          buildDelete,
 	KindCreate:          buildCreate,
+	KindReplace:         buildReplace,
 }
 
 // invalid returns an ErrInvalid wrapped with a formatted reason.

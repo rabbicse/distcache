@@ -158,6 +158,10 @@
       <label>Field 3 <input name="field3" class="mono"></label><label>Value 3 <input name="value3" class="mono"></label>{{end}}
 
 {{define "key-ops"}}<div class="key-ops">
+  {{if or (eq .Header.Type "string") (eq .Header.Type "hash") (eq .Header.Type "list") (eq .Header.Type "set") (eq .Header.Type "zset")}}<div class="key-actions whole-edit" data-edit-scope>
+    <div class="edit-slot"></div>
+    <button type="button" class="secondary" data-whole-open hx-get="/key/whole?k={{.K}}" hx-target="previous .edit-slot" hx-swap="innerHTML">Edit as text</button>
+  </div>{{end}}
   <details class="key-actions add-form"><summary>Expiry</summary>
     <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="kind" value="ttl-set"><input type="hidden" name="oldttl" value="{{.TTLState}}">
       <label>Seconds from now <input name="seconds" class="mono" inputmode="numeric"></label>

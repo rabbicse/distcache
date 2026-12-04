@@ -14,7 +14,7 @@
   // form is showing; turning it off removes the form and restores the row.
   function setEditing(scope, on) {
     if (!on) scope.querySelectorAll(".edit-slot").forEach(function (s) { s.textContent = ""; });
-    scope.querySelectorAll(".cell-view, [data-edit-open]").forEach(function (v) { v.hidden = on; });
+    scope.querySelectorAll(".cell-view, [data-edit-open], [data-whole-open]").forEach(function (v) { v.hidden = on; });
     if (on) {
       var field = scope.querySelector(".edit-form textarea, .edit-form input:not([type=hidden])");
       if (field) field.focus();

@@ -27,7 +27,8 @@ var editArgNames = formArgNames()
 // formArgNames lists the fixed form fields and the numbered stream pairs.
 func formArgNames() []string {
 	names := []string{"value", "field", "newfield", "seconds", "index", "end", "member", "newmember",
-		"score", "lon", "lat", "id", "element", "at", "oldttl", "oldtype", "newname", "replace", "type"}
+		"score", "lon", "lat", "id", "element", "at", "oldttl", "oldtype", "newname", "replace", "type",
+		"text", "ttlms"}
 	for i := 1; i <= maxStreamFormPairs; i++ {
 		names = append(names, "field"+strconv.Itoa(i), "value"+strconv.Itoa(i))
 	}
@@ -55,7 +56,14 @@ type editConfirmView struct {
 	LastElement bool
 	// Replaces warns that RENAME will overwrite an existing key.
 	Replaces bool
+	// Diff lists what a whole-value edit changes (at most wholeDiffMax lines)
+	// and DiffMore how many further lines are not shown.
+	Diff     []diffRow
+	DiffMore int
 }
+
+// diffRow is one line of a whole-value diff: Op is "+", "-" or "~".
+type diffRow struct{ Op, Text string }
 
 // editMessage is the data of the edit-message and edit-conflict fragments.
 type editMessage struct {
@@ -124,7 +132,7 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 			total += len(ch.Args[n])
 		}
 	}
-	if total > stringCap {
+	if kind != edit.KindReplace && total > stringCap {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "That value is too large to edit here — use Open in console."})
 		return
 	}
@@ -134,6 +142,16 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := int(s.selectedDB.Load())
+	if plan.Kind == edit.KindReplace {
+		wv, msg, status := c.wholeConfirm(s, db, plan, ch.Old, ch.Args["text"])
+		if wv == nil {
+			c.editMsg(w, status, "edit-message", editMessage{Text: msg})
+			return
+		}
+		wv.ID = s.putPending(plan, db, time.Now())
+		c.renderFragment(w, "edit-confirm", wv)
+		return
+	}
 	view := editConfirmView{Commands: make([]string, len(plan.Commands))}
 	for i, cmd := range plan.Commands {
 		view.Commands[i] = quoteLine(cmd)
@@ -183,7 +201,7 @@ func (c *Console) handleEditConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.Conflict {
 		m := editMessage{Text: "changed since you opened it, reload"}
-		if g := pp.plan.Guard; g.Mode != edit.GuardNone {
+		if g := pp.plan.Guard; g.Mode != edit.GuardNone && g.Mode != edit.GuardWhole {
 			if v, err := s.doInDB(pp.db, g.Read...); err == nil {
 				m.Current = viewOf(v).Text
 			}

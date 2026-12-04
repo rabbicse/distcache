@@ -3,6 +3,7 @@
 package web
 
 import (
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -751,5 +752,207 @@ func TestEdit_OversizeElementsStayDeletable(t *testing.T) {
 		if n := tc.left(); n != 1 {
 			t.Fatalf("%s: %d elements left, want 1", tc.kind, n)
 		}
+	}
+}
+
+// wholePath is the URL of the whole-value editor of key.
+func wholePath(key string) string { return "/key/whole?k=" + encodeKey(key) }
+
+// wholeSum returns the oldsum field of an editor fragment.
+func wholeSum(t *testing.T, body string) string {
+	t.Helper()
+	m := regexp.MustCompile(`name="oldsum" value="([^"]+)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no oldsum in %s", body)
+	}
+	return m[1]
+}
+
+func TestWhole_ReplaceKeepsTTL(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "a", "1", "b", "2")
+	dataDo(t, e.s, "PEXPIRE", "h", "600000")
+	page := getBody(e, "/key?k="+encodeKey("h"))
+	if !strings.Contains(page, "Edit as text") || !strings.Contains(page, "data-whole-open") || strings.Contains(page, `"a"`) && strings.Contains(page, "whole-form") {
+		t.Fatalf("page: want only the button")
+	}
+	body := getBody(e, wholePath("h"))
+	if !strings.Contains(body, "&#34;a&#34;: &#34;1&#34;") {
+		t.Fatalf("editor lacks canonical text: %s", body)
+	}
+	form := url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"600000"}, "oldsum": {wholeSum(t, body)},
+		"text": {"{\r\n  \"a\": \"1\",\r\n  \"b\": \"changed\",\r\n  \"c\": \"3\"\r\n}"}}
+	rec, id := e.saveEdit(t, "h", form)
+	if rec.Code != 200 || id == "" {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body)
+	}
+	if got := hget(t, e.s, "h", "b"); got != "2" {
+		t.Fatalf("Save alone changed the hash: %q", got)
+	}
+	if rec = e.confirm(t, id); rec.Code != 200 {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if got := hget(t, e.s, "h", "b"); got != "changed" {
+		t.Fatalf("b = %q", got)
+	}
+	if got := hget(t, e.s, "h", "c"); got != "3" {
+		t.Fatalf("c = %q", got)
+	}
+	if ttl := dataDo(t, e.s, "PTTL", "h").Int; ttl <= 0 || ttl > 600000 {
+		t.Fatalf("PTTL = %d, want the TTL kept", ttl)
+	}
+	if log := e.lb.String(); !strings.Contains(log, "kind=replace cmds=DEL,HSET,PEXPIRE keys=1") {
+		t.Fatalf("audit: %s", log)
+	}
+}
+
+func TestWhole_ReplaceEachType(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SET", "s", "old")
+	dataDo(t, e.s, "RPUSH", "l", "a", "b")
+	dataDo(t, e.s, "SADD", "set", "a")
+	dataDo(t, e.s, "ZADD", "z", "1", "m")
+	for _, c := range []struct{ key, typ, text string }{
+		{"s", "string", "new\nvalue"}, {"l", "list", `["x","y","x"]`}, {"set", "set", `["p","q"]`}, {"z", "zset", `{"m":2.5,"n":"-inf"}`},
+	} {
+		sum := wholeSum(t, getBody(e, wholePath(c.key)))
+		rec, id := e.saveEdit(t, c.key, url.Values{"kind": {"replace"}, "type": {c.typ}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {c.text}})
+		if id == "" {
+			t.Fatalf("%s save: %d %s", c.typ, rec.Code, rec.Body)
+		}
+		if rec = e.confirm(t, id); rec.Code != 200 {
+			t.Fatalf("%s confirm: %d %s", c.typ, rec.Code, rec.Body)
+		}
+	}
+	if got := string(dataDo(t, e.s, "GET", "s").Str); got != "new\nvalue" {
+		t.Errorf("string = %q", got)
+	}
+	if n := dataDo(t, e.s, "LLEN", "l").Int; n != 3 {
+		t.Errorf("LLEN = %d", n)
+	}
+	if n := dataDo(t, e.s, "SCARD", "set").Int; n != 2 {
+		t.Errorf("SCARD = %d", n)
+	}
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "m").Str); got != "2.5" {
+		t.Errorf("score = %q", got)
+	}
+}
+
+func TestWhole_ConflictWhenChanged(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "RPUSH", "l", "a", "b")
+	sum := wholeSum(t, getBody(e, wholePath("l")))
+	_, id := e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["a","c"]`}})
+	if id == "" {
+		t.Fatal("save failed")
+	}
+	dataDo(t, e.s, "RPUSH", "l", "theirs")
+	rec := e.confirm(t, id)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened it, reload") {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if n := dataDo(t, e.s, "LLEN", "l").Int; n != 3 {
+		t.Fatalf("LLEN = %d, the list was rewritten", n)
+	}
+	// A type change is a conflict too, and so is a stale sum at Save time.
+	_, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, getBody(e, wholePath("l")))}, "text": {`["z"]`}})
+	dataDo(t, e.s, "DEL", "l")
+	dataDo(t, e.s, "SET", "l", "str")
+	if rec = e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("type change: %d %s", rec.Code, rec.Body)
+	}
+	rec, id = e.saveEdit(t, "l", url.Values{"kind": {"replace"}, "type": {"list"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["z"]`}})
+	if id != "" || rec.Code != http.StatusConflict {
+		t.Fatalf("stale save: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestWhole_NotOfferedOverLimits(t *testing.T) {
+	e := newConsoleEnv(t)
+	args := []string{"RPUSH", "big"}
+	for i := 0; i < 1001; i++ {
+		args = append(args, "x")
+	}
+	dataDo(t, e.s, args...)
+	dataDo(t, e.s, "SET", "bigstr", strings.Repeat("a", 65537))
+	dataDo(t, e.s, "HSET", "wide", "f", strings.Repeat("a", 66000))
+	for _, k := range []string{"big", "bigstr", "wide"} {
+		body := getBody(e, wholePath(k))
+		if strings.Contains(body, "<textarea") || !strings.Contains(body, "too large to edit as text") {
+			t.Errorf("%s: %s", k, body)
+		}
+	}
+	dataDo(t, e.s, "SET", "ok", strings.Repeat("a", 65536))
+	if body := getBody(e, wholePath("ok")); !strings.Contains(body, "<textarea") {
+		t.Errorf("65536-byte string refused: %.200s", body)
+	}
+}
+
+func TestWhole_NotOfferedForBinary(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "RPUSH", "bin", "ok", "\xff\xfe")
+	body := getBody(e, wholePath("bin"))
+	if strings.Contains(body, "<textarea") || !strings.Contains(body, "Open in console") {
+		t.Fatalf("binary list: %s", body)
+	}
+	dataDo(t, e.s, "SET", "cr", "a\rb")
+	if body = getBody(e, wholePath("cr")); strings.Contains(body, "<textarea") {
+		t.Fatalf("string with CR: %s", body)
+	}
+	// Control characters in a hash are fine: JSON escapes them.
+	dataDo(t, e.s, "HSET", "ctl", "f\x00", "a\r\nb")
+	if body = getBody(e, wholePath("ctl")); !strings.Contains(body, "<textarea") {
+		t.Fatalf("control characters refused: %s", body)
+	}
+}
+
+func TestWhole_NotOfferedWithFieldTTL(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "a", "1", "b", "2")
+	dataDo(t, e.s, "HEXPIRE", "h", "600", "FIELDS", "1", "a")
+	body := getBody(e, wholePath("h"))
+	if strings.Contains(body, "<textarea") || !strings.Contains(body, "This hash has field expiries, which rewriting it would drop.") {
+		t.Fatalf("body: %s", body)
+	}
+}
+
+func TestWhole_ConfirmPanelShowsDiff(t *testing.T) {
+	e := newConsoleEnv(t)
+	args := []string{"HSET", "h"}
+	for i := 0; i < 1000; i++ {
+		args = append(args, fmt.Sprintf("f%04d", i), "v")
+	}
+	dataDo(t, e.s, args...)
+	body := getBody(e, wholePath("h"))
+	text := html.UnescapeString(regexp.MustCompile(`(?s)<textarea[^>]*>\n(.*?)</textarea>`).FindStringSubmatch(body)[1])
+	text = strings.Replace(text, `"f0001": "v"`, `"f0001": "changed"`, 1)
+	text = strings.Replace(text, `"f0002": "v",`, "", 1)
+	rec, id := e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {text}})
+	panel := rec.Body.String()
+	if id == "" {
+		t.Fatalf("save: %d %s", rec.Code, panel)
+	}
+	for _, want := range []string{"~ &#34;f0001&#34;: &#34;v&#34; → &#34;changed&#34;", "- &#34;f0002&#34;: &#34;v&#34;", "HSET h", "more arguments", "DEL h"} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("panel lacks %q: %s", want, panel)
+		}
+	}
+	if len(panel) > 4000 || strings.Contains(panel, "f0500") {
+		t.Errorf("panel lists the whole key (%d bytes)", len(panel))
+	}
+	// No change: nothing to confirm.
+	rec, id = e.saveEdit(t, "h", url.Values{"kind": {"replace"}, "type": {"hash"}, "ttlms": {"-1"}, "oldsum": {wholeSum(t, body)}, "text": {html.UnescapeString(regexp.MustCompile(`(?s)<textarea[^>]*>\n(.*?)</textarea>`).FindStringSubmatch(body)[1])}})
+	if id != "" || !strings.Contains(rec.Body.String(), "No changes") {
+		t.Fatalf("no-op save: %d %s", rec.Code, rec.Body.String()[:200])
+	}
+}
+
+func TestWhole_RejectsBadText(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SADD", "s", "a")
+	sum := wholeSum(t, getBody(e, wholePath("s")))
+	rec, id := e.saveEdit(t, "s", url.Values{"kind": {"replace"}, "type": {"set"}, "ttlms": {"-1"}, "oldsum": {sum}, "text": {`["a","a"]`}})
+	if id != "" || rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("duplicate: %d %s", rec.Code, rec.Body)
 	}
 }
