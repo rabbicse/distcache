@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AspNetExample/AspNetExample.csproj" />
+  <Project Path="tests/AspNetExample.Tests/AspNetExample.Tests.csproj" />
+</Solution>
