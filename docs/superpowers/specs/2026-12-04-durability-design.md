@@ -30,6 +30,12 @@ Goals:
 - Startup and file-handling fixes found in this research (section 5).
 - A zero-loss kill test that checks every acknowledged write, for each fsync mode, plain and pipelined
   and in MULTI, and a power-loss simulation.
+- Durability stays optional per deployment (user decision, 2026-12-04). A deployment that turns it off
+  (`appendonly no`, and `save ""` for no snapshots either) must run exactly as fast as before: every
+  phase is gated on `scripts/bench-compare.sh` new/old >= 0.97 at every point with `appendonly no`,
+  and the code it adds sits behind the AOF-on checks so the off path runs none of it. The shipped
+  deployment files (Compose, Kubernetes, `distcache.conf`) show the choice as one commented setting
+  with the measured cost of each level.
 
 Non-goals:
 - Redis AOF/RDB file compatibility (the DCSNAP preamble already rules it out).
