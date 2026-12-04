@@ -4,3 +4,4 @@
 /storage/*.key
 *.log
 .DS_Store
+/.phpunit.result.cache
