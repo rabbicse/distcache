@@ -1,6 +1,6 @@
 # Web console project 3: team tool (editing and server pages)
 
-Status: draft, 2026-12-04, revised after a builder read-through. The user chose: two users (a developer fixing
+Status: approved by the user on 2026-12-04 ("approved, write the plan"), after a builder read-through. The user chose: two users (a developer fixing
 keys and someone debugging slowness), everyone who logs in can edit (option
 a), editing approach A with B and C after it, live server pages, editing
 first. Every other decision below marked *(my call)* was made by Claude and
