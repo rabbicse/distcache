@@ -116,7 +116,10 @@ docker logs distcache                         # the generated password is here
 With no password configured, the server generates one at first start, prints
 it once to standard error (so it is in `docker logs`) and saves it in
 `/data/distcache.password`. It reuses the file on later starts. To choose the
-password yourself, mount it as a secret file (mode 0444 or 0400):
+password yourself, mount it as a secret file with mode 0444. The image runs
+as uid 65532, so the file must be readable by others; keep it in a private
+directory. A 0400 file owned by your host user cannot be read in the
+container, and the server refuses to start.
 
 ```sh
 openssl rand -hex 32 > pw && chmod 444 pw

@@ -4,10 +4,12 @@
 #   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
 #   docker logs <container>        # shows the generated password
 #
-# To choose the password, mount it as a secret file (mode 0444 or 0400):
+# To choose the password, mount it as a secret file with mode 0444 (the
+# image runs as uid 65532, so the file must be readable by others; keep it in
+# a private directory):
 #
 #   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
-#     -v ./pw:/run/secrets/distcache_password:ro distcache:dev
+#     -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev
 #
 # The build stage runs on the build machine's own architecture and
 # cross-compiles, so a multi-architecture build (make docker-multiarch) needs

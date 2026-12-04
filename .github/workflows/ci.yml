@@ -125,6 +125,7 @@ jobs:
           openssl rand -hex 32 > "$pwfile"
           chmod 444 "$pwfile"
           pw=$(cat "$pwfile")
+          echo "::add-mask::$pw"
           docker run -d --name dc -p 6379:6379 -p 7380:7380 \
             -v "$pwfile":/run/secrets/distcache_password:ro \
             distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0
@@ -141,6 +142,7 @@ jobs:
           docker logs dc > logs.txt 2>&1
           pw=$(grep -E '^ +[0-9a-f]{64} *$' logs.txt | head -n1 | tr -d ' ')
           [ -n "$pw" ] || { cat logs.txt; exit 1; }
+          echo "::add-mask::$pw"
           wait_ready "$pw"
           if ! SMOKE_ADDR=127.0.0.1:6379 SMOKE_WEB_URL=https://127.0.0.1:7380 SMOKE_PASSWORD_FROM_LOGS=1 SMOKE_LOGS_FILE="$PWD/logs.txt" SMOKE_INSECURE_TLS=1 make test-smoke; then
             docker logs dc
