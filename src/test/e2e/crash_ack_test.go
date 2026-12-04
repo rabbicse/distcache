@@ -31,20 +31,32 @@ func TestCrashKeepsEveryAcknowledgedWrite(t *testing.T) {
 		t.Run(tc.fsync, func(t *testing.T) {
 			for _, conns := range []int{1, 8} {
 				t.Run(fmt.Sprintf("conns=%d", conns), func(t *testing.T) {
-					crashAndCheck(t, tc.fsync, conns, tc.killAfter)
+					crashAndCheck(t, tc.fsync, conns, tc.killAfter, 0)
 				})
 			}
 		})
 	}
 }
 
+// TestCrashKeepsEveryAcknowledgedWriteWithReplicas repeats the kill test with
+// two replica processes attached to the master, so the shared replication
+// stream is being fanned out while the master dies.
+func TestCrashKeepsEveryAcknowledgedWriteWithReplicas(t *testing.T) {
+	crashAndCheck(t, "everysec", 8, 20000, 2)
+}
+
 // crashAndCheck runs conns connections of sequential SETs, kills the server
 // with SIGKILL once killAfter writes are acknowledged, restarts it on the
-// same directory and requires every acknowledged key.
-func crashAndCheck(t *testing.T, fsync string, conns int, killAfter int64) {
+// same directory and requires every acknowledged key. With replicas > 0 that
+// many replica processes are attached to the master before the load starts.
+func crashAndCheck(t *testing.T, fsync string, conns int, killAfter int64, replicas int) {
 	dir := t.TempDir()
 	args := []string{"--appendonly", "yes", "--appendfsync", fsync}
 	p := startProc(t, dir, args...)
+	for range replicas {
+		r := startProc(t, t.TempDir())
+		replicate(t, r.rc, p.rc.Options().Addr)
+	}
 
 	acked := make([]int, conns) // per connection: SETs 0..acked-1 got +OK
 	var total atomic.Int64

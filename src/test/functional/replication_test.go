@@ -1,12 +1,17 @@
 // Functional scenario: replication. A replica started as a second in-process
 // server follows a master for every data type, rejects writes, replicates key
-// expiry, and resynchronises after having been detached.
+// expiry, and resynchronises after having been detached. Several replicas
+// share one stream, a replica that drops its link resumes with a partial or a
+// full sync depending on the backlog, and an expired backlog is rebuilt on
+// the next attach.
 package functional_test
 
 import (
 	"net"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
@@ -122,4 +127,156 @@ func TestReplication_DetachAndResync(t *testing.T) {
 	master.DoS("SET", "after", "3")
 	syncReplica(t, master)
 	expect(t, replica, `"3"`, "GET", "after")
+}
+
+// statField reads a counter from the stats section as an integer.
+func statField(t *testing.T, c *testutil.Client, name string) int64 {
+	t.Helper()
+	n, err := strconv.ParseInt(infoField(c, "stats", name), 10, 64)
+	if err != nil {
+		t.Fatalf("INFO stats %s = %q", name, infoField(c, "stats", name))
+	}
+	return n
+}
+
+// digest returns DEBUG DIGEST of c.
+func digest(t *testing.T, c *testutil.Client) string {
+	t.Helper()
+	v, err := c.Do("DEBUG", "DIGEST")
+	if err != nil {
+		t.Fatalf("DEBUG DIGEST: %v", err)
+	}
+	return string(v.Str)
+}
+
+// sameDigest requires every replica to hold the master's dataset.
+func sameDigest(t *testing.T, master *testutil.Client, replicas ...*testutil.Client) {
+	t.Helper()
+	want := digest(t, master)
+	for i, r := range replicas {
+		if got := digest(t, r); got != want {
+			t.Errorf("replica %d digest = %s, master %s", i, got, want)
+		}
+	}
+}
+
+func TestReplication_FourReplicasFollowMixedWorkload(t *testing.T) {
+	_, maddr := testutil.StartServer(t, nil)
+	master := testutil.MustDial(t, maddr)
+	replicas := make([]*testutil.Client, 4)
+	for i := range replicas {
+		_, raddr := testutil.StartServer(t, nil)
+		replicas[i] = testutil.MustDial(t, raddr)
+	}
+	populate(t, master) // present before attaching: full sync for every replica
+	for _, r := range replicas {
+		attach(t, r, maddr)
+	}
+
+	for i := range 200 {
+		n := itoa(i)
+		master.DoS("SET", "s:"+n, n)
+		master.DoS("INCRBY", "counter", "3")
+		master.DoS("RPUSH", "l", n)
+		master.DoS("HSET", "h", "f"+n, n)
+		master.DoS("SADD", "set", n)
+		master.DoS("ZADD", "z", n, "m"+n)
+		master.DoS("XADD", "x", n+"-1", "k", n)
+		master.DoS("PFADD", "hll", n)
+		master.DoS("SETBIT", "bits", n, "1")
+		if i%10 == 0 {
+			master.DoS("LPOP", "l")
+			master.DoS("SREM", "set", itoa(i/2))
+			master.DoS("DEL", "s:"+itoa(i/2))
+		}
+	}
+	expect(t, master, "+OK", "MULTI")
+	expect(t, master, "+QUEUED", "INCR", "tx")
+	expect(t, master, "+QUEUED", "RPUSH", "txl", "a", "b")
+	expect(t, master, "+QUEUED", "HSET", "txh", "a", "1")
+	if got := master.DoS("EXEC"); !strings.HasPrefix(got, "*") {
+		t.Fatalf("EXEC = %s", got)
+	}
+	master.DoS("EVAL", "redis.call('SET','ev','1'); redis.call('INCR','evn'); return redis.call('LPUSH','evl','a','b')", "0")
+
+	expect(t, master, ":4", "WAIT", "4", "5000")
+	sameDigest(t, master, replicas...)
+	for _, r := range replicas {
+		expect(t, r, `"1"`, "GET", "ev")
+		expect(t, r, `"600"`, "GET", "counter")
+	}
+}
+
+func TestReplication_ReattachWithinBacklogIsPartial(t *testing.T) {
+	master, replica, maddr := replicationPair(t)
+	attach(t, replica, maddr)
+	master.DoS("SET", "a", "1")
+	syncReplica(t, master)
+	partial, full := statField(t, master, "sync_partial_ok"), statField(t, master, "sync_full")
+
+	expect(t, master, ":1", "CLIENT", "KILL", "TYPE", "replica")
+	master.DoS("SET", "b", "2")
+	waitFor(t, "partial resync", func() bool {
+		return statField(t, master, "sync_partial_ok") == partial+1 &&
+			infoField(replica, "replication", "master_link_status") == "up"
+	})
+	syncReplica(t, master)
+	if got := statField(t, master, "sync_full"); got != full {
+		t.Errorf("sync_full = %d, want unchanged %d", got, full)
+	}
+	expect(t, replica, `"2"`, "GET", "b")
+	sameDigest(t, master, replica)
+}
+
+func TestReplication_ReattachAfterBacklogIsFull(t *testing.T) {
+	_, maddr := testutil.StartServer(t, nil)
+	_, raddr := testutil.StartServer(t, nil)
+	master, replica := testutil.MustDial(t, maddr), testutil.MustDial(t, raddr)
+	expect(t, master, "+OK", "CONFIG", "SET", "repl-backlog-size", "16384")
+	attach(t, replica, maddr)
+	master.DoS("SET", "a", "1")
+	syncReplica(t, master)
+	partial, full := statField(t, master, "sync_partial_ok"), statField(t, master, "sync_full")
+
+	// The replica's linkLoop waits 1 s before reconnecting, so 512 KiB written
+	// now moves the 16 KiB window past the offset it will ask for.
+	expect(t, master, ":1", "CLIENT", "KILL", "TYPE", "replica")
+	chunk := strings.Repeat("x", 1024)
+	for i := range 512 {
+		master.DoS("SET", "big:"+itoa(i), chunk)
+	}
+	waitFor(t, "full resync", func() bool {
+		return statField(t, master, "sync_full") == full+1 &&
+			infoField(replica, "replication", "master_link_status") == "up"
+	})
+	syncReplica(t, master)
+	if got := statField(t, master, "sync_partial_ok"); got != partial {
+		t.Errorf("sync_partial_ok = %d, want unchanged %d", got, partial)
+	}
+	expect(t, replica, ":513", "DBSIZE")
+	sameDigest(t, master, replica)
+}
+
+func TestReplication_BacklogTTLThenReattach(t *testing.T) {
+	_, maddr := testutil.StartServer(t, nil)
+	_, raddr := testutil.StartServer(t, nil)
+	master, replica := testutil.MustDial(t, maddr), testutil.MustDial(t, raddr)
+	expect(t, master, "+OK", "CONFIG", "SET", "repl-backlog-ttl", "1")
+	attach(t, replica, maddr)
+	replid := infoField(master, "replication", "master_replid")
+	expect(t, replica, "+OK", "REPLICAOF", "NO", "ONE")
+
+	start := time.Now()
+	waitFor(t, "backlog freed", func() bool {
+		return infoField(master, "replication", "repl_backlog_active") == "0" &&
+			infoField(master, "replication", "master_replid") != replid
+	})
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("backlog freed after %v, want within 5 s", d)
+	}
+
+	expect(t, master, "+OK", "SET", "x", "1")
+	attach(t, replica, maddr)
+	syncReplica(t, master)
+	expect(t, replica, `"1"`, "GET", "x")
 }
