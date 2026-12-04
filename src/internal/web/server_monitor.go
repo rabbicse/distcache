@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -212,16 +213,26 @@ func (c *Console) handleMonitorStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := stopPageGone
-	defer func() {
-		s.endMonitorRun(run)
-		c.auditMonitor(r, s, "stop", reason)
-	}()
+	var db *server.Session
+	var once sync.Once
+	// finish closes the hidden session, clears the run and audits the stop,
+	// once. The stopped frame is written after it, so a Start sent as soon as
+	// the browser sees "stopped" finds the run already gone.
+	finish := func() {
+		once.Do(func() {
+			if db != nil {
+				db.Close()
+			}
+			s.endMonitorRun(run)
+			c.auditMonitor(r, s, "stop", reason)
+		})
+	}
+	defer finish()
 	if c.srv == nil {
 		http.Error(w, "monitor unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	db := c.newHiddenSession()
-	defer db.Close()
+	db = c.newHiddenSession()
 	if c.streamPushLimit > 0 {
 		db.SetPushLimit(c.streamPushLimit)
 	}
@@ -241,6 +252,7 @@ func (c *Console) handleMonitorStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason = c.pumpMonitor(w, r, rc, s, run, db)
+	finish()
 	if reason != stopPageGone && reason != stopShutdown {
 		if f := c.frame("stopped", "server-monitor-stopped", reason); f != nil {
 			c.streamWrite(w, rc, f)

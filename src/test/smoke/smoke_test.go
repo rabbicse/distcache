@@ -1,7 +1,8 @@
 //go:build smoke
 
 // This file holds the smoke test: RESP, web console, login, key page, one
-// confirmed edit, the Server pages and a one-second Monitor against a running server, or against one it builds and starts.
+// confirmed edit, the Server pages and a one-second Monitor against a running
+// server, or against one it builds and starts.
 // SMOKE_ADDR, SMOKE_WEB_URL, SMOKE_PASSWORD and SMOKE_INSECURE_TLS select the target.
 
 package smoke_test

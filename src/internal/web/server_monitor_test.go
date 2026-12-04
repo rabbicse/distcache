@@ -158,6 +158,18 @@ func TestMonitor_StopsAtLimit(t *testing.T) {
 	})
 }
 
+// TestMonitor_StartRightAfterStopped checks that a Start sent as soon as the
+// stopped event arrives is accepted: the finished run is already cleared.
+func TestMonitor_StartRightAfterStopped(t *testing.T) {
+	e, ts := newPubSubServer(t)
+	st := liveMonitor(t, e, ts.URL, url.Values{"limit": {"1"}})
+	st.next(t, "stopped", 3*time.Second, nil)
+	token, body, code := startMonitor(t, e, url.Values{})
+	if code != http.StatusOK || token == "" {
+		t.Fatalf("Start right after stopped: status %d token %q body %s", code, token, body)
+	}
+}
+
 // TestMonitor_StopsWhenRequestEnds checks that cancelling the stream request
 // ends the run.
 func TestMonitor_StopsWhenRequestEnds(t *testing.T) {

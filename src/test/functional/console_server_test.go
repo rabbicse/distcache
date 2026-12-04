@@ -136,8 +136,15 @@ func TestConsoleServer_OnCallFindsSlowCommand(t *testing.T) {
 
 	// The Slow log page shows the SORT with the app's address.
 	body := web.waitPage("/server/slowlog", "SORT")
-	if want := app.Conn.LocalAddr().String(); !strings.Contains(body, want) {
-		t.Errorf("slow log lacks the app's address %s:\n%.800s", want, body)
+	want := app.Conn.LocalAddr().String()
+	found := false
+	for _, r := range strings.Split(body, "</tr>") {
+		if strings.Contains(r, "SORT") && strings.Contains(r, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no slow log row has both SORT and the app's address %s:\n%.800s", want, body)
 	}
 
 	// The Clients page shows the blocked client running blpop.

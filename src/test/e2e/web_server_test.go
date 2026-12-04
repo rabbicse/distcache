@@ -1,6 +1,7 @@
 // Web console Server pages end-to-end tests: the real distcache-server binary
 // serves the console (over its self-signed TLS in one test), a plain HTTP
 // client plays the browser, and go-redis plays the application.
+
 package e2e
 
 import (
@@ -221,6 +222,9 @@ func TestWebServer_ReplicationBothSides(t *testing.T) {
 	mb := openConsole(t, "http://127.0.0.1:"+strconv.Itoa(mwp))
 	rb := openConsole(t, "http://127.0.0.1:"+strconv.Itoa(rwp))
 
+	if got := infoField(t, replica.rc, "replication", "master_link_status"); got != "up" {
+		t.Fatalf("INFO master_link_status on the replica = %q, want up", got)
+	}
 	_, replicaPort := hostPort(replica.rc.Options().Addr)
 	_, masterPort := hostPort(master.rc.Options().Addr)
 	var page string

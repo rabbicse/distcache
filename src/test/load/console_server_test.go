@@ -138,6 +138,17 @@ func TestLoad_MonitorUnderLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Warm up for about a second so the runtime's one-time growth (connection
+	// buffers, goroutine stacks, caches) is in the baseline. The RSS here is the
+	// whole in-process server plus this load generator, not the console alone.
+	warmEnd := time.Now().Add(time.Second)
+	for time.Now().Before(warmEnd) {
+		for i := 0; i < keys; i++ {
+			if err := s.ctl.ok("SET", s.key("m", strconv.Itoa(i)), "0123456789abcdef"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	rssBefore, err := s.ctl.infoInt("memory", "used_memory_rss")
 	if err != nil {
 		t.Fatal(err)
@@ -203,12 +214,32 @@ poll:
 	if err := <-streamErr; err != nil {
 		t.Fatalf("monitor stream: %v", err)
 	}
+	// The limiter opens a window at its first event and admits 50 frames in
+	// it, so the exact cap holds per server window (see the limiter's unit
+	// test), not per wall-clock second. A one-second bucket overlaps at most
+	// two windows, and two adjacent buckets at most three.
 	peak := 0
 	for sec, n := range perSecond {
 		peak = max(peak, n)
-		if n > monitorLineCap {
-			t.Errorf("second %d carried %d line frames, want at most %d", sec, n, monitorLineCap)
+		t.Logf("monitor: second %d carried %d line frames", sec, n)
+		if n > 2*monitorLineCap {
+			t.Errorf("second %d carried %d line frames, want at most %d", sec, n, 2*monitorLineCap)
 		}
+		if n+perSecond[sec+1] > 3*monitorLineCap {
+			t.Errorf("seconds %d and %d carried %d line frames together, want at most %d", sec, sec+1, n+perSecond[sec+1], 3*monitorLineCap)
+		}
+	}
+	durSecs := int(cfg.duration / time.Second)
+	if maxTotal := monitorLineCap * (limit + 1); total > maxTotal {
+		t.Errorf("%d line frames in a run of %d s, want at most %d", total, limit, maxTotal)
+	}
+	// Lower bounds: under saturation the cap is reached, so the stream is
+	// neither silent nor throttled below it.
+	if peak < monitorLineCap/2 {
+		t.Errorf("peak %d lines per second, want at least %d under saturation", peak, monitorLineCap/2)
+	}
+	if minTotal := monitorLineCap / 2 * max(durSecs-1, 0); total < minTotal {
+		t.Errorf("%d line frames, want at least %d under saturation", total, minTotal)
 	}
 	t.Logf("monitor: %d line frames over %d seconds, peak %d lines per second, stream ended with %q", total, len(perSecond), peak, stopped)
 	if !strings.Contains(stopped, "time limit reached") {
@@ -224,7 +255,8 @@ poll:
 		t.Errorf("used_memory_rss grew by %d bytes, want less than %d", grew, monitorRSSBudget)
 	}
 
-	// The finished run is gone: the same session can start another one.
+	// The finished run is gone (the server clears it before it sends the
+	// stopped frame): the same session can start another one.
 	if _, err := lc.startMonitor("", "", 1); err != nil {
 		t.Errorf("Start after the run ended: %v", err)
 	}
