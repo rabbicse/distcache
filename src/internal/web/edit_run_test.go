@@ -245,3 +245,44 @@ func TestCloseSession_ClearsPending(t *testing.T) {
 		t.Fatal("pending plan survived closeSession")
 	}
 }
+
+// zsetRenamePlan builds a rename of member m to nm for a score printed as old.
+func zsetRenamePlan(t *testing.T, old, nm string) edit.Plan {
+	t.Helper()
+	p, err := edit.Build(edit.Change{Kind: edit.KindZsetRename, Key: "z",
+		Args: map[string]string{"member": "m", "newmember": nm}, Old: edit.Sum([]byte(old))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunPlan_ZsetRenameKeepsScore(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "ZADD", "z", "2.5", "m", "1", "other")
+	res, err := e.s.runPlan(pendingPlan{plan: zsetRenamePlan(t, "2.5", "n")})
+	if err != nil || res.Conflict || res.ServerErr != "" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "n").Str); got != "2.5" {
+		t.Fatalf("ZSCORE n = %q", got)
+	}
+	if v := dataDo(t, e.s, "ZSCORE", "z", "m"); !v.Null {
+		t.Fatal("old member still present")
+	}
+}
+
+func TestRunPlan_ZsetRenameKeepsLiteralPlaceholderName(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "ZADD", "z", "7", "m")
+	res, err := e.s.runPlan(pendingPlan{plan: zsetRenamePlan(t, "7", "<value>")})
+	if err != nil || res.Conflict || res.ServerErr != "" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "<value>").Str); got != "7" {
+		t.Fatalf("score of member <value> = %q, want 7", got)
+	}
+	if n := dataDo(t, e.s, "ZCARD", "z").Int; n != 1 {
+		t.Fatalf("ZCARD = %d", n)
+	}
+}

@@ -7,6 +7,7 @@ package web
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,15 +16,33 @@ import (
 	"github.com/rabbicse/distcache/src/internal/web/edit"
 )
 
+// maxStreamFormPairs is how many field/value pairs of a stream form are read;
+// one more than the builder allows, so an oversized form is refused instead
+// of silently cut.
+const maxStreamFormPairs = 33
+
 // editArgNames are the form fields copied into an edit.Change.
-var editArgNames = []string{"value", "field", "newfield", "seconds", "index", "end", "member", "newmember"}
+var editArgNames = formArgNames()
+
+// formArgNames lists the fixed form fields and the numbered stream pairs.
+func formArgNames() []string {
+	names := []string{"value", "field", "newfield", "seconds", "index", "end", "member", "newmember",
+		"score", "lon", "lat", "id", "element", "at", "oldttl", "oldtype", "newname", "replace", "type"}
+	for i := 1; i <= maxStreamFormPairs; i++ {
+		names = append(names, "field"+strconv.Itoa(i), "value"+strconv.Itoa(i))
+	}
+	return names
+}
 
 // lengthCommand maps the first word of an edit kind to the cheap command that
 // counts the elements of that collection.
-var lengthCommand = map[string]string{"hash": "HLEN", "list": "LLEN", "set": "SCARD"}
+var lengthCommand = map[string]string{"hash": "HLEN", "list": "LLEN", "set": "SCARD", "zset": "ZCARD"}
 
 // removalKinds are the kinds whose whole effect is deleting one element.
-var removalKinds = map[edit.Kind]bool{edit.KindHashDel: true, edit.KindListDel: true, edit.KindSetDel: true}
+var removalKinds = map[edit.Kind]bool{edit.KindHashDel: true, edit.KindListDel: true, edit.KindSetDel: true, edit.KindZsetDel: true}
+
+// renameExistsText is shown when RENAMENX finds the target name taken.
+const renameExistsText = "a key with that name already exists"
 
 // editConfirmView is the data of the edit-confirm fragment.
 type editConfirmView struct {
@@ -34,6 +53,8 @@ type editConfirmView struct {
 	Link string
 	// LastElement warns that the key will be deleted.
 	LastElement bool
+	// Replaces warns that RENAME will overwrite an existing key.
+	Replaces bool
 }
 
 // editMessage is the data of the edit-message and edit-conflict fragments.
@@ -80,12 +101,19 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusServiceUnavailable, "edit-message", editMessage{Text: "No server session"})
 		return
 	}
-	key, err := decodeKey(r.PostFormValue("k"))
-	if err != nil || r.PostFormValue("k") == "" {
-		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Invalid key parameter"})
-		return
+	kind := edit.Kind(r.PostFormValue("kind"))
+	var key string
+	if kind == edit.KindCreate {
+		// The new key's name is typed into the form, not carried encoded.
+		key = r.PostFormValue("keyname")
+	} else {
+		var err error
+		if key, err = decodeKey(r.PostFormValue("k")); err != nil || r.PostFormValue("k") == "" {
+			c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Invalid key parameter"})
+			return
+		}
 	}
-	ch := edit.Change{Kind: edit.Kind(r.PostFormValue("kind")), Key: key, Args: map[string]string{},
+	ch := edit.Change{Kind: kind, Key: key, Args: map[string]string{},
 		Old: r.PostFormValue("oldsum"), Nonce: randomToken()}
 	total := 0
 	for _, n := range editArgNames {
@@ -114,6 +142,7 @@ func (c *Console) handleEditSave(w http.ResponseWriter, r *http.Request) {
 	if plan.RemovesElement && removalKinds[plan.Kind] {
 		view.LastElement = c.isLastElement(s, db, plan)
 	}
+	view.Replaces = plan.Kind == edit.KindRename && plan.Commands[0][0] == "RENAME"
 	view.ID = s.putPending(plan, db, time.Now())
 	c.renderFragment(w, "edit-confirm", view)
 }
@@ -165,7 +194,27 @@ func (c *Console) handleEditConfirm(w http.ResponseWriter, r *http.Request) {
 		c.editMsg(w, http.StatusUnprocessableEntity, "edit-message", editMessage{Text: res.ServerErr})
 		return
 	}
-	c.renderEdited(w, s, pp.plan.Key)
+	if renameRefused(pp.plan, res) {
+		c.editMsg(w, http.StatusUnprocessableEntity, "edit-message", editMessage{Text: renameExistsText})
+		return
+	}
+	c.renderEdited(w, s, shownKey(pp.plan))
+}
+
+// renameRefused reports whether p was a RENAMENX whose target name was taken
+// (it replies 0 and changes nothing).
+func renameRefused(p edit.Plan, res editResult) bool {
+	return p.Kind == edit.KindRename && p.Commands[0][0] == "RENAMENX" &&
+		len(res.Replies) == 1 && res.Replies[0].Type == ':' && res.Replies[0].Int == 0
+}
+
+// shownKey is the key the page should show after p ran: the new name after a
+// rename, otherwise the plan's key.
+func shownKey(p edit.Plan) string {
+	if p.Kind == edit.KindRename {
+		return p.Commands[0][2]
+	}
+	return p.Key
 }
 
 // renderEdited answers a successful confirm with the whole key view, which
@@ -179,4 +228,121 @@ func (c *Console) renderEdited(w http.ResponseWriter, s *session, key string) {
 		return
 	}
 	c.renderFragment(w, "key", kv)
+}
+
+// findView is the data of the find-result fragment: at most one row, for the
+// type of the key, or the name that was not found.
+type findView struct {
+	// Miss is the displayable name that was not found; empty when a row is set.
+	Miss string
+	Hash []hashRow
+	Set  []setRow
+	Zset []zsetRow
+	// Geo is true when the sorted set is a geo index.
+	Geo bool
+}
+
+// handleKeyFind looks one hash field, set member or sorted-set member up by
+// name with HGET, SISMEMBER or ZSCORE, however large the key is, and renders
+// its editable row.
+func (c *Console) handleKeyFind(w http.ResponseWriter, r *http.Request) {
+	s := sessionOf(r)
+	if s == nil || s.data == nil {
+		c.editMsg(w, http.StatusServiceUnavailable, "edit-message", editMessage{Text: "No server session"})
+		return
+	}
+	qs := r.URL.Query()
+	key, err := decodeKey(qs.Get("k"))
+	if err != nil || qs.Get("k") == "" {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Invalid key parameter"})
+		return
+	}
+	member := qs.Get("name")
+	if member == "" {
+		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "Type a name to find"})
+		return
+	}
+	fv, err := c.findRow(s, key, member)
+	if err != nil {
+		c.log.Warn("web key find", "err", err)
+		c.editMsg(w, http.StatusInternalServerError, "edit-message", editMessage{Text: "Could not look that up"})
+		return
+	}
+	c.renderFragment(w, "find-result", fv)
+}
+
+// findRow reads the element called name of the collection at key.
+func (c *Console) findRow(s *session, key, name string) (findView, error) {
+	miss := findView{Miss: displayName(name)}
+	t, err := s.doOK("TYPE", key)
+	if err != nil {
+		return miss, err
+	}
+	nameVal := resp.Value{Type: '$', Str: []byte(name)}
+	switch string(t.Str) {
+	case "hash":
+		v, err := s.doOK("HGET", key, name)
+		if err != nil || v.Null || v.Type == '_' {
+			return miss, err
+		}
+		return findView{Hash: []hashRow{newHashRow(key, nameVal, v)}}, nil
+	case "set":
+		v, err := s.doOK("SISMEMBER", key, name)
+		if err != nil || v.Int != 1 {
+			return miss, err
+		}
+		return findView{Set: []setRow{newSetRow(key, nameVal)}}, nil
+	case "zset":
+		return findZsetRow(s, key, name, miss)
+	}
+	return miss, nil
+}
+
+// findZsetRow reads one sorted-set member with its rank and, for a geo key,
+// its position.
+func findZsetRow(s *session, key, name string, miss findView) (findView, error) {
+	sc, err := s.doOK("ZSCORE", key, name)
+	if err != nil || sc.Null || sc.Type == '_' {
+		return miss, err
+	}
+	rk, err := s.doOK("ZREVRANK", key, name)
+	if err != nil || rk.Type != ':' {
+		return miss, err
+	}
+	row, ok := newZsetRow(key, int(rk.Int)+1, resp.Value{Type: '$', Str: []byte(name)}, sc)
+	if !ok {
+		return miss, nil
+	}
+	zv := &zsetView{Rows: []zsetRow{row}}
+	geo, err := isGeo(s, key)
+	if err != nil {
+		return miss, err
+	}
+	if geo {
+		if err := fillGeo(s, zv, key, []string{name}); err != nil {
+			return miss, err
+		}
+	}
+	return findView{Zset: zv.Rows, Geo: zv.Geo}, nil
+}
+
+// newKeyView is the data of the new-key form.
+type newKeyView struct {
+	// Types are the key types the form can create, in display order.
+	Types []string
+}
+
+// newKeyTypes are the types the new-key form offers.
+var newKeyTypes = []string{"string", "hash", "list", "set", "zset", "stream", "hll"}
+
+// handleKeysNew renders the new-key form, which posts to /key/edit.
+func (c *Console) handleKeysNew(w http.ResponseWriter, r *http.Request) {
+	s := sessionOf(r)
+	if s == nil || s.data == nil {
+		c.renderError(w, http.StatusServiceUnavailable, "No server session")
+		return
+	}
+	p := page{Title: "New key", Active: "keys", Insecure: c.insecure(), NewKey: &newKeyView{Types: newKeyTypes}}
+	p.setSession(s)
+	c.render(w, http.StatusOK, "layout.html", p)
 }

@@ -29,6 +29,20 @@ const (
 	KindSetAdd          Kind = "set-add"           // member
 	KindSetRename       Kind = "set-rename"        // member, newmember
 	KindSetDel          Kind = "set-del"           // member
+	KindZsetScore       Kind = "zset-score"        // member, score
+	KindZsetRename      Kind = "zset-rename"       // member, newmember
+	KindZsetAdd         Kind = "zset-add"          // member, score
+	KindZsetDel         Kind = "zset-del"          // member
+	KindGeoMove         Kind = "geo-move"          // member, lon, lat
+	KindGeoAdd          Kind = "geo-add"           // member, lon, lat
+	KindStreamAdd       Kind = "stream-add"        // field1..fieldN, value1..valueN (N <= 32)
+	KindStreamDel       Kind = "stream-del"        // id
+	KindHLLAdd          Kind = "hll-add"           // element
+	KindTTLSet          Kind = "ttl-set"           // oldttl, then seconds or at (Unix seconds)
+	KindTTLRemove       Kind = "ttl-remove"        // (none)
+	KindRename          Kind = "rename"            // newname, replace ("on" or "")
+	KindDelete          Kind = "delete"            // oldtype
+	KindCreate          Kind = "create"            // type, the first element's args, optional seconds
 )
 
 // GuardMode selects how a Guard's Read reply is checked.
@@ -65,8 +79,9 @@ type Change struct {
 // WATCH/MULTI, and the guard checked first.
 //
 // KindHashRenameField cannot know the field's value, so its first command
-// carries the placeholder "<value>" as the HSET value; the caller replaces it
-// with the reply of the HGET guard read before running the commands.
+// carries the placeholder "<value>" as the HSET value; KindZsetRename likewise
+// carries it as the ZADD score. The caller replaces it with the reply of the
+// guard read before running the commands.
 type Plan struct {
 	Kind           Kind
 	Key            string
@@ -122,6 +137,20 @@ var builders = map[Kind]func(Change) (Plan, error){
 	KindSetAdd:          buildSetAdd,
 	KindSetRename:       buildSetRename,
 	KindSetDel:          buildSetDel,
+	KindZsetScore:       buildZsetScore,
+	KindZsetRename:      buildZsetRename,
+	KindZsetAdd:         buildZsetAdd,
+	KindZsetDel:         buildZsetDel,
+	KindGeoMove:         buildGeoMove,
+	KindGeoAdd:          buildGeoAdd,
+	KindStreamAdd:       buildStreamAdd,
+	KindStreamDel:       buildStreamDel,
+	KindHLLAdd:          buildHLLAdd,
+	KindTTLSet:          buildTTLSet,
+	KindTTLRemove:       buildTTLRemove,
+	KindRename:          buildRename,
+	KindDelete:          buildDelete,
+	KindCreate:          buildCreate,
 }
 
 // invalid returns an ErrInvalid wrapped with a formatted reason.

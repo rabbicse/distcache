@@ -302,3 +302,293 @@ func TestEdit_UneditableRowLinksToConsole(t *testing.T) {
 		t.Fatalf("binary row: %s", body)
 	}
 }
+
+// oldSumRe finds the checksum a row's edit form carries.
+var oldSumRe = regexp.MustCompile(`name="oldsum" value="([^"]+)"`)
+
+// confirmOK saves form for key, confirms it and fails the test on any refusal.
+func (e *consoleEnv) confirmOK(t *testing.T, key string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	rec, id := e.saveEdit(t, key, form)
+	if id == "" {
+		t.Fatalf("save %v: %d %s", form, rec.Code, rec.Body)
+	}
+	rec = e.confirm(t, id)
+	if rec.Code != 200 {
+		t.Fatalf("confirm %v: %d %s", form, rec.Code, rec.Body)
+	}
+	return rec
+}
+
+func TestEdit_FindByNameLargeHash(t *testing.T) {
+	e := newConsoleEnv(t)
+	args := []string{"HSET", "big"}
+	for i := 0; i < 20000; i++ {
+		args = append(args, "f"+strconv.Itoa(i), "v"+strconv.Itoa(i))
+	}
+	dataDo(t, e.s, args...)
+	page := getBody(e, "/key?k="+encodeKey("big"))
+	if !strings.Contains(page, `hx-get="/key/find"`) {
+		t.Fatal("hash page has no find box")
+	}
+	body := getBody(e, "/key/find?k="+encodeKey("big")+"&name=f19999")
+	if !strings.Contains(body, "data-edit-open") || !strings.Contains(body, "f19999") || !strings.Contains(body, `value="hash-set"`) {
+		t.Fatalf("find: %s", body)
+	}
+	m := oldSumRe.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("found row has no oldsum")
+	}
+	e.confirmOK(t, "big", url.Values{"kind": {"hash-set"}, "field": {"f19999"}, "value": {"changed"}, "oldsum": {m[1]}})
+	if got := hget(t, e.s, "big", "f19999"); got != "changed" {
+		t.Fatalf("HGET = %q", got)
+	}
+	if body := getBody(e, "/key/find?k="+encodeKey("big")+"&name=nope"); !strings.Contains(body, "Not found: nope") {
+		t.Fatalf("miss: %s", body)
+	}
+}
+
+func TestEdit_FindSetAndZset(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SADD", "s", "a", "b")
+	dataDo(t, e.s, "ZADD", "z", "1.5", "one", "2", "two")
+	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=b"); !strings.Contains(body, `value="set-rename"`) {
+		t.Fatalf("set find: %s", body)
+	}
+	if body := getBody(e, "/key/find?k="+encodeKey("s")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
+		t.Fatalf("set miss: %s", body)
+	}
+	body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=one")
+	if !strings.Contains(body, `value="zset-score"`) || !strings.Contains(body, sumOf("1.5")) {
+		t.Fatalf("zset find: %s", body)
+	}
+	if body := getBody(e, "/key/find?k="+encodeKey("z")+"&name=zz"); !strings.Contains(body, "Not found: zz") {
+		t.Fatalf("zset miss: %s", body)
+	}
+	for _, k := range []string{"s", "z"} {
+		if page := getBody(e, "/key?k="+encodeKey(k)); !strings.Contains(page, `hx-get="/key/find"`) {
+			t.Fatalf("%s page has no find box", k)
+		}
+	}
+}
+
+func TestEdit_ZsetFlows(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "ZADD", "z", "1.5", "a", "3", "b")
+	page := getBody(e, "/key?k="+encodeKey("z"))
+	if !strings.Contains(page, `name="oldsum" value="`+sumOf("1.5")+`"`) {
+		t.Fatalf("zset page lacks the score checksum: %s", page)
+	}
+	e.confirmOK(t, "z", url.Values{"kind": {"zset-score"}, "member": {"a"}, "score": {"9"}, "oldsum": {sumOf("1.5")}})
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "a").Str); got != "9" {
+		t.Fatalf("score = %q", got)
+	}
+	e.confirmOK(t, "z", url.Values{"kind": {"zset-rename"}, "member": {"b"}, "newmember": {"c"}, "oldsum": {sumOf("3")}})
+	if got := string(dataDo(t, e.s, "ZSCORE", "z", "c").Str); got != "3" {
+		t.Fatalf("renamed score = %q", got)
+	}
+	e.confirmOK(t, "z", url.Values{"kind": {"zset-add"}, "member": {"d"}, "score": {"0.5"}})
+	e.confirmOK(t, "z", url.Values{"kind": {"zset-del"}, "member": {"d"}})
+	if n := dataDo(t, e.s, "ZCARD", "z").Int; n != 2 {
+		t.Fatalf("ZCARD = %d", n)
+	}
+	_, id := e.saveEdit(t, "z", url.Values{"kind": {"zset-score"}, "member": {"a"}, "score": {"1"}, "oldsum": {sumOf("9")}})
+	dataDo(t, e.s, "ZADD", "z", "10", "a")
+	if rec := e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("stale zset-score: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestEdit_GeoMoveAndAdd(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "GEOADD", "g", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania")
+	score := string(dataDo(t, e.s, "ZSCORE", "g", "Palermo").Str)
+	page := getBody(e, "/key?k="+encodeKey("g"))
+	if !strings.Contains(page, `value="geo-move"`) || !strings.Contains(page, `value="geo-add"`) {
+		t.Fatalf("geo page lacks forms: %s", page)
+	}
+	e.confirmOK(t, "g", url.Values{"kind": {"geo-move"}, "member": {"Palermo"}, "lon": {"14"}, "lat": {"38"}, "oldsum": {sumOf(score)}})
+	e.confirmOK(t, "g", url.Values{"kind": {"geo-add"}, "member": {"Rome"}, "lon": {"12.5"}, "lat": {"41.9"}})
+	if n := dataDo(t, e.s, "ZCARD", "g").Int; n != 3 {
+		t.Fatalf("ZCARD = %d", n)
+	}
+}
+
+func TestEdit_RenameNoReplace(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SET", "a", "1")
+	dataDo(t, e.s, "SET", "b", "2")
+	rec, id := e.saveEdit(t, "a", url.Values{"kind": {"rename"}, "newname": {"b"}})
+	if !strings.Contains(rec.Body.String(), "RENAMENX a b") || strings.Contains(rec.Body.String(), "This replaces the existing key.") {
+		t.Fatalf("save: %s", rec.Body)
+	}
+	rec = e.confirm(t, id)
+	body := rec.Body.String()
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "a key with that name already exists") || strings.Contains(body, "ERR") {
+		t.Fatalf("confirm: %d %s", rec.Code, body)
+	}
+	if got := string(dataDo(t, e.s, "GET", "b").Str); got != "2" {
+		t.Fatalf("b = %q, was overwritten", got)
+	}
+	rec, id = e.saveEdit(t, "a", url.Values{"kind": {"rename"}, "newname": {"b"}, "replace": {"on"}})
+	body = rec.Body.String()
+	if !strings.Contains(body, "RENAME a b") || !strings.Contains(body, "This replaces the existing key.") {
+		t.Fatalf("replace panel: %s", body)
+	}
+	if rec = e.confirm(t, id); rec.Code != 200 {
+		t.Fatalf("replace confirm: %d %s", rec.Code, rec.Body)
+	}
+	if got := string(dataDo(t, e.s, "GET", "b").Str); got != "1" {
+		t.Fatalf("b = %q", got)
+	}
+	if v := dataDo(t, e.s, "EXISTS", "a"); v.Int != 0 {
+		t.Fatal("a still exists")
+	}
+	_, id = e.saveEdit(t, "b", url.Values{"kind": {"rename"}, "newname": {"c"}})
+	rec = e.confirm(t, id)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `data-viewer="string"`) {
+		t.Fatalf("plain rename should show the new key: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestEdit_CreateExistingIsConflict(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SET", "taken", "x")
+	_, id := e.saveEdit(t, "", url.Values{"kind": {"create"}, "keyname": {"taken"}, "type": {"string"}, "value": {"y"}})
+	if id == "" {
+		t.Fatal("no confirm id")
+	}
+	rec := e.confirm(t, id)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened it, reload") {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if got := string(dataDo(t, e.s, "GET", "taken").Str); got != "x" {
+		t.Fatalf("existing key overwritten: %q", got)
+	}
+}
+
+func TestEdit_CreateEveryType(t *testing.T) {
+	e := newConsoleEnv(t)
+	tests := []struct {
+		typ  string
+		form url.Values
+		want string
+	}{
+		{"string", url.Values{"value": {"v"}}, "string"},
+		{"hash", url.Values{"field": {"f"}, "value": {"v"}}, "hash"},
+		{"list", url.Values{"value": {"v"}}, "list"},
+		{"set", url.Values{"member": {"m"}}, "set"},
+		{"zset", url.Values{"member": {"m"}, "score": {"1"}}, "zset"},
+		{"stream", url.Values{"field1": {"a"}, "value1": {"1"}, "field2": {""}, "value2": {""}}, "stream"},
+		{"hll", url.Values{"element": {"e"}}, "string"},
+	}
+	for _, tc := range tests {
+		name := "new-" + tc.typ
+		tc.form.Set("kind", "create")
+		tc.form.Set("keyname", name)
+		tc.form.Set("type", tc.typ)
+		tc.form.Set("seconds", "600")
+		rec := e.confirmOK(t, "", tc.form)
+		if !strings.Contains(rec.Body.String(), `data-viewer="`) {
+			t.Fatalf("%s: confirm did not show the key: %s", tc.typ, rec.Body)
+		}
+		if got := string(dataDo(t, e.s, "TYPE", name).Str); got != tc.want {
+			t.Fatalf("%s: TYPE = %q", tc.typ, got)
+		}
+		if ttl := dataDo(t, e.s, "TTL", name).Int; ttl <= 0 || ttl > 600 {
+			t.Fatalf("%s: TTL = %d", tc.typ, ttl)
+		}
+	}
+	if body := getBody(e, "/key?k="+encodeKey("new-hll")); !strings.Contains(body, `data-viewer="hll"`) {
+		t.Fatal("created hll is not shown as HyperLogLog")
+	}
+}
+
+func TestEdit_NewKeyForm(t *testing.T) {
+	e := newConsoleEnv(t)
+	body := getBody(e, "/keys/new")
+	for _, want := range []string{`name="keyname"`, `value="create"`, `data-new-key-for="zset"`, `id="edit-panel"`, `class="key-page`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("new-key page lacks %s", want)
+		}
+	}
+	if !strings.Contains(getBody(e, "/keys"), `href="/keys/new"`) {
+		t.Fatal("key list has no New key link")
+	}
+}
+
+func TestEdit_TTLSetAndRemove(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "SET", "k", "v")
+	page := getBody(e, "/key?k="+encodeKey("k"))
+	if !strings.Contains(page, `name="oldttl" value="persistent"`) || strings.Contains(page, `value="ttl-remove"`) {
+		t.Fatalf("persistent key page: %s", page)
+	}
+	e.confirmOK(t, "k", url.Values{"kind": {"ttl-set"}, "seconds": {"300"}, "oldttl": {"persistent"}})
+	if ttl := dataDo(t, e.s, "TTL", "k").Int; ttl <= 0 || ttl > 300 {
+		t.Fatalf("TTL = %d", ttl)
+	}
+	if page := getBody(e, "/key?k="+encodeKey("k")); !strings.Contains(page, `name="oldttl" value="expiring"`) || !strings.Contains(page, `value="ttl-remove"`) {
+		t.Fatal("expiring key page lacks the remove form")
+	}
+	_, id := e.saveEdit(t, "k", url.Values{"kind": {"ttl-set"}, "seconds": {"10"}, "oldttl": {"persistent"}})
+	if rec := e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("stale TTL state: %d %s", rec.Code, rec.Body)
+	}
+	e.confirmOK(t, "k", url.Values{"kind": {"ttl-remove"}})
+	if ttl := dataDo(t, e.s, "TTL", "k").Int; ttl != -1 {
+		t.Fatalf("TTL = %d after PERSIST", ttl)
+	}
+	rec, id := e.saveEdit(t, "k", url.Values{"kind": {"ttl-set"}, "seconds": {"0"}, "oldttl": {"persistent"}})
+	if id != "" || rec.Code != http.StatusBadRequest {
+		t.Fatalf("seconds 0: %d %s", rec.Code, rec.Body)
+	}
+	rec = e.confirmOK(t, "k", url.Values{"kind": {"ttl-set"}, "at": {"1"}, "oldttl": {"persistent"}})
+	if !strings.Contains(rec.Body.String(), "no longer exists") {
+		t.Fatalf("EXPIREAT in the past should delete the key: %s", rec.Body)
+	}
+}
+
+func TestEdit_StreamAddAndDelete(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "XADD", "x", "1-1", "a", "1")
+	rec := e.confirmOK(t, "x", url.Values{"kind": {"stream-add"}, "field1": {"b"}, "value1": {"2"}, "field2": {""}, "value2": {""}})
+	if !strings.Contains(rec.Body.String(), "b=2") {
+		t.Fatalf("new entry not shown: %s", rec.Body)
+	}
+	if n := dataDo(t, e.s, "XLEN", "x").Int; n != 2 {
+		t.Fatalf("XLEN = %d", n)
+	}
+	if page := getBody(e, "/key?k="+encodeKey("x")); !strings.Contains(page, `name="id" value="1-1"`) {
+		t.Fatal("stream page has no delete form for 1-1")
+	}
+	e.confirmOK(t, "x", url.Values{"kind": {"stream-del"}, "id": {"1-1"}})
+	if n := dataDo(t, e.s, "XLEN", "x").Int; n != 1 {
+		t.Fatalf("XLEN = %d after XDEL", n)
+	}
+	_, id := e.saveEdit(t, "x", url.Values{"kind": {"stream-del"}, "id": {"1-1"}})
+	if rec := e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("second delete: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestEdit_HLLAddAndDeleteKey(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "PFADD", "p", "a")
+	page := getBody(e, "/key?k="+encodeKey("p"))
+	if !strings.Contains(page, `value="hll-add"`) {
+		t.Fatal("hll page has no add form")
+	}
+	e.confirmOK(t, "p", url.Values{"kind": {"hll-add"}, "element": {"b"}})
+	if n := dataDo(t, e.s, "PFCOUNT", "p").Int; n != 2 {
+		t.Fatalf("PFCOUNT = %d", n)
+	}
+	_, id := e.saveEdit(t, "p", url.Values{"kind": {"delete"}, "oldtype": {"hash"}})
+	if rec := e.confirm(t, id); rec.Code != http.StatusConflict {
+		t.Fatalf("delete with the wrong type: %d", rec.Code)
+	}
+	rec := e.confirmOK(t, "p", url.Values{"kind": {"delete"}, "oldtype": {"string"}})
+	if !strings.Contains(rec.Body.String(), "no longer exists") || dataDo(t, e.s, "EXISTS", "p").Int != 0 {
+		t.Fatalf("key not deleted: %s", rec.Body)
+	}
+}

@@ -26,7 +26,8 @@ type editResult struct {
 // MULTI, to simulate a write from another client.
 var afterGuardHook func()
 
-// renamePlaceholder is the value edit.Build leaves in a hash field rename.
+// renamePlaceholder is the value edit.Build leaves in a hash field or sorted
+// set member rename.
 const renamePlaceholder = "<value>"
 
 // isErrReply reports whether v is a Redis error reply.
@@ -41,7 +42,7 @@ func guardHolds(g edit.Guard, v resp.Value) bool {
 	case edit.GuardNone:
 		return true
 	case edit.GuardSum:
-		if v.Null || (v.Type != '$' && v.Type != '+' && v.Type != '=') {
+		if v.Null || (v.Type != '$' && v.Type != '+' && v.Type != '=' && v.Type != ',') {
 			return false
 		}
 		return edit.Sum(v.Str) == g.Sum
@@ -80,15 +81,23 @@ func replyEmpty(v resp.Value) bool {
 }
 
 // planCommands returns the plan's commands with the guard reply substituted
-// for the placeholder of a hash field rename: only the value argument of its
-// HSET, never a field or value the user typed.
+// for the placeholder of a hash field or sorted set member rename: only the
+// value argument of the HSET (index 3) or the score argument of the ZADD
+// (index 2), never a field, member or value the user typed.
 func planCommands(p edit.Plan, guard resp.Value) [][]string {
 	cmds := make([][]string, len(p.Commands))
 	for i, c := range p.Commands {
 		cmds[i] = c
-		if p.Kind == edit.KindHashRenameField && len(c) == 4 && strings.EqualFold(c[0], "HSET") && c[3] == renamePlaceholder {
+		at := -1
+		switch {
+		case p.Kind == edit.KindHashRenameField && len(c) == 4 && strings.EqualFold(c[0], "HSET"):
+			at = 3
+		case p.Kind == edit.KindZsetRename && len(c) == 4 && strings.EqualFold(c[0], "ZADD"):
+			at = 2
+		}
+		if at >= 0 && c[at] == renamePlaceholder {
 			cp := append([]string(nil), c...)
-			cp[3] = string(guard.Str)
+			cp[at] = string(guard.Str)
 			cmds[i] = cp
 		}
 	}

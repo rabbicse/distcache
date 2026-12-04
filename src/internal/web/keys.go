@@ -350,6 +350,8 @@ type keyView struct {
 	Header keyHeader
 	// Name is the displayable key name; TypeClass the badge colour class.
 	Name, TypeClass string
+	// K is the encoded key name for the key-level edit forms.
+	K string
 	// Empty marks a blank key name, shown as a placeholder label.
 	Empty      bool
 	TTLText    string
@@ -363,6 +365,15 @@ type keyView struct {
 	Zset   *zsetView
 	Stream *streamView
 	HLL    *hllView
+}
+
+// TTLState is "expiring" when the key has an expiry and "persistent" when not;
+// edit guards compare it against the live key.
+func (kv *keyView) TTLState() string {
+	if kv.Header.TTLms >= 0 {
+		return "expiring"
+	}
+	return "persistent"
 }
 
 // keyQuery carries the paging parameters of a key page request.
@@ -451,7 +462,7 @@ func (c *Console) buildKeyView(s *session, q keyQuery) (*keyView, int, string) {
 		return nil, http.StatusNotFound, "Key not found; it may have expired or been deleted"
 	}
 	kv := &keyView{
-		Header: h, Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
+		Header: h, K: encodeKey(key), Name: displayName(key), Empty: isBlankName(key), TypeClass: typeColor(h.Type), Viewer: h.Type,
 		TTLText: formatTTL(h.TTLms), CountLabel: "Elements",
 	}
 	if h.Type == "string" {
@@ -675,6 +686,8 @@ type hashRow struct {
 	// the row round-trips through a form.
 	FieldRaw, Raw, OldSum string
 	CanEdit, CanDelete    bool
+	// K is the encoded key name for the row's edit forms.
+	K string
 	// ConsoleLink opens HGET for the row in the console; shown when it cannot be edited.
 	ConsoleLink string
 }
@@ -758,6 +771,18 @@ func sortPairs(flat []resp.Value) {
 	copy(flat, out)
 }
 
+// newHashRow builds the viewer row for one field and value of key.
+func newHashRow(key string, field, val resp.Value) hashRow {
+	text, bin := cellText(val)
+	raw, name := string(val.Str), string(field.Str)
+	nameOK := formSafeName(name)
+	return hashRow{
+		Field: displayName(name), Value: text, Binary: bin, FieldRaw: name, Raw: raw, OldSum: edit.Sum(val.Str),
+		CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin), K: encodeKey(key),
+		ConsoleLink: consoleLink([]string{"HGET", key, name}),
+	}
+}
+
 // loadHash reads one page of fields.
 func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 	var elems []resp.Value
@@ -778,17 +803,9 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 	}
 	var items []barItem
 	for i := 0; i+1 < len(elems); i += 2 {
-		f := displayName(string(elems[i].Str))
-		text, bin := cellText(elems[i+1])
-		raw, field := string(elems[i+1].Str), string(elems[i].Str)
-		nameOK := formSafeName(field)
-		hv.Rows = append(hv.Rows, hashRow{
-			Field: f, Value: text, Binary: bin, FieldRaw: field, Raw: raw, OldSum: edit.Sum(elems[i+1].Str),
-			CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin),
-			ConsoleLink: consoleLink([]string{"HGET", h.Key, field}),
-		})
+		hv.Rows = append(hv.Rows, newHashRow(h.Key, elems[i], elems[i+1]))
 		items = append(items, barItem{
-			Label: f, Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
+			Label: displayName(string(elems[i].Str)), Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
 			Value: float64(len(elems[i+1].Str)), Class: typeColor("hash"),
 		})
 	}
@@ -866,8 +883,21 @@ type setRow struct {
 	// whether it round-trips through a form.
 	Raw, OldSum string
 	CanEdit     bool
+	// K is the encoded key name for the row's edit forms.
+	K string
 	// ConsoleLink opens SISMEMBER for the row in the console.
 	ConsoleLink string
+}
+
+// newSetRow builds the viewer row for one member of key.
+func newSetRow(key string, member resp.Value) setRow {
+	text, bin := cellText(member)
+	m := string(member.Str)
+	return setRow{
+		Member: text, Binary: bin, Raw: m, OldSum: edit.Sum(member.Str), K: encodeKey(key),
+		CanEdit:     formSafeName(m) && editableText(m, bin),
+		ConsoleLink: consoleLink([]string{"SISMEMBER", key, m}),
+	}
 }
 
 // setView is the set viewer: a member table, plus a random sample on page 1.
@@ -900,12 +930,7 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		}
 	}
 	for _, e := range elems {
-		text, bin := cellText(e)
-		sv.Rows = append(sv.Rows, setRow{
-			Member: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
-			CanEdit:     formSafeName(string(e.Str)) && editableText(string(e.Str), bin),
-			ConsoleLink: consoleLink([]string{"SISMEMBER", h.Key, string(e.Str)}),
-		})
+		sv.Rows = append(sv.Rows, newSetRow(h.Key, e))
 	}
 	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
 		v, err := s.doOK("SRANDMEMBER", h.Key, setSampleSize)

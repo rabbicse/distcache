@@ -3,6 +3,7 @@
   <pre class="mono edit-commands">{{range .Commands}}{{.}}
 {{end}}</pre>
   {{if .LastElement}}<p class="edit-warn">This removes the last element, so the key will be deleted.</p>{{end}}
+  {{if .Replaces}}<p class="edit-warn">This replaces the existing key.</p>{{end}}
   {{if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
   <form class="edit-actions" hx-post="/key/confirm" hx-target="#edit-panel" hx-swap="innerHTML">
     <input type="hidden" name="id" value="{{.ID}}">
@@ -20,3 +21,37 @@
 {{define "edit-open"}}<button type="button" class="secondary" data-edit-open>Edit</button>{{end}}
 
 {{define "edit-cancel"}}<button type="button" class="secondary" data-edit-cancel>Cancel</button>{{end}}
+
+{{define "find-result"}}{{if .Miss}}<p class="muted find-miss">Not found: {{.Miss}}</p>
+{{else if .Hash}}<table class="key-table"><tbody>{{range .Hash}}{{template "hash-row" .}}{{end}}</tbody></table>
+{{else if .Set}}<table class="key-table"><tbody>{{range .Set}}{{template "set-row" .}}{{end}}</tbody></table>
+{{else if .Zset}}<table class="key-table"><tbody>{{range .Zset}}{{template "zset-row" .}}{{end}}</tbody></table>{{end}}{{end}}
+
+{{define "newkey"}}<section class="key-page new-key">
+  <p><a href="/keys">&larr; All keys</a></p>
+  <h2>New key</h2>
+  <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
+  <form class="new-key-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML">
+    <input type="hidden" name="kind" value="create">
+    <div class="edit-add">
+      <label>Key name <input name="keyname" class="mono" required autocomplete="off" spellcheck="false"></label>
+      <label>Type <select name="type" data-new-key-type>{{range $i, $t := .Types}}<option value="{{$t}}"{{if eq $i 0}} selected{{end}}>{{$t}}</option>{{end}}</select></label>
+      <label>Expire after seconds (optional) <input name="seconds" class="mono" inputmode="numeric"></label>
+    </div>
+    <fieldset class="edit-add" data-new-key-for="string"><legend>First value</legend>
+      <label>Value <textarea name="value" rows="3" class="mono"></textarea></label></fieldset>
+    <fieldset class="edit-add" data-new-key-for="hash" hidden disabled><legend>First field</legend>
+      <label>Field <input name="field" class="mono"></label><label>Value <input name="value" class="mono"></label></fieldset>
+    <fieldset class="edit-add" data-new-key-for="list" hidden disabled><legend>First element</legend>
+      <label>Value <input name="value" class="mono"></label></fieldset>
+    <fieldset class="edit-add" data-new-key-for="set" hidden disabled><legend>First member</legend>
+      <label>Member <input name="member" class="mono"></label></fieldset>
+    <fieldset class="edit-add" data-new-key-for="zset" hidden disabled><legend>First member</legend>
+      <label>Member <input name="member" class="mono"></label><label>Score <input name="score" class="mono" inputmode="decimal"></label></fieldset>
+    <fieldset class="edit-add" data-new-key-for="stream" hidden disabled><legend>First entry</legend>
+      {{template "stream-pairs"}}</fieldset>
+    <fieldset class="edit-add" data-new-key-for="hll" hidden disabled><legend>First element</legend>
+      <label>Element <input name="element" class="mono"></label></fieldset>
+    <p><button type="submit">Save</button></p>
+  </form>
+</section>{{end}}

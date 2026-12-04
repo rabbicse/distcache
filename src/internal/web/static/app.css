@@ -229,3 +229,12 @@ button.secondary { background: var(--surface); color: var(--text); border: 1px s
 .edit-commands { margin: 6px 0; padding: 8px 10px; background: var(--bg); border-radius: 6px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .edit-warn { color: #fbbf24; }
 .edit-actions { display: flex; gap: 10px; }
+.find-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 14px 0 6px; }
+.find-form label { display: grid; gap: 2px; color: var(--muted); font-size: 0.85rem; }
+.find-form input, .edit-form input:not([type=hidden]), .edit-add select, .new-key-form select { padding: 6px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.find-result:empty { display: none; }
+.key-ops { display: flex; flex-wrap: wrap; gap: 6px 24px; }
+.new-key-form fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; }
+.new-key-form textarea { width: 100%; }
+.button-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.edit-add .check { display: flex; align-items: center; gap: 6px; }

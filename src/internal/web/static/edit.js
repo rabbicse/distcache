@@ -40,6 +40,18 @@
     if (owner) setEditing(owner, false);
   });
 
+  // The new-key form shows only the first-element fields of the chosen type.
+  // A hidden fieldset is also disabled, so its fields are not submitted.
+  document.addEventListener("change", function (e) {
+    var sel = e.target instanceof Element ? e.target.closest("[data-new-key-type]") : null;
+    if (!sel || !sel.form) return;
+    sel.form.querySelectorAll("[data-new-key-for]").forEach(function (fs) {
+      var on = fs.getAttribute("data-new-key-for") === sel.value;
+      fs.hidden = !on;
+      fs.disabled = !on;
+    });
+  });
+
   // htmx does not swap error statuses; the edit routes answer 4xx with a
   // message fragment that must be shown.
   document.body.addEventListener("htmx:beforeSwap", function (e) {

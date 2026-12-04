@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/web/edit"
 )
 
 const (
@@ -73,6 +74,30 @@ type zsetRow struct {
 	// Lon and Lat are set for a geo key; HasPos is false when GEOPOS had none.
 	Lon, Lat string
 	HasPos   bool
+	// Geo is true when the key is a geo index, so the row has a position column.
+	Geo bool
+	// K is the encoded key name for edit forms; MemberRaw the member bytes;
+	// OldSum the checksum of the score as the server prints it; CanEdit says
+	// whether the member round-trips through a form.
+	K, MemberRaw, OldSum string
+	CanEdit              bool
+	// ConsoleLink opens ZSCORE for the row in the console.
+	ConsoleLink string
+}
+
+// newZsetRow builds the viewer row for one member and score of key.
+func newZsetRow(key string, rank int, member, score resp.Value) (zsetRow, bool) {
+	text, bin := cellText(member)
+	_, label, ok := scoreOf(score)
+	if !ok {
+		return zsetRow{}, false
+	}
+	m := string(member.Str)
+	return zsetRow{
+		Rank: rank, Member: text, Binary: bin, Score: label, K: encodeKey(key), MemberRaw: m,
+		OldSum: edit.Sum(score.Str), CanEdit: formSafeName(m) && !bin,
+		ConsoleLink: consoleLink([]string{"ZSCORE", key, m}),
+	}, true
 }
 
 // zsetView is the sorted-set viewer: bar chart and table, plus a map for geo keys.
@@ -82,6 +107,8 @@ type zsetView struct {
 	// Geo is true when the key looks like a geo index and Map is filled.
 	Geo bool
 	Map scatterView
+	// K is the encoded key name for edit forms.
+	K string
 	pager
 }
 
@@ -93,17 +120,17 @@ func loadZset(s *session, h keyHeader, q keyQuery) (*zsetView, error) {
 		return nil, err
 	}
 	flat := flattenPairs(v.Elems)
-	zv := &zsetView{pager: pager{Page: q.Page}}
+	zv := &zsetView{pager: pager{Page: q.Page}, K: encodeKey(h.Key)}
 	var items []barItem
 	var members []string
 	for i := 0; i+1 < len(flat); i += 2 {
-		text, bin := cellText(flat[i])
 		f, label, ok := scoreOf(flat[i+1])
-		if !ok {
+		row, rowOK := newZsetRow(h.Key, start+i/2+1, flat[i], flat[i+1])
+		if !ok || !rowOK {
 			return nil, fmt.Errorf("ZRANGE: bad score for member %d", start+i/2)
 		}
-		rank := start + i/2 + 1
-		zv.Rows = append(zv.Rows, zsetRow{Rank: rank, Member: text, Binary: bin, Score: label})
+		rank := row.Rank
+		zv.Rows = append(zv.Rows, row)
 		items = append(items, barItem{
 			Label: fmt.Sprintf("#%d %s", rank, displayName(string(flat[i].Str))), Text: label,
 			Value: f, Class: typeColor("zset"),
@@ -214,6 +241,9 @@ func fillGeo(s *session, zv *zsetView, key string, members []string) error {
 		zv.Rows[i].Lat = strconv.FormatFloat(lat, 'f', 5, 64)
 		pts = append(pts, geoPoint{Lon: lon, Lat: lat, Label: displayName(members[i])})
 	}
+	for i := range zv.Rows {
+		zv.Rows[i].Geo = true
+	}
 	zv.Geo = true
 	zv.Map = scatter("geo-scatter", pts, geoMapWidth, geoMapHeight)
 	return nil
@@ -239,8 +269,10 @@ type groupRow struct {
 // streamView is the stream viewer: a timeline, an entry table and the groups.
 type streamView struct {
 	Timeline timelineView
-	Rows     []streamRow
-	Groups   []groupRow
+	// K is the encoded key name for edit forms.
+	K      string
+	Rows   []streamRow
+	Groups []groupRow
 	// Next and First are paging links; either may be empty.
 	Next, First string
 }
@@ -262,7 +294,7 @@ func loadStream(s *session, h keyHeader, q keyQuery) (*streamView, error) {
 	if err != nil {
 		return nil, err
 	}
-	sv := &streamView{}
+	sv := &streamView{K: encodeKey(h.Key)}
 	var pts []timePoint
 	for _, e := range v.Elems {
 		if e.Type != '*' || len(e.Elems) != 2 {
@@ -334,6 +366,8 @@ func loadGroups(s *session, key string) ([]groupRow, error) {
 type hllView struct {
 	// Count is the PFCOUNT estimate.
 	Count int64
+	// K is the encoded key name for edit forms.
+	K string
 }
 
 // loadHLL returns the card for a string key, or nil when the value is not a
@@ -346,7 +380,7 @@ func loadHLL(s *session, key string) (*hllView, error) {
 	if v.Type != ':' {
 		return nil, nil
 	}
-	return &hllView{Count: v.Int}, nil
+	return &hllView{Count: v.Int, K: encodeKey(key)}, nil
 }
 
 // isHLL reports whether the string at key starts with the HyperLogLog magic.
