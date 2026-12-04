@@ -10,6 +10,7 @@ package server_test
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -242,39 +243,66 @@ func TestReplicationStream_Golden(t *testing.T) {
 	t.Fatalf("stream differs (%d vs %d bytes) but frames are equal", len(got), len(want))
 }
 
+// structureFrameOK reports whether a recorded frame can belong to the
+// SelectStructure test's own traffic: SELECT, MULTI and EXEC, or any frame
+// mentioning the test's key prefix.
+func structureFrameOK(f []byte, prefix string) bool {
+	for _, w := range []string{"SELECT", "MULTI", "EXEC"} {
+		if bytes.Contains(f, []byte("\r\n"+w+"\r\n")) {
+			return true
+		}
+	}
+	return bytes.Contains(f, []byte(prefix))
+}
+
 // TestReplicationStream_SelectStructureMatchesRedis checks that the SELECT
 // placement and MULTI/EXEC framing match a real Redis for the same commands.
-// It uses a shared Redis, so it is not parallel.
+// It uses a shared Redis, so it is not parallel and tolerates other clients
+// writing to that Redis: every attempt uses a fresh key prefix, and a Redis
+// recording holding frames that are not this test's own is retried. A
+// mismatch against a clean recording fails the test; if no attempt ever
+// matches and none was clean, the test skips.
 func TestReplicationStream_SelectStructureMatchesRedis(t *testing.T) {
 	raddr, ok := testutil.StartRedis(t)
 	if !ok {
 		t.Skip("no redis-server available")
 	}
 	_, daddr := testutil.StartServer(t, nil)
-	drive := func(addr string) (*streamRecorder, *testutil.Client) {
-		return recordStream(t, addr), testutil.MustDial(t, addr)
-	}
-	rr, rc := drive(raddr)
-	dr, dc := drive(daddr)
-	cmds := [][]string{
-		{"SET", "a", "1"}, {"SELECT", "3"}, {"SET", "c", "3"}, {"INCR", "c"},
-		{"SELECT", "0"}, {"DEL", "a"},
-		{"MULTI"}, {"SET", "m", "1"}, {"INCR", "m"}, {"EXEC"},
-	}
-	for _, cmd := range cmds {
-		mustOK(t, rc, cmd...)
-		mustOK(t, dc, cmd...)
-	}
-	rend := infoInt(t, rc, "replication", "master_repl_offset")
-	dend := infoInt(t, dc, "replication", "master_repl_offset")
-	rf := dropPings(splitFrames(t, rr.ReadTo(t, rend)))
-	df := dropPings(splitFrames(t, dr.ReadTo(t, dend)))
-	if len(rf) != len(df) {
-		t.Fatalf("frame count: redis %d, distcache %d\n redis %q\n dc    %q", len(rf), len(df), rf, df)
-	}
-	for i := range rf {
-		if !bytes.Equal(rf[i], df[i]) {
-			t.Fatalf("frame %d: redis %q, distcache %q", i, rf[i], df[i])
+	const attempts = 5
+	var cleanMismatch string
+	for n := 0; n < attempts; n++ {
+		p := fmt.Sprintf("rsm%d:", time.Now().UnixNano())
+		cmds := [][]string{
+			{"SET", p + "a", "1"}, {"SELECT", "3"}, {"SET", p + "c", "3"}, {"INCR", p + "c"},
+			{"SELECT", "0"}, {"DEL", p + "a"},
+			{"MULTI"}, {"SET", p + "m", "1"}, {"INCR", p + "m"}, {"EXEC"},
+		}
+		record := func(addr string) [][]byte {
+			rec := recordStream(t, addr)
+			c := testutil.MustDial(t, addr)
+			for _, cmd := range cmds {
+				mustOK(t, c, cmd...)
+			}
+			end := infoInt(t, c, "replication", "master_repl_offset")
+			return dropPings(splitFrames(t, rec.ReadTo(t, end)))
+		}
+		rf := record(raddr)
+		df := record(daddr)
+		clean := true
+		for _, f := range rf {
+			if !structureFrameOK(f, p) {
+				clean = false
+			}
+		}
+		if bytes.Equal(bytes.Join(rf, nil), bytes.Join(df, nil)) {
+			return
+		}
+		if clean {
+			cleanMismatch = fmt.Sprintf("redis %q\n dc    %q", rf, df)
 		}
 	}
+	if cleanMismatch != "" {
+		t.Fatalf("stream structure differs from Redis:\n %s", cleanMismatch)
+	}
+	t.Skipf("Redis stream polluted by other clients in all %d attempts", attempts)
 }
