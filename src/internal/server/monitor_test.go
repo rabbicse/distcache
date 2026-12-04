@@ -1,7 +1,7 @@
 // Integration tests for MONITOR: the formatted feed other clients' commands
 // appear in, its argument redaction and hidden sessions, and the helpers the
-// web console uses (KeyPositions, Monitors). The monitor is an in-process session; commands come over TCP so
-// the client address is real.
+// web console uses (KeyPositions, Monitors). The monitor is an in-process
+// session; commands come over TCP so the client address is real.
 package server_test
 
 import (
@@ -293,6 +293,7 @@ func TestMonitors(t *testing.T) {
 		t.Fatalf("Monitors() = %d, want 0", n)
 	}
 	ss := s.NewSession()
+	defer ss.Close()
 	if _, err := ss.Exec("MONITOR"); err != nil {
 		t.Fatal(err)
 	}
@@ -302,5 +303,31 @@ func TestMonitors(t *testing.T) {
 	ss.Close()
 	if n := s.Monitors(); n != 0 {
 		t.Fatalf("Monitors() after Close = %d, want 0", n)
+	}
+}
+
+// TestMonitor_HiddenSessionScriptNotFed: redis.call commands run by a hidden
+// session's EVAL stay out of MONITOR, while a normal session's show up with
+// the lua source.
+func TestMonitor_HiddenSessionScriptNotFed(t *testing.T) {
+	srv, addr := testutil.StartServer(t, nil)
+	next := startMonitor(t, addr)
+	ss := srv.NewSession()
+	defer ss.Close()
+	script := "return redis.call('SET','x',1)"
+	ss.SetMonitorHidden(true)
+	if _, err := ss.Exec("EVAL", script, "0"); err != nil {
+		t.Fatal(err)
+	}
+	ss.SetMonitorHidden(false)
+	if _, err := ss.Exec("EVAL", script, "0"); err != nil {
+		t.Fatal(err)
+	}
+	c := testutil.MustDial(t, addr)
+	_, _ = c.Do("PING")
+	got := next()
+	want := []string{`"SET" "x" "1"`, `"PING"`}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }
