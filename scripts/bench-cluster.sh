@@ -70,7 +70,7 @@ SETUPS="${SETUPS:-replicas sharded}"
 NODES="${NODES:-1 2 3 5}"
 REPLICA_MODE="${REPLICA_MODE:-real}"
 APPLY_CPU="${APPLY_CPU:-0}"
-P=dcbench
+P=distcache-bench
 
 cleanup() {
   local ids
