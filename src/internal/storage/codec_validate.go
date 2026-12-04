@@ -14,6 +14,23 @@ import (
 // not: truncated, or breaking an invariant of its type.
 var ErrInvalidValue = errors.New("snapshot: invalid value")
 
+// emptyCollection reports whether v is a list, set, zset or hash with no
+// elements. Such a key cannot exist in Redis, so RESTORE refuses it. An
+// empty stream is valid (XADD then XDEL leaves one) and is not reported.
+func emptyCollection(v any) bool {
+	switch x := v.(type) {
+	case *ds.List:
+		return x.Len() == 0
+	case *ds.Set:
+		return x.Len() == 0
+	case *ds.ZSet:
+		return x.Len() == 0
+	case *ds.Hash:
+		return x.RawLen() == 0
+	}
+	return false
+}
+
 // decodedConsumer is a consumer as read from the input, before validation.
 type decodedConsumer struct {
 	name   string

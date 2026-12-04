@@ -238,8 +238,9 @@ func EncodeValue(v any) []byte {
 
 // DecodeValue parses a DUMP payload. It returns ErrBadSnapshot when the
 // payload is too short or its version or checksum is wrong, and
-// ErrInvalidValue when the checksum is fine but the value is truncated or
-// breaks an invariant of its type (see codec_validate.go).
+// ErrInvalidValue when the checksum is fine but the value is truncated,
+// breaks an invariant of its type (see codec_validate.go), or is an empty
+// list, set, zset or hash, which Redis's RESTORE also refuses.
 func DecodeValue(p []byte) (any, error) {
 	if len(p) < 11 {
 		return nil, ErrBadSnapshot
@@ -256,7 +257,7 @@ func DecodeValue(p []byte) (any, error) {
 	br := &byteReader{r: bufio.NewReader(src), crc: crc64.New(crcTable), src: src}
 	t := br.byte1()
 	v := readValue(br, t)
-	if br.err != nil || v == nil {
+	if br.err != nil || v == nil || emptyCollection(v) {
 		return nil, ErrInvalidValue
 	}
 	return v, nil
@@ -473,6 +474,11 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 		}
 		if v == nil {
 			return ErrInvalidValue
+		}
+		if emptyCollection(v) {
+			// Redis skips an empty key in an RDB file instead of failing
+			// the whole load (RDB_LOAD_ERR_EMPTY_KEY); so does DistCache.
+			continue
 		}
 		if err := fn(db, key, v, expire); err != nil {
 			return err

@@ -3,6 +3,8 @@
 package storage
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -145,6 +147,10 @@ func rejectCases() []struct {
 		})},
 		{"stream PEL ID above last-delivered", streamWith(func(rs *rawStream) { rs.groups[0].last = sid(0, 5) })},
 		{"unknown type code", cat([]byte{tStream + 1}, rawStr("x"))},
+		{"empty list", cat([]byte{tList}, uv(0))},
+		{"empty set", cat([]byte{tSet}, uv(0))},
+		{"empty zset", cat([]byte{tZSet}, uv(0))},
+		{"empty hash", cat([]byte{tHash}, uv(0))},
 	}
 }
 
@@ -180,6 +186,37 @@ func TestDecodeValueAcceptsValidStream(t *testing.T) {
 	s := v.(*ds.Stream)
 	if s.Len() != 2 || len(s.Groups) != 1 || len(s.Groups["g"].PEL) != 1 {
 		t.Fatalf("got %d entries, %d groups, want 2 entries and 1 group with 1 pending", s.Len(), len(s.Groups))
+	}
+}
+
+// TestDecodeValueAcceptsEmptyStream checks that a stream with no entries and
+// no groups still decodes: XADD then XDEL leaves such a key in Redis.
+func TestDecodeValueAcceptsEmptyStream(t *testing.T) {
+	body := streamWith(func(rs *rawStream) {
+		rs.entries = nil
+		rs.del = sid(2, 0)
+		rs.groups = nil
+	})
+	v, err := DecodeValue(forgeDump(body))
+	if err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+	if s := v.(*ds.Stream); s.Len() != 0 || s.LastID != sid(2, 0) || s.EntriesAdded != 2 {
+		t.Fatalf("got %d entries, last %v, added %d; want 0, 2-0, 2", s.Len(), s.LastID, s.EntriesAdded)
+	}
+}
+
+// TestDecodeSkipsEmptyCollection checks that a snapshot holding an empty
+// collection loads without that key, as Redis skips empty keys in an RDB.
+func TestDecodeSkipsEmptyCollection(t *testing.T) {
+	snap := snapshotOf(cat([]byte{tSet}, rawStr("empty"), uv(0), []byte{tString}, rawStr("k"), rawStr("v")))
+	var keys []string
+	err := Decode(bufio.NewReader(bytes.NewReader(snap)), func(_ int, key string, _ any, _ int64) error {
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil || len(keys) != 1 || keys[0] != "k" {
+		t.Fatalf("got keys %v, err %v; want [k], nil", keys, err)
 	}
 }
 

@@ -81,6 +81,17 @@ func TestRestoreRejectsInvalid(t *testing.T) {
 		testutil.S(badChecksum, "RESTORE", "zcrc", "0", string(badCRC)),
 		testutil.S(":0", "EXISTS", "znan", "sback", "zcrc"),
 	})
+
+	// An empty list (1), set (2), zset (3) or hash (4): type, count 0, the
+	// version and a CRC. Redis 8.4 refuses these too; an empty stream is
+	// valid and is covered by the storage tests.
+	for _, typ := range []byte{1, 2, 3, 4} {
+		empty := reseal(append([]byte{typ, 0, 1, 0}, make([]byte, 8)...))
+		testutil.RunScript(t, c, []testutil.Step{
+			testutil.S(badFormat, "RESTORE", "empty", "0", string(empty)),
+			testutil.S(":0", "EXISTS", "empty"),
+		})
+	}
 }
 
 // TestReplicaRejectsInvalidValueSnapshot sends a replica a full sync whose
