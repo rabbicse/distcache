@@ -434,3 +434,16 @@ func TestDashboard_StreamsEndWhenPasswordSet(t *testing.T) {
 		}
 	}
 }
+
+// TestDashboard_TilesLinkServerPages checks that the clients tile links to the
+// Clients page and the role tile to the Replication page.
+func TestDashboard_TilesLinkServerPages(t *testing.T) {
+	e := newConsoleEnv(t)
+	rec := authedGet(e.c, "/", e.ck, nil)
+	body := rec.Body.String()
+	for _, want := range []string{`href="/server/clients"`, `href="/server/replication"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tiles lack %q", want)
+		}
+	}
+}

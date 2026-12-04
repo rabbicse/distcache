@@ -4,7 +4,6 @@
     <a href="/server/clients"{{if eq .Tab "clients"}} aria-current="page"{{end}}>Clients</a>
     <a href="/server/config"{{if eq .Tab "config"}} aria-current="page"{{end}}>Config</a>
     <a href="/server/replication"{{if eq .Tab "replication"}} aria-current="page"{{end}}>Replication</a>
-    <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
   </nav>
   <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
   {{if eq .Tab "slowlog"}}<form class="key-filter" hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML">
