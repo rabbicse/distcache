@@ -491,7 +491,7 @@ uses the knobs Redis already has (no new config names); a per-connection level i
 | Every second | `appendfsync everysec` (default) | Process crash | At most about 1 s; less with idle flush (phase 2) | SQLite `NORMAL` in WAL mode |
 | Every write | `appendfsync always` | Process crash and power loss | Nothing acknowledged | PG `synchronous_commit=local`, SQLite `FULL` |
 | Per write, on demand | `WAITAOF numlocal numreplicas timeout` after the write | As requested: local fsync and/or N replicas' fsync | Nothing the reply counts | PG `remote_write`/`on`, Cassandra `QUORUM`/`ALL` |
-| Per write, replicas in memory | `WAIT numreplicas timeout` | Loss of this node, if a counted replica survives | Depends on the replicas | Cassandra `ONE`/`QUORUM` for reads of replicated data |
+| Per write, replicas in memory | `WAIT numreplicas timeout` | Loss of this node, if a counted replica survives | Depends on the replicas | Cassandra `QUORUM` with periodic commitlog sync |
 
 "Survives process crash" for `no` and `everysec` holds only from phase 1 on (G3); before that a reply
 could go out before `write(2)`.
