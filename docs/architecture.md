@@ -140,8 +140,8 @@ flowchart LR
     H[write handler] --> P[propagator.propagate<br/>SELECT + command, or MULTI ... EXEC]
     P --> M{appendfsync}
     M -- always --> S1[write + fsync<br/>before the reply]
-    M -- everysec --> S2[append to buffer → writer goroutine<br/>group-writes within ~1 ms, fsyncs every 1 s]
-    M -- no --> S3[buffer → write, the OS decides when to fsync]
+    M -- everysec --> S2[append to buffer; written before the reply,<br/>one write per batch; fsync every 1 s]
+    M -- no --> S3[append to buffer; written before the reply,<br/>the OS decides when to fsync]
     P --> BL[backlog → replicas]
     P --> RW[rewrite buffer while<br/>BGREWRITEAOF runs]
 ```
@@ -150,7 +150,15 @@ flowchart LR
 |---|---|---|
 | Snapshot (`DCSNAP` binary, not RDB) | `dump.dcs` | `SAVE`, `BGSAVE`, the AOF rewrite preamble, replica full sync, `DUMP`/`RESTORE` |
 | Append-only file | `appendonly.aof` | Every write, if `appendonly yes` |
-| Startup | — | Load the AOF if it is enabled, otherwise the snapshot |
+| Startup | — | Load the AOF if it is enabled, otherwise the snapshot. With the AOF enabled but no AOF file, load the snapshot and write the AOF from it (a rewrite with a snapshot preamble) before serving clients; Redis 8.4 starts empty in that case |
+
+Under every `appendfsync` policy a reply is sent only after the AOF bytes of
+the writes it acknowledges were handed to the kernel with `write(2)`, as in
+Redis, so killing the process never loses an acknowledged write. Under
+`everysec` and `no` the bytes wait in a buffer; the first client about to
+send a reply writes the whole buffer, so clients replying at the same time
+share one `write(2)`, and no shard lock is held while it waits. `always`
+also fsyncs before the reply.
 
 On startup a cut or half-written tail of the AOF (the usual result of a
 crash) is truncated at the end of the last complete command or

@@ -1,0 +1,10 @@
+[package]
+name = "distcache-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+redis = { version = "1", features = ["tokio-comp", "aio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+futures-util = "0.3"

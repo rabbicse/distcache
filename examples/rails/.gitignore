@@ -1,0 +1,9 @@
+/log/*
+/tmp/*
+!/log/.keep
+!/tmp/.keep
+/vendor/bundle
+.bundle
+
+# The repository root ignores bin/; these are the Rails binstubs.
+!/bin/

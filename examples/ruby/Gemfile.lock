@@ -1,0 +1,17 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    connection_pool (3.0.3)
+    redis (6.1.1)
+      redis-client (= 0.31.0)
+    redis-client (0.31.0)
+      connection_pool
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  redis (= 6.1.1)
+
+BUNDLED WITH
+   2.5.22

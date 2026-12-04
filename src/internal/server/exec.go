@@ -145,6 +145,7 @@ func (s *Server) NewSession() *Session {
 	}
 	c.writer = resp.NewWriter(ss.buf, 2)
 	c.writer.Mu = &c.writeMu
+	c.writer.AckGate = ss.s.propagator.ackGate
 	c.name.Store("")
 	c.libName.Store("")
 	c.libVer.Store("")

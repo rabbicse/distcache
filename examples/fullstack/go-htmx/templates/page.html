@@ -1,0 +1,105 @@
+{{/*
+  page.html: the whole UI. The "leaderboard", "message", "note" and "status"
+  blocks are also rendered on their own, as htmx swaps and as SSE payloads.
+*/}}
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Leaderboard · DistCache</title>
+  {{/* Swap 4xx replies too (400 bad input, 401, 429 rate limited): they carry a message fragment. */}}
+  <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[234]..","swap":true,"error":false},{"code":"...","swap":false,"error":true}]}'>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js"></script>
+  <script src="/static/sse.min.js"></script>
+</head>
+{{/* One SSE connection for the page; children pick events by name with sse-swap. */}}
+<body hx-ext="sse" sse-connect="/events"
+      hx-on::sse-open="document.body.classList.add('live')"
+      hx-on::sse-error="document.body.classList.remove('live')">
+<div class="app">
+  <header>
+    <h1><span class="brand">DistCache</span> live leaderboard</h1>
+    {{if .User}}
+    <form class="who" method="post" action="/logout">
+      Playing as <b>{{.User}}</b> <button class="link">Log out</button>
+    </form>
+    {{end}}
+  </header>
+  <main>
+    <div class="col">
+      {{if .User}}
+      <form class="card" hx-post="/score" hx-target="#score-note"
+            hx-on::after-request="if (event.detail.xhr.status === 200) this.reset()">
+        <h2>Submit a score</h2>
+        <div class="row">
+          <input name="score" aria-label="Score" type="number" min="0" max="1000000" required>
+          <button>Submit</button>
+        </div>
+        <p class="muted">Only your best score counts (ZADD GT). 5 submits per 10 seconds.</p>
+        <div id="score-note"></div>
+      </form>
+      {{else}}
+      <form class="card" method="post" action="/login">
+        <h2>Pick a player name</h2>
+        <p class="muted">Stored as a session hash in DistCache, with a 24 hour TTL.</p>
+        <div class="row">
+          <input name="name" aria-label="Player name" placeholder="e.g. ada" maxlength="20"
+                 pattern="[A-Za-z0-9_\-]{1,20}" required autofocus>
+          <button>Play</button>
+        </div>
+        {{with .Error}}<p class="error">{{.}}</p>{{end}}
+      </form>
+      {{end}}
+      {{/* Replaced whenever a "score" event arrives: the server renders it for this viewer. */}}
+      <section class="card" id="board" sse-swap="score" hx-swap="innerHTML">
+        {{template "leaderboard" .Board}}
+      </section>
+    </div>
+    <div class="col">
+      <section class="card chat">
+        <h2>Chat</h2>
+        {{if .User}}
+        <form class="row" hx-post="/chat" hx-target="#chat-note"
+              hx-on::after-request="if (event.detail.xhr.status === 200) this.reset()">
+          <input name="text" aria-label="Message" placeholder="Say something" maxlength="280" required>
+          <button>Send</button>
+        </form>
+        <div id="chat-note"></div>
+        {{end}}
+        {{/* New messages arrive as "chat" events and go on top. */}}
+        <ul class="messages" id="messages" sse-swap="chat" hx-swap="afterbegin">
+          {{range .Messages}}{{template "message" .}}{{end}}
+        </ul>
+      </section>
+    </div>
+  </main>
+  <footer class="status">
+    <span class="dot" title="live updates"></span>
+    <span hx-get="/status" hx-trigger="load, every 5s">Connecting…</span>
+  </footer>
+</div>
+</body>
+</html>
+{{end}}
+
+{{define "leaderboard"}}
+<h2>Top 10</h2>
+{{if .Top}}
+<ol class="board">
+  {{range .Top}}
+  <li{{if eq .Name $.Viewer}} class="me"{{end}}><span class="rank">{{.Rank}}</span><span class="name">{{.Name}}</span><span class="score">{{.Score}}</span></li>
+  {{end}}
+</ol>
+{{else}}
+<p class="muted">No scores yet. Be the first.</p>
+{{end}}
+{{with .Me}}<p class="you" id="my-rank">You are #{{.Rank}} with {{.Score}}</p>{{end}}
+{{end}}
+
+{{define "message"}}<li id="msg-{{.ID}}"><time>{{clock .TS}}</time> <b>{{.Name}}</b> {{.Text}}</li>{{end}}
+
+{{define "note"}}<p class="{{if .Error}}error{{else}}ok{{end}}">{{.Text}}</p>{{end}}
+
+{{define "status"}}Served from <b>{{.Server}}</b>{{with .DistCacheVersion}} {{.}}{{end}} (Redis {{.RedisVersion}}) · PING {{printf "%.2f" .PingMillis}} ms{{end}}
