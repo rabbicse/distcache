@@ -52,7 +52,7 @@ async fn main() {
 
     check("ping", ping(&mut con).await);
 
-    let keys = ["ex:str", "ex:hash", "ex:list", "ex:set", "ex:zset", "ex:counter"];
+    let keys = ["ex:rs:str", "ex:rs:hash", "ex:rs:list", "ex:rs:set", "ex:rs:zset", "ex:rs:counter"];
     let _: Result<i64, _> = con.del(&keys[..]).await;
 
     check("string+ttl", string_ttl(&mut con).await);
@@ -76,10 +76,10 @@ async fn ping(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
 }
 
 async fn string_ttl(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
-    let _: () = con.set_ex("ex:str", "hello", 10).await?;
-    let v: String = con.get("ex:str").await?;
+    let _: () = con.set_ex("ex:rs:str", "hello", 10).await?;
+    let v: String = con.get("ex:rs:str").await?;
     expect(v.as_str(), "hello")?;
-    let ttl: i64 = con.ttl("ex:str").await?;
+    let ttl: i64 = con.ttl("ex:rs:str").await?;
     if ttl <= 0 {
         return Err("missing TTL".into());
     }
@@ -87,17 +87,17 @@ async fn string_ttl(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
 }
 
 async fn data_types(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
-    let _: () = con.hset_multiple("ex:hash", &[("name", "ann"), ("age", "30")]).await?;
-    let _: () = con.rpush("ex:list", &["a", "b", "c"]).await?;
-    let _: () = con.sadd("ex:set", &["x", "y", "x"]).await?;
-    let _: () = con.zadd_multiple("ex:zset", &[(2, "bob"), (1, "amy")]).await?;
-    let name: String = con.hget("ex:hash", "name").await?;
+    let _: () = con.hset_multiple("ex:rs:hash", &[("name", "ann"), ("age", "30")]).await?;
+    let _: () = con.rpush("ex:rs:list", &["a", "b", "c"]).await?;
+    let _: () = con.sadd("ex:rs:set", &["x", "y", "x"]).await?;
+    let _: () = con.zadd_multiple("ex:rs:zset", &[(2, "bob"), (1, "amy")]).await?;
+    let name: String = con.hget("ex:rs:hash", "name").await?;
     expect(name.as_str(), "ann")?;
-    let list: Vec<String> = con.lrange("ex:list", 0, -1).await?;
+    let list: Vec<String> = con.lrange("ex:rs:list", 0, -1).await?;
     expect(list, vec!["a", "b", "c"])?;
-    let card: i64 = con.scard("ex:set").await?;
+    let card: i64 = con.scard("ex:rs:set").await?;
     expect(card, 2)?;
-    let zs: Vec<String> = con.zrange("ex:zset", 0, -1).await?;
+    let zs: Vec<String> = con.zrange("ex:rs:zset", 0, -1).await?;
     expect(zs, vec!["amy", "bob"])?;
     Ok(())
 }
@@ -106,10 +106,10 @@ async fn pipeline(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
     // One round trip for all 100 commands.
     let mut pipe = redis::pipe();
     for _ in 0..100 {
-        pipe.incr("ex:counter", 1).ignore();
+        pipe.incr("ex:rs:counter", 1).ignore();
     }
     let _: () = pipe.query_async(con).await?;
-    let v: String = con.get("ex:counter").await?;
+    let v: String = con.get("ex:rs:counter").await?;
     expect(v.as_str(), "100")
 }
 
@@ -117,8 +117,8 @@ async fn multi_exec(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
     // `.atomic()` wraps the pipeline in MULTI/EXEC.
     let (a, b): (i64, i64) = redis::pipe()
         .atomic()
-        .incr("ex:counter", 1)
-        .incr("ex:counter", 1)
+        .incr("ex:rs:counter", 1)
+        .incr("ex:rs:counter", 1)
         .query_async(con)
         .await?;
     expect(a, 101)?;
@@ -129,7 +129,7 @@ async fn lua(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
     let v: i64 = redis::cmd("EVAL")
         .arg("return redis.call('INCRBY', KEYS[1], ARGV[1])")
         .arg(1)
-        .arg("ex:counter")
+        .arg("ex:rs:counter")
         .arg(8)
         .query_async(con)
         .await?;
@@ -139,8 +139,8 @@ async fn lua(con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
 async fn pubsub(client: &redis::Client, con: &mut redis::aio::MultiplexedConnection) -> Res<()> {
     // A subscribed connection can do nothing else, so it gets its own.
     let mut sub = client.get_async_pubsub().await?;
-    sub.subscribe("ex:news").await?;
-    let _: i64 = con.publish("ex:news", "hi").await?;
+    sub.subscribe("ex:rs:news").await?;
+    let _: i64 = con.publish("ex:rs:news", "hi").await?;
     let mut stream = sub.on_message();
     let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await?

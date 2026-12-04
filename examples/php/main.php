@@ -46,49 +46,49 @@ check('ping', function () use ($redis) {
     }
 });
 
-$keys = ['ex:str', 'ex:hash', 'ex:list', 'ex:set', 'ex:zset', 'ex:counter'];
+$keys = ['ex:php:str', 'ex:php:hash', 'ex:php:list', 'ex:php:set', 'ex:php:zset', 'ex:php:counter'];
 $redis->del($keys);
 
 check('string+ttl', function () use ($redis) {
-    $redis->set('ex:str', 'hello', 'EX', 10);
-    expect($redis->get('ex:str'), 'hello');
-    if ($redis->ttl('ex:str') <= 0) {
+    $redis->set('ex:php:str', 'hello', 'EX', 10);
+    expect($redis->get('ex:php:str'), 'hello');
+    if ($redis->ttl('ex:php:str') <= 0) {
         throw new RuntimeException('missing TTL');
     }
 });
 
 check('data types', function () use ($redis) {
-    $redis->hset('ex:hash', 'name', 'ann');
-    $redis->hset('ex:hash', 'age', '30');
-    $redis->rpush('ex:list', ['a', 'b', 'c']);
-    $redis->sadd('ex:set', ['x', 'y', 'x']);
-    $redis->zadd('ex:zset', ['bob' => 2, 'amy' => 1]);
-    expect($redis->hget('ex:hash', 'name'), 'ann');
-    expect($redis->lrange('ex:list', 0, -1), ['a', 'b', 'c']);
-    expect($redis->scard('ex:set'), 2);
-    expect($redis->zrange('ex:zset', 0, -1), ['amy', 'bob']);
+    $redis->hset('ex:php:hash', 'name', 'ann');
+    $redis->hset('ex:php:hash', 'age', '30');
+    $redis->rpush('ex:php:list', ['a', 'b', 'c']);
+    $redis->sadd('ex:php:set', ['x', 'y', 'x']);
+    $redis->zadd('ex:php:zset', ['bob' => 2, 'amy' => 1]);
+    expect($redis->hget('ex:php:hash', 'name'), 'ann');
+    expect($redis->lrange('ex:php:list', 0, -1), ['a', 'b', 'c']);
+    expect($redis->scard('ex:php:set'), 2);
+    expect($redis->zrange('ex:php:zset', 0, -1), ['amy', 'bob']);
 });
 
 check('pipeline', function () use ($redis) {
     // One round trip for all 100 commands.
     $redis->pipeline(function ($pipe) {
         for ($i = 0; $i < 100; $i++) {
-            $pipe->incr('ex:counter');
+            $pipe->incr('ex:php:counter');
         }
     });
-    expect($redis->get('ex:counter'), 100);
+    expect($redis->get('ex:php:counter'), 100);
 });
 
 check('multi/exec', function () use ($redis) {
     $res = $redis->transaction(function ($tx) {
-        $tx->incr('ex:counter');
-        $tx->incr('ex:counter');
+        $tx->incr('ex:php:counter');
+        $tx->incr('ex:php:counter');
     });
     expect($res[1], 102);
 });
 
 check('lua', function () use ($redis) {
-    $v = $redis->eval("return redis.call('INCRBY', KEYS[1], ARGV[1])", 1, 'ex:counter', 8);
+    $v = $redis->eval("return redis.call('INCRBY', KEYS[1], ARGV[1])", 1, 'ex:php:counter', 8);
     expect($v, 110);
 });
 
@@ -97,9 +97,9 @@ check('pubsub', function () use ($redis, $params) {
     $sub = new Client($params);
     $loop = $sub->pubSubLoop();
     try {
-        $loop->subscribe('ex:news');
+        $loop->subscribe('ex:php:news');
         $loop->current(); // subscribe confirmation
-        $redis->publish('ex:news', 'hi');
+        $redis->publish('ex:php:news', 'hi');
         $loop->next();
         $msg = $loop->current();
         if ($msg === false || $msg->kind !== 'message') {

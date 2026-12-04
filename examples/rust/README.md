@@ -5,7 +5,7 @@ Runs a short tour of common Redis features against DistCache with the
 
 The seven checks: ping and server info, string with TTL, hash/list/set/sorted set,
 a pipeline of 100 INCRs in one round trip, MULTI/EXEC, a Lua EVAL, and a pub/sub round trip.
-Keys use the `ex:` prefix and are deleted at the end.
+Keys use the `ex:rs:` prefix and are deleted at the end.
 
 ## Prerequisites
 
