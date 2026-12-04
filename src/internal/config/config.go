@@ -81,11 +81,11 @@ type Config struct {
 	// SourceEnv or SourceArgs); SourceDefault outside it.
 	parsing Source
 	// notes are the startup log lines collected by ParseArgsEnv.
-	notes           []string
-	renamed         map[string]string
-	maxClientsStr   string
-	clientOutputStr string
-	saveSeen        bool
+	notes         []string
+	renamed       map[string]string
+	maxClientsStr string
+	outputLimits  atomic.Pointer[OutputLimits] // nil means the defaults
+	saveSeen      bool
 	// enableProtected is enable-protected-configs: "no", "yes" or "local".
 	enableProtected string
 	// enableDebug is enable-debug-command: "no", "yes" or "local".
@@ -628,12 +628,15 @@ func (c *Config) registerParams() {
 			c.renamed[strings.ToLower(f[0])] = strings.Trim(f[1], "\"")
 			return nil
 		})
-	c.add("client-output-buffer-limit", true, func(c *Config) string {
-		if c.clientOutputStr == "" {
-			return "normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60"
-		}
-		return c.clientOutputStr
-	}, func(c *Config, v string) error { c.clientOutputStr = v; return nil })
+	c.add("client-output-buffer-limit", true, func(c *Config) string { return c.OutputLimits().String() },
+		func(c *Config, v string) error {
+			l, err := ParseOutputLimits(c.OutputLimits(), v)
+			if err != nil {
+				return err
+			}
+			c.outputLimits.Store(&l)
+			return nil
+		})
 	for _, n := range ignoredParams {
 		n := n
 		var val string
