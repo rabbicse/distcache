@@ -140,3 +140,48 @@ func TestClientOutputSums(t *testing.T) {
 		t.Fatalf("clientOutput after Close = %d, want 0", n)
 	}
 }
+
+// TestResetStatOutputLimitCounter checks that CONFIG RESETSTAT zeroes
+// client_output_buffer_limit_disconnections, as Redis's resetServerStats
+// does, and keeps acl_access_denied_auth.
+func TestResetStatOutputLimitCounter(t *testing.T) {
+	s := newExecServer(t)
+	s.obufDisconnections.Store(3)
+	s.aclDeniedAuth.Store(2)
+	if _, err := s.Exec("CONFIG", "RESETSTAT"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.obufDisconnections.Load(); got != 0 {
+		t.Fatalf("client_output_buffer_limit_disconnections after RESETSTAT = %d, want 0", got)
+	}
+	if got := s.aclDeniedAuth.Load(); got != 2 {
+		t.Fatalf("acl_access_denied_auth after RESETSTAT = %d, want 2", got)
+	}
+}
+
+// TestMaxmemorySetRefreshesClientOutput checks that turning maxmemory on
+// takes a fresh client output sum, since the cron only keeps it current
+// while maxmemory is set.
+func TestMaxmemorySetRefreshesClientOutput(t *testing.T) {
+	s := newExecServer(t)
+	ss := s.NewSession()
+	t.Cleanup(ss.Close)
+	ss.SetPushLimit(1 << 20)
+	mustExec(t, ss, "SUBSCRIBE", "ch")
+	ss.c.writeMu.Lock() // stall the push goroutine
+	for range 4 {
+		if _, err := s.Exec("PUBLISH", "ch", strings.Repeat("x", 1024)); err != nil {
+			ss.c.writeMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	_, err := s.Exec("CONFIG", "SET", "maxmemory", "1gb")
+	got := s.normalOutput.Load()
+	ss.c.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got < 3*1024 {
+		t.Fatalf("normalOutput after CONFIG SET maxmemory = %d, want at least %d", got, 3*1024)
+	}
+}

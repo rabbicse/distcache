@@ -628,6 +628,9 @@ func (s *Server) applyConfigChange(name string) {
 			s.propagator.closeAOF()
 		}
 	case "maxmemory":
+		// The cron refreshes the client output sum only while maxmemory is
+		// set; take a fresh one before the new limit is checked.
+		s.refreshClientOutput()
 		s.startBackgroundEviction()
 	case "lfu-log-factor":
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
@@ -652,6 +655,8 @@ func (s *Server) resetStats() {
 	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
+	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
+	s.obufDisconnections.Store(0)
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
