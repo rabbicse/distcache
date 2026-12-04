@@ -50,7 +50,7 @@
     <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-set"><input type="hidden" name="field" value="{{.FieldRaw}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
       <textarea name="value" rows="2" class="mono" aria-label="New value">
 {{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{end}}{{if .CanDelete}}
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}{{if .CanDelete}}
     <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="hash-del"><input type="hidden" name="field" value="{{.FieldRaw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Add field</summary>
@@ -70,7 +70,7 @@
     <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-set"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}">
       <textarea name="value" rows="2" class="mono" aria-label="New value">
 {{.Raw}}</textarea><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
-    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{end}}
+    <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}
     <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="list-del"><input type="hidden" name="index" value="{{.Index}}"><input type="hidden" name="oldsum" value="{{.OldSum}}"><button type="submit" class="secondary">Delete</button></form></td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Push value</summary>
@@ -90,7 +90,7 @@
     <form class="edit-form" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML" hidden><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-rename"><input type="hidden" name="member" value="{{.Raw}}">
       <input name="newmember" class="mono" value="{{.Raw}}" aria-label="New member" required><button type="submit">Save</button> {{template "edit-cancel"}}</form>{{end}}</td>
     <td class="row-actions">{{if .CanEdit}}{{template "edit-open"}}
-    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-del"><input type="hidden" name="member" value="{{.Raw}}"><button type="submit" class="secondary">Delete</button></form>{{end}}</td></tr>
+    <form class="inline" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-del"><input type="hidden" name="member" value="{{.Raw}}"><button type="submit" class="secondary">Delete</button></form>{{else}}<a class="open-console" href="{{.ConsoleLink}}">Open in console</a>{{end}}</td></tr>
   {{end}}</tbody></table>
   <details class="key-actions add-form"><summary>Add member</summary>
     <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{$.K}}"><input type="hidden" name="kind" value="set-add">

@@ -271,3 +271,34 @@ func getBody(e *consoleEnv, path string) string {
 	_, body := e.get(path, nil)
 	return body
 }
+
+func TestEdit_LongStringsGetForm(t *testing.T) {
+	e := newConsoleEnv(t)
+	for _, n := range []int{1000, 60000} {
+		key := "str" + strconv.Itoa(n)
+		dataDo(t, e.s, "SET", key, strings.Repeat("a", n))
+		if body := getBody(e, "/key?k="+encodeKey(key)); !strings.Contains(body, `value="string-set"`) {
+			t.Fatalf("%d-char string has no edit form", n)
+		}
+	}
+}
+
+func TestEdit_LongHashValueGetsEditButton(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", strings.Repeat("v", 1000))
+	body := getBody(e, "/key?k="+encodeKey("h"))
+	if !strings.Contains(body, "data-edit-open") || strings.Contains(body, "Open in console") {
+		t.Fatal("1000-char hash value has no Edit button")
+	}
+}
+
+func TestEdit_UneditableRowLinksToConsole(t *testing.T) {
+	e := newConsoleEnv(t)
+	dataDo(t, e.s, "HSET", "h", "f", "\xff\xfe")
+	body := getBody(e, "/key?k="+encodeKey("h"))
+	want := html.EscapeString(url.QueryEscape(quoteLine([]string{"HGET", "h", "f"})))
+	if strings.Contains(body, "data-edit-open") || !strings.Contains(body, "Open in console") ||
+		!strings.Contains(strings.ReplaceAll(body, "&#43;", "+"), "/console?line="+want) {
+		t.Fatalf("binary row: %s", body)
+	}
+}

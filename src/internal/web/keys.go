@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/server"
@@ -676,6 +675,8 @@ type hashRow struct {
 	// the row round-trips through a form.
 	FieldRaw, Raw, OldSum string
 	CanEdit, CanDelete    bool
+	// ConsoleLink opens HGET for the row in the console; shown when it cannot be edited.
+	ConsoleLink string
 }
 
 // hashView is the hash viewer: a table plus a value-length chart.
@@ -784,6 +785,7 @@ func loadHash(s *session, h keyHeader, q keyQuery) (*hashView, error) {
 		hv.Rows = append(hv.Rows, hashRow{
 			Field: f, Value: text, Binary: bin, FieldRaw: field, Raw: raw, OldSum: edit.Sum(elems[i+1].Str),
 			CanDelete: nameOK, CanEdit: nameOK && editableText(raw, bin),
+			ConsoleLink: consoleLink([]string{"HGET", h.Key, field}),
 		})
 		items = append(items, barItem{
 			Label: f, Text: fmt.Sprintf("%d bytes", len(elems[i+1].Str)),
@@ -804,6 +806,8 @@ type listRow struct {
 	// whole element; CanEdit says whether it round-trips through a form.
 	Raw, OldSum string
 	CanEdit     bool
+	// ConsoleLink opens LINDEX for the row in the console.
+	ConsoleLink string
 }
 
 // listView is the list viewer: a table and a strip locating the page in the list.
@@ -828,7 +832,8 @@ func loadList(s *session, h keyHeader, q keyQuery) (*listView, error) {
 		text, bin := cellText(e)
 		lv.Rows = append(lv.Rows, listRow{
 			Index: start + i, Value: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
-			CanEdit: editableText(string(e.Str), bin),
+			CanEdit:     editableText(string(e.Str), bin),
+			ConsoleLink: consoleLink([]string{"LINDEX", h.Key, strconv.Itoa(start + i)}),
 		})
 	}
 	shown := int64(len(lv.Rows))
@@ -861,6 +866,8 @@ type setRow struct {
 	// whether it round-trips through a form.
 	Raw, OldSum string
 	CanEdit     bool
+	// ConsoleLink opens SISMEMBER for the row in the console.
+	ConsoleLink string
 }
 
 // setView is the set viewer: a member table, plus a random sample on page 1.
@@ -896,7 +903,8 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 		text, bin := cellText(e)
 		sv.Rows = append(sv.Rows, setRow{
 			Member: text, Binary: bin, Raw: string(e.Str), OldSum: edit.Sum(e.Str),
-			CanEdit: formSafeName(string(e.Str)) && editableText(string(e.Str), bin),
+			CanEdit:     formSafeName(string(e.Str)) && editableText(string(e.Str), bin),
+			ConsoleLink: consoleLink([]string{"SISMEMBER", h.Key, string(e.Str)}),
 		})
 	}
 	if sv.Note == "" && q.Cursor == "0" && q.Page == 1 {
@@ -913,10 +921,10 @@ func loadSet(s *session, h keyHeader, q keyQuery) (*setView, error) {
 }
 
 // editableText reports whether a cell value can be edited in a form: shown in
-// full (not cut for the table), not binary, and valid UTF-8 so it survives
-// the round trip through HTML.
+// not binary and valid UTF-8 so it survives the round trip through HTML. The
+// size limit is checked when the form is saved.
 func editableText(raw string, binary bool) bool {
-	return !binary && formSafe(raw) && utf8.RuneCountInString(raw) <= cellRunes
+	return !binary && formSafe(raw)
 }
 
 // formSafe reports whether raw survives a round trip through an HTML form
