@@ -1,0 +1,120 @@
+// Validation of decoded values: the checks a DUMP payload, snapshot, AOF
+// preamble or full-sync value must pass before it enters the keyspace
+// (audit finding M2, spec 6.6).
+
+package storage
+
+import (
+	"errors"
+
+	"github.com/rabbicse/distcache/src/internal/ds"
+)
+
+// ErrInvalidValue reports a value whose checksum is fine but whose content is
+// not: truncated, or breaking an invariant of its type.
+var ErrInvalidValue = errors.New("snapshot: invalid value")
+
+// decodedConsumer is a consumer as read from the input, before validation.
+type decodedConsumer struct {
+	name   string
+	seen   int64
+	active int64
+}
+
+// decodedPending is a PEL entry as read from the input, before validation.
+type decodedPending struct {
+	id            ds.StreamID
+	consumer      string
+	deliveryTime  int64
+	deliveryCount int64
+}
+
+// decodedGroup is a consumer group as read from the input, before
+// validation; readStream builds the ds.ConsumerGroup only once it passes.
+type decodedGroup struct {
+	name        string
+	lastID      ds.StreamID
+	entriesRead int64
+	consumers   []decodedConsumer
+	pending     []decodedPending
+}
+
+// validateStream checks the invariants of a decoded stream: entry IDs above
+// 0-0 and strictly increasing, a non-zero even field count per entry,
+// LastID at or above the last entry, MaxDeletedID at or below LastID,
+// EntriesAdded at least the entry count, unique group names, and groups that
+// pass validateGroup. It returns ErrInvalidValue for the first violation.
+func validateStream(s *ds.Stream, groups []decodedGroup) error {
+	var prev ds.StreamID
+	for i, e := range s.Entries {
+		if e.ID.IsZero() || (i > 0 && e.ID.Cmp(prev) <= 0) {
+			return ErrInvalidValue
+		}
+		if len(e.Fields) == 0 || len(e.Fields)%2 != 0 {
+			return ErrInvalidValue
+		}
+		prev = e.ID
+	}
+	if len(s.Entries) > 0 && s.LastID.Cmp(prev) < 0 {
+		return ErrInvalidValue
+	}
+	if s.MaxDeletedID.Cmp(s.LastID) > 0 || s.EntriesAdded < uint64(len(s.Entries)) {
+		return ErrInvalidValue
+	}
+	names := make(map[string]struct{}, len(groups))
+	for i := range groups {
+		g := &groups[i]
+		if _, dup := names[g.name]; dup {
+			return ErrInvalidValue
+		}
+		names[g.name] = struct{}{}
+		if err := validateGroup(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateGroup checks one consumer group: unique consumer names, and PEL
+// entries with unique IDs at or below the group's last-delivered ID, each
+// owned by a declared consumer. A PEL ID need not be in the stream, since
+// XDEL keeps the pending entries of deleted messages.
+func validateGroup(g *decodedGroup) error {
+	consumers := make(map[string]struct{}, len(g.consumers))
+	for _, c := range g.consumers {
+		if _, dup := consumers[c.name]; dup {
+			return ErrInvalidValue
+		}
+		consumers[c.name] = struct{}{}
+	}
+	ids := make(map[ds.StreamID]struct{}, len(g.pending))
+	for _, p := range g.pending {
+		if _, ok := consumers[p.consumer]; !ok {
+			return ErrInvalidValue
+		}
+		if _, dup := ids[p.id]; dup {
+			return ErrInvalidValue
+		}
+		if p.id.Cmp(g.lastID) > 0 {
+			return ErrInvalidValue
+		}
+		ids[p.id] = struct{}{}
+	}
+	return nil
+}
+
+// buildGroups adds groups to s. validateStream must have accepted them, so
+// every group and consumer name is unique and every PEL consumer exists.
+func buildGroups(s *ds.Stream, groups []decodedGroup) {
+	for _, dg := range groups {
+		g, _ := s.CreateGroup(dg.name, dg.lastID, dg.entriesRead)
+		for _, dc := range dg.consumers {
+			c, _ := g.Consumer(dc.name, dc.seen, true)
+			c.ActiveTime = dc.active
+		}
+		for _, dp := range dg.pending {
+			g.AddPending(&ds.PendingEntry{ID: dp.id, Consumer: g.Consumers[dp.consumer],
+				DeliveryTime: dp.deliveryTime, DeliveryCount: dp.deliveryCount})
+		}
+	}
+}

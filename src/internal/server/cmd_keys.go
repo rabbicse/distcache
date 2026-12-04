@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -612,6 +613,9 @@ func cmdDump(c *Ctx) {
 	c.W.WriteBulk(storage.EncodeValue(e.Value))
 }
 
+// cmdRestore implements RESTORE key ttl payload [REPLACE] [ABSTTL]
+// [IDLETIME s] [FREQ f]. The payload is checked by storage.DecodeValue before
+// anything is written.
 func cmdRestore(c *Ctx) {
 	key := c.Arg(1)
 	ttl, ok := c.Int(2)
@@ -663,7 +667,13 @@ func cmdRestore(c *Ctx) {
 	}
 	v, err := storage.DecodeValue(c.Args[3])
 	if err != nil {
-		c.Err("ERR DUMP payload version or checksum are wrong")
+		// Redis's two replies: a payload whose checksum holds but whose
+		// value does not decode is "Bad data format".
+		if errors.Is(err, storage.ErrInvalidValue) {
+			c.Err("ERR Bad data format")
+		} else {
+			c.Err("ERR DUMP payload version or checksum are wrong")
+		}
 		return
 	}
 	at := int64(0)

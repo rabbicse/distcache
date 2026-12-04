@@ -56,7 +56,9 @@ func buildAllTypes() map[string]*Entry {
 	}
 }
 
-func encodeAll(t *testing.T, ents map[string]*Entry) []byte {
+// encodeAll writes ents (database 0), one key in database 3 and an aux
+// record as a complete snapshot.
+func encodeAll(t testing.TB, ents map[string]*Entry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	enc := NewEncoder(&buf)

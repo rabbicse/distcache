@@ -1,0 +1,81 @@
+// Fuzz targets for the DUMP payload and snapshot decoders: any input must
+// decode or return an error, never panic, and a value that decodes must
+// survive an encode/decode round trip unchanged.
+package storage
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"hash/crc64"
+	"reflect"
+	"testing"
+)
+
+// validValueBodies returns one typed DUMP body per value type, taken from
+// the encoder so the seeds follow the current format.
+func validValueBodies() [][]byte {
+	var out [][]byte
+	for _, e := range buildAllTypes() {
+		p := EncodeValue(e.Value)
+		out = append(out, p[:len(p)-10]) // drop the version and checksum
+	}
+	return out
+}
+
+// FuzzDecodeValue feeds DUMP bodies with a correct version and checksum to
+// DecodeValue, so the fuzzer reaches the value decoder. Each input is tried
+// as a typed body and behind every type code. Whatever decodes must encode
+// and decode again to an equal value; the comparison is semantic because
+// sets and other map-backed types encode in no fixed order.
+func FuzzDecodeValue(f *testing.F) {
+	for _, b := range validValueBodies() {
+		f.Add(b)
+		f.Add(b[1:])
+	}
+	for _, tc := range rejectCases() {
+		f.Add(tc.body)
+	}
+	f.Add([]byte(auditStreamBody))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		payloads := [][]byte{forgeDump(body)}
+		for typ := byte(tString); typ <= tStream+1; typ++ {
+			payloads = append(payloads, forgeDump(append([]byte{typ}, body...)))
+		}
+		for _, p := range payloads {
+			v, err := DecodeValue(p)
+			if err != nil {
+				continue
+			}
+			again, err := DecodeValue(EncodeValue(v))
+			if err != nil {
+				t.Fatalf("re-decoding an encoded %T: %v", v, err)
+			}
+			if !reflect.DeepEqual(normalize(v), normalize(again)) {
+				t.Fatalf("round trip of %T changed the value:\n got %#v\nwant %#v", v, normalize(again), normalize(v))
+			}
+		}
+	})
+}
+
+// snapshotOf wraps body in a snapshot header, an EOF marker and a correct
+// trailing checksum.
+func snapshotOf(body []byte) []byte {
+	out := cat([]byte(snapMagic), []byte{snapVersion}, body, []byte{opEOF})
+	return binary.LittleEndian.AppendUint64(out, crc64.Checksum(out, crcTable))
+}
+
+// FuzzDecode feeds snapshot bodies with a valid header and checksum through
+// Decode with a no-op LoadFunc; it must return without panicking.
+func FuzzDecode(f *testing.F) {
+	data := encodeAll(f, buildAllTypes())
+	f.Add(data[len(snapMagic)+1 : len(data)-9]) // records only
+	for _, tc := range rejectCases() {
+		f.Add(cat([]byte{tc.body[0]}, rawStr("k"), tc.body[1:]))
+	}
+	f.Add(cat([]byte{tStream}, rawStr("k"), []byte(auditStreamBody)[1:]))
+	noop := func(int, string, any, int64) error { return nil }
+	f.Fuzz(func(t *testing.T, body []byte) {
+		_ = Decode(bufio.NewReader(bytes.NewReader(snapshotOf(body))), noop)
+	})
+}

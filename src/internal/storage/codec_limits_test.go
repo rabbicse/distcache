@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"hash/crc64"
 	"runtime"
 	"testing"
@@ -56,8 +57,8 @@ func TestDecodeValue_ForgedLengthsDoNotAllocate(t *testing.T) {
 			p := forgeDump(tc.body)
 			var err error
 			got := allocated(func() { _, err = DecodeValue(p) })
-			if err == nil {
-				t.Fatalf("got nil error, want ErrBadSnapshot")
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Fatalf("got %v, want ErrInvalidValue", err)
 			}
 			if got > 1<<20 {
 				t.Fatalf("got %d bytes allocated, want < 1 MiB", got)

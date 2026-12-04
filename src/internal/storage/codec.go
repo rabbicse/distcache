@@ -236,7 +236,10 @@ func EncodeValue(v any) []byte {
 	return append(out, b[:]...)
 }
 
-// DecodeValue parses a DUMP payload.
+// DecodeValue parses a DUMP payload. It returns ErrBadSnapshot when the
+// payload is too short or its version or checksum is wrong, and
+// ErrInvalidValue when the checksum is fine but the value is truncated or
+// breaks an invariant of its type (see codec_validate.go).
 func DecodeValue(p []byte) (any, error) {
 	if len(p) < 11 {
 		return nil, ErrBadSnapshot
@@ -254,7 +257,7 @@ func DecodeValue(p []byte) (any, error) {
 	t := br.byte1()
 	v := readValue(br, t)
 	if br.err != nil || v == nil {
-		return nil, ErrBadSnapshot
+		return nil, ErrInvalidValue
 	}
 	return v, nil
 }
@@ -469,7 +472,7 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 			return br.err
 		}
 		if v == nil {
-			return ErrBadSnapshot
+			return ErrInvalidValue
 		}
 		if err := fn(db, key, v, expire); err != nil {
 			return err
@@ -477,6 +480,11 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 	}
 }
 
+// readValue decodes one value of type t. It returns nil, with br.err set,
+// when the input ends early or the value fails validation (ErrInvalidValue):
+// an unknown type, a NaN zset score, a duplicate set or zset member, a
+// duplicate hash field or a negative field expiry, or a stream that fails
+// validateStream.
 func readValue(br *byteReader, t byte) any {
 	switch t {
 	case tString:
@@ -492,7 +500,10 @@ func readValue(br *byteReader, t byte) any {
 		s := ds.NewSet()
 		n := br.uvarint()
 		for i := uint64(0); i < n && br.err == nil; i++ {
-			s.Add(br.str())
+			m := br.str()
+			if br.err == nil && !s.Add(m) {
+				br.err = ErrInvalidValue
+			}
 		}
 		return s
 	case tZSet:
@@ -500,7 +511,17 @@ func readValue(br *byteReader, t byte) any {
 		n := br.uvarint()
 		for i := uint64(0); i < n && br.err == nil; i++ {
 			m := br.str()
-			z.Add(m, br.f64())
+			score := br.f64()
+			if br.err != nil {
+				break
+			}
+			if math.IsNaN(score) {
+				br.err = ErrInvalidValue
+				break
+			}
+			if added, _ := z.Add(m, score); !added {
+				br.err = ErrInvalidValue
+			}
 		}
 		return z
 	case tHash:
@@ -510,18 +531,37 @@ func readValue(br *byteReader, t byte) any {
 			f := br.str()
 			v := br.bytes()
 			at := br.varint()
+			if br.err != nil {
+				break
+			}
+			before := h.RawLen()
 			h.SetKeepTTL(f, v)
+			if h.RawLen() == before || at < 0 {
+				br.err = ErrInvalidValue
+				break
+			}
 			if at != 0 {
 				h.SetTTL(f, at)
 			}
 		}
 		return h
 	case tStream:
-		return readStream(br)
+		if s := readStream(br); s != nil {
+			return s
+		}
+		return nil
+	}
+	if br.err == nil {
+		br.err = ErrInvalidValue
 	}
 	return nil
 }
 
+// readStream decodes a stream. Groups, consumers and PEL entries are first
+// collected as decodedGroup values and checked by validateStream; only then
+// are they added to the ds.Stream, so CreateGroup and Consumer only ever see
+// unique names. It returns nil, with br.err set, on truncated or invalid
+// input.
 func readStream(br *byteReader) *ds.Stream {
 	s := ds.NewStream()
 	n := br.uvarint()
@@ -529,7 +569,7 @@ func readStream(br *byteReader) *ds.Stream {
 		id := br.id()
 		nf := br.uvarint()
 		if nf > 1<<24 {
-			br.err = ErrBadSnapshot
+			br.err = ErrInvalidValue
 			return nil
 		}
 		if !br.fits(nf) {
@@ -548,28 +588,35 @@ func readStream(br *byteReader) *ds.Stream {
 	s.MaxDeletedID = br.id()
 	s.EntriesAdded = br.uvarint()
 	ng := br.uvarint()
+	var groups []decodedGroup
 	for i := uint64(0); i < ng && br.err == nil; i++ {
-		name := br.str()
-		last := br.id()
-		er := br.varint()
-		g, _ := s.CreateGroup(name, last, er)
+		g := decodedGroup{name: br.str()}
+		g.lastID = br.id()
+		g.entriesRead = br.varint()
 		nc := br.uvarint()
 		for j := uint64(0); j < nc && br.err == nil; j++ {
-			cn := br.str()
-			seen := br.varint()
-			active := br.varint()
-			c, _ := g.Consumer(cn, seen, true)
-			c.ActiveTime = active
+			c := decodedConsumer{name: br.str()}
+			c.seen = br.varint()
+			c.active = br.varint()
+			g.consumers = append(g.consumers, c)
 		}
 		np := br.uvarint()
 		for j := uint64(0); j < np && br.err == nil; j++ {
-			id := br.id()
-			cn := br.str()
-			dt := br.varint()
-			dc := br.varint()
-			c, _ := g.Consumer(cn, 0, true)
-			g.AddPending(&ds.PendingEntry{ID: id, Consumer: c, DeliveryTime: dt, DeliveryCount: dc})
+			p := decodedPending{id: br.id()}
+			p.consumer = br.str()
+			p.deliveryTime = br.varint()
+			p.deliveryCount = br.varint()
+			g.pending = append(g.pending, p)
 		}
+		groups = append(groups, g)
 	}
+	if br.err != nil {
+		return nil
+	}
+	if err := validateStream(s, groups); err != nil {
+		br.err = err
+		return nil
+	}
+	buildGroups(s, groups)
 	return s
 }
