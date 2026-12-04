@@ -260,9 +260,13 @@ func (h *Web) status(w http.ResponseWriter, r *http.Request) {
 
 // writeEvent sends one SSE event whose data is an HTML fragment. Every line of
 // the fragment needs its own "data:" prefix; the browser joins them with \n.
+// A bare CR also ends a line in the SSE format, so CRLF and CR are turned into
+// LF first: otherwise chat text containing "\r" could add its own "event:" and
+// "data:" fields to the stream that every viewer's browser swaps in as HTML.
 func writeEvent(w io.Writer, event string, html []byte) {
 	fmt.Fprintf(w, "event: %s\n", event)
-	for _, line := range strings.Split(strings.TrimSpace(string(html)), "\n") {
+	frag := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(string(html)))
+	for _, line := range strings.Split(frag, "\n") {
 		fmt.Fprintf(w, "data: %s\n", line)
 	}
 	fmt.Fprint(w, "\n")

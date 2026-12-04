@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -237,5 +238,24 @@ func TestEventsCarryHTML(t *testing.T) {
 	ev := next(t, events)
 	if ev.name != "chat" || !strings.Contains(ev.data, "<b>bob</b> gg ann") || !strings.HasPrefix(ev.data, "<li") {
 		t.Fatalf("chat event: %s\n%s", ev.name, ev.data)
+	}
+}
+
+// A lone CR ends a line in an event stream. Chat text with one must not be
+// able to start a new "event:" or "data:" field.
+func TestWriteEventNeutralisesCR(t *testing.T) {
+	var buf strings.Builder
+	var b bytes.Buffer
+	if err := render(&b, "message", &Message{ID: "1-0", Name: "ann", Text: "a\rdata: <img src=x onerror=alert(1)>\revent: score\rx"}); err != nil {
+		t.Fatal(err)
+	}
+	writeEvent(&buf, "chat", b.Bytes())
+	if strings.ContainsRune(buf.String(), '\r') {
+		t.Fatalf("CR reached the event stream: %q", buf.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if !strings.HasPrefix(line, "data: ") && line != "event: chat" {
+			t.Fatalf("unexpected stream line %q", line)
+		}
 	}
 }
