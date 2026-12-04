@@ -44,7 +44,9 @@ var redis84Divergences = []divergence{
 	{"GeoStoreDistSelfDistance", "known bug B20: STOREDIST self-distance is 8.08e-14, Redis computes 4.31e-14 (haversine operand order)", fixed(
 		testutil.S(":1", "GEOADD", "g", palermoLon, palermoLat, "Palermo"),
 		testutil.S(":1", "GEORADIUSBYMEMBER", "g", "Palermo", "10", "km", "STOREDIST", "dst3"),
-		testutil.S(`*["Palermo", "4.313314116504969e-14"]`, "ZRANGE", "dst3", "0", "-1", "WITHSCORES"),
+		// Redis stores 4.313314116504969e-14 on arm64 and 0 on x86, so the
+		// step checks a range that holds both and excludes the bug's 8.08e-14.
+		testutil.S(`*["Palermo"]`, "ZRANGEBYSCORE", "dst3", "0", "6e-14"),
 	)},
 	{"GeoSearchStoreWithDist", "known bug B30: GEOSEARCHSTORE ... WITHDIST error text differs", fixed(
 		testutil.S(":1", "GEOADD", "gu", palermoLon, palermoLat, "Palermo"),

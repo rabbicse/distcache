@@ -1,6 +1,8 @@
 # Replica fan-out: design
 
-**DRAFT, not approved.** Date: 2026-12-04. Status: research and proposal. Nothing here is implemented.
+**Approved 2026-12-04** with every recommendation in section 14 (A first, B only behind the 6.9 gate; `repl-backlog-ttl` 3600 s; T1 and T2 both binding). Nothing here is implemented yet.
+
+**Since this was written:** secure-by-default part A (merged at `de01e7d`) already enforces `client-output-buffer-limit` for replicas, counts replica output in `used_memory`, and streams the replica's full-sync payload to a file. Section 6.5 builds on that code instead of adding a new check, and the line numbers below refer to `51cc533`, not current master.
 Code read at master `51cc533`; line numbers refer to that commit. Scope: the root module (stdlib only).
 
 The local numbers in section 4 come from throwaway probes on an Apple M1 (8 cores, macOS, Go 1.27.3).
