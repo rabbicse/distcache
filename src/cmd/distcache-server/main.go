@@ -34,7 +34,9 @@ func main() {
 		return
 	}
 	cfg := config.Default()
-	if err := cfg.ParseArgs(args); err != nil {
+	err := cfg.ParseArgsEnv(args, os.LookupEnv)
+	unsetSecretEnv()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "*** FATAL CONFIG ERROR ***")
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -50,6 +52,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() { _ = closer.Close() }() // best-effort: read-only or teardown
+	logStartupNotes(log, cfg.StartupNotes())
 	srv := server.New(cfg, log)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -78,6 +81,27 @@ func main() {
 	if err := srv.Start(); err != nil {
 		log.Error("server error", "err", err)
 		os.Exit(1)
+	}
+}
+
+// unsetSecretEnv removes the secret environment variables and their _FILE
+// forms, so nothing the server starts inherits them.
+func unsetSecretEnv() {
+	for _, name := range config.SecretEnvVars {
+		_ = os.Unsetenv(name)           // best-effort: the variable may be absent
+		_ = os.Unsetenv(name + "_FILE") // best-effort: the variable may be absent
+	}
+}
+
+// logStartupNotes logs what config parsing noted about credential sources:
+// the command-line password warning at warning level, the rest at notice.
+func logStartupNotes(log *slog.Logger, notes []string) {
+	for _, n := range notes {
+		if config.IsWarningNote(n) {
+			log.Warn(n)
+		} else {
+			log.Info(n)
+		}
 	}
 }
 

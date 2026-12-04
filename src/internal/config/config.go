@@ -49,24 +49,32 @@ type Config struct {
 	set map[string]bool
 
 	// Startup / string values (guarded by mu).
-	Bind            []string
-	Port            int
-	Dir             string
-	DBFilename      string
-	AppendFilename  string
-	AppendFsync     string
-	Save            [][2]int64 // seconds, changes
-	ReplicaOf       string
-	LogLevel        string
-	LogFile         string
-	PidFile         string
-	ConfigFile      string
-	Databases       int
-	Shards          int
-	UnixSocket      string
-	notifyFlagsStr  string
-	requirePass     string
-	masterAuth      string
+	Bind           []string
+	Port           int
+	Dir            string
+	DBFilename     string
+	AppendFilename string
+	AppendFsync    string
+	Save           [][2]int64 // seconds, changes
+	ReplicaOf      string
+	LogLevel       string
+	LogFile        string
+	PidFile        string
+	ConfigFile     string
+	Databases      int
+	Shards         int
+	UnixSocket     string
+	notifyFlagsStr string
+	// pass and master are requirepass and masterauth with their sources.
+	pass   credential
+	master credential
+	// allowNoAuth is allow-no-auth: serve other hosts without a password.
+	allowNoAuth bool
+	// parsing is the level ParseArgsEnv is applying (SourceConfigFile,
+	// SourceEnv or SourceArgs); SourceDefault outside it.
+	parsing Source
+	// notes are the startup log lines collected by ParseArgsEnv.
+	notes           []string
 	renamed         map[string]string
 	maxClientsStr   string
 	clientOutputStr string
@@ -126,15 +134,21 @@ type Config struct {
 	ProtectedMode       atomic.Bool // protected-mode: without a password, loopback peers only
 	BusyReplyThreshold  atomic.Int64
 	ClientQueryBufLimit atomic.Int64
+	// AuthThrottle is auth-throttle: pace AUTH after repeated failures.
+	AuthThrottle atomic.Bool
 
 	params map[string]*param
 	order  []string
 }
 
+// param is one CONFIG parameter: how to read and change it.
 type param struct {
-	name    string
-	get     func(c *Config) string
-	set     func(c *Config, v string) error
+	name string
+	get  func(c *Config) string
+	set  func(c *Config, v string) error
+	// setSrc, when non-nil, replaces set for parameters that track where
+	// their value came from (requirepass, masterauth and their -file forms).
+	setSrc  func(c *Config, v string, src Source) error
 	mutable bool
 	// protected params can be set at startup but CONFIG SET refuses them
 	// unless enable-protected-configs allows the connection.
@@ -290,9 +304,11 @@ func Default() *Config {
 	c.StopWritesOnBgsave.Store(true)
 	c.BusyReplyThreshold.Store(5000)
 	c.ClientQueryBufLimit.Store(1 << 30)
+	c.AuthThrottle.Store(true)
 	// LuaTimeLimit points into c itself, so a Config must never be copied
 	// by value (it also holds atomics); always pass *Config.
 	c.LuaTimeLimit = &c.BusyReplyThreshold
+	c.initCredentials()
 	c.registerParams()
 	return c
 }
@@ -570,13 +586,7 @@ func (c *Config) registerParams() {
 			c.NotifyFlags.Store(f)
 			return nil
 		})
-	c.add("requirepass", true, func(c *Config) string { return c.requirePass },
-		func(c *Config, v string) error {
-			c.requirePass = v
-			c.RequirePassSet.Store(v != "")
-			return nil
-		})
-	c.strParam("masterauth", true, &c.masterAuth)
+	c.registerCredentialParams()
 	c.add("replicaof", false, func(c *Config) string { return c.ReplicaOf },
 		func(c *Config, v string) error { c.ReplicaOf = v; return nil })
 	c.add("slaveof", false, func(c *Config) string { return c.ReplicaOf },
@@ -607,14 +617,14 @@ func (c *Config) registerParams() {
 func (c *Config) RequirePass() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.requirePass
+	return c.pass.value
 }
 
 // MasterAuth returns masterauth.
 func (c *Config) MasterAuth() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.masterAuth
+	return c.master.value
 }
 
 // Renamed returns the rename-command map.
@@ -639,20 +649,45 @@ func (c *Config) Set(name, value string, startup bool) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := p.set(c, value); err != nil {
+	var err error
+	if p.setSrc != nil {
+		err = p.setSrc(c, value, c.setSource(startup))
+	} else {
+		err = p.set(c, value)
+	}
+	if err != nil {
 		if startup {
 			return fmt.Errorf("'%s %s': %v", name, value, err)
 		}
 		return fmt.Errorf("CONFIG SET failed (possibly related to argument '%s') - %v", name, err)
 	}
 	if startup {
-		if c.set == nil {
-			c.set = make(map[string]bool)
-		}
-		c.set[name] = true
-		c.set[rewriteCanonical(name)] = true
+		c.markSet(name)
 	}
 	return nil
+}
+
+// markSet records name as given at startup. The caller holds c.mu.
+func (c *Config) markSet(name string) {
+	if c.set == nil {
+		c.set = make(map[string]bool)
+	}
+	c.set[name] = true
+	c.set[rewriteCanonical(name)] = true
+}
+
+// setSource is the credential source of a Set call: SourceRuntime for CONFIG
+// SET, else the level ParseArgsEnv is applying. A startup Set outside
+// ParseArgsEnv (LoadFile, embedders, tests) counts as the config file. The
+// caller holds c.mu.
+func (c *Config) setSource(startup bool) Source {
+	switch {
+	case !startup:
+		return SourceRuntime
+	case c.parsing != SourceDefault:
+		return c.parsing
+	}
+	return SourceConfigFile
 }
 
 // IsSet reports whether name (or the alias that maps to it) was set by a
@@ -811,9 +846,25 @@ func (c *Config) applyDirective(args []string) error {
 
 func (c *Config) saveString() string { return c.params["save"].get(c) }
 
-// ParseArgs applies redis-server style arguments: an optional config file
-// path followed by --name value pairs. Legacy -listenAddr is supported.
-func (c *Config) ParseArgs(args []string) error {
+// ParseArgs applies redis-server style arguments without an environment; it
+// is ParseArgsEnv(args, nil).
+func (c *Config) ParseArgs(args []string) error { return c.ParseArgsEnv(args, nil) }
+
+// ParseArgsEnv applies redis-server style arguments (an optional config file
+// path followed by --name value pairs; legacy -listenAddr is supported) and
+// the DISTCACHE_* environment read through lookup (nil: none). Precedence is
+// built-in default < config file (with includes) < environment < command
+// line. requirepass and masterauth are resolved last: the highest level
+// that gave one wins, a lower-level secret file is never read, and with no
+// password source at all the implicit /run/secrets/distcache_password is
+// used when it exists. StartupNotes holds what to log about the sources.
+func (c *Config) ParseArgsEnv(args []string, lookup func(string) (string, bool)) error {
+	c.mu.Lock()
+	c.notes = nil
+	c.pass.inputs, c.master.inputs = nil, nil
+	c.mu.Unlock()
+	defer c.setParsing(SourceDefault)
+	c.setParsing(SourceConfigFile)
 	i := 0
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		if err := c.LoadFile(args[0]); err != nil {
@@ -821,6 +872,30 @@ func (c *Config) ParseArgs(args []string) error {
 		}
 		i = 1
 	}
+	if lookup != nil {
+		c.setParsing(SourceEnv)
+		if err := c.applyEnv(lookup); err != nil {
+			return err
+		}
+	}
+	c.setParsing(SourceArgs)
+	if err := c.applyArgs(args[i:]); err != nil {
+		return err
+	}
+	c.setParsing(SourceDefault)
+	return c.resolveCredentials()
+}
+
+// setParsing records the level ParseArgsEnv is applying.
+func (c *Config) setParsing(level Source) {
+	c.mu.Lock()
+	c.parsing = level
+	c.mu.Unlock()
+}
+
+// applyArgs applies --name value pairs and legacy -listenAddr.
+func (c *Config) applyArgs(args []string) error {
+	i := 0
 	for i < len(args) {
 		a := args[i]
 		if a == "-listenAddr" || a == "--listenAddr" {
@@ -857,7 +932,9 @@ func (c *Config) ParseArgs(args []string) error {
 	return nil
 }
 
-// Rewrite writes the current configuration to the config file.
+// Rewrite writes the current configuration to the config file, keeping its
+// permission bits. A password from the environment, a secret file or
+// generation is never written (see rewriteCredentials).
 func (c *Config) Rewrite() error {
 	if c.ConfigFile == "" {
 		return ErrNoConfigFile
@@ -880,6 +957,7 @@ func (c *Config) Rewrite() error {
 			lines[p[0]] = ""
 		}
 	}
+	c.rewriteCredentials(lines)
 	old, err := os.ReadFile(c.ConfigFile)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -923,11 +1001,34 @@ func (c *Config) Rewrite() error {
 		}
 		b.WriteString(lines[n] + "\n")
 	}
-	tmp := c.ConfigFile + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+	return writeKeepingMode(c.ConfigFile, []byte(b.String()))
+}
+
+// writeKeepingMode replaces path with data through a temp file and a rename.
+// The new file gets the old file's permission bits, or 0600 when path does
+// not exist yet (it may hold a password).
+func writeKeepingMode(path string, data []byte) error {
+	mode := os.FileMode(0o600)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.ConfigFile)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode) // the umask, or an old temp file, may differ
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp) // best-effort: the original file is untouched
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // rewriteCanonical maps a legacy alias to the parameter name CONFIG REWRITE

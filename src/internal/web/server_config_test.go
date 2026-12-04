@@ -207,10 +207,17 @@ func TestServer_ConfigSecretState(t *testing.T) {
 			view = e.c.configView("requirepass", db)
 			return nil
 		})
-		if err != nil || len(view.Groups) != 1 || len(view.Groups[0].Rows) != 1 {
+		if err != nil || len(view.Groups) != 1 {
 			t.Fatalf("view: %v %+v", err, view)
 		}
-		return view.Groups[0].Rows[0]
+		// The filter also matches requirepass-file; pick the password row.
+		for _, r := range view.Groups[0].Rows {
+			if r.Name == "requirepass" {
+				return r
+			}
+		}
+		t.Fatalf("no requirepass row: %+v", view)
+		return configRow{}
 	}
 	if r := shown(); r.Shown != "(set)" || !r.Secret {
 		t.Errorf("with a password: %+v", r)
