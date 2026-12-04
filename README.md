@@ -227,7 +227,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | ACL | Partial: one `default` user backed by `requirepass` |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
-| Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages: slow log, clients, config, replication) | Implemented, on port 7380 by default |
+| Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Planned; HGETDEL/HGETEX/HSETEX exist |
 | Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
