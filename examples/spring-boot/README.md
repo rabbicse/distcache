@@ -35,4 +35,4 @@ DISTCACHE_ADDR=localhost:6379 mvn test
 
 ## Known gaps
 
-None that break a feature. Lettuce 7.8 sends `CLIENT MAINT_NOTIFICATIONS on moving-endpoint-type internal-ip` after `HELLO 3`; DistCache answers `ERR unknown subcommand 'maint_notifications'` and Lettuce carries on. Spring Data Redis 4 writes and evicts cache entries (`SET`, `UNLINK`) on a separate connection, so a read right after a `@Cacheable` miss or `@CacheEvict` can briefly still see the old state (client behavior, not specific to DistCache); the test waits for each.
+None that break a feature. Lettuce 7.8 sends `CLIENT MAINT_NOTIFICATIONS on moving-endpoint-type internal-ip` after `HELLO 3`; DistCache answers `ERR unknown subcommand 'MAINT_NOTIFICATIONS'. Try CLIENT HELP.` (real Redis 8.4.8 gives the identical reply) and Lettuce carries on. Spring Data Redis 4 writes and evicts cache entries (`SET`, `UNLINK`) on a separate connection, so a read right after a `@Cacheable` miss or `@CacheEvict` can briefly still see the old state (client behavior, not specific to DistCache); the test waits for each.
