@@ -605,11 +605,7 @@ func (s *Server) applyConfigChange(name string) {
 	switch name {
 	case "appendonly":
 		if s.cfg.AppendOnly.Load() {
-			go func() {
-				if err := s.rewriteAOF(); err != nil {
-					s.log.Warn("enabling AOF failed", "err", err)
-				}
-			}()
+			go s.enableAOF()
 		} else {
 			s.propagator.closeAOF()
 		}

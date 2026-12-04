@@ -18,18 +18,28 @@ func (s *Server) snapshotPath() string { return filepath.Join(s.cfg.Dir, s.cfg.D
 
 // loadData restores the dataset at startup: from the AOF when appendonly is
 // enabled (like Redis), otherwise from the snapshot file.
+//
+// With appendonly enabled, no AOF file and a snapshot, it loads the snapshot
+// and then writes an AOF holding that data (a rewrite with a snapshot
+// preamble, as BGREWRITEAOF makes) before any client is served. Otherwise the
+// snapshot's keys would be served now but missing from the AOF, and the next
+// restart, which loads only the AOF, would drop them. Redis 8.4 instead
+// ignores the RDB file in this case and starts empty.
 func (s *Server) loadData() error {
 	s.loading.Store(true)
 	defer s.loading.Store(false)
 	start := time.Now()
+	aofMissing := false
 	if s.cfg.AppendOnly.Load() {
-		if _, err := os.Stat(s.propagator.aofPath()); err == nil {
+		_, err := os.Stat(s.propagator.aofPath())
+		if err == nil {
 			if err := s.loadAOF(s.propagator.aofPath()); err != nil {
 				return err
 			}
 			s.log.Info("dataset loaded", "source", "aof", "seconds", time.Since(start).Seconds())
 			return nil
 		}
+		aofMissing = os.IsNotExist(err)
 	}
 	f, err := os.Open(s.snapshotPath())
 	if err != nil {
@@ -44,7 +54,35 @@ func (s *Server) loadData() error {
 		return fmt.Errorf("loading %s: %w", s.snapshotPath(), err)
 	}
 	s.log.Info("DB loaded from disk", "keys", n, "seconds", time.Since(start).Seconds())
+	if aofMissing {
+		if err := s.rewriteAOF(); err != nil {
+			return fmt.Errorf("writing the AOF from %s: %w", s.snapshotPath(), err)
+		}
+		s.log.Info("appendonly is on but there was no AOF file: wrote a new AOF from the snapshot before serving clients",
+			"snapshot", s.snapshotPath(), "aof", s.propagator.aofPath(), "keys", n)
+	}
 	return nil
+}
+
+// enableAOF turns the AOF on at runtime (CONFIG SET appendonly yes): a
+// rewrite writes the current dataset as the AOF's preamble and then keeps
+// the file open for appending. If another rewrite is running it waits for it
+// and tries again, so the AOF is never left off while appendonly says yes.
+func (s *Server) enableAOF() {
+	for s.cfg.AppendOnly.Load() {
+		err := s.rewriteAOF()
+		if !errors.Is(err, errAOFRewriteInProgress) {
+			if err != nil {
+				s.log.Warn("enabling AOF failed", "err", err)
+			}
+			return
+		}
+		select {
+		case <-s.done:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Server) loadSnapshot(r *bufio.Reader) (int, error) {

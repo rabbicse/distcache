@@ -342,11 +342,13 @@ func (p *propagator) aofStats() (size int64, enabled bool, err error) {
 	return p.aofSize, p.aofFile != nil, p.aofErr
 }
 
+var errAOFRewriteInProgress = errors.New("Background append only file rewriting already in progress")
+
 // rewriteAOF builds a compact AOF: a point-in-time snapshot preamble
 // followed by the commands executed while it was being written.
 func (s *Server) rewriteAOF() error {
 	if !s.aofRewriting.CompareAndSwap(false, true) {
-		return errors.New("Background append only file rewriting already in progress")
+		return errAOFRewriteInProgress
 	}
 	defer s.aofRewriting.Store(false)
 	p := s.propagator
