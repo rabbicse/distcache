@@ -166,8 +166,8 @@ which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
 ```sh
 cd deploy/docker
 mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
-docker compose -f deploy/docker/docker-compose.yml up -d                      # one node on 127.0.0.1:6379
-docker compose -f deploy/docker/docker-compose.yml --profile replica up -d    # plus a read-only replica on :6380
+docker compose up -d                      # one node on 127.0.0.1:6379
+docker compose --profile replica up -d    # plus a read-only replica on :6380
 ```
 
 The password file is a Compose secret named `distcache_password`, mounted at

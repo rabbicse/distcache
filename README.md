@@ -338,7 +338,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/commands.md](docs/commands.md) | All 247 commands |
 | [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
-| [docs/testing.md](docs/testing.md) | The five test suites and how to run them |
+| [docs/testing.md](docs/testing.md) | The six test suites and how to run them |
 | [docs/guides/02-web-console.md](docs/guides/02-web-console.md) | The web console: access rules, TLS, reverse proxy, page tour, including the operation explorer |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
 | [docs/guides/05-security.md](docs/guides/05-security.md) | Passwords, secrets, the generated password, output limits and a hardening checklist |

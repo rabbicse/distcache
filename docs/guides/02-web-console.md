@@ -108,18 +108,19 @@ logged at start-up so you can compare it with what the browser shows. The
 browser warns about a self-signed certificate; that is expected.
 
 ```sh
+# PASSFILE is a file with mode 0600 that holds the password.
 # Reachable from other machines, HTTPS with the generated certificate:
-distcache-server --requirepass "$PASS" --web-bind 0.0.0.0 --web-tls-hosts cache.example.com
+distcache-server --requirepass-file "$PASSFILE" --web-bind 0.0.0.0 --web-tls-hosts cache.example.com
 
 # Your own certificate:
-distcache-server --requirepass "$PASS" --web-bind 0.0.0.0 \
+distcache-server --requirepass-file "$PASSFILE" --web-bind 0.0.0.0 \
   --web-tls-cert /etc/ssl/cache.crt --web-tls-key /etc/ssl/cache.key
 
 # HTTPS even on loopback:
 distcache-server --web-tls on
 
 # Plain HTTP on a trusted network, knowingly:
-distcache-server --requirepass "$PASS" --web-bind 0.0.0.0 --web-tls off --web-insecure yes
+distcache-server --requirepass-file "$PASSFILE" --web-bind 0.0.0.0 --web-tls off --web-insecure yes
 ```
 
 `web-tls-cert` and `web-tls-key` go together. With `web-insecure`, pages show a
@@ -132,7 +133,7 @@ Terminate TLS at the proxy, let the console listen on loopback with plain HTTP
 and tell it which address the proxy connects from:
 
 ```sh
-distcache-server --requirepass "$PASS" --web-trusted-proxy 127.0.0.1
+distcache-server --requirepass-file "$PASSFILE" --web-trusted-proxy 127.0.0.1
 ```
 
 ```nginx
@@ -182,8 +183,8 @@ publish the port on the host's loopback only:
 ```sh
 docker run -d --name distcache \
   -p 127.0.0.1:6379:6379 -p 127.0.0.1:7380:7380 -v distcache-data:/data \
-  distcache:dev --dir /data --appendonly yes \
-  --web-bind 0.0.0.0 --requirepass "$PASS"
+  -v "$PASSFILE:/run/secrets/distcache_password:ro" \
+  distcache:dev --dir /data --appendonly yes --web-bind 0.0.0.0
 ```
 
 With `--web-bind 0.0.0.0` and `web-tls auto`, the container serves HTTPS with a
