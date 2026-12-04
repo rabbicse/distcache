@@ -38,11 +38,11 @@ by one, and running the comparison tests.
 | Snapshots | RDB | own format | `SAVE`, `BGSAVE`; file `dump.dcs` |
 | Append-only file | yes | yes | Automatic rewrite is not implemented; run `BGREWRITEAOF`. Starting with `appendonly yes`, no AOF file and a snapshot, DistCache loads the snapshot and writes an AOF from it before serving; Redis 8.4 ignores the RDB file then and starts empty |
 | `DUMP` / `RESTORE` | yes | yes | Payloads are not interchangeable with Redis |
-| Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works |
+| Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works. All replicas read one shared in-memory stream, each through its own cursor and writer. The backlog is the retained window of that stream (`repl-backlog-size`). `repl-backlog-ttl` (default 3600) and `repl-disable-tcp-nodelay` (default no) work as in Redis. The backlog window is not counted in `used_memory`; only the bytes held for replicas that lag beyond it are |
 | Automatic failover (Sentinel, `FAILOVER`) | yes | no | |
 | Cluster mode | yes | no | `CLUSTER` replies "cluster support disabled", as a standalone Redis does |
 | Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
-| `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes |
+| `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked about every 100 ms, so a stalled replica can pass its limit by up to the stream rate times 100 ms |
 | ACL users and permissions | yes | no | Only the `default` user; `ACL SETUSER` replies with an error |
 | Protected mode, protected configs, `enable-debug-command` | yes | yes | Same defaults as Redis |
 | TLS | yes | no | Use a TLS-terminating proxy or a private network |

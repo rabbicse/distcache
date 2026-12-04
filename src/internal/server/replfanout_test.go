@@ -350,3 +350,35 @@ func TestReplication_DigestsMatchUnderConcurrentWrites(t *testing.T) {
 		})
 	}
 }
+
+// TestReplBuffers_ReturnToWindowAfterReplicasLeave checks that once every
+// replica, including one that never read, has gone, the stream memory falls
+// back to the backlog window and mem_clients_slaves to zero.
+func TestReplBuffers_ReturnToWindowAfterReplicasLeave(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	ctl := testutil.MustDial(t, addr)
+	recs := make([]*streamRecorder, 3)
+	for i := range recs {
+		recs[i] = recordStream(t, addr)
+	}
+	payload := strings.Repeat("x", 256<<10)
+	for i := 0; i < 32; i++ {
+		mustOK(t, ctl, "SET", "k"+strconv.Itoa(i%4), payload)
+	}
+	for _, r := range recs {
+		_ = r.c.Close()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		total := infoInt(t, ctl, "memory", "mem_total_replication_buffers")
+		hist := infoInt(t, ctl, "replication", "repl_backlog_histlen")
+		lag := infoInt(t, ctl, "memory", "mem_clients_slaves")
+		if total == hist && lag == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("total %d histlen %d mem_clients_slaves %d, want total == histlen and 0", total, hist, lag)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

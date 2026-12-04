@@ -6,10 +6,12 @@
 package server_test
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -248,6 +250,90 @@ func TestReplicaOutputLimit(t *testing.T) {
 			t.Fatal("mem_clients_slaves never dropped to 0")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestSlowReplica_DroppedAtHardLimitOthersStream checks that a stalled replica
+// is closed at the replica hard limit while two reading replicas still
+// receive every byte of the shared stream, and that the stream memory falls
+// back to the backlog window afterwards.
+func TestSlowReplica_DroppedAtHardLimitOthersStream(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	ctl := testutil.MustDial(t, addr)
+	obufSetLimit(t, ctl, "replica 8mb 0 0")
+	stalledConn(t, addr, "PSYNC", "?", "-1")
+	recs := []*streamRecorder{recordStream(t, addr), recordStream(t, addr)}
+	deadline := time.Now().Add(15 * time.Second)
+	for infoInt(t, ctl, "replication", "connected_slaves") != 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("replicas never attached")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The readers consume while the writes go in, so only the stalled
+	// replica piles up. Every SET frame is the same size, so reading 64 frames'
+	// worth never waits for more than the 96 writes provide.
+	// Those writes (24 MiB) put the stalled replica well over the 8 MiB
+	// limit, which leaves the readers room to lag under -race load.
+	payload := strings.Repeat("x", 256<<10)
+	frame := int64(len("*3\r\n$3\r\nSET\r\n$2\r\nk0\r\n$262144\r\n") + len(payload) + 2)
+	got := make([][]byte, len(recs))
+	errs := make([]error, len(recs))
+	var wg sync.WaitGroup
+	for i, r := range recs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := 0; k < 64; k++ {
+				b, err := r.c.ReadRaw(frame)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				got[i] = append(got[i], b...)
+			}
+		}()
+	}
+	for i := 0; i < 96; i++ {
+		mustOK(t, ctl, "SET", "k"+strconv.Itoa(i%8), payload)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("reader %d: %v", i, err)
+		}
+	}
+	for infoInt(t, ctl, "stats", "client_output_buffer_limit_disconnections") < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("stalled replica was never closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := infoInt(t, ctl, "stats", "client_output_buffer_limit_disconnections"); n != 1 {
+		t.Fatalf("disconnections %d, want 1", n)
+	}
+	for infoInt(t, ctl, "replication", "connected_slaves") != 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("connected_slaves never dropped to 2")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	end := infoInt(t, ctl, "replication", "master_repl_offset")
+	for i, r := range recs {
+		b, err := r.c.ReadRaw(end - r.Start - int64(len(got[i])))
+		if err != nil {
+			t.Fatalf("reader %d tail: %v", i, err)
+		}
+		got[i] = append(got[i], b...)
+	}
+	if !bytes.Equal(got[0], got[1]) {
+		t.Fatal("the two readers received different streams")
+	}
+	for infoInt(t, ctl, "memory", "mem_total_replication_buffers") != infoInt(t, ctl, "replication", "repl_backlog_histlen") {
+		if time.Now().After(deadline) {
+			t.Fatal("mem_total_replication_buffers never returned to repl_backlog_histlen")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

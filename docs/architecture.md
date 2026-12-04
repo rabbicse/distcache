@@ -20,8 +20,8 @@ flowchart LR
         D --> PS[Pub/Sub hub]
         D --> P[Propagator<br/>single ordered RESP stream]
         P --> AOF[(appendonly.aof)]
-        P --> BL[Replication backlog]
-        BL --> R1[replica sender]
+        P --> BL[Shared replication stream]
+        BL --> R1[replica writer<br/>cursor]
         KS --> SNAP[(dump.dcs snapshot)]
         CRON[server cron<br/>active expiry, eviction, stats] --> KS
     end
@@ -54,7 +54,7 @@ flowchart TD
     H --> I[run the handler]
     I --> J{changed data?}
     J -- no --> M
-    J -- yes --> K[propagate the effect, still holding the locks:<br/>AOF buffer + replication backlog]
+    J -- yes --> K[propagate the effect, still holding the locks:<br/>AOF buffer + shared replication stream]
     K --> K2[invalidate WATCHes, wake blocked clients,<br/>publish keyspace notifications]
     K2 --> M[unlock]
     M --> N[buffer the reply; flush when the pipeline is drained]
@@ -142,7 +142,7 @@ flowchart LR
     M -- always --> S1[write + fsync<br/>before the reply]
     M -- everysec --> S2[append to buffer; written before the reply,<br/>one write per batch; fsync every 1 s]
     M -- no --> S3[append to buffer; written before the reply,<br/>the OS decides when to fsync]
-    P --> BL[backlog → replicas]
+    P --> BL[shared stream → replica writers]
     P --> RW[rewrite buffer while<br/>BGREWRITEAOF runs]
 ```
 
@@ -194,8 +194,8 @@ sequenceDiagram
     participant M as Master
     Rp->>M: PING, REPLCONF listening-port / capa
     Rp->>M: PSYNC <replid> <offset>
-    alt offset still in the backlog
-        M-->>Rp: +CONTINUE → stream from the backlog
+    alt offset still in the stream's retained window
+        M-->>Rp: +CONTINUE → the replica's cursor starts at that offset
     else unknown replid or offset too old
         M-->>Rp: +FULLRESYNC <replid> <offset>
         M-->>Rp: DCSNAP snapshot payload

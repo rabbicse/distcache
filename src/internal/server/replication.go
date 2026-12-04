@@ -131,8 +131,38 @@ func (r *replication) closeReplicas() {
 	}
 }
 
+// expireBacklog frees the replication stream once no replica has been
+// attached for repl-backlog-ttl seconds (now is Unix time). It also gives the
+// server a new replication ID, since the history is gone, and clears
+// everActive when neither the AOF nor a rewrite needs the serialized path.
+// It reports whether it dropped the stream. A replica never expires its
+// backlog (it keeps it for promotion), and ttl 0 means never.
+func (r *replication) expireBacklog(now int64) bool {
+	ttl := r.server.cfg.ReplBacklogTTL.Load()
+	if ttl <= 0 || r.isReplica() {
+		return false
+	}
+	p := r.server.propagator
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.stream.on || len(p.replicas) > 0 || now-p.noReplicasSince < ttl {
+		return false
+	}
+	r.replID = randomHex(40)
+	r.replID2 = ""
+	r.secondOffset = -1
+	p.stream.drop()
+	if p.aofFile == nil && p.rewrite == nil {
+		p.everActive.Store(false)
+	}
+	return true
+}
+
 // cron runs once per second.
 func (r *replication) cron() {
+	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
 	p.mu.Lock()
 	if len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
@@ -216,10 +246,10 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	go rc.writeLoop()
 	// Partial resync attempt. replication.mu is held across the check (it
 	// orders before p.mu), so the ids read here are current when the cursor
-	// is taken. discardHistory changes the ids under replication.mu and
-	// resets the stream later under p.mu alone; a PSYNC that slips into
-	// that gap is attached to the old stream and then closed by the detach
-	// that precedes the reset.
+	// is taken. discardHistory and expireBacklog change the ids under
+	// replication.mu; discardHistory resets the stream later under p.mu
+	// alone, so a PSYNC that slips into that gap is attached to the old
+	// stream and then closed by the detach that precedes the reset.
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	preamble := []byte("+CONTINUE " + id + "\r\n")
@@ -280,6 +310,11 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 		rc.close()
 		return
 	}
+	// The replica is in p.replicas now, so expireBacklog can no longer
+	// change the id; an expiry between the first read and the cut did.
+	r.mu.Lock()
+	id = r.replID
+	r.mu.Unlock()
 	rc.state.Store("send_bulk")
 	header := fmt.Sprintf("$%d\r\n", buf.Len())
 	if psync {
@@ -302,6 +337,10 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 }
 
 func (r *replication) removeReplica(rc *replicaConn) {
+	// Mark it dead first (atomic, no lock): once it is out of p.replicas an
+	// expiry may drop the stream and a full sync may reset it at the same
+	// offset, and a live writer must not follow its old cursor into that.
+	rc.dead.Store(true)
 	p := r.server.propagator
 	p.mu.Lock()
 	p.removeReplicaLocked(rc)

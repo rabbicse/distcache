@@ -69,13 +69,18 @@ type propagator struct {
 	aofWritten atomic.Int64
 	lastFsync  time.Time
 	rewrite    *bytes.Buffer
-	// everActive is set, and never cleared, the first time the stream gets a
-	// consumer (the AOF, a rewrite or the replication backlog). Until then
-	// propagate returns without taking mu, so a server used purely as a
-	// cache does not serialize its writes on this lock. It is set under mu
-	// at the snapshot point that starts the consumer, while writers are
-	// excluded from the shards being captured: a write therefore either
-	// lands in that snapshot or sees the flag.
+	// everActive is set the first time the stream gets a consumer (the AOF,
+	// a rewrite or the replication backlog). While it is false propagate
+	// returns without taking mu, so a server used purely as a cache does not
+	// serialize its writes on this lock. It is set under mu at the snapshot
+	// point that starts the consumer, while writers are excluded from the
+	// shards being captured: a write therefore either lands in that snapshot
+	// or sees the flag. expireBacklog clears it (under mu) when the backlog
+	// expires with no AOF and no rewrite. That is safe: a writer that read
+	// true before the clear takes mu and finds !active(), so it skips the
+	// write; a writer that read false needs no stream, and any later consumer
+	// sets the flag again inside its snapshot cut, so it captures every write
+	// that skipped.
 	everActive atomic.Bool
 
 	writerOnce sync.Once
@@ -140,6 +145,33 @@ func (p *propagator) detachReplicasLocked() []*replicaConn {
 		p.removeReplicaLocked(rc)
 	}
 	return reps
+}
+
+// replBuffers reports the replication stream's memory: total is every byte
+// still held, from the oldest position any live replica has yet to send (or
+// the backlog start if later) to the end (INFO mem_total_replication_buffers);
+// lagging is the part beyond the backlog window, kept only for replicas that
+// are behind it (INFO mem_clients_slaves, as in Redis 7). Replicas not yet
+// attached (sent below 0) hold nothing. It takes mu, so it runs on admin
+// paths and in the cron, never per command.
+func (p *propagator) replBuffers() (total, lagging int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.stream.on {
+		return 0, 0
+	}
+	first := p.stream.first()
+	oldest := first
+	for rc := range p.replicas {
+		if rc.dead.Load() {
+			continue
+		}
+		if sent := rc.sent.Load(); sent >= 0 && sent < oldest {
+			oldest = sent
+		}
+	}
+	end := p.stream.end.Load()
+	return end - oldest, first - oldest
 }
 
 // appendReplicasLocked appends b to the replication stream only: PING and

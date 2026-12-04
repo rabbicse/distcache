@@ -1181,6 +1181,7 @@ func cmdInfo(c *Ctx) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		outNormal, outReplica := s.clientOutput()
+		replTotal, _ := s.propagator.replBuffers()
 		dataset := s.keyspace.UsedMemory()
 		used := dataset + outNormal + outReplica
 		maxm := s.cfg.MaxMemory.Load()
@@ -1199,6 +1200,7 @@ func cmdInfo(c *Ctx) {
 			"maxmemory_human", humanBytes(maxm),
 			"maxmemory_policy", config.PolicyName(s.cfg.MaxMemoryPolicy.Load()),
 			"mem_fragmentation_ratio", fmt.Sprintf("%.2f", float64(ms.Sys)/float64(max64(used, 1))),
+			"mem_total_replication_buffers", replTotal,
 			"mem_clients_slaves", outReplica,
 			"mem_clients_normal", outNormal,
 			"mem_allocator", "go-"+runtime.Version(),

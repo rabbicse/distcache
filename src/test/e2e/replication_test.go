@@ -1,10 +1,15 @@
-// Replication tests: master/replica links, partial resync and chaining.
+// Replication tests: master/replica links, partial resync and chaining, and
+// real replica processes that are killed, stopped and restarted while a
+// master fans its stream out to them.
 package e2e
 
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -133,5 +138,130 @@ func TestReplicaPFCountStaysLocal(t *testing.T) {
 	waitValue(t, sc, "sync2", "1")
 	if b := []byte(sc.Get(ctx, "h").Val()); b[15]&0x80 == 0 {
 		t.Fatalf("sub-replica HLL header byte 15: got %#x, want the cache still invalid", b[15])
+	}
+}
+
+// digestOf returns DEBUG DIGEST of rc.
+func digestOf(t *testing.T, rc *redis.Client) string {
+	t.Helper()
+	d, err := rc.Do(context.Background(), "DEBUG", "DIGEST").Text()
+	if err != nil {
+		t.Fatalf("DEBUG DIGEST: %v", err)
+	}
+	return d
+}
+
+// requireWait fails unless WAIT n timeoutMs on master reports n replicas.
+func requireWait(t *testing.T, master *redis.Client, n, timeoutMs int) {
+	t.Helper()
+	got, err := master.Do(context.Background(), "WAIT", n, timeoutMs).Int64()
+	if err != nil || got != int64(n) {
+		t.Fatalf("WAIT %d %d = %d, %v; want %d", n, timeoutMs, got, err, n)
+	}
+}
+
+// TestFourReplicasSurviveKillUnderPipelinedLoad runs a master and four
+// replica processes under pipelined writers, SIGKILLs one replica a second in
+// and restarts it on the same directory; afterwards all five hold one dataset.
+func TestFourReplicasSurviveKillUnderPipelinedLoad(t *testing.T) {
+	ctx := context.Background()
+	m := startProc(t, t.TempDir())
+	maddr := m.rc.Options().Addr
+	host, port := hostPort(maddr)
+	dirs := make([]string, 4)
+	reps := make([]*proc, 4)
+	for i := range reps {
+		dirs[i] = t.TempDir()
+		reps[i] = startProc(t, dirs[i])
+		replicate(t, reps[i].rc, maddr)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var failed sync.Once
+	for w := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; ; i += 16 {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				pipe := m.rc.Pipeline()
+				for j := range 16 {
+					if j%4 == 0 {
+						pipe.Incr(ctx, "counter")
+					} else {
+						pipe.Set(ctx, fmt.Sprintf("w%d:%d", w, (i+j)%5000), i+j, 0)
+					}
+				}
+				if _, err := pipe.Exec(ctx); err != nil {
+					failed.Do(func() { t.Errorf("pipelined writer: %v", err) })
+					return
+				}
+			}
+		}()
+	}
+
+	time.Sleep(time.Second)
+	victim := reps[2]
+	if err := victim.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = victim.cmd.Process.Wait()
+	reps[2] = startProc(t, dirs[2], "--replicaof", host+" "+port)
+	time.Sleep(2 * time.Second)
+	close(stop)
+	wg.Wait()
+
+	waitFor(t, 10*time.Second, "restarted replica linked", func() bool {
+		return infoField(t, reps[2].rc, "replication", "master_link_status") == "up"
+	})
+	requireWait(t, m.rc, 4, 10000)
+	want := digestOf(t, m.rc)
+	for i, r := range reps {
+		if got := digestOf(t, r.rc); got != want {
+			t.Errorf("replica %d digest = %s, master %s", i, got, want)
+		}
+	}
+}
+
+// TestStoppedReplicaDroppedAtLimitThenResyncs freezes a replica with SIGSTOP
+// while the master writes far past its output limit: the master must drop the
+// link and count it, and after SIGCONT the replica resyncs to the same data.
+func TestStoppedReplicaDroppedAtLimitThenResyncs(t *testing.T) {
+	ctx := context.Background()
+	m := startProc(t, t.TempDir(), "--client-output-buffer-limit", "replica 8mb 2mb 2")
+	r := startProc(t, t.TempDir())
+	replicate(t, r.rc, m.rc.Options().Addr)
+
+	if err := r.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	// If the test fails before SIGCONT the cleanup's SIGKILL still works on a
+	// stopped process, so no resume is needed there.
+	val := strings.Repeat("v", 64<<10)
+	for i := range 512 { // 32 MiB
+		if err := m.rc.Set(ctx, "big:"+strconv.Itoa(i), val, 0).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, 10*time.Second, "replica dropped at the output limit", func() bool {
+		n, _ := strconv.Atoi(infoField(t, m.rc, "stats", "client_output_buffer_limit_disconnections"))
+		return n >= 1 && infoField(t, m.rc, "replication", "connected_slaves") == "0"
+	})
+
+	if err := r.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 15*time.Second, "replica linked again", func() bool {
+		return infoField(t, r.rc, "replication", "master_link_status") == "up" &&
+			infoField(t, m.rc, "replication", "connected_slaves") == "1"
+	})
+	requireWait(t, m.rc, 1, 10000)
+	if got, want := digestOf(t, r.rc), digestOf(t, m.rc); got != want {
+		t.Errorf("replica digest = %s, master %s", got, want)
 	}
 }

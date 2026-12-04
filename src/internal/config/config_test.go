@@ -749,3 +749,29 @@ func TestUnixSocketPermParam(t *testing.T) {
 		t.Error("CONFIG SET unixsocketperm must fail as immutable")
 	}
 }
+
+// TestReplParams_Defaults checks the defaults, bounds and file loading of
+// repl-backlog-ttl and repl-disable-tcp-nodelay.
+func TestReplParams_Defaults(t *testing.T) {
+	c := Default()
+	if got := c.Get("repl-backlog-ttl")[0][1]; got != "3600" {
+		t.Fatalf("repl-backlog-ttl default %q", got)
+	}
+	if got := c.Get("repl-disable-tcp-nodelay")[0][1]; got != "no" {
+		t.Fatalf("repl-disable-tcp-nodelay default %q", got)
+	}
+	if err := c.Set("repl-backlog-ttl", "1", false); err != nil || c.ReplBacklogTTL.Load() != 1 {
+		t.Fatalf("set ttl: %v, %d", err, c.ReplBacklogTTL.Load())
+	}
+	if err := c.Set("repl-backlog-ttl", "-1", false); err == nil {
+		t.Fatal("negative ttl accepted")
+	}
+	if err := c.Set("repl-disable-tcp-nodelay", "yes", false); err != nil || !c.ReplDisableTCPNoDelay.Load() {
+		t.Fatalf("set nodelay: %v", err)
+	}
+	f := writeFile(t, t.TempDir(), "a.conf", "repl-backlog-ttl 7\n")
+	d := Default()
+	if err := d.LoadFile(f); err != nil || d.ReplBacklogTTL.Load() != 7 {
+		t.Fatalf("load file: %v, %d", err, d.ReplBacklogTTL.Load())
+	}
+}
