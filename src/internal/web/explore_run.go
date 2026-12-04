@@ -28,6 +28,8 @@ var (
 	errBlockingTimeout = errors.New("Blocking steps need a timeout above 0 and at most 1 second in the explorer.")
 	// errLockedStep refuses edits to script calls, which cannot be checked key by key.
 	errLockedStep = errors.New("Script steps cannot be edited in the explorer; use the Console.")
+	// errLibraryConflict refuses a run whose function library name is taken by other code.
+	errLibraryConflict = fmt.Errorf("A function library named %s is already loaded with different code; the explorer will not replace it. Delete it in the Console to run this example.", explorerLibraryName)
 	// errCommandChanged refuses an edited step that runs another command.
 	errCommandChanged = errors.New("The explorer runs this example's command; use the Console for others.")
 )
@@ -313,6 +315,9 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 			}
 			tracked = append(tracked, refs...)
 		}
+		if err := ensureLibrary(db, example.Library); err != nil {
+			return err
+		}
 		if s.exKeys == nil {
 			s.exKeys = map[exKeyRef]struct{}{}
 		}
@@ -388,6 +393,43 @@ func (c *Console) runExample(s *session, op *opEntry, ex int, edited string) (ru
 		return runResult{}, err
 	}
 	return res, nil
+}
+
+// ensureLibrary loads the function library code unless the same code is
+// already loaded under its name. A library of that name with other code is
+// refused with errLibraryConflict, never replaced. Empty code does nothing.
+func ensureLibrary(db *server.Session, code string) error {
+	if code == "" {
+		return nil
+	}
+	name := strings.TrimPrefix(strings.SplitN(code, "\n", 2)[0], "#!lua name=")
+	v, err := db.Exec("FUNCTION", "LIST", "LIBRARYNAME", name, "WITHCODE")
+	if err != nil {
+		return err
+	}
+	if msg := replyError(v.Type, v.Str); msg != "" {
+		return errors.New(msg)
+	}
+	for _, lib := range v.Elems {
+		f := lib.Elems
+		for i := 0; i+1 < len(f); i += 2 {
+			if string(f[i].Str) != "library_code" {
+				continue
+			}
+			if string(f[i+1].Str) == code {
+				return nil
+			}
+			return errLibraryConflict
+		}
+	}
+	v, err = db.Exec("FUNCTION", "LOAD", code)
+	if err != nil {
+		return err
+	}
+	if msg := replyError(v.Type, v.Str); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
 }
 
 // selectDB switches db to n when it is elsewhere.

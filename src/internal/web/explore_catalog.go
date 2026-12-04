@@ -38,8 +38,13 @@ type opExample struct {
 	Title string
 	// Setup lines and Watch names use $name placeholders.
 	Setup []string
-	Steps []opStep
-	Watch []string
+	// Library is Lua function library code the example needs. The runner
+	// loads it before the setup unless a library of the same name with the
+	// same code is already loaded, and refuses the run when a library of that
+	// name has other code. It is never replaced and never removed.
+	Library string
+	Steps   []opStep
+	Watch   []string
 	// View is "", "bits" or "geo".
 	View string
 	// Changes is true when the run is meant to change a watched key.

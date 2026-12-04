@@ -1,8 +1,8 @@
 // Catalogue entries for the transaction commands and the scripting commands
 // that run on data. Script steps are locked (the explorer does not let them
-// be edited). EVALSHA and FCALL demos load their script or library in the
-// setup. The SCRIPT and FUNCTION administration entries are console cards in
-// explore_catalog_server.go.
+// be edited). EVALSHA demos load their script in the setup; FCALL demos
+// name the library to load in opExample.Library. The SCRIPT and FUNCTION
+// administration entries are console cards in explore_catalog_server.go.
 
 package web
 
@@ -17,14 +17,15 @@ const incrScript = "return redis.call('INCR', KEYS[1])"
 // peekScript is the read-only script of the EVAL_RO and EVALSHA_RO demos.
 const peekScript = "return redis.call('GET', KEYS[1])"
 
-// explorerLibrary is the library of the FCALL demos: bump writes, peek only
-// reads and is flagged so FCALL_RO accepts it.
-const explorerLibrary = `#!lua name=explorer\n` +
-	`redis.register_function('bump', function(keys, args) return redis.call('INCRBY', keys[1], args[1]) end)\n` +
-	`redis.register_function{function_name='peek', callback=function(keys, args) return redis.call('GET', keys[1]) end, flags={'no-writes'}}`
+// explorerLibraryName is the library of the FCALL demos. The name is
+// distinctive so the demos never touch a library of the user's.
+const explorerLibraryName = "distcache_explorer"
 
-// loadLibrary is the setup line that installs the explorer library.
-const loadLibrary = `FUNCTION LOAD REPLACE "` + explorerLibrary + `"`
+// explorerLibrary is the library of the FCALL demos: ex_bump writes, ex_peek
+// only reads and is flagged so FCALL_RO accepts it.
+const explorerLibrary = "#!lua name=" + explorerLibraryName + "\n" +
+	"redis.register_function('ex_bump', function(keys, args) return redis.call('INCRBY', keys[1], args[1]) end)\n" +
+	"redis.register_function{function_name='ex_peek', callback=function(keys, args) return redis.call('GET', keys[1]) end, flags={'no-writes'}}"
 
 // sha returns the SHA1 digest of a script in hex, the id EVALSHA takes.
 func sha(script string) string {
@@ -36,6 +37,13 @@ func sha(script string) string {
 // except those listed in other, which run on a second client.
 func otherExample(title string, changes bool, watch, setup []string, steps []opStep) opExample {
 	return opExample{Title: title, Setup: setup, Watch: watch, Steps: steps, Changes: changes}
+}
+
+// libraryExample is a demoExample that needs the explorer library.
+func libraryExample(title string, changes bool, watch, setup []string, line string) opExample {
+	ex := demoExample(title, changes, watch, setup, line)
+	ex.Library = explorerLibrary
+	return ex
 }
 
 func init() {
@@ -66,8 +74,8 @@ func init() {
 		demoEntry("EVALSHA_RO", script, "Run a cached script by SHA1 when it may only read", "EVALSHA_RO sha1 numkeys [key [key ...]] [arg [arg ...]]",
 			demoExample("Load a script, then read by digest", false, strs("$c"), strs("SET $c 41", `SCRIPT LOAD "`+peekScript+`"`), "EVALSHA_RO "+sha(peekScript)+" 1 $c")),
 		demoEntry("FCALL", script, "Call a function from a loaded library", "FCALL function numkeys [key [key ...]] [arg [arg ...]]",
-			demoExample("Call bump from the explorer library", true, strs("$c"), strs("SET $c 41", loadLibrary), "FCALL bump 1 $c 5")),
+			libraryExample("Call ex_bump from the explorer library", true, strs("$c"), strs("SET $c 41"), "FCALL ex_bump 1 $c 5")),
 		demoEntry("FCALL_RO", script, "Call a function that is flagged no-writes", "FCALL_RO function numkeys [key [key ...]] [arg [arg ...]]",
-			demoExample("Call peek from the explorer library", false, strs("$c"), strs("SET $c 41", loadLibrary), "FCALL_RO peek 1 $c")),
+			libraryExample("Call ex_peek from the explorer library", false, strs("$c"), strs("SET $c 41"), "FCALL_RO ex_peek 1 $c")),
 	)
 }

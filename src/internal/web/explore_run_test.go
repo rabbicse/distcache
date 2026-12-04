@@ -430,3 +430,65 @@ func TestQuoteLine_RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// libCode returns the code of the named library through the data session, or
+// "" when it is not loaded.
+func libCode(t *testing.T, s *session, name string) string {
+	t.Helper()
+	v := dataDo(t, s, "FUNCTION", "LIST", "LIBRARYNAME", name, "WITHCODE")
+	if len(v.Elems) == 0 {
+		return ""
+	}
+	f := v.Elems[0].Elems
+	for i := 0; i+1 < len(f); i += 2 {
+		if string(f[i].Str) == "library_code" {
+			return string(f[i+1].Str)
+		}
+	}
+	return ""
+}
+
+// TestRun_FcallLibrary checks the FCALL demos load their own library once,
+// leave a user's library named "explorer" alone, and refuse to run over a
+// library of the same name with other code.
+func TestRun_FcallLibrary(t *testing.T) {
+	e := newConsoleEnv(t)
+	user := "#!lua name=explorer\nredis.register_function('bump', function() return 7 end)"
+	if v := dataDo(t, e.s, "FUNCTION", "LOAD", user); v.Type == '-' {
+		t.Fatalf("user library: %s", v.Str)
+	}
+	for _, name := range []string{"FCALL", "FCALL_RO", "FCALL"} {
+		op, _ := lookupOp(name)
+		res, err := e.c.runExample(e.s, op, 0, "")
+		if err != nil || res.Failed != "" {
+			t.Fatalf("%s: err=%v failed=%q", name, err, res.Failed)
+		}
+	}
+	if got := libCode(t, e.s, "explorer"); got != user {
+		t.Errorf("user library changed to %q", got)
+	}
+	if got := libCode(t, e.s, explorerLibraryName); got != explorerLibrary {
+		t.Errorf("explorer library = %q", got)
+	}
+	// Another library with the explorer's name and other code is not replaced.
+	dataDo(t, e.s, "FUNCTION", "DELETE", explorerLibraryName)
+	other := "#!lua name=" + explorerLibraryName + "\nredis.register_function('mine', function() return 1 end)"
+	dataDo(t, e.s, "FUNCTION", "LOAD", other)
+	if _, err := e.c.resetExplorer(e.s); err != nil {
+		t.Fatal(err)
+	}
+	op, _ := lookupOp("FCALL")
+	res, err := e.c.runExample(e.s, op, 0, "")
+	if !errors.Is(err, errLibraryConflict) {
+		t.Fatalf("err = %v, res = %+v, want errLibraryConflict", err, res)
+	}
+	if got := libCode(t, e.s, explorerLibraryName); got != other {
+		t.Errorf("conflicting library replaced: %q", got)
+	}
+	if n := len(e.s.exKeys); n != 0 {
+		t.Errorf("refused run tracked %d keys", n)
+	}
+	if !strings.Contains(refusalText(err), explorerLibraryName) {
+		t.Errorf("refusal text %q", refusalText(err))
+	}
+}

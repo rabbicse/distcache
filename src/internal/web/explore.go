@@ -216,7 +216,7 @@ func refusalText(err error) string {
 	case errors.Is(err, errNotDemo):
 		return "This operation is not run in the explorer. Open it in the Console instead."
 	case errors.Is(err, errOutsideNamespace), errors.Is(err, errCommandChanged), errors.Is(err, errLockedStep),
-		errors.Is(err, errBlockingTimeout), errors.Is(err, errReadOnlyReplica):
+		errors.Is(err, errBlockingTimeout), errors.Is(err, errReadOnlyReplica), errors.Is(err, errLibraryConflict):
 		return err.Error()
 	}
 	return "The explorer could not run this example: " + capitalize(strings.TrimPrefix(err.Error(), "ERR "))
@@ -251,7 +251,8 @@ func (c *Console) handleExploreRun(w http.ResponseWriter, r *http.Request) {
 	res, err := c.runExample(s, op, ex, r.PostFormValue("line"))
 	if err != nil {
 		if !errors.Is(err, errNotDemo) && !errors.Is(err, errOutsideNamespace) && !errors.Is(err, errCommandChanged) &&
-			!errors.Is(err, errLockedStep) && !errors.Is(err, errBlockingTimeout) && !errors.Is(err, errReadOnlyReplica) {
+			!errors.Is(err, errLockedStep) && !errors.Is(err, errBlockingTimeout) && !errors.Is(err, errReadOnlyReplica) &&
+			!errors.Is(err, errLibraryConflict) {
 			c.log.Warn("web explore run", "op", op.Name, "err", err)
 		}
 		c.message(w, "msg-error", refusalText(err))
