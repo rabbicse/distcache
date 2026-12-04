@@ -87,20 +87,19 @@ func (m *outputMeter) doneN(n, msgs int64) {
 // clientOutput sums the output queued for every connection: normal covers
 // normal and pub/sub clients and the in-process sessions that receive pushes
 // (Redis's mem_clients_normal); replica covers replica links
-// (mem_clients_slaves). It walks the client table under clientsMu's read
+// (mem_clients_slaves), which counts the shared replication stream's bytes
+// once, only those kept for replicas behind the backlog window. It walks the client table under clientsMu's read
 // lock, so it runs on admin paths and in the cron, never per command.
 func (s *Server) clientOutput() (normal, replica int64) {
 	s.clientsMu.RLock()
-	defer s.clientsMu.RUnlock()
 	for _, c := range s.clients {
 		normal += c.out.bytes.Load() + c.replyBytes.Load()
-		if rc := c.replicaLink.Load(); rc != nil {
-			replica += rc.pending()
-		}
 	}
 	for c := range s.pushSessions {
 		normal += c.out.bytes.Load()
 	}
+	s.clientsMu.RUnlock()
+	_, replica = s.propagator.replBuffers()
 	return normal, replica
 }
 

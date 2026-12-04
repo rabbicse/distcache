@@ -475,3 +475,38 @@ func TestPropagate_PooledBuffersNotReusedWithReplica(t *testing.T) {
 		t.Fatalf("replica received %d SET frames, want %d", sets, workers*per)
 	}
 }
+
+// TestReplBuffers_CountedOnce checks that replBuffers counts the stream bytes
+// two replicas share once, and that the total shrinks only when the slowest
+// live replica advances.
+func TestReplBuffers_CountedOnce(t *testing.T) {
+	p := &propagator{replicas: map[*replicaConn]struct{}{}}
+	p.stream.cond.L = &p.stream.wakeMu
+	p.stream.reset(0)
+	mk := func() *replicaConn {
+		rc := &replicaConn{stream: &p.stream}
+		rc.sent.Store(0)
+		p.replicas[rc] = struct{}{}
+		return rc
+	}
+	a, b := mk(), mk()
+	p.stream.append(make([]byte, 3*streamBlockSize), streamBlockSize)
+	end := p.stream.end.Load()
+	first := p.stream.first()
+	if first == 0 {
+		t.Fatal("window did not trim; the test needs a lagging replica")
+	}
+	total, lagging := p.replBuffers()
+	if total != end || lagging != end-(end-first) {
+		t.Fatalf("total %d lagging %d, want %d and %d", total, lagging, end, first)
+	}
+	a.sent.Store(end)
+	if total, _ := p.replBuffers(); total != end {
+		t.Fatalf("total %d with one replica still at 0, want %d", total, end)
+	}
+	b.sent.Store(end)
+	total, lagging = p.replBuffers()
+	if total != end-first || lagging != 0 {
+		t.Fatalf("total %d lagging %d, want %d and 0", total, lagging, end-first)
+	}
+}

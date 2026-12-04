@@ -142,6 +142,33 @@ func (p *propagator) detachReplicasLocked() []*replicaConn {
 	return reps
 }
 
+// replBuffers reports the replication stream's memory: total is every byte
+// still held, from the oldest position any live replica has yet to send (or
+// the backlog start if later) to the end (INFO mem_total_replication_buffers);
+// lagging is the part beyond the backlog window, kept only for replicas that
+// are behind it (INFO mem_clients_slaves, as in Redis 7). Replicas not yet
+// attached (sent below 0) hold nothing. It takes mu, so it runs on admin
+// paths and in the cron, never per command.
+func (p *propagator) replBuffers() (total, lagging int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.stream.on {
+		return 0, 0
+	}
+	first := p.stream.first()
+	oldest := first
+	for rc := range p.replicas {
+		if rc.dead.Load() {
+			continue
+		}
+		if sent := rc.sent.Load(); sent >= 0 && sent < oldest {
+			oldest = sent
+		}
+	}
+	end := p.stream.end.Load()
+	return end - oldest, first - oldest
+}
+
 // appendReplicasLocked appends b to the replication stream only: PING and
 // GETACK, which never reach the AOF. mu is held and the stream is on; the
 // caller calls stream.wake after releasing mu.

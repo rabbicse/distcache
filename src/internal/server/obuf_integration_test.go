@@ -6,10 +6,12 @@
 package server_test
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -248,6 +250,73 @@ func TestReplicaOutputLimit(t *testing.T) {
 			t.Fatal("mem_clients_slaves never dropped to 0")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestSlowReplica_DroppedAtHardLimitOthersStream checks that a stalled replica
+// is closed at the replica hard limit while two reading replicas still
+// receive every byte of the shared stream, and that the stream memory falls
+// back to the backlog window afterwards.
+func TestSlowReplica_DroppedAtHardLimitOthersStream(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	ctl := testutil.MustDial(t, addr)
+	obufSetLimit(t, ctl, "replica 4mb 0 0")
+	stalledConn(t, addr, "PSYNC", "?", "-1")
+	recs := []*streamRecorder{recordStream(t, addr), recordStream(t, addr)}
+	deadline := time.Now().Add(15 * time.Second)
+	for infoInt(t, ctl, "replication", "connected_slaves") != 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("replicas never attached")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The readers consume while the writes go in, so only the stalled
+	// replica piles up. Every SET frame is the same size and there are 64 of
+	// them, so reading 64 frames' worth never waits for more than was written.
+	payload := strings.Repeat("x", 256<<10)
+	frame := int64(len("*3\r\n$3\r\nSET\r\n$2\r\nk0\r\n$262144\r\n") + len(payload) + 2)
+	got := make([][]byte, len(recs))
+	var wg sync.WaitGroup
+	for i, r := range recs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := int64(1); k <= 64; k++ {
+				got[i] = append(got[i], r.ReadTo(t, r.Start+k*frame)...)
+			}
+		}()
+	}
+	for i := 0; i < 64; i++ {
+		mustOK(t, ctl, "SET", "k"+strconv.Itoa(i%8), payload)
+	}
+	wg.Wait()
+	for infoInt(t, ctl, "stats", "client_output_buffer_limit_disconnections") < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("stalled replica was never closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := infoInt(t, ctl, "stats", "client_output_buffer_limit_disconnections"); n != 1 {
+		t.Fatalf("disconnections %d, want 1", n)
+	}
+	for infoInt(t, ctl, "replication", "connected_slaves") != 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("connected_slaves never dropped to 2")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	end := infoInt(t, ctl, "replication", "master_repl_offset")
+	for i, r := range recs {
+		got[i] = append(got[i], r.ReadTo(t, end)...)
+	}
+	if !bytes.Equal(got[0], got[1]) {
+		t.Fatal("the two readers received different streams")
+	}
+	for infoInt(t, ctl, "memory", "mem_total_replication_buffers") != infoInt(t, ctl, "replication", "repl_backlog_histlen") {
+		if time.Now().After(deadline) {
+			t.Fatal("mem_total_replication_buffers never returned to repl_backlog_histlen")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
