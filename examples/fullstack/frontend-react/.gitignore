@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.tsbuildinfo
+# Commit the lock file (examples/.gitignore ignores it by default).
+!package-lock.json

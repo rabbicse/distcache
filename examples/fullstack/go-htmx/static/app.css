@@ -1,0 +1,50 @@
+/* Same stylesheet as the React app; the live dot is driven by a body class here. */
+:root {
+  --bg: #0a0a0c;
+  --card: #141418;
+  --line: #26262d;
+  --text: #e7e7ea;
+  --muted: #8b8b95;
+  --cyan: #22d3ee;
+  --violet: #a78bfa;
+  --accent: linear-gradient(90deg, var(--cyan), var(--violet));
+  color-scheme: dark;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+body { margin: 0; }
+.app { max-width: 980px; margin: 0 auto; padding: 24px 16px 64px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 1.5rem; margin: 0 0 16px; }
+h2 { font-size: 1rem; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.brand { background: var(--accent); -webkit-background-clip: text; background-clip: text; color: transparent; }
+main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+.col { display: flex; flex-direction: column; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+.row { display: flex; gap: 8px; }
+input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+input:focus { outline: 2px solid var(--cyan); outline-offset: -1px; }
+button { background: var(--accent); color: #0a0a0c; border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+button.link { background: none; color: var(--cyan); padding: 0; font-weight: 400; }
+.muted { color: var(--muted); font-size: .85rem; margin: 8px 0 0; }
+.error { color: #f87171; margin: 8px 0 0; }
+.ok { color: var(--cyan); margin: 8px 0 0; }
+.board { list-style: none; margin: 0; padding: 0; }
+.board li { display: grid; grid-template-columns: 2em 1fr auto; padding: 6px 8px; border-radius: 6px; }
+.board li:nth-child(odd) { background: #18181d; }
+.board li.me { outline: 1px solid var(--violet); }
+.rank { color: var(--muted); }
+.score { font-variant-numeric: tabular-nums; color: var(--cyan); }
+.you { margin: 12px 0 0; color: var(--violet); }
+.messages { list-style: none; margin: 12px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.messages li { padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+time { color: var(--muted); font-size: .8rem; }
+.status { position: fixed; bottom: 0; left: 0; right: 0; padding: 8px 16px; background: #0e0e11; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; display: flex; align-items: center; gap: 8px; }
+.status b { color: var(--text); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; }
+.dot.on { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+body.live .dot { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+form.who { margin: 0; }
