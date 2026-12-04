@@ -491,6 +491,7 @@ func loadDocs(srv *server.Server) []cmdDoc {
 		return nil
 	}
 	ss := srv.NewSession()
+	ss.SetMonitorHidden(true)
 	defer ss.Close()
 	v, err := ss.Exec("COMMAND", "DOCS")
 	if err != nil || len(v.Elems)%2 != 0 {

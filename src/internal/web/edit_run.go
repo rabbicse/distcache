@@ -114,8 +114,10 @@ func planCommands(p edit.Plan, guard resp.Value) [][]string {
 // Conflict; an error reply is a ServerErr.
 func (s *session) runPlan(pp pendingPlan) (res editResult, err error) {
 	err = s.withDataIn(pp.db, func(db *server.Session) error {
-		res, err = guardedRun(db, pp)
-		return err
+		return showInMonitor(db, func() (gerr error) {
+			res, gerr = guardedRun(db, pp)
+			return gerr
+		})
 	})
 	return res, err
 }
