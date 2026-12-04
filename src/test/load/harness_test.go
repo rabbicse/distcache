@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/config"
+	"github.com/rabbicse/distcache/src/internal/server"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
@@ -97,6 +99,11 @@ type target struct {
 	addr     string
 	password string
 	external bool // LOAD_ADDR: a shared server we must not disturb
+
+	// srv and conf are set only for the in-process server, for scenarios that
+	// put the web console in front of it.
+	srv  *server.Server
+	conf *config.Config
 }
 
 // startTarget returns the external server from LOAD_ADDR, or boots a fresh
@@ -106,8 +113,9 @@ func startTarget(t *testing.T) *target {
 	if cfg.addr != "" {
 		return &target{addr: cfg.addr, password: cfg.password, external: true}
 	}
-	_, addr := testutil.StartServer(t, nil)
-	return &target{addr: addr, password: cfg.password}
+	tg := &target{password: cfg.password}
+	tg.srv, tg.addr = testutil.StartServer(t, func(c *config.Config) { tg.conf = c })
+	return tg
 }
 
 // errStop, returned by a worker body, ends that worker without an error.
