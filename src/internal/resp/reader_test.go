@@ -121,22 +121,15 @@ func TestReader_Pipelined(t *testing.T) {
 	}
 }
 
-func TestReader_RawAndLine(t *testing.T) {
+func TestReader_LineAndUnderlying(t *testing.T) {
 	r := newTestReader("hello\r\nabcdef")
 	line, err := r.ReadLine()
 	if err != nil || line != "hello" {
 		t.Fatalf("got %q, %v, want hello", line, err)
 	}
-	raw, err := r.ReadRaw(3)
-	if err != nil || string(raw) != "abc" {
-		t.Fatalf("got %q, %v, want abc", raw, err)
-	}
 	b, err := r.Underlying().ReadByte()
-	if err != nil || b != 'd' {
-		t.Errorf("got %q, %v, want d", b, err)
-	}
-	if _, err := r.ReadRaw(10); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("got %v, want ErrUnexpectedEOF", err)
+	if err != nil || b != 'a' {
+		t.Errorf("got %q, %v, want a", b, err)
 	}
 }
 

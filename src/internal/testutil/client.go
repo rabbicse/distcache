@@ -72,6 +72,10 @@ func (c *Client) Read() (resp.Value, error) {
 	return c.r.ReadValue()
 }
 
+// maxTestSnapshot bounds the snapshot length ReadSnapshot accepts (1 GiB);
+// test snapshots are far smaller.
+const maxTestSnapshot = 1 << 30
+
 // ReadSnapshot reads a full-sync snapshot transfer: "$<len>\r\n" followed
 // by exactly len payload bytes. Unlike a RESP bulk string the payload has no
 // trailing CRLF, so Read cannot be used for it. A non-'$' line (such as an
@@ -87,11 +91,15 @@ func (c *Client) ReadSnapshot() ([]byte, error) {
 		}
 	}
 	n, err := strconv.ParseInt(strings.TrimPrefix(line, "$"), 10, 64)
-	if !strings.HasPrefix(line, "$") || err != nil || n < 0 {
-		return nil, fmt.Errorf("snapshot header: got %q, want $<len>", line)
+	if !strings.HasPrefix(line, "$") || err != nil || n < 0 || n > maxTestSnapshot {
+		return nil, fmt.Errorf("snapshot header: got %q, want $<len> with len in [0, %d]", line, maxTestSnapshot)
 	}
 	defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }() // best-effort reset
-	return c.r.ReadRaw(n)
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(c.r.Underlying(), buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
 }
 
 // Do sends a command and reads its reply.

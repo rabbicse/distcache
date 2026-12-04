@@ -286,13 +286,6 @@ func (r *Reader) readBulk(n int64) ([]byte, error) {
 	return buf[:n:n], nil
 }
 
-// ReadRaw reads exactly n bytes (used for replication payloads).
-func (r *Reader) ReadRaw(n int64) ([]byte, error) {
-	buf := make([]byte, n)
-	_, err := io.ReadFull(r.br, buf)
-	return buf, err
-}
-
 // ReadLine exposes line reads (used by replication handshake).
 func (r *Reader) ReadLine() (string, error) {
 	l, err := r.readLine()

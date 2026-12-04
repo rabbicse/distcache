@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,7 +566,7 @@ func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 			return
 		default:
 		}
-		err := r.syncWithMaster(host, port, stop)
+		err := r.syncOnce(host, port, stop)
 		r.linkUp.Store(false)
 		select {
 		case <-stop:
@@ -593,6 +596,37 @@ func (r *replication) sendCmd(conn net.Conn, br *resp.Reader, args ...string) (s
 	return line, nil
 }
 
+// maxFullSyncBytes bounds the snapshot length a master may announce for a
+// full sync (1 TiB). Larger, negative or unparsable lengths fail the sync.
+const maxFullSyncBytes = 1 << 40
+
+// fullSyncChunk is the copy buffer size for streaming a full-sync payload to
+// its temp file.
+const fullSyncChunk = 64 * 1024
+
+// syncHook, when non-nil, runs at the start of every syncOnce. Tests use it
+// to make the link goroutine panic; it is nil in production.
+var syncHook func()
+
+// syncOnce runs one syncWithMaster attempt and turns a panic in it into an
+// error, logging the panic with its stack, so a malicious or broken master
+// cannot crash the replica. The connection is closed by syncOverConn's
+// deferred cleanup while the panic unwinds; linkLoop then retries.
+func (r *replication) syncOnce(host, port string, stop chan struct{}) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			r.server.log.Error("replication link panicked", "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			err = fmt.Errorf("replication link panic: %v", p)
+		}
+	}()
+	if h := syncHook; h != nil {
+		h()
+	}
+	return r.syncWithMaster(host, port, stop)
+}
+
+// syncWithMaster dials the master at host:port and runs the replication
+// protocol on that connection until it fails or stop is closed.
 func (r *replication) syncWithMaster(host, port string, stop chan struct{}) error {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 5*time.Second)
 	if err != nil {
@@ -601,15 +635,30 @@ func (r *replication) syncWithMaster(host, port string, stop chan struct{}) erro
 	r.mu.Lock()
 	r.masterConn = conn
 	r.mu.Unlock()
+	return r.syncOverConn(conn, stop)
+}
+
+// syncOverConn runs the replica side of the replication protocol on an
+// established master connection: handshake, PSYNC, full sync or partial
+// resync, then the command stream. It closes conn before returning, and also
+// when stop is closed. Every length the master sends is bounded.
+func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	defer func() { _ = conn.Close() }() // best-effort: read-only or teardown
+	defer r.syncing.Store(false)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-stop
+		select {
+		case <-stop:
+		case <-done:
+		}
 		_ = conn.Close() // best-effort: cleanup after failure or teardown
 	}()
 	r.linkState.Store("handshake")
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 	br := resp.NewReader(conn, 64*1024)
-	br.MaxBulkLen = 1 << 62
+	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
+	br.MaxMultiBulk = resp.DefaultMaxMultiBulk
 	if pass := r.server.cfg.MasterAuth(); pass != "" {
 		line, err := r.sendCmd(conn, br, "AUTH", pass)
 		if err != nil {
@@ -658,18 +707,13 @@ func (r *replication) syncWithMaster(host, port string, stop chan struct{}) erro
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(hdr, "$") {
-			return errors.New("bad bulk header: " + hdr)
-		}
-		n, err := strconv.ParseInt(hdr[1:], 10, 64)
+		path, n, err := r.receiveFullSync(br, hdr)
 		if err != nil {
 			return err
 		}
-		payload, err := br.ReadRaw(n)
+		err = r.loadFromMasterFile(path)
+		_ = os.Remove(path) // best-effort: the temp file is no longer needed
 		if err != nil {
-			return err
-		}
-		if err := r.loadFromMaster(payload); err != nil {
 			return err
 		}
 		r.mu.Lock()
@@ -711,14 +755,75 @@ func (r *replication) syncWithMaster(host, port string, stop chan struct{}) erro
 	return r.streamFromMaster(conn, br, stop)
 }
 
-func (r *replication) loadFromMaster(payload []byte) error {
+// receiveFullSync reads a full-sync payload announced by the bulk header hdr
+// ("$<n>") from br into <dir>/temp-replsync-<pid>.dcs (mode 0600), copying in
+// 64 KiB chunks so nothing allocates the announced length. The length must
+// be in [0, maxFullSyncBytes]. It returns the file's path and the payload
+// length; on any error the file is removed.
+func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string, n int64, err error) {
+	if !strings.HasPrefix(hdr, "$") {
+		return "", 0, errors.New("bad bulk header: " + hdr)
+	}
+	n, perr := strconv.ParseInt(hdr[1:], 10, 64)
+	if perr != nil || n < 0 || n > maxFullSyncBytes {
+		return "", 0, fmt.Errorf("bad full sync length: %q", hdr[1:])
+	}
+	path = filepath.Join(r.server.cfg.Dir, fmt.Sprintf("temp-replsync-%d.dcs", os.Getpid()))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", 0, fmt.Errorf("creating full sync temp file: %w", err)
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("writing full sync temp file: %w", cerr)
+		}
+		if err != nil {
+			_ = os.Remove(path) // best-effort: discard the partial payload
+			path = ""
+		}
+	}()
+	buf := make([]byte, fullSyncChunk)
+	src := br.Underlying()
+	for remaining := n; remaining > 0; {
+		chunk := buf
+		if remaining < int64(len(chunk)) {
+			chunk = chunk[:remaining]
+		}
+		if _, err = io.ReadFull(src, chunk); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return path, n, fmt.Errorf("reading full sync payload: %w", err)
+		}
+		if _, err = f.Write(chunk); err != nil {
+			return path, n, fmt.Errorf("writing full sync temp file: %w", err)
+		}
+		remaining -= int64(len(chunk))
+	}
+	return path, n, nil
+}
+
+// loadFromMasterFile replaces the dataset with the snapshot in the file at
+// path, decoding it with the validating snapshot decoder. If decoding fails
+// the replica is left with an empty dataset, as Redis does, and the error is
+// returned so linkLoop logs it and retries.
+func (r *replication) loadFromMasterFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening full sync temp file: %w", err)
+	}
+	defer func() { _ = f.Close() }() // best-effort: read-only
 	s := r.server
 	s.keyspace.HoldSnapshots()
 	defer s.keyspace.ReleaseSnapshots()
 	s.keyspace.LockAll(true)
 	defer s.keyspace.UnlockAll(true)
 	s.keyspace.FlushAll()
-	_, err := s.loadSnapshot(bufio.NewReader(bytes.NewReader(payload)))
+	_, err = s.loadSnapshot(bufio.NewReaderSize(f, fullSyncChunk))
+	if err != nil {
+		s.keyspace.FlushAll()
+		err = fmt.Errorf("loading full sync payload: %w", err)
+	}
 	s.watches.touchDB(-1)
 	s.blocker.signalAll()
 	return err
@@ -796,7 +901,7 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 			}
 			return err
 		}
-		if args == nil {
+		if len(args) == 0 { // blank line or empty multibulk
 			continue
 		}
 		r.lastIO.Store(time.Now().Unix())
