@@ -167,8 +167,9 @@ separate `encryption-at-rest` project.
 17. Replica full sync is streamed to a temporary file in `dir` (mode 0600), validated while loading, with a
     hard sanity bound of 1 TiB and a check that the length is not negative.
 18. A stream PEL entry that refers to an ID no longer in the stream is valid (Redis keeps PEL entries after
-    `XDEL`). "Dangling" means a PEL entry whose consumer is not declared in its group, a duplicate PEL ID, or
-    a PEL ID above the group's last-delivered ID. Those are rejected.
+    `XDEL`), and so is a PEL ID above the group's last-delivered ID (`XGROUP SETID` backwards, `XCLAIM ...
+    FORCE`). "Dangling" means a PEL entry whose consumer is not declared in its group. A dangling entry, a
+    duplicate PEL ID, or PEL IDs that are not strictly ascending are rejected.
 19. Data files (snapshot, AOF, their temp files, the generated password, the aclfile) are created 0600.
     Existing files keep their mode until they are next rewritten. CONFIG REWRITE keeps the existing config
     file's mode and creates new files 0600.
@@ -411,13 +412,14 @@ real `omem`, `oll` and `tot-mem`.
 
 ### 6.6 Value validation (M2)
 
-`storage.readValue` rejects (`ErrBadSnapshot`), for RESTORE, snapshot load, AOF preamble and full sync:
+`storage.readValue` rejects with `storage.ErrInvalidValue`, for RESTORE, snapshot load, AOF preamble and full
+sync (RESTORE replies `ERR Bad data format`; `ErrBadSnapshot` stays for a bad length, version or checksum):
 - zset: NaN score; duplicate member.
 - set: duplicate member. hash: duplicate field; negative field expiry.
 - stream: entry IDs not strictly increasing; `0-0` entry; odd or zero field count; `LastID` below the last
   entry; `MaxDeletedID` above `LastID`; `EntriesAdded` below the entry count; duplicate group; duplicate
-  consumer in a group; PEL entry for an undeclared consumer, duplicate PEL ID, or PEL ID above the group's
-  last-delivered ID (call 18).
+  consumer in a group; PEL entry for an undeclared consumer, duplicate PEL ID, or PEL IDs not strictly
+  ascending (call 18). A PEL ID above the group's last-delivered ID is valid.
 - any unknown type code.
 
 `readStream` stops calling `CreateGroup`/`Consumer` in ways that can return nil. Fuzz targets:
