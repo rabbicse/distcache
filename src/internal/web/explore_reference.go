@@ -6,6 +6,7 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -144,7 +145,12 @@ func (c *Console) handleExploreRef(w http.ResponseWriter, r *http.Request) {
 		c.message(w, "msg-error", "Run this from the Console")
 		return
 	}
+	c.auditExplore(r, s, op.Name, ex, false)
 	res, err := c.refRunSteps(s, cmds)
+	if errors.Is(err, errSessionClosed) {
+		c.refuseUnauthenticated(w, r)
+		return
+	}
 	if err != nil {
 		c.log.Warn("web explore ref", "op", op.Name, "err", err)
 		c.message(w, "msg-error", "The example could not be run: "+capitalize(strings.TrimPrefix(err.Error(), "ERR ")))

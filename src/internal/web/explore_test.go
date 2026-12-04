@@ -289,3 +289,34 @@ func TestConsole_PrefillLine(t *testing.T) {
 		t.Error("prefill not escaped")
 	}
 }
+
+// TestExplore_AuditLogsRuns checks explorer runs leave a "web explore" audit
+// line with user, ip, operation, example and whether the line was edited, and
+// never the arguments.
+func TestExplore_AuditLogsRuns(t *testing.T) {
+	e := newConsoleEnv(t)
+	op, ok := lookupOp("SET")
+	if !ok {
+		t.Fatal("SET missing from the catalogue")
+	}
+	panel := buildPanel(op, 0, e.s)
+	e.post(t, "/explore/run", url.Values{"name": {"SET"}, "ex": {"0"}, "line": {panel.Last}})
+	out := e.lb.String()
+	for _, want := range []string{"web explore", "op=SET", "ex=0", "edited=false", "user=", "ip="} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("audit line lacks %q: %q", want, out)
+		}
+	}
+	e.post(t, "/explore/run", url.Values{"name": {"SET"}, "ex": {"0"}, "line": {"SET " + exploreKey(e.s.exTag, "mykey") + " hunter2"}})
+	out = e.lb.String()
+	if !strings.Contains(out, "edited=true") {
+		t.Fatalf("edited run not logged as edited: %q", out)
+	}
+	if strings.Contains(out, "hunter2") || strings.Contains(out, "mykey") {
+		t.Fatalf("arguments leaked into log: %q", out)
+	}
+	e.post(t, "/explore/ref", url.Values{"name": {"INFO"}, "ex": {"0"}})
+	if out := e.lb.String(); !strings.Contains(out, "op=INFO") {
+		t.Fatalf("reference run not logged: %q", out)
+	}
+}

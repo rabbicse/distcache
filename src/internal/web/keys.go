@@ -60,6 +60,10 @@ var scanTypes = []string{"string", "hash", "list", "set", "zset", "stream"}
 // errNoSession reports a request with no usable server session.
 var errNoSession = errors.New("web: no server session")
 
+// errSessionClosed reports a request that reached the data session after its
+// browser session ended.
+var errSessionClosed = errors.New("web: session closed")
+
 // do runs one command on the browser session's data session (never the
 // console's, see session), first selecting the browser's database when the
 // data session is on another one.
@@ -82,6 +86,9 @@ func (s *session) withData(fn func(db *server.Session) error) error {
 	}
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
+	if s.closed {
+		return errSessionClosed
+	}
 	if want := int(s.selectedDB.Load()); s.data.DB() != want {
 		v, err := s.data.Exec("SELECT", strconv.Itoa(want))
 		if err != nil {

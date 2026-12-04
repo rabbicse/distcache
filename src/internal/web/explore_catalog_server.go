@@ -70,8 +70,8 @@ func init() {
 		opCard("FLUSHALL", "keyspace", con, "Delete every key of every database", "FLUSHALL [ASYNC | SYNC]", "FLUSHALL"),
 
 		// Pub/Sub.
-		opCard("PUBLISH", "pubsub", ref, "Send a message to every client subscribed to a channel", "PUBLISH channel message", "PUBLISH news hello"),
-		opCard("SPUBLISH", "pubsub", ref, "Send a message to a shard channel", "SPUBLISH shardchannel message", "SPUBLISH news hello"),
+		opCard("PUBLISH", "pubsub", ref, "Send a message to every client subscribed to a channel", "PUBLISH channel message", "PUBLISH explorer:demo hello"),
+		opCard("SPUBLISH", "pubsub", ref, "Send a message to a shard channel", "SPUBLISH shardchannel message", "SPUBLISH explorer:demo hello"),
 		opCard("PUBSUB", "pubsub", ref, "List channels and count subscribers", "PUBSUB CHANNELS [pattern] | NUMSUB [channel ...] | NUMPAT | SHARDCHANNELS [pattern] | SHARDNUMSUB [shardchannel ...]",
 			"PUBSUB CHANNELS", "PUBSUB NUMSUB news", "PUBSUB NUMPAT"),
 		opCard("SUBSCRIBE", "pubsub", sub, "Listen to one or more channels", "SUBSCRIBE channel [channel ...]", "SUBSCRIBE news"),

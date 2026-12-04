@@ -38,3 +38,22 @@ func TestCatalog_Coverage(t *testing.T) {
 		}
 	}
 }
+
+// TestCatalog_PublishUsesSyntheticChannel checks the runnable PUBLISH and
+// SPUBLISH examples use the explorer's own channel, so a run never reaches a
+// real subscriber.
+func TestCatalog_PublishUsesSyntheticChannel(t *testing.T) {
+	for _, name := range []string{"PUBLISH", "SPUBLISH"} {
+		op, ok := lookupOp(name)
+		if !ok {
+			t.Fatalf("%s missing", name)
+		}
+		for _, ex := range op.Examples {
+			for _, st := range ex.Steps {
+				if !strings.Contains(st.Line, " explorer:demo ") {
+					t.Errorf("%s step %q does not use channel explorer:demo", name, st.Line)
+				}
+			}
+		}
+	}
+}

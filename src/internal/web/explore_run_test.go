@@ -6,6 +6,8 @@ package web
 import (
 	"errors"
 	"math/rand"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -490,5 +492,25 @@ func TestRun_FcallLibrary(t *testing.T) {
 	}
 	if !strings.Contains(refusalText(err), explorerLibraryName) {
 		t.Errorf("refusal text %q", refusalText(err))
+	}
+}
+
+// TestRun_AfterSessionClosedLeavesNothing covers a request that passed
+// authentication just before its session ended: it must get the
+// session-expired answer and create no keys.
+func TestRun_AfterSessionClosedLeavesNothing(t *testing.T) {
+	e := newConsoleEnv(t)
+	closeSession(e.s)
+	rec := e.post(t, "/explore/run", url.Values{"name": {"SET"}, "ex": {"0"}})
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("HX-Redirect") != "/login" {
+		t.Fatalf("got %d %q, want 401 with HX-Redirect /login", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
+	if _, err := e.s.do("PING"); !errors.Is(err, errSessionClosed) {
+		t.Fatalf("do after close: err = %v, want errSessionClosed", err)
+	}
+	chk := e.srv.NewSession()
+	defer chk.Close()
+	if v, _ := chk.Exec("KEYS", "ex:*"); len(v.Elems) != 0 {
+		t.Fatalf("%d explorer keys left behind", len(v.Elems))
 	}
 }

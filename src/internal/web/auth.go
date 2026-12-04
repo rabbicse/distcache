@@ -100,6 +100,9 @@ type session struct {
 
 	dataMu sync.Mutex      // serialises data.Exec
 	data   *server.Session // nil when the console has no server (tests)
+	// closed is set by closeSession; withData refuses work afterwards.
+	// Guarded by dataMu.
+	closed bool
 	// exKeys are the explorer keys this session's runs touched; guarded by dataMu.
 	exKeys map[exKeyRef]struct{}
 	// newDB opens a temporary server session for cleanup; nil without a server.
@@ -436,6 +439,7 @@ func closeSession(s *session) {
 		// and releases dataMu, then unlink through a temporary session.
 		s.data.Close()
 		s.dataMu.Lock()
+		s.closed = true
 		if s.newDB != nil && len(s.exKeys) > 0 {
 			tmp := s.newDB()
 			unlinkTracked(s, tmp)

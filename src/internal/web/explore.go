@@ -227,6 +227,12 @@ func (c *Console) message(w http.ResponseWriter, class, text string) {
 	c.renderFragment(w, "explore-msg", exMessage{Class: class, Text: text})
 }
 
+// auditExplore logs one explorer run: who ran which operation and example, and
+// whether the last step was edited, never the arguments.
+func (c *Console) auditExplore(r *http.Request, s *session, op string, ex int, edited bool) {
+	c.log.Info("web explore", "user", s.user, "ip", clientIP(r, c.trusted).String(), "op", op, "ex", ex, "edited", edited)
+}
+
 // handleExploreRun runs the posted example and renders the result fragment.
 func (c *Console) handleExploreRun(w http.ResponseWriter, r *http.Request) {
 	s := sessionOf(r)
@@ -248,7 +254,14 @@ func (c *Console) handleExploreRun(w http.ResponseWriter, r *http.Request) {
 		c.message(w, "msg-error", refusalText(errNotDemo))
 		return
 	}
-	res, err := c.runExample(s, op, ex, r.PostFormValue("line"))
+	line := r.PostFormValue("line")
+	edited := strings.TrimSpace(line) != "" && strings.TrimSpace(line) != buildPanel(op, ex, s).Last
+	c.auditExplore(r, s, op.Name, ex, edited)
+	res, err := c.runExample(s, op, ex, line)
+	if errors.Is(err, errSessionClosed) {
+		c.refuseUnauthenticated(w, r)
+		return
+	}
 	if err != nil {
 		if !errors.Is(err, errNotDemo) && !errors.Is(err, errOutsideNamespace) && !errors.Is(err, errCommandChanged) &&
 			!errors.Is(err, errLockedStep) && !errors.Is(err, errBlockingTimeout) && !errors.Is(err, errReadOnlyReplica) &&
@@ -264,6 +277,10 @@ func (c *Console) handleExploreRun(w http.ResponseWriter, r *http.Request) {
 // handleExploreReset removes every key the session's explorer runs created.
 func (c *Console) handleExploreReset(w http.ResponseWriter, r *http.Request) {
 	n, err := c.resetExplorer(sessionOf(r))
+	if errors.Is(err, errSessionClosed) {
+		c.refuseUnauthenticated(w, r)
+		return
+	}
 	if err != nil {
 		c.log.Warn("web explore reset", "err", err)
 		c.message(w, "msg-error", "The explorer keys could not be removed: "+err.Error())
