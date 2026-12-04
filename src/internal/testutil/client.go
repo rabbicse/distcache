@@ -4,7 +4,11 @@ package testutil
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,6 +166,11 @@ type Options struct {
 	Mutate func(c *config.Config)
 	// Clock, when non-nil, replaces the server's data-path clock before Start.
 	Clock func() time.Time
+	// Banner, when non-nil, receives what the server prints to standard error
+	// at startup (the generated-password banner).
+	Banner io.Writer
+	// Log, when non-nil, is the server's logger; nil discards logs.
+	Log *slog.Logger
 }
 
 // StartServer starts an in-process DistCache on a random port and returns
@@ -174,6 +184,28 @@ func StartServer(t testing.TB, mutate func(c *config.Config)) (*server.Server, s
 // by o and returns it with its address. The server is shut down on cleanup.
 func StartServerOpts(t testing.TB, o Options) (*server.Server, string) {
 	t.Helper()
+	s, err := startServer(t, o)
+	if err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	return s, s.Addr()
+}
+
+// StartServerErr starts a server like StartServerOpts but returns the error
+// Start failed with instead of failing the test, for tests of startup
+// refusals. A server that does start is shut down on cleanup and nil is
+// returned.
+func StartServerErr(t testing.TB, o Options) error {
+	t.Helper()
+	_, err := startServer(t, o)
+	return err
+}
+
+// startServer builds and starts the server for StartServerOpts and
+// StartServerErr. It returns Start's error when Start fails before the server
+// is ready.
+func startServer(t testing.TB, o Options) (*server.Server, error) {
+	t.Helper()
 	cfg := config.Default()
 	cfg.Bind = []string{"127.0.0.1"}
 	cfg.Port = 0
@@ -186,21 +218,53 @@ func StartServerOpts(t testing.TB, o Options) (*server.Server, string) {
 	if o.Mutate != nil {
 		o.Mutate(cfg)
 	}
-	s := server.New(cfg, nil)
+	s := server.New(cfg, o.Log)
 	if o.Clock != nil {
 		s.SetClock(o.Clock)
+	}
+	if o.Banner != nil {
+		s.SetBannerOutput(o.Banner)
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.Start() }()
 	select {
 	case <-s.Ready():
 	case err := <-errCh:
-		t.Fatalf("server start: %v", err)
+		if err == nil {
+			err = errors.New("server stopped before it was ready")
+		}
+		return nil, err
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not start")
 	}
 	t.Cleanup(func() { _ = s.Shutdown(false) })
-	return s, s.Addr()
+	return s, nil
+}
+
+// LogBuffer collects log output safely from several goroutines, for tests
+// that assert on server log lines.
+type LogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+// Write appends p to the buffer.
+func (b *LogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// String returns everything written so far.
+func (b *LogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Logger returns a text logger at debug level that writes into b.
+func (b *LogBuffer) Logger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(b, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // StartRedis returns the address of a real Redis to compare against; ok=false

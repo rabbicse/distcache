@@ -1,5 +1,7 @@
 // This file decides which connections count as local, for
-// enable-protected-configs and for protected mode.
+// enable-protected-configs and for protected mode. With protected mode off,
+// a password-less server bound to a non-loopback address is handled at
+// startup instead (prepareAuth in startup_auth.go).
 package server
 
 import (
@@ -23,7 +25,8 @@ const protectedModeError = "-DENIED DistCache is running in protected mode becau
 	"for the server to start accepting connections from the outside.\r\n"
 
 // protectedModeDenies reports whether protected mode refuses a peer: it is on,
-// no password is set, and the peer is not local.
+// no password is set, and the peer is not local. A generated password
+// (prepareAuth) counts as set.
 func protectedModeDenies(cfg *config.Config, peer net.Addr) bool {
 	return cfg.ProtectedMode.Load() && !cfg.RequirePassSet.Load() && !isLocalAddr(peer)
 }

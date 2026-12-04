@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
@@ -124,6 +127,13 @@ type Server struct {
 	wg       sync.WaitGroup
 	ready    chan struct{}
 	addr     atomic.Value // string
+
+	// banner receives the generated-password banner (os.Stderr unless
+	// SetBannerOutput changes it before Start).
+	banner io.Writer
+	// lastOpenWarn is when warnOpenServer last logged; zero while the server
+	// is not open. Only Start and then the cron touch it.
+	lastOpenWarn time.Time
 }
 
 // New creates a server from a configuration.
@@ -146,6 +156,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		startTime: time.Now(),
 		done:      make(chan struct{}),
 		ready:     make(chan struct{}),
+		banner:    os.Stderr,
 	}
 	s.unixTime.Store(time.Now().Unix())
 	s.expireHook = s.onKeyExpired
@@ -189,8 +200,13 @@ func (s *Server) Addr() string {
 // Ready is closed once the server accepts connections.
 func (s *Server) Ready() <-chan struct{} { return s.ready }
 
-// Start loads persisted data, binds listeners and serves until Shutdown.
+// Start applies the startup password check (prepareAuth: a server reachable
+// from other hosts never starts without a password), loads persisted data,
+// binds listeners and serves until Shutdown.
 func (s *Server) Start() error {
+	if err := s.prepareAuth(); err != nil {
+		return err
+	}
 	if err := s.loadData(); err != nil {
 		return err
 	}
@@ -199,24 +215,9 @@ func (s *Server) Start() error {
 			return fmt.Errorf("open AOF: %w", err)
 		}
 	}
-	var lns []net.Listener
-	for _, b := range s.cfg.Bind {
-		if b == "*" {
-			b = "0.0.0.0"
-		}
-		if b == "-::*" || b == "::*" {
-			b = "::"
-		}
-		addr := net.JoinHostPort(b, strconv.Itoa(s.cfg.Port))
-		lc := net.ListenConfig{KeepAlive: time.Duration(s.cfg.TCPKeepAlive.Load()) * time.Second}
-		ln, err := lc.Listen(context.Background(), "tcp", addr)
-		if err != nil {
-			for _, l := range lns {
-				_ = l.Close() // best-effort: cleanup after failure or teardown
-			}
-			return err
-		}
-		lns = append(lns, ln)
+	lns, err := s.listenTCP()
+	if err != nil {
+		return err
 	}
 	if s.cfg.UnixSocket != "" {
 		_ = os.Remove(s.cfg.UnixSocket)
@@ -272,6 +273,48 @@ func (s *Server) Start() error {
 	}
 	s.wg.Wait()
 	return firstErr
+}
+
+// listenTCP opens a listener for every bind address. Each element of Bind
+// may hold several space-separated addresses; an empty element means all
+// interfaces. As in Redis, a leading "-" marks an optional address: when it
+// is not available on this host (EADDRNOTAVAIL or EAFNOSUPPORT) it is skipped
+// with a log line instead of failing the start.
+func (s *Server) listenTCP() ([]net.Listener, error) {
+	var addrs []string
+	for _, b := range s.cfg.Bind {
+		f := strings.Fields(b)
+		if len(f) == 0 {
+			f = []string{""}
+		}
+		addrs = append(addrs, f...)
+	}
+	var lns []net.Listener
+	for _, b := range addrs {
+		optional := strings.HasPrefix(b, "-")
+		host := strings.TrimPrefix(b, "-")
+		switch host {
+		case "*":
+			host = "0.0.0.0"
+		case "::*":
+			host = "::"
+		}
+		addr := net.JoinHostPort(host, strconv.Itoa(s.cfg.Port))
+		lc := net.ListenConfig{KeepAlive: time.Duration(s.cfg.TCPKeepAlive.Load()) * time.Second}
+		ln, err := lc.Listen(context.Background(), "tcp", addr)
+		if err != nil {
+			if optional && (errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT)) {
+				s.log.Warn("skipping optional bind address that is not available", "addr", b, "err", err)
+				continue
+			}
+			for _, l := range lns {
+				_ = l.Close() // best-effort: cleanup after failure or teardown
+			}
+			return nil, err
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
 }
 
 func (s *Server) acceptLoop(ln net.Listener) error {
@@ -444,6 +487,7 @@ func (s *Server) cron() {
 		}
 		if loops%hz == 0 { // ~1s
 			s.checkSaveRules(now)
+			s.warnOpenServer(now)
 			s.replication.cron()
 			s.propagator.cron()
 			if s.cfg.MaxMemory.Load() > 0 && !s.replication.isReplica() {
