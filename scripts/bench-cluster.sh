@@ -4,7 +4,7 @@
 #
 #   BENCH_SSH="ssh user@host" BENCH_GOARCH=amd64 scripts/bench-cluster.sh
 #
-# Two setups, each with 1, 3 and 5 nodes:
+# Three setups (replicas runs each node count in NODES):
 #
 #   replicas  one master and the rest replicas, for DistCache and for Redis:
 #             SET throughput on the master while it feeds the replicas, how
@@ -14,6 +14,15 @@
 #             and one Redis node. DistCache has no cluster mode yet, so this
 #             asks whether one multi-core node keeps up with a sharded Redis
 #             on the same CPUs.
+#   apply     one node as a replica of a fake master: how fast it applies
+#             2000000 streamed SETs, for DistCache and for Redis, on
+#             APPLY_CPU alone (one hyperthread). Run with SETUPS=apply.
+#
+# With REPLICA_MODE=null the replicas setup starts only the master and has
+# distcache-bench attach NODES-1 null replicas that discard the stream and
+# ACK, so the master's fan-out cost shows without real replicas competing
+# for CPU. Those rows are labelled replicas-null, so medians never mix with
+# the real ones; catch-up and GET all nodes are skipped.
 #
 # All server containers share SERVER_CPUS and redis-benchmark runs on
 # CLIENT_CPUS, so the setups get the same CPU budget and the numbers show
@@ -31,7 +40,10 @@
 #   BENCH_SSH     run on another machine, e.g. "ssh user@host"
 #   BENCH_GOARCH  that machine's architecture (default: this machine's)
 #   BENCH_IMAGE   image with redis-server and redis-benchmark (default redis:8.4)
-#   SETUPS        "replicas sharded" (default both)
+#   SETUPS        "replicas sharded" (default both); "apply" is opt-in
+#   NODES         node counts for the replicas setup (default "1 2 3 5")
+#   REPLICA_MODE  real (default) or null, see above
+#   APPLY_CPU     CPU for the node in the apply setup (default 0)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,6 +54,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/w"
 (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/w/distcache-server" ./src/cmd/distcache-server)
+(cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/w/distcache-bench" ./src/cmd/distcache-bench)
 echo "built distcache-server ($(cd "$ROOT" && git rev-parse --short HEAD))" >&2
 
 cat >"$WORK/w/inner.sh" <<'INNER'
@@ -54,6 +67,9 @@ REPS="${REPS:-3}"
 SERVER_CPUS="${SERVER_CPUS:-0,1,4,5}"
 CLIENT_CPUS="${CLIENT_CPUS:-2,3,6,7}"
 SETUPS="${SETUPS:-replicas sharded}"
+NODES="${NODES:-1 2 3 5}"
+REPLICA_MODE="${REPLICA_MODE:-real}"
+APPLY_CPU="${APPLY_CPU:-0}"
 P=dcbench
 
 cleanup() {
@@ -97,6 +113,10 @@ bench() {
 
 replicas() { # kind nodes
   local kind="$1" n="$2" port i
+  if [ "$REPLICA_MODE" = null ]; then
+    replicas_null "$kind" "$n"
+    return
+  fi
   start_node "$kind" 7101
   for i in $(seq 2 "$n"); do
     start_node "$kind" $((7100 + i)) --replicaof 127.0.0.1 7101
@@ -146,6 +166,45 @@ replicas() { # kind nodes
   cleanup
 }
 
+# replicas_null kind nodes: the master feeds n-1 null replicas that discard
+# the stream; only the SET rows are measured.
+replicas_null() {
+  local kind="$1" n="$2" online=0 _
+  start_node "$kind" 7101
+  if [ "$n" -gt 1 ]; then
+    docker run -d --rm --name "$P-nullrep" --network host --cpuset-cpus "$CLIENT_CPUS" \
+      -v "$W":/w:ro "$IMAGE" \
+      /w/distcache-bench -h 127.0.0.1 -p 7101 --null-replica $((n - 1)) >/dev/null
+    for _ in $(seq 1 300); do
+      online="$(cli 7101 INFO replication | tr -d '\r' | grep -c 'state=online' || true)"
+      [ "$online" -eq $((n - 1)) ] && break
+      sleep 0.1
+    done
+    [ "$online" -eq $((n - 1)) ] || {
+      echo "null replicas of $kind did not come online ($online of $((n - 1)))" >&2
+      docker logs "$P-nullrep" >&2 || true
+      cleanup
+      return 1
+    }
+  fi
+  bench replicas-null "$n" "$kind" "P1" -p 7101 -t set -n 400000 -r 100000 -c 50 -P 1 --threads 2
+  bench replicas-null "$n" "$kind" "P16" -p 7101 -t set -n 2000000 -r 100000 -c 50 -P 16 --threads 2
+  cleanup
+}
+
+# apply_probe kind: one node as a replica of a fake master, on APPLY_CPU.
+apply_probe() {
+  local kind="$1" out rate
+  SERVER_CPUS="$APPLY_CPU" start_node "$kind" 7101
+  out="$(docker run --rm --network host --cpuset-cpus "$CLIENT_CPUS" -v "$W":/w:ro "$IMAGE" \
+    /w/distcache-bench -h 127.0.0.1 -p 7101 --replica-apply 2000000 -r 100000 -d 3 \
+    --replica-apply-listen 127.0.0.1:7199)" || { cleanup; return 1; }
+  rate="$(printf '%s\n' "$out" | tr -d '\r' | awk -F, '$1 == "replica-apply" { print $2 }')"
+  [ -n "$rate" ] || { echo "no replica-apply result for $kind" >&2; cleanup; return 1; }
+  echo "apply,1,$kind,replica-apply SET,$rate,,"
+  cleanup
+}
+
 sharded() { # variant nodes
   local variant="$1" n="$2" i ports=() flags=()
   case "$variant" in
@@ -179,9 +238,11 @@ cleanup
 for rep in $(seq 1 "$REPS"); do
   for setup in $SETUPS; do
     if [ "$setup" = replicas ]; then
-      for n in 1 3 5; do
+      for n in $NODES; do
         for kind in distcache redis; do replicas "$kind" "$n"; done
       done
+    elif [ "$setup" = apply ]; then
+      for kind in distcache redis; do apply_probe "$kind"; done
     else
       sharded distcache 1
       sharded redis 1
@@ -193,7 +254,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}'"
+env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}' NODES='${NODES:-1 2 3 5}' REPLICA_MODE=${REPLICA_MODE:-real} APPLY_CPU=${APPLY_CPU:-0}"
 rc=0
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-cluster.$$"
