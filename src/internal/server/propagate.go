@@ -1,4 +1,5 @@
-// Ordered propagation of write effects to the AOF, backlog and replicas.
+// Ordered propagation of write effects to the AOF and the shared replication
+// stream that replicas read.
 
 package server
 
@@ -20,8 +21,9 @@ import (
 )
 
 // propagator turns executed write commands into a single ordered RESP
-// stream that feeds the append-only file, the replication backlog and every
-// connected replica. It is invoked while the writer still holds its shard
+// stream that feeds the append-only file and the shared replication stream,
+// which holds the PSYNC history and which every connected replica reads
+// through its own cursor. It is invoked while the writer still holds its shard
 // locks, so commands touching the same key are always logged in execution
 // order.
 type propagator struct {
@@ -35,8 +37,16 @@ type propagator struct {
 	lastDB int
 	offset int64 // master_repl_offset
 
-	backlog  *backlog
+	// stream is the replication stream: the backlog window for PSYNC and
+	// what every replica's writer reads. It is on once a replica has
+	// attached. Do not copy it.
+	stream   replStream
 	replicas map[*replicaConn]struct{}
+	// nreplicas mirrors len(replicas) for lock-free checks (the cron).
+	nreplicas atomic.Int32
+	// noReplicasSince is when the replica count last dropped to 0, in Unix
+	// seconds. Guarded by mu.
+	noReplicasSince int64
 
 	aofFile *os.File
 	aofBuf  []byte
@@ -77,12 +87,67 @@ type propagator struct {
 }
 
 func newPropagator(s *Server) *propagator {
-	return &propagator{server: s, lastDB: -1, replicas: map[*replicaConn]struct{}{},
+	p := &propagator{server: s, lastDB: -1, replicas: map[*replicaConn]struct{}{},
 		aofSignal: make(chan struct{}, 1), writerDone: make(chan struct{})}
+	p.stream.cond.L = &p.stream.wakeMu
+	return p
 }
 
+// active reports whether the stream has a consumer: the AOF, the
+// replication stream or a rewrite. mu is held.
 func (p *propagator) active() bool {
-	return p.aofFile != nil || p.backlog != nil || p.rewrite != nil
+	return p.aofFile != nil || p.stream.on || p.rewrite != nil
+}
+
+// backlogLimit is the replication stream's history window in bytes:
+// repl-backlog-size, at least 16 KiB. It is read on every append, so a
+// CONFIG SET acts on the live window.
+func (p *propagator) backlogLimit() int64 {
+	return max(p.server.cfg.ReplBacklogSize.Load(), 16<<10)
+}
+
+// addReplicaLocked attaches rc. mu is held.
+func (p *propagator) addReplicaLocked(rc *replicaConn) {
+	if _, ok := p.replicas[rc]; ok {
+		return
+	}
+	p.replicas[rc] = struct{}{}
+	p.nreplicas.Store(int32(len(p.replicas)))
+}
+
+// removeReplicaLocked detaches rc and notes when the last replica left. mu
+// is held.
+func (p *propagator) removeReplicaLocked(rc *replicaConn) {
+	if _, ok := p.replicas[rc]; !ok {
+		return
+	}
+	delete(p.replicas, rc)
+	n := len(p.replicas)
+	p.nreplicas.Store(int32(n))
+	if n == 0 {
+		p.noReplicasSince = time.Now().Unix()
+	}
+}
+
+// detachReplicasLocked marks every attached replica dead, detaches it and
+// returns it, so the caller can reset the stream (no writer reads past a
+// reset) and close the links once mu is released. mu is held.
+func (p *propagator) detachReplicasLocked() []*replicaConn {
+	reps := make([]*replicaConn, 0, len(p.replicas))
+	for rc := range p.replicas {
+		rc.dead.Store(true)
+		reps = append(reps, rc)
+		p.removeReplicaLocked(rc)
+	}
+	return reps
+}
+
+// appendReplicasLocked appends b to the replication stream only: PING and
+// GETACK, which never reach the AOF. mu is held and the stream is on; the
+// caller calls stream.wake after releasing mu.
+func (p *propagator) appendReplicasLocked(b []byte) {
+	p.offset += int64(len(b))
+	p.stream.append(b, p.backlogLimit())
 }
 
 var (
@@ -114,6 +179,7 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 		p.feedLocked(buf[from:], inline)
 	}
 	p.mu.Unlock()
+	p.stream.wake()
 	// feedLocked copies every byte it keeps and the inline AOF write is
 	// synchronous, so the buffer can be reused once mu is released.
 	*bp = buf
@@ -208,19 +274,23 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 		defer p.ioMu.Unlock()
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if selectDB >= 0 {
 		p.lastDB = selectDB
 	}
 	if !p.active() {
 		p.offset += int64(len(buf))
+		p.mu.Unlock()
 		return
 	}
 	p.feedLocked(buf, inline)
+	p.mu.Unlock()
+	p.stream.wake()
 }
 
 // feedLocked appends buf to the stream. mu is held, and ioMu too when inline
-// (appendfsync always) asks for the AOF to be written and fsynced now.
+// (appendfsync always) asks for the AOF to be written and fsynced now. The
+// replication stream copies buf, so the caller may reuse it once mu is
+// released; it then calls stream.wake.
 func (p *propagator) feedLocked(buf []byte, inline bool) {
 	p.offset += int64(len(buf))
 	if p.aofFile != nil {
@@ -229,11 +299,8 @@ func (p *propagator) feedLocked(buf []byte, inline bool) {
 	if p.rewrite != nil {
 		p.rewrite.Write(buf)
 	}
-	if p.backlog != nil {
-		p.backlog.write(buf)
-		for r := range p.replicas {
-			r.enqueue(buf)
-		}
+	if p.stream.on {
+		p.stream.append(buf, p.backlogLimit())
 	}
 }
 

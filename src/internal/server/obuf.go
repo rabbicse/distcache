@@ -4,8 +4,11 @@
 // that INFO memory and eviction read.
 //
 // Where output waits differs by class. Pub/sub messages and MONITOR lines
-// queue on a client's push channel; replication output queues in its
-// replicaConn buffer. Normal replies are written synchronously by the
+// queue on a client's push channel. Replication output waits in the shared
+// replication stream: a replica's pending output is the stream between its
+// cursor and the end, checked against the replica limit by the cron every
+// ~100 ms (checkReplicaLimits), so a stalled replica can overshoot its limit
+// by at most the stream rate times 100 ms. Normal replies are written synchronously by the
 // client's resp.Writer, which flushes every 64 KiB, so for a normal client
 // the limit bounds one buffered reply (plus any queued pushes) rather than a
 // backlog of replies. mem_clients_normal counts queued push bytes plus reply
@@ -16,7 +19,7 @@
 // Per message, only the receiving connection's own atomics change. The
 // server-wide totals are sums over the connections, taken when INFO or
 // MEMORY STATS asks and by the cron for the maxmemory check, so no cache line
-// is shared by every core on the publish and replica-feed paths. The soft
+// is shared by every core on the publish and propagation paths. The soft
 // limit timer uses the cron's clock in whole seconds, as Redis uses
 // server.unixtime.
 
@@ -91,7 +94,7 @@ func (s *Server) clientOutput() (normal, replica int64) {
 	for _, c := range s.clients {
 		normal += c.out.bytes.Load() + c.replyBytes.Load()
 		if rc := c.replicaLink.Load(); rc != nil {
-			replica += rc.out.bytes.Load()
+			replica += rc.pending()
 		}
 	}
 	for c := range s.pushSessions {
@@ -187,10 +190,36 @@ func (c *Client) outputMemory() (omem, oll int64) {
 	omem = c.out.bytes.Load() + c.replyBytes.Load()
 	oll = c.out.msgs.Load()
 	if rc := c.replicaLink.Load(); rc != nil {
-		omem += rc.out.bytes.Load()
-		oll += rc.out.msgs.Load()
+		pending := rc.pending()
+		omem += pending
+		oll += (pending + streamBlockSize - 1) / streamBlockSize
 	}
 	return omem, oll
+}
+
+// checkReplicaLimits closes every replica whose pending stream bytes are
+// over the replica class's output buffer limit at now (Unix seconds). A
+// replica still waiting for or receiving its snapshot has its cursor pinned
+// at the sync start, so it is checked the same way. The cron calls it about
+// every 100 ms while replicas are attached.
+func (s *Server) checkReplicaLimits(now int64) {
+	p := s.propagator
+	p.mu.Lock()
+	reps := s.replicaScratch[:0]
+	for rc := range p.replicas {
+		reps = append(reps, rc)
+	}
+	p.mu.Unlock()
+	lim := s.cfg.OutputLimit(config.ClassReplica)
+	for _, rc := range reps {
+		if rc.limit.check(rc.pending(), lim, now) {
+			s.closeForOutputLimit(rc.c)
+			s.replication.removeReplica(rc)
+			rc.close()
+		}
+	}
+	clear(reps)
+	s.replicaScratch = reps[:0]
 }
 
 // closeForOutputLimit records that c went over its output buffer limit and

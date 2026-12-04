@@ -28,11 +28,13 @@ import (
 
 // Master/replica replication modelled on Redis PSYNC2:
 //
-//   - The master keeps a circular backlog of the propagation stream and a
+//   - The master keeps the propagation stream in one shared block stream
+//     (replstream.go) whose retained window is the backlog, and a
 //     replication ID + offset. Replicas connect, send REPLCONF and
 //     PSYNC <replid> <offset>. If the requested offset is still in the
-//     backlog the master answers +CONTINUE and streams the missing bytes,
-//     otherwise +FULLRESYNC followed by a point-in-time snapshot.
+//     window the master answers +CONTINUE and the replica's writer streams
+//     from there (replwriter.go), otherwise +FULLRESYNC followed by a
+//     point-in-time snapshot.
 //   - Snapshots are produced with copy-on-write, so a full sync never blocks
 //     writers on the master.
 //   - Replicas apply the stream through the normal dispatcher, forward it
@@ -41,142 +43,12 @@ import (
 
 const replPingPeriod = 10 * time.Second
 
-type backlog struct {
-	buf     []byte
-	idx     int   // next write position
-	histlen int   // bytes held
-	first   int64 // repl offset of first held byte (1 based like Redis)
-}
-
-func newBacklog(size int, masterOffset int64) *backlog {
-	if size < 16*1024 {
-		size = 16 * 1024
-	}
-	return &backlog{buf: make([]byte, size), first: masterOffset + 1}
-}
-
-func (b *backlog) write(p []byte) {
-	for len(p) > 0 {
-		n := copy(b.buf[b.idx:], p)
-		b.idx = (b.idx + n) % len(b.buf)
-		p = p[n:]
-		b.histlen += n
-		if b.histlen > len(b.buf) {
-			b.first += int64(b.histlen - len(b.buf))
-			b.histlen = len(b.buf)
-		}
-	}
-}
-
-// from returns bytes starting at repl offset off (must be in range).
-func (b *backlog) from(off int64) []byte {
-	skip := int(off - b.first)
-	n := b.histlen - skip
-	if n <= 0 {
-		return nil
-	}
-	out := make([]byte, n)
-	start := (b.idx - b.histlen + skip + len(b.buf)*2) % len(b.buf)
-	for i := 0; i < n; i++ {
-		out[i] = b.buf[(start+i)%len(b.buf)]
-	}
-	return out
-}
-
-// replicaConn is the master-side view of a connected replica.
-type replicaConn struct {
-	c  *Client
-	mu sync.Mutex
-	// buf is output queued for the replica; nbuf counts the enqueue calls in
-	// it. Both are guarded by mu.
-	buf  []byte
-	nbuf int64
-	// dead is set under mu by close; enqueue then drops its data.
-	dead bool
-	// out counts buf plus the batch the sender is writing (see obuf.go).
-	out       outputMeter
-	signal    chan struct{}
-	ready     chan struct{}
-	ackOffset atomic.Int64
-	ackTime   atomic.Int64
-	port      string
-	state     atomic.Value // "wait_bgsave", "send_bulk", "online"
-	closed    chan struct{}
-	closeOnce sync.Once
-}
-
-// enqueue queues b for the replica without blocking. A replica whose queued
-// output goes over the replica class's output buffer limit is closed.
-func (r *replicaConn) enqueue(b []byte) {
-	s := r.c.s
-	lim := s.cfg.OutputLimit(config.ClassReplica)
-	n := int64(len(b))
-	r.mu.Lock()
-	if r.dead {
-		r.mu.Unlock()
-		return
-	}
-	r.buf = append(r.buf, b...)
-	r.nbuf++
-	over := r.out.add(n, lim, s.unixTime.Load())
-	r.mu.Unlock()
-	if over {
-		s.closeForOutputLimit(r.c)
-		r.close()
-		return
-	}
-	select {
-	case r.signal <- struct{}{}:
-	default:
-	}
-}
-
-// close ends the replica link once: it drops the queued output, releases
-// its accounting and closes the socket.
-func (r *replicaConn) close() {
-	r.closeOnce.Do(func() {
-		r.mu.Lock()
-		r.dead = true
-		r.buf, r.nbuf = nil, 0
-		r.out.bytes.Store(0)
-		r.out.msgs.Store(0)
-		r.mu.Unlock()
-		close(r.closed)
-		_ = r.c.conn.Close() // best-effort: cleanup after failure or teardown
-	})
-}
-
-// sender writes queued output to the replica once it is online, releasing
-// each batch's accounting after the write returns.
-func (r *replicaConn) sender() {
-	<-r.ready
-	for {
-		select {
-		case <-r.closed:
-			return
-		case <-r.signal:
-		}
-		r.mu.Lock()
-		data, msgs := r.buf, r.nbuf
-		r.buf, r.nbuf = nil, 0
-		r.mu.Unlock()
-		if len(data) == 0 {
-			continue
-		}
-		r.c.writeMu.Lock()
-		_, err := r.c.conn.Write(data)
-		r.c.writeMu.Unlock()
-		r.mu.Lock()
-		if !r.dead { // close already released everything
-			r.out.doneN(int64(len(data)), msgs)
-		}
-		r.mu.Unlock()
-		if err != nil {
-			r.close()
-			return
-		}
-	}
-}
+// pingFrame and getackFrame are the PING the cron and the REPLCONF GETACK *
+// that WAIT append to the replication stream.
+var (
+	pingFrame   = resp.AppendCommand(nil, []byte("PING"))
+	getackFrame = resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")
+)
 
 type replication struct {
 	server *Server
@@ -222,14 +94,16 @@ func (r *replication) changeReplID() {
 	r.mu.Unlock()
 }
 
+// backlogSize is the replication backlog's configured window, or 0 while
+// there is no replication stream.
 func (r *replication) backlogSize() int {
 	p := r.server.propagator
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.backlog == nil {
+	if !p.stream.on {
 		return 0
 	}
-	return len(p.backlog.buf)
+	return int(p.backlogLimit())
 }
 
 func (r *replication) stop() {
@@ -242,29 +116,31 @@ func (r *replication) stop() {
 		_ = r.masterConn.Close() // best-effort: cleanup after failure or teardown
 	}
 	r.mu.Unlock()
+	r.closeReplicas()
+}
+
+// closeReplicas detaches every attached replica under p.mu and closes the
+// links once it is released.
+func (r *replication) closeReplicas() {
 	p := r.server.propagator
 	p.mu.Lock()
-	for rc := range p.replicas {
+	reps := p.detachReplicasLocked()
+	p.mu.Unlock()
+	for _, rc := range reps {
 		rc.close()
 	}
-	p.mu.Unlock()
 }
 
 // cron runs once per second.
 func (r *replication) cron() {
 	p := r.server.propagator
 	p.mu.Lock()
-	n := len(p.replicas)
-	if n > 0 && time.Since(r.lastPingOut) >= replPingPeriod {
+	if len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
 		r.lastPingOut = time.Now()
-		ping := resp.AppendCommand(nil, []byte("PING"))
-		p.offset += int64(len(ping))
-		p.backlog.write(ping)
-		for rc := range p.replicas {
-			rc.enqueue(ping)
-		}
+		p.appendReplicasLocked(pingFrame)
 	}
 	p.mu.Unlock()
+	p.stream.wake()
 }
 
 // ---- master side ----
@@ -322,8 +198,7 @@ func cmdSync(c *Ctx) {
 	// Flush pending replies first; from now on the connection carries the
 	// replication stream.
 	_ = cl.flush()
-	rc := &replicaConn{c: cl, signal: make(chan struct{}, 1), ready: make(chan struct{}), closed: make(chan struct{}), port: cl.replPort}
-	rc.state.Store("wait_bgsave")
+	rc := newReplicaConn(cl, &c.server.propagator.stream)
 	cl.replica = rc
 	cl.replicaLink.Store(rc)
 	cl.setFixedClass(config.ClassReplica)
@@ -332,39 +207,38 @@ func cmdSync(c *Ctx) {
 }
 
 // attachReplica serves a PSYNC (psync true) or legacy SYNC request on rc:
-// a partial resync from the backlog when possible, otherwise a full resync.
-// Like Redis, only PSYNC clients get the +FULLRESYNC line before the
-// snapshot.
+// a partial resync from the stream's window when possible, otherwise a full
+// resync. Like Redis, only PSYNC clients get the +FULLRESYNC line before the
+// snapshot. Either way rc's writer then streams from its cursor.
 func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, psync bool) {
 	s := r.server
 	p := s.propagator
-	go rc.sender()
-	// Partial resync attempt.
+	go rc.writeLoop()
+	// Partial resync attempt. replication.mu is held across the check (it
+	// orders before p.mu), so the ids and the stream cannot change between
+	// them: discardHistory changes both.
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
-	r.mu.Unlock()
+	preamble := []byte("+CONTINUE " + id + "\r\n")
 	p.mu.Lock()
-	if p.backlog != nil && off > 0 && (replid == id || (replid == id2 && off <= second)) &&
-		off >= p.backlog.first && off <= p.backlog.first+int64(p.backlog.histlen) {
-		data := p.backlog.from(off)
-		rc.c.writeMu.Lock()
-		_, err := rc.c.conn.Write([]byte("+CONTINUE " + id + "\r\n"))
-		rc.c.writeMu.Unlock()
-		if err != nil {
+	if p.stream.on && off > 0 && (replid == id || (replid == id2 && off <= second)) {
+		// PSYNC offsets are 1-based: off is the first byte wanted.
+		if cur, ok := p.stream.cursorAt(off - 1); ok {
+			rc.cur = cur
+			rc.sent.Store(cur.pos)
+			rc.preamble = preamble
+			p.addReplicaLocked(rc)
 			p.mu.Unlock()
-			rc.close()
+			r.mu.Unlock()
+			rc.state.Store("online")
+			close(rc.ready)
+			s.stats.syncPartialOK.Add(1)
+			s.log.Info("partial resynchronization accepted", "replica", rc.c.addr, "offset", off)
 			return
 		}
-		rc.enqueue(data)
-		p.replicas[rc] = struct{}{}
-		p.mu.Unlock()
-		rc.state.Store("online")
-		close(rc.ready)
-		s.stats.syncPartialOK.Add(1)
-		s.log.Info("partial resynchronization accepted", "replica", rc.c.addr, "offset", off)
-		return
 	}
 	p.mu.Unlock()
+	r.mu.Unlock()
 	if replid != "?" {
 		s.stats.syncPartialErr.Add(1)
 	}
@@ -375,12 +249,14 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	err := s.writeSnapshot(&buf, func() {
 		p.mu.Lock()
 		p.everActive.Store(true)
-		if p.backlog == nil {
-			p.backlog = newBacklog(int(s.cfg.ReplBacklogSize.Load()), p.offset)
+		if !p.stream.on {
+			p.stream.reset(p.offset)
 		}
 		p.lastDB = -1
 		startOff = p.offset
-		p.replicas[rc] = struct{}{}
+		rc.cur, _ = p.stream.cursorAt(startOff)
+		rc.sent.Store(startOff)
+		p.addReplicaLocked(rc)
 		p.mu.Unlock()
 	})
 	if err != nil {
@@ -407,17 +283,13 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	}
 	rc.state.Store("online")
 	close(rc.ready)
-	select {
-	case rc.signal <- struct{}{}:
-	default:
-	}
 	s.log.Info("synchronization with replica succeeded", "replica", rc.c.addr, "bytes", buf.Len())
 }
 
 func (r *replication) removeReplica(rc *replicaConn) {
 	p := r.server.propagator
 	p.mu.Lock()
-	delete(p.replicas, rc)
+	p.removeReplicaLocked(rc)
 	p.mu.Unlock()
 }
 
@@ -450,15 +322,11 @@ func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 	for rc := range p.replicas {
 		reps = append(reps, rc)
 	}
-	if len(reps) > 0 && target > 0 {
-		getack := resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")
-		p.offset += int64(len(getack))
-		p.backlog.write(getack)
-		for _, rc := range reps {
-			rc.enqueue(getack)
-		}
+	if len(reps) > 0 && target > 0 && p.stream.on {
+		p.appendReplicasLocked(getackFrame)
 	}
 	p.mu.Unlock()
+	p.stream.wake()
 	count := func() int {
 		k := 0
 		for _, rc := range reps {
@@ -547,12 +415,7 @@ func (r *replication) startReplica(host, port string) {
 	r.linkUp.Store(false)
 	r.linkState.Store("connect")
 	// Disconnect our own replicas: they must resync with the new history.
-	p := r.server.propagator
-	p.mu.Lock()
-	for rc := range p.replicas {
-		rc.close()
-	}
-	p.mu.Unlock()
+	r.closeReplicas()
 	r.server.log.Info("connecting to MASTER", "host", host, "port", port)
 	go r.linkLoop(host, port, stop)
 }
@@ -721,13 +584,19 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		r.secondOffset = -1
 		r.mu.Unlock()
 		p := r.server.propagator
+		// A sub-replica that attached during the load follows the old
+		// stream: close it before the stream restarts at off.
 		p.mu.Lock()
+		reps := p.detachReplicasLocked()
 		p.offset = off
 		p.lastDB = -1
-		if p.backlog != nil {
-			p.backlog = newBacklog(len(p.backlog.buf), off)
+		if p.stream.on {
+			p.stream.reset(off)
 		}
 		p.mu.Unlock()
+		for _, rc := range reps {
+			rc.close()
+		}
 		r.masterOffset.Store(off)
 		if err := r.rewriteAOFAfterSync(); err != nil {
 			return err
@@ -850,15 +719,16 @@ func (r *replication) discardHistory() {
 	r.masterOffset.Store(0)
 	p := r.server.propagator
 	p.mu.Lock()
+	reps := p.detachReplicasLocked()
 	p.offset = 0
 	p.lastDB = -1
-	if p.backlog != nil {
-		p.backlog = newBacklog(len(p.backlog.buf), 0)
-	}
-	for rc := range p.replicas {
-		rc.close()
+	if p.stream.on {
+		p.stream.reset(0)
 	}
 	p.mu.Unlock()
+	for _, rc := range reps {
+		rc.close()
+	}
 }
 
 // rewriteAOFAfterSync rewrites the AOF from the dataset just loaded from the
@@ -1005,10 +875,12 @@ func (r *replication) infoSection() string {
 	for rc := range p.replicas {
 		reps = append(reps, rc)
 	}
-	var blFirst int64
-	var blHist, blSize int
-	if p.backlog != nil {
-		blFirst, blHist, blSize = p.backlog.first, p.backlog.histlen, len(p.backlog.buf)
+	var blFirst, blHist, blSize int64
+	blOn := p.stream.on
+	if blOn {
+		blFirst = p.stream.first() + 1 // 1-based, like Redis
+		blHist = p.stream.end.Load() - p.stream.first()
+		blSize = p.backlogLimit()
 	}
 	p.mu.Unlock()
 	r.mu.Lock()
@@ -1041,7 +913,7 @@ func (r *replication) infoSection() string {
 	fmt.Fprintf(&b, "master_failover_state:no-failover\r\nmaster_replid:%s\r\nmaster_replid2:%s\r\nmaster_repl_offset:%d\r\nsecond_repl_offset:%d\r\n",
 		id, id2, off, second)
 	fmt.Fprintf(&b, "repl_backlog_active:%d\r\nrepl_backlog_size:%d\r\nrepl_backlog_first_byte_offset:%d\r\nrepl_backlog_histlen:%d\r\n",
-		b2i(blSize > 0), blSize, blFirst, blHist)
+		b2i(blOn), blSize, blFirst, blHist)
 	return b.String()
 }
 
