@@ -211,6 +211,11 @@ func TestReplicaWriter_IdleWriteIsImmediate(t *testing.T) {
 	if d := arrived.Sub(start); d > 50*time.Millisecond {
 		t.Fatalf("idle append arrived after %v, want within 50ms", d)
 	}
+	// The writer counts a write after WriteTo returns, which can be after
+	// the reader has the bytes: wait briefly for the count.
+	for deadline := time.Now().Add(50 * time.Millisecond); f.rc.writes.Load()-before < 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if n := f.rc.writes.Load() - before; n != 1 {
 		t.Fatalf("idle append took %d writes, want exactly 1", n)
 	}
