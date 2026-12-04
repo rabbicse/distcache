@@ -2,8 +2,12 @@
 #
 #   kubectl create namespace distcache
 #   kubectl -n distcache create secret generic distcache-auth \
-#     --from-literal=password="$(openssl rand -base64 32)"
+#     --from-literal=password="$(openssl rand -hex 32)"
 #   kubectl apply -k deploy/kubernetes/base
+#
+# The password is mounted as a file (requirepass-file), never passed in an
+# argument. Traffic to the server is cleartext until TLS is configured. Label
+# the pods that may connect with distcache-client="true" (see networkpolicy.yaml).
 #
 # See docs/guides/03-deployment.md for the image, sizing and limits.
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -11,6 +15,7 @@ kind: Kustomization
 namespace: distcache
 resources:
   - configmap.yaml
+  - networkpolicy.yaml
   - service.yaml
   - statefulset.yaml
 labels:

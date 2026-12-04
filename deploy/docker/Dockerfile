@@ -1,7 +1,13 @@
 # DistCache container image.
 #
 #   docker build -f deploy/docker/Dockerfile -t distcache:dev .       (make docker)
-#   docker run --rm -p 6379:6379 -v distcache-data:/data distcache:dev
+#   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+#   docker logs <container>        # shows the generated password
+#
+# To choose the password, mount it as a secret file (mode 0444 or 0400):
+#
+#   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+#     -v ./pw:/run/secrets/distcache_password:ro distcache:dev
 #
 # The build stage runs on the build machine's own architecture and
 # cross-compiles, so a multi-architecture build (make docker-multiarch) needs
@@ -39,7 +45,7 @@ USER 65532:65532
 EXPOSE 6379 7380
 VOLUME /data
 ENTRYPOINT ["/distcache-server"]
-# Inside a container every client arrives from a non-loopback address, so the
-# published port is the access control: protected mode is off here. Set
-# --requirepass for anything beyond local use.
+# Protected mode is off because every container client is remote; without a
+# password the server generates one (see docker logs) unless
+# DISTCACHE_ALLOW_NO_AUTH=yes.
 CMD ["--dir","/data","--protected-mode","no"]

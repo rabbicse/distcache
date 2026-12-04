@@ -1,0 +1,31 @@
+# Only pods labelled distcache-client="true", and the replica pods, may reach
+# the server port. Everything else in the cluster is refused. This needs a
+# network plugin that enforces NetworkPolicy. Traffic is cleartext until TLS
+# is configured.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: distcache
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: distcache
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # matchExpressions, not matchLabels: kustomize adds its common labels
+        # to every matchLabels selector, which would demand them of clients.
+        - podSelector:
+            matchExpressions:
+              - key: distcache-client
+                operator: In
+                values: ["true"]
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: ["replica"]
+      ports:
+        - protocol: TCP
+          port: 6379

@@ -1,11 +1,19 @@
 # DistCache with Docker Compose.
 #
-#   export DISTCACHE_PASSWORD="$(openssl rand -base64 32)"
-#   docker compose -f deploy/docker/docker-compose.yml up -d                     # one node
-#   docker compose -f deploy/docker/docker-compose.yml --profile replica up -d   # plus a read-only replica
+#   cd deploy/docker
+#   mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+#
+# The file is world-readable on the host: Compose bind-mounts it with the host
+# owner and mode, and the image runs as uid 65532, so it must be readable by
+# others. Keep secrets/ in a private directory (secrets/.gitignore keeps it
+# out of git).
+#
+#   docker compose up -d                     # one node
+#   docker compose --profile replica up -d   # plus a read-only replica
 #
 # The ports are published on 127.0.0.1 only. To reach the server from other
-# machines change "127.0.0.1:6379:6379" to "6379:6379" and keep the password.
+# machines change "127.0.0.1:6379:6379" to "6379:6379" and keep the password
+# file.
 name: distcache
 
 services:
@@ -19,8 +27,8 @@ services:
       - /data
       - --appendonly
       - "yes"
-      - --requirepass
-      - ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
+    secrets:
+      - distcache_password
     ports:
       - "127.0.0.1:6379:6379"
       # Web console: needs a password (set above), and --web-bind 0.0.0.0 in the command, to be reached from outside the container.
@@ -33,6 +41,8 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile: 65536
 
   replica:
     profiles: ["replica"]
@@ -43,13 +53,13 @@ services:
       - /data
       - --appendonly
       - "yes"
-      - --requirepass
-      - ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
-      - --masterauth
-      - ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
       - --replicaof
       - distcache
       - "6379"
+    environment:
+      DISTCACHE_MASTERAUTH_FILE: /run/secrets/distcache_password
+    secrets:
+      - distcache_password
     ports:
       - "127.0.0.1:6380:6379"
     volumes:
@@ -59,6 +69,14 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile: 65536
+
+# The password file is mounted at /run/secrets/distcache_password, where the
+# server reads it without any flag.
+secrets:
+  distcache_password:
+    file: ./secrets/distcache_password
 
 volumes:
   distcache-data:

@@ -26,19 +26,14 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # The server does not call the Kubernetes API.
+      automountServiceAccountToken: false
       containers:
         - name: distcache
           image: distcache
           args:
             - /etc/distcache/distcache.conf
-            - --requirepass
-            - $(DISTCACHE_PASSWORD)
           env:
-            - name: DISTCACHE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: distcache-auth
-                  key: password
             # Make Go's garbage collector respect the container memory limit.
             - name: GOMEMLIMIT
               value: 1800MiB
@@ -80,10 +75,20 @@ spec:
             - name: config
               mountPath: /etc/distcache
               readOnly: true
+            - name: auth
+              mountPath: /run/secrets/distcache
+              readOnly: true
       volumes:
         - name: config
           configMap:
             name: distcache-config
+        # Mode 0440 with fsGroup 65532 (above): the non-root server reads the
+        # file through the group, and the server refuses a file that others can
+        # read.
+        - name: auth
+          secret:
+            secretName: distcache-auth
+            defaultMode: 0440
   volumeClaimTemplates:
     - metadata:
         name: data

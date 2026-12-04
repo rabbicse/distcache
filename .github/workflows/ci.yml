@@ -89,15 +89,38 @@ jobs:
       - name: Container image builds and answers
         run: |
           make docker
-          pw=smoke-$RANDOM$RANDOM
-          docker run -d --name dc -p 6379:6379 -p 7380:7380 distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0 --requirepass "$pw"
-          ready=
-          for i in $(seq 1 20); do
-            if printf 'AUTH %s\r\nPING\r\n' "$pw" | timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/6379; cat >&3; head -c 16 <&3' 2>/dev/null | grep -q PONG; then ready=1; break; fi
-            sleep 0.5
-          done
-          if [ -z "$ready" ]; then docker logs dc; exit 1; fi
+          # wait_ready polls the RESP port with AUTH $1 until PING answers.
+          wait_ready() {
+            for i in $(seq 1 20); do
+              if printf 'AUTH %s\r\nPING\r\n' "$1" | timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/6379; cat >&3; head -c 16 <&3' 2>/dev/null | grep -q PONG; then return 0; fi
+              sleep 0.5
+            done
+            docker logs dc
+            return 1
+          }
+          # (a) a 0444 secret file at the implicit path, no password flags.
+          pwfile="$RUNNER_TEMP/distcache_password"
+          openssl rand -hex 32 > "$pwfile"
+          chmod 444 "$pwfile"
+          pw=$(cat "$pwfile")
+          docker run -d --name dc -p 6379:6379 -p 7380:7380 \
+            -v "$pwfile":/run/secrets/distcache_password:ro \
+            distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0
+          wait_ready "$pw"
           if ! SMOKE_ADDR=127.0.0.1:6379 SMOKE_WEB_URL=https://127.0.0.1:7380 SMOKE_PASSWORD="$pw" SMOKE_INSECURE_TLS=1 make test-smoke; then
+            docker logs dc
+            exit 1
+          fi
+          docker rm -f dc
+          # (b) no password: the generated one is read from the container log.
+          docker run -d --name dc -p 6379:6379 -p 7380:7380 \
+            distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0
+          sleep 2
+          docker logs dc > logs.txt 2>&1
+          pw=$(grep -E '^ +[0-9a-f]{64} *$' logs.txt | head -n1 | tr -d ' ')
+          [ -n "$pw" ] || { cat logs.txt; exit 1; }
+          wait_ready "$pw"
+          if ! SMOKE_ADDR=127.0.0.1:6379 SMOKE_WEB_URL=https://127.0.0.1:7380 SMOKE_PASSWORD_FROM_LOGS=1 SMOKE_LOGS_FILE="$PWD/logs.txt" SMOKE_INSECURE_TLS=1 make test-smoke; then
             docker logs dc
             exit 1
           fi

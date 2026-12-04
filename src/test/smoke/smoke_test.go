@@ -4,6 +4,9 @@
 // confirmed edit, the Server pages and a one-second Monitor against a running
 // server, or against one it builds and starts.
 // SMOKE_ADDR, SMOKE_WEB_URL, SMOKE_PASSWORD and SMOKE_INSECURE_TLS select the target.
+// With SMOKE_PASSWORD_FROM_LOGS=1 the password is the generated one in the
+// startup banner of the server log saved in SMOKE_LOGS_FILE (docker logs
+// output), and the test first checks that a client without AUTH is refused.
 
 package smoke_test
 
@@ -47,6 +50,28 @@ var (
 	// monitorStreamRe finds the stream path in the fragment POST /server/monitor/start returns.
 	monitorStreamRe = regexp.MustCompile(`sse-connect="(/events/monitor\?t=[^"]+)"`)
 )
+
+// generatedPasswordLineRe finds the banner line that holds the generated
+// password: 64 lowercase hex characters alone on a line, indented.
+var generatedPasswordLineRe = regexp.MustCompile(`(?m)^[ \t]+([0-9a-f]{64})[ \t]*\r?$`)
+
+// passwordFromLogs returns the generated password printed in the banner of
+// the server log at path.
+func passwordFromLogs(t *testing.T, path string) string {
+	t.Helper()
+	if path == "" {
+		t.Fatal("SMOKE_PASSWORD_FROM_LOGS=1 needs SMOKE_LOGS_FILE")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := generatedPasswordLineRe.FindSubmatch(data)
+	if m == nil {
+		t.Fatalf("no generated password banner line in %s", path)
+	}
+	return string(m[1])
+}
 
 // target is the server under test.
 type target struct {
@@ -99,10 +124,14 @@ func startLocal(t *testing.T) target {
 // targetFromEnv reads the SMOKE_* variables, or starts a local server.
 func targetFromEnv(t *testing.T) target {
 	if addr := os.Getenv("SMOKE_ADDR"); addr != "" {
+		password := os.Getenv("SMOKE_PASSWORD")
+		if os.Getenv("SMOKE_PASSWORD_FROM_LOGS") == "1" {
+			password = passwordFromLogs(t, os.Getenv("SMOKE_LOGS_FILE"))
+		}
 		return target{
 			addr:     addr,
 			webURL:   strings.TrimRight(os.Getenv("SMOKE_WEB_URL"), "/"),
-			password: os.Getenv("SMOKE_PASSWORD"),
+			password: password,
 			insecure: os.Getenv("SMOKE_INSECURE_TLS") == "1",
 		}
 	}
@@ -222,6 +251,13 @@ func (b *browser) openStream(path string, timeout time.Duration) (*http.Response
 func TestSmoke(t *testing.T) {
 	start := time.Now()
 	tg := targetFromEnv(t)
+	if os.Getenv("SMOKE_PASSWORD_FROM_LOGS") == "1" {
+		pre := testutil.MustDial(t, tg.addr)
+		if got := pre.DoS("GET", "smoke:noauth"); got != "-NOAUTH Authentication required." {
+			t.Fatalf("GET without AUTH: %s, want -NOAUTH Authentication required.", got)
+		}
+		_ = pre.Close()
+	}
 	c := testutil.MustDial(t, tg.addr)
 	if tg.password != "" {
 		if got := c.DoS("AUTH", tg.password); got != "+OK" {
