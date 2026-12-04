@@ -1,0 +1,12 @@
+{
+    "name": "distcache/example-php",
+    "description": "DistCache client example using Predis",
+    "type": "project",
+    "require": {
+        "php": ">=8.4",
+        "predis/predis": "3.8.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
