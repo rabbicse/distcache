@@ -35,6 +35,8 @@ func checkApplied(t *testing.T, addr string, res ReplicaApplyResult) {
 	}
 }
 
+// TestReplicaApply_DistCache checks that --replica-apply's commands all land
+// on an in-process DistCache server.
 func TestReplicaApply_DistCache(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	res, err := RunReplicaApply(ReplicaApplyConfig{Addr: addr, Commands: 20000, KeySpace: 1000, DataSize: 3, Format: "auto"})
@@ -66,6 +68,8 @@ func TestReplicaApply_Redis(t *testing.T) {
 	checkApplied(t, addr, res)
 }
 
+// TestReplicaApply_EmptyPayloads checks the empty snapshot payloads: a DCSNAP
+// with no keys, the exact empty RDB, and an error for an unknown format.
 func TestReplicaApply_EmptyPayloads(t *testing.T) {
 	p, err := emptySnapshot("dcsnap")
 	if err != nil {
