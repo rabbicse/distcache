@@ -70,6 +70,12 @@ type replication struct {
 	syncing      atomic.Bool
 	masterConn   net.Conn
 	lastPingOut  time.Time
+
+	// master side: WAIT parks on ackCh, which notifyAck closes when a
+	// replica acknowledges while ackWaiters > 0.
+	ackWaiters atomic.Int32
+	ackMu      sync.Mutex
+	ackCh      chan struct{}
 }
 
 func newReplication(s *Server) *replication {
@@ -191,8 +197,7 @@ func cmdReplconf(c *Ctx) {
 		case "ack", "fack":
 			if cl.replica != nil {
 				n, _ := strconv.ParseInt(val, 10, 64)
-				cl.replica.ackOffset.Store(n)
-				cl.replica.ackTime.Store(time.Now().Unix())
+				cl.replica.recordAck(n)
 			}
 			return // no reply to ACK
 		case "getack":
@@ -361,8 +366,7 @@ func (r *replication) serveReplica(c *Client) {
 		}
 		if len(args) >= 3 && strings.EqualFold(string(args[0]), "replconf") && strings.EqualFold(string(args[1]), "ack") {
 			n, _ := strconv.ParseInt(string(args[2]), 10, 64)
-			rc.ackOffset.Store(n)
-			rc.ackTime.Store(time.Now().Unix())
+			rc.recordAck(n)
 		}
 	}
 }
@@ -390,24 +394,54 @@ func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 		}
 		return k
 	}
-	var deadline time.Time
+	var timeout <-chan time.Time
 	if timeoutMs > 0 {
-		deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+		t := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
+		defer t.Stop()
+		timeout = t.C
 	}
+	r.ackWaiters.Add(1)
+	defer r.ackWaiters.Add(-1)
 	for {
+		// Take the channel before counting: an ack stored after the count
+		// closes this channel, so it is never missed.
+		ch := r.ackChan()
 		k := count()
 		if k >= n || len(reps) == 0 {
-			return k
-		}
-		if timeoutMs > 0 && time.Now().After(deadline) {
 			return k
 		}
 		select {
 		case <-r.server.done:
 			return k
-		case <-time.After(5 * time.Millisecond):
+		case <-timeout:
+			return count()
+		case <-ch:
 		}
 	}
+}
+
+// ackChan returns the channel the next acknowledgement closes.
+func (r *replication) ackChan() <-chan struct{} {
+	r.ackMu.Lock()
+	defer r.ackMu.Unlock()
+	if r.ackCh == nil {
+		r.ackCh = make(chan struct{})
+	}
+	return r.ackCh
+}
+
+// notifyAck wakes every WAIT after a replica acknowledged. Without a waiting
+// WAIT it costs one atomic load.
+func (r *replication) notifyAck() {
+	if r.ackWaiters.Load() == 0 {
+		return
+	}
+	r.ackMu.Lock()
+	if r.ackCh != nil {
+		close(r.ackCh)
+		r.ackCh = nil
+	}
+	r.ackMu.Unlock()
 }
 
 // ---- replica side ----
