@@ -1,5 +1,5 @@
 // Console behaviour: history (Up/Down), Tab completion, Ctrl+L clear, and
-// sample buttons (click fills, Shift+click runs). Loaded as an external file
+// sample buttons (click fills; the run button or Shift+click runs). Loaded as an external file
 // because the CSP forbids inline scripts.
 (function () {
   "use strict";
@@ -52,6 +52,12 @@
   });
 
   document.addEventListener("click", function (e) {
+    var run = e.target instanceof Element ? e.target.closest("[data-run]") : null;
+    if (run) {
+      setInput(run.getAttribute("data-run"));
+      form.requestSubmit();
+      return;
+    }
     var t = e.target instanceof Element ? e.target.closest("[data-cmd]") : null;
     if (!t) return;
     var cmd = t.getAttribute("data-cmd");

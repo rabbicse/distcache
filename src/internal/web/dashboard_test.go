@@ -354,7 +354,7 @@ func TestDashboard_Accessibility(t *testing.T) {
 	if !strings.Contains(body, `aria-label="not available"`) {
 		t.Error("dash lacks accessible text")
 	}
-	if !strings.Contains(body, `class="sr-only"`) {
+	if !strings.Contains(body, `<table class="heat-top"><caption>`) {
 		t.Error("heatmap lacks a text table")
 	}
 	e.exec(t, "CONFIG SET maxmemory 1gb")

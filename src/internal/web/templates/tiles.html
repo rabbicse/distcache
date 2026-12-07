@@ -16,10 +16,10 @@
   {{template "spark" .}}{{end}}
 </div>
 <section class="heat"><h2>Shard activity <span class="muted">ops in the last second; outline = waited on lock</span></h2>
-  <svg viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="2" fill-opacity="{{.Opacity}}"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
-  <table class="sr-only"><caption>Busiest shards by operations in the last second</caption>
+  <div class="heat-body"><svg viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="2" fill-opacity="{{.Opacity}}"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
+  <table class="heat-top"><caption>Busiest shards, last second</caption>
     <thead><tr><th scope="col">Shard</th><th scope="col">Ops</th><th scope="col">Keys</th><th scope="col">Waited on lock</th></tr></thead>
-    <tbody>{{range .Heat.Top}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{end}}</tbody></table>
+    <tbody>{{range .Heat.Top}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{else}}<tr><td colspan="4" class="muted">No operations in the last second.</td></tr>{{end}}</tbody></table></div>
 </section>{{end}}
 
 {{define "stat"}}{{if .Dash}}<span role="img" aria-label="not available">—</span>{{else}}{{.}}{{end}}{{end}}

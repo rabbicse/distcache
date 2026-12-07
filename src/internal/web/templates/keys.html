@@ -1,15 +1,15 @@
 {{define "keys"}}<section class="keys">
   <form class="key-filter" method="get" action="/keys">
-    <label>Pattern <input class="mono" type="text" name="pattern" value="{{.Pattern}}" placeholder="*" spellcheck="false" autocomplete="off"></label>
-    <label>Type <select name="type"><option value="">any</option>{{$cur := .Type}}{{range .Types}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+    <label class="grow">Pattern <input class="mono" type="search" name="pattern" value="{{.Pattern}}" placeholder="* for every key, or e.g. user:*" spellcheck="false" autocomplete="off"></label>
+    <label>Type <select name="type"><option value="">Any type</option>{{$cur := .Type}}{{range .Types}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
     <button type="submit">Filter</button>
-    <a class="button-link" href="/keys/new">New key</a>
+    <a class="button-link push" href="/keys/new">New key</a>
   </form>
   <table class="key-table">
     <thead><tr><th scope="col">Key</th><th scope="col">Type</th><th scope="col">TTL</th><th scope="col">Memory</th></tr></thead>
     <tbody id="key-rows">{{template "keyrows" .}}</tbody>
   </table>
-  {{if not .Rows}}{{if not .Next}}<p class="muted">No keys match.</p>{{end}}{{end}}
+  {{if not .Rows}}{{if not .Next}}<div class="empty-state"><strong>No keys match.</strong><p>Try a wider pattern such as <code>*</code>, pick another type, or <a href="/keys/new">create a key</a>. The Console's <em>Load sample data</em> adds one key of every type.</p></div>{{end}}{{end}}
 </section>{{end}}
 
 {{define "keyrows"}}{{range .Rows}}<tr><td class="data"><a href="{{.Href}}">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</a></td><td><span class="badge {{.TypeClass}}">{{.Type}}</span></td><td>{{.TTL}}</td><td>{{.Mem}}</td></tr>
