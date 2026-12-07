@@ -234,6 +234,31 @@ write during that time. A replica is not promoted for you. If you need a
 primary that survives the loss of a node without waiting for the restart,
 DistCache is not ready for that yet (cluster mode is planned).
 
+#### Faster apply on replicas with more CPUs
+
+A replica applies its master's stream in the master's exact order, one
+command at a time, like Redis. A replica with two or more CPUs that falls
+behind its master can apply in parallel:
+
+```sh
+redis-cli -h distcache-replica CONFIG SET replica-apply-workers 4
+```
+
+or `replica-apply-workers 4` in the replica's config file. The value is 1 to
+64 (default 1) and takes effect at the next batch. Writes to a single key (or
+to keys on one shard) then run on per-shard workers; everything else
+(`SELECT`, transactions, scripts, `FLUSHDB`, commands on keys of several
+shards) runs alone once the workers have finished. What this changes for
+readers of the replica:
+
+- Each key still changes in the master's order.
+- At the end of every batch (about 256 KiB of stream) the replica's data is
+  the master's at that offset, and offsets, `WAIT` and the replica's own
+  replicas and AOF only ever see whole batches.
+- Within a batch, a reader may see a later write to one key before an earlier
+  write to another key. Keep 1 if your readers depend on the order of writes
+  across keys, for example a flag key set after the data it guards.
+
 The base includes a NetworkPolicy: only pods labelled
 `distcache-client: "true"` and the replica pods may reach port 6379. Label
 your application pods, and use a network plugin that enforces NetworkPolicy.

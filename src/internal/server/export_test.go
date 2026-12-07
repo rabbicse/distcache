@@ -55,3 +55,14 @@ func (s *Server) LockPropagator() (unlockRaw, unlockDrain func()) {
 	p.mu.Lock()
 	return p.mu.Unlock, p.unlock
 }
+
+// SetApplyWorkerHook makes every replica's parallel-apply workers run h
+// before each command they apply; nil removes it. Set it before the link
+// starts applying and clear it after the link has ended.
+func SetApplyWorkerHook(h func(args [][]byte)) {
+	if h == nil {
+		applyWorkerHook.Store(nil)
+		return
+	}
+	applyWorkerHook.Store(&h)
+}

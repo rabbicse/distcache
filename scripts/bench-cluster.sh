@@ -48,6 +48,9 @@
 #   NODES         node counts for the replicas setup (default "1 2 3 5")
 #   REPLICA_MODE  real (default) or null, see above
 #   APPLY_CPU     CPU for the node in the apply setup (default 0)
+#   APPLY_ARGS    extra server args for the DistCache node of the apply setup,
+#                 e.g. "--replica-apply-workers 4" (default none; Redis gets
+#                 none, it would reject DistCache options)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -75,6 +78,7 @@ SETUPS="${SETUPS:-replicas sharded}"
 NODES="${NODES:-1 2 3 5}"
 REPLICA_MODE="${REPLICA_MODE:-real}"
 APPLY_CPU="${APPLY_CPU:-0}"
+APPLY_ARGS="${APPLY_ARGS:-}"
 P=distcache-bench
 
 cleanup() {
@@ -84,6 +88,7 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "cpus: master/servers $SERVER_CPUS, replicas $REPLICA_CPUS, client $CLIENT_CPUS, apply $APPLY_CPU" >&2
+[ -z "$APPLY_ARGS" ] || echo "apply args: $APPLY_ARGS" >&2
 
 cli() { local port="$1"; shift; docker exec "$P-$port" redis-cli -p "$port" "$@"; }
 info() { cli "$1" INFO "$2" | tr -d '\r' | awk -F: -v k="$3" '$1 == k { print $2 }'; }
@@ -198,10 +203,14 @@ replicas_null() {
   cleanup
 }
 
-# apply_probe kind: one node as a replica of a fake master, on APPLY_CPU.
+# apply_probe kind: one node as a replica of a fake master, on APPLY_CPU,
+# with APPLY_ARGS when it is DistCache.
 apply_probe() {
-  local kind="$1" out rate
-  SERVER_CPUS="$APPLY_CPU" start_node "$kind" 7101
+  local kind="$1" out rate extra=()
+  if [ "$kind" = distcache ] && [ -n "$APPLY_ARGS" ]; then
+    read -r -a extra <<<"$APPLY_ARGS"
+  fi
+  SERVER_CPUS="$APPLY_CPU" start_node "$kind" 7101 ${extra[@]+"${extra[@]}"}
   out="$(docker run --rm --network host --cpuset-cpus "$CLIENT_CPUS" -v "$W":/w:ro "$IMAGE" \
     /w/distcache-bench -h 127.0.0.1 -p 7101 --replica-apply 2000000 -r 100000 -d 3 \
     --replica-apply-listen 127.0.0.1:7199)" || { cleanup; return 1; }
@@ -260,7 +269,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} REPLICA_CPUS=${REPLICA_CPUS:-${SERVER_CPUS:-0,1,4,5}} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}' NODES='${NODES:-1 2 3 5}' REPLICA_MODE=${REPLICA_MODE:-real} APPLY_CPU=${APPLY_CPU:-0}"
+env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} REPLICA_CPUS=${REPLICA_CPUS:-${SERVER_CPUS:-0,1,4,5}} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}' NODES='${NODES:-1 2 3 5}' REPLICA_MODE=${REPLICA_MODE:-real} APPLY_CPU=${APPLY_CPU:-0} APPLY_ARGS='${APPLY_ARGS:-}'"
 rc=0
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-cluster.$$"

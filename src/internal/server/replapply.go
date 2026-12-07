@@ -4,6 +4,13 @@
 // through a bounded channel; batches are reused through a free list, so the
 // steady state allocates no batch, and at most replPipelineDepth batches
 // (about that many read buffers of input) exist per link.
+//
+// With replica-apply-workers above 1 the applier also runs single-shard
+// writes on per-shard workers (replWorker): within a batch, a command that
+// replRoute accepts goes to worker shard % N, and every other command is a
+// barrier that waits for the workers to finish what they were given and
+// then runs on the applier. A batch is published only once its workers are
+// idle, so offsets, GETACK, WAIT and forwarding see whole batches as before.
 
 package server
 
@@ -14,6 +21,7 @@ import (
 	"io"
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -235,11 +243,21 @@ func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 
 // replApplier is the pipeline's applier: it applies each batch's commands
 // through processCommand as the master client mc, in order, and publishes
-// the batch. It runs on streamFromMaster's goroutine.
+// the batch. It runs on streamFromMaster's goroutine. With
+// replica-apply-workers above 1 it hands single-shard writes to workers;
+// see applyParallel.
 type replApplier struct {
 	r  *replication
 	mc *Client
 	pl *replPipeline
+	// workers are the parallel-apply workers started so far, at most the
+	// largest replica-apply-workers seen on this link; a batch uses the
+	// first N. They are started on first use and stopped by stopWorkers.
+	workers []*replWorker
+	// running counts the workers applying their lists of the current run.
+	running sync.WaitGroup
+	// exited counts the worker goroutines that have not returned.
+	exited sync.WaitGroup
 	// b is the batch being applied, from when applyMu is taken until it is
 	// published; nil between batches.
 	b *replBatch
@@ -273,7 +291,9 @@ func (a *replApplier) run() error {
 
 // apply applies b under r.applyMu, so a snapshot cut on this node (see
 // beginSnapshotCut) falls between batches, then publishes it and, when b
-// ends with a GETACK, answers it. PING and REPLCONF are counted and
+// ends with a GETACK, answers it. replica-apply-workers is read once per
+// batch: 1 runs the loop below, more runs applyParallel, which also
+// returns with every command applied. PING and REPLCONF are counted and
 // forwarded but not executed. If a consumer started since the reader
 // decided not to forward b, b is re-encoded here: a consumer starts only
 // inside a snapshot cut, which waits for applyMu, so the decision made under
@@ -290,6 +310,14 @@ func (a *replApplier) apply(b *replBatch) {
 		b.encode()
 	}
 	a.b = b
+	if n := s.cfg.ReplicaApplyWorkers.Load(); n > 1 {
+		a.applyParallel(b, int(n))
+		a.publish()
+		if b.getack {
+			r.sendAck()
+		}
+		return
+	}
 	mc := a.mc
 	for i := range b.cmds {
 		c := &b.cmds[i]
@@ -330,4 +358,218 @@ func (a *replApplier) publish() {
 	a.b = nil
 	a.r.applyMu.Unlock()
 	a.pl.applying.Add(1)
+}
+
+// applyWorkerHook, when set, runs on a parallel-apply worker before each
+// command it applies, with the command's arguments. Tests use it to make a
+// worker panic.
+var applyWorkerHook atomic.Pointer[func(args [][]byte)]
+
+// replWorker is one parallel-apply worker of a master link: a goroutine
+// that applies, in stream order, the commands of the current batch that
+// the applier assigned to it, as its own master client. A worker owns the
+// shards whose index modulo N is its own, so two workers never apply
+// commands on the same shard, and one worker applies a shard's commands in
+// the master's order.
+type replWorker struct {
+	// mc is the worker's master client. Its db is set by the applier
+	// before each run; nothing else of it is shared.
+	mc *Client
+	// run hands the worker the batch whose commands list indexes; the
+	// worker applies them and then marks itself done on running. Closed by
+	// stopWorkers.
+	run chan *replBatch
+	// list holds indexes into the batch's cmds, in stream order, assigned
+	// since the last drain. Only the applier changes it, and only while
+	// the worker is idle.
+	list []int
+	// panicked is the value recovered from a panic in the worker's last
+	// run, or nil; failed is the position in list of the command it
+	// panicked on.
+	panicked any
+	failed   int
+}
+
+// replBarrierFlags are the command flags that make a write a barrier: it
+// touches more than its keys' shards, holds every shard, controls a
+// transaction, may block, or is administrative.
+const replBarrierFlags = FlagLockAll | FlagGlobal | FlagTxControl | FlagBlocking | FlagNoScript |
+	FlagAdmin | FlagPubSub | FlagNoMulti | FlagExclusive
+
+// replRoute returns the worker, out of n, that applies args, or -1 when the
+// command is a barrier. A command goes to a worker only when it is a known
+// write with none of replBarrierFlags, the right arity, a fixed key spec
+// (First/Last/Step, no Keys or LockKeys function) naming at least one key,
+// and all its keys in one shard; that shard picks the worker, shard % n.
+// Anything inside MULTI ... EXEC is a barrier, so a transaction queues and
+// runs on the applier's client. Everything else, including SELECT, PING,
+// REPLCONF, keyless and multi-shard commands and unknown names, is a
+// barrier.
+func (a *replApplier) replRoute(args [][]byte, n int) int {
+	if a.mc.multi != nil {
+		return -1
+	}
+	s := a.r.server
+	cmd := s.lookupCommand(args[0])
+	if cmd == nil || !cmd.Has(FlagWrite) || cmd.Flags&replBarrierFlags != 0 ||
+		cmd.Keys != nil || cmd.LockKeys != nil || cmd.First <= 0 || cmd.Step <= 0 {
+		return -1
+	}
+	if (cmd.Arity > 0 && len(args) != cmd.Arity) || (cmd.Arity < 0 && len(args) < -cmd.Arity) {
+		return -1
+	}
+	last := cmd.Last
+	if last < 0 {
+		last += len(args)
+	}
+	if cmd.First > last || last >= len(args) {
+		return -1
+	}
+	ks := s.keyspace
+	shard := ks.ShardOfBytes(args[cmd.First])
+	for i := cmd.First + cmd.Step; i <= last; i += cmd.Step {
+		if ks.ShardOfBytes(args[i]) != shard {
+			return -1
+		}
+	}
+	return shard % n
+}
+
+// applyParallel applies b with n workers. It walks the batch once: a
+// command replRoute assigns to a worker is appended to that worker's list;
+// at a barrier the pending lists run (drain) and the barrier then runs on
+// the applier's client, as in the single-goroutine loop. The batch's end
+// drains too, so the workers are idle when apply publishes. The marks
+// (done, rawDone) only move past a command once it has been applied.
+func (a *replApplier) applyParallel(b *replBatch, n int) {
+	a.startWorkers(n)
+	s := a.r.server
+	mc := a.mc
+	pending := false
+	for i := range b.cmds {
+		c := &b.cmds[i]
+		if args := c.args; len(args) > 0 {
+			if w := a.replRoute(args, n); w >= 0 {
+				a.workers[w].list = append(a.workers[w].list, i)
+				pending = true
+				continue
+			}
+			if pending {
+				a.drain(b, i, n)
+				pending = false
+			}
+			switch {
+			case bytes.EqualFold(args[0], bReplconf), bytes.EqualFold(args[0], bPing):
+			default:
+				if len(args) == 2 && bytes.EqualFold(args[0], bSelect) {
+					if db, ok := parseInt(args[1]); ok {
+						a.selectDB = int(db)
+					}
+				}
+				s.processCommand(mc, args)
+				mc.writer.Reset()
+			}
+		}
+		if !pending {
+			a.done, a.rawDone = c.end, c.rawEnd
+		}
+	}
+	if pending {
+		a.drain(b, len(b.cmds), n)
+	}
+}
+
+// drain runs the pending lists of the first n workers on b, each worker's
+// client in the applier's current database, waits until all are idle, and
+// moves the marks to the end of b.cmds[upTo-1]. If a worker panicked, the
+// marks stop before the first command (in stream order) that was not
+// applied, and drain panics so the link ends as for a panic on the applier:
+// syncOnce recovers it and streamFromMaster publishes up to the marks.
+// Commands after that one which other workers applied are not published;
+// a partial resync sends them again.
+func (a *replApplier) drain(b *replBatch, upTo, n int) {
+	db := a.mc.db
+	for _, w := range a.workers[:n] {
+		if len(w.list) > 0 {
+			w.mc.db = db
+			w.mc.dbAtomic.Store(int32(db))
+			a.running.Add(1)
+			w.run <- b
+		}
+	}
+	a.running.Wait()
+	first := upTo // the first command not known to be applied
+	var pv any
+	for _, w := range a.workers[:n] {
+		if w.panicked != nil {
+			if ci := w.list[w.failed]; ci < first || pv == nil {
+				first, pv = ci, w.panicked
+			}
+			w.panicked = nil
+		}
+		w.list = w.list[:0]
+	}
+	if first > 0 {
+		c := &b.cmds[first-1]
+		a.done, a.rawDone = c.end, c.rawEnd
+	}
+	if pv != nil {
+		panic(fmt.Sprintf("replication apply worker: %v", pv))
+	}
+}
+
+// startWorkers starts workers until there are n, each with its own master
+// client on the link's connection.
+func (a *replApplier) startWorkers(n int) {
+	for len(a.workers) < n {
+		w := &replWorker{mc: a.r.newMasterClient(a.mc.conn), run: make(chan *replBatch, 1)}
+		a.workers = append(a.workers, w)
+		a.exited.Add(1)
+		go a.work(w)
+	}
+}
+
+// stopWorkers ends every worker goroutine and waits for them to return. The
+// workers must be idle.
+func (a *replApplier) stopWorkers() {
+	for _, w := range a.workers {
+		close(w.run)
+	}
+	a.exited.Wait()
+	a.workers = nil
+}
+
+// work is a worker's goroutine: it applies each run it is handed until run
+// is closed.
+func (a *replApplier) work(w *replWorker) {
+	defer a.exited.Done()
+	s := a.r.server
+	for b := range w.run {
+		w.apply(s, b)
+		a.running.Done()
+	}
+}
+
+// apply applies the commands of b that w.list names, in order. A panic is
+// recovered and logged with its stack, and recorded in panicked and failed
+// for the applier; the rest of the list is not applied.
+func (w *replWorker) apply(s *Server, b *replBatch) {
+	pos := 0
+	defer func() {
+		if v := recover(); v != nil {
+			s.log.Error("replication apply worker panicked", "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+			w.panicked, w.failed = v, pos
+		}
+	}()
+	hook := applyWorkerHook.Load()
+	mc := w.mc
+	for i, ci := range w.list {
+		pos = i
+		args := b.cmds[ci].args
+		if hook != nil {
+			(*hook)(args)
+		}
+		s.processCommand(mc, args)
+		mc.writer.Reset()
+	}
 }

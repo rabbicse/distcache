@@ -928,6 +928,23 @@ var (
 	bGetack   = []byte("GETACK")
 )
 
+// newMasterClient returns a client that runs commands from the master on
+// conn: authenticated, flagged isMaster, with a reply writer that discards
+// and no reader, since the stream is read on another goroutine and nothing
+// on the apply path may touch it. The applier and each parallel-apply worker
+// have their own.
+func (r *replication) newMasterClient(conn net.Conn) *Client {
+	mc := &Client{s: r.server, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
+	mc.writer = resp.NewWriter(nil, 2)
+	mc.name.Store("")
+	mc.libName.Store("")
+	mc.libVer.Store("")
+	mc.setLastCmd("")
+	mc.user = "default"
+	mc.addr = conn.RemoteAddr().String()
+	return mc
+}
+
 // streamFromMaster applies the master's command stream until the link fails
 // or stop is closed (which closes conn). A reader goroutine (readStream)
 // parses the stream into batches and an applier on this goroutine
@@ -937,7 +954,8 @@ var (
 // the applier returns, after the reader's error or a panic that syncOnce
 // recovers, the commands already applied are published (a partial resync
 // must not resend them), applyMu is released, and the reader and the ACK
-// goroutine have exited before streamFromMaster returns.
+// goroutine and the parallel-apply workers have exited before
+// streamFromMaster returns.
 //
 // The read deadline is kept by the 1 Hz ACK goroutine from lr's read count
 // and the applier's batch count: it is pushed forward while no read is in
@@ -947,17 +965,7 @@ var (
 // read waits with nothing left to apply, so the link drops only after
 // linkTimeout without input from the master.
 func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkReader, stop chan struct{}) error {
-	s := r.server
-	// The master client has no reader: the stream is read on another
-	// goroutine, so nothing on the apply path may touch br.
-	mc := &Client{s: s, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
-	mc.writer = resp.NewWriter(nil, 2)
-	mc.name.Store("")
-	mc.libName.Store("")
-	mc.libVer.Store("")
-	mc.setLastCmd("")
-	mc.user = "default"
-	mc.addr = conn.RemoteAddr().String()
+	mc := r.newMasterClient(conn)
 	pl := newReplPipeline()
 	timeout := r.linkTimeout()
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
@@ -996,6 +1004,9 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkR
 		if ap.b != nil {
 			ap.publish()
 		}
+		// The workers are idle here: the applier waits for them before
+		// it runs anything itself, returns or panics.
+		ap.stopWorkers()
 		// Stop the reader: it returns once it sees quit, or once its
 		// pending read fails on the expired deadline. The ACK goroutine
 		// goes first so it cannot re-arm that deadline.

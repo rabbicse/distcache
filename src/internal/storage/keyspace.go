@@ -286,6 +286,12 @@ func (ks *Keyspace) ShardOf(key string) int {
 	return int(maphash.String(ks.seed, key) & ks.mask)
 }
 
+// ShardOfBytes returns the shard index for a key given as bytes; it equals
+// ShardOf(string(key)) without converting the key.
+func (ks *Keyspace) ShardOfBytes(key []byte) int {
+	return int(maphash.Bytes(ks.seed, key) & ks.mask)
+}
+
 // ShardSet computes the sorted unique shard indexes for keys.
 func (ks *Keyspace) ShardSet(keys []string, dst []int) []int {
 	dst = dst[:0]

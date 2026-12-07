@@ -5,7 +5,13 @@
 // replica (sub-replica full sync, AOF rewrite) never sees a half-published
 // batch. The pipeline tests check that a read error publishes exactly the
 // commands parsed before it and that the reader and applier goroutines end
-// with their link. BenchmarkApplySet measures the loop's cost per applied SET.
+// with their link. The ParallelApply tests run the replica with
+// replica-apply-workers above 1: the dataset still matches the master's
+// after a mixed workload (also while the setting flips under load), per-key
+// order holds, a GETACK reports only applied commands, and a worker panic
+// ends the link with the offset before the first unapplied command.
+// BenchmarkApplySet measures the loop's cost per applied SET, and
+// BenchmarkApplySetWorkers the same with 1, 2 and 4 workers.
 
 package server_test
 
@@ -26,6 +32,7 @@ import (
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/server"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
@@ -406,7 +413,19 @@ func TestApply_LongStreamPublishesBoundedBatches(t *testing.T) {
 // b.N pre-encoded SETs over loopback TCP to an in-process replica, then a
 // GETACK, and the benchmark ends when the replica acknowledges the whole
 // stream. ns/op and allocs/op are per applied SET.
-func BenchmarkApplySet(b *testing.B) {
+func BenchmarkApplySet(b *testing.B) { benchApplySet(b, 0) }
+
+// BenchmarkApplySetWorkers is BenchmarkApplySet with replica-apply-workers
+// set to 1, 2 and 4.
+func BenchmarkApplySetWorkers(b *testing.B) {
+	for _, n := range []int{1, 2, 4} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) { benchApplySet(b, n) })
+	}
+}
+
+// benchApplySet runs the apply benchmark; workers > 0 sets
+// replica-apply-workers on the replica first, 0 leaves the default.
+func benchApplySet(b *testing.B, workers int) {
 	const keys = 1 << 16
 	var stream []byte
 	ends := make([]int, keys) // ends[i]: length of the first i+1 commands
@@ -417,6 +436,9 @@ func BenchmarkApplySet(b *testing.B) {
 	getack := resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")
 	_, rAddr := testutil.StartServer(b, nil)
 	r := testutil.MustDial(b, rAddr)
+	if workers > 0 {
+		setApplyWorkers(b, r, workers)
+	}
 	snap := emptySnapshot(b)
 	type link struct {
 		conn net.Conn
@@ -684,5 +706,386 @@ func TestApplyPipeline_NoGoroutineLeak(t *testing.T) {
 			t.Fatalf("%d goroutines after 20 links, %d before:\n%s", n, base, buf[:runtime.Stack(buf, true)])
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// setApplyWorkers sets replica-apply-workers on c to n.
+func setApplyWorkers(t testing.TB, c *testutil.Client, n int) {
+	t.Helper()
+	if got := c.DoS("CONFIG", "SET", "replica-apply-workers", strconv.Itoa(n)); got != "+OK" {
+		t.Fatalf("CONFIG SET replica-apply-workers %d: %s", n, got)
+	}
+}
+
+// parallelWorkload runs total commands on addr from clients connections
+// across 10,000 keys: SET, INCR, APPEND, HSET, LPUSH, EXPIRE, MULTI/EXEC
+// blocks and MSETs whose keys fall in different shards. Even clients write
+// database 0, odd ones database 3. Once half the commands have been sent, a
+// separate client runs FLUSHDB on database 3. Any error reply fails the test.
+func parallelWorkload(t *testing.T, addr string, clients, total int) {
+	t.Helper()
+	const keys = 10000
+	var sent atomic.Int64
+	flushed := make(chan struct{})
+	go func() {
+		defer close(flushed)
+		c, err := testutil.Dial(addr)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		for sent.Load() < int64(total/2) {
+			time.Sleep(time.Millisecond)
+		}
+		for _, cmd := range [][]string{{"SELECT", "3"}, {"FLUSHDB"}} {
+			if v, err := c.Do(cmd...); err != nil || v.Type == '-' {
+				t.Errorf("%v: %v %s", cmd, err, v.Str)
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for w := 0; w < clients; w++ {
+		c := testutil.MustDial(t, addr)
+		if w%2 == 1 {
+			mustOK(t, c, "SELECT", "3")
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < total; i += clients {
+				k := strconv.Itoa(i * 7919 % keys)
+				v := strconv.Itoa(i)
+				var cmds [][]string
+				switch i % 8 {
+				case 0:
+					cmds = [][]string{{"SET", "s:" + k, v}}
+				case 1:
+					cmds = [][]string{{"INCR", "n:" + k}}
+				case 2:
+					cmds = [][]string{{"APPEND", "a:" + k, v + ","}}
+				case 3:
+					cmds = [][]string{{"HSET", "h:" + k, "f" + strconv.Itoa(i%5), v}}
+				case 4:
+					cmds = [][]string{{"LPUSH", "l:" + k, v}}
+				case 5:
+					cmds = [][]string{{"SET", "s:" + k, v}, {"EXPIRE", "s:" + k, "1000"}}
+				case 6:
+					cmds = [][]string{{"MULTI"}, {"INCR", "n:" + k}, {"APPEND", "a:" + k, "m"}, {"HSET", "h:" + k, "m", v}, {"EXEC"}}
+				case 7:
+					k2 := strconv.Itoa((i*7919 + 1) % keys)
+					cmds = [][]string{{"MSET", "s:" + k, v, "s:" + k2, v, "a:" + k2, v}}
+				}
+				for _, cmd := range cmds {
+					v, err := c.Do(cmd...)
+					if err != nil || v.Type == '-' {
+						t.Errorf("writer %d %v: %v %s", w, cmd, err, v.Str)
+						return
+					}
+				}
+				sent.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	<-flushed
+}
+
+// keyspaceDump returns every key of database db on c with its type, value
+// and whether it has a TTL. Hashes are rendered with sorted fields, so two
+// servers holding the same data give equal dumps.
+func keyspaceDump(t *testing.T, c *testutil.Client, db int) map[string]string {
+	t.Helper()
+	mustOK(t, c, "SELECT", strconv.Itoa(db))
+	defer mustOK(t, c, "SELECT", "0")
+	var keys []string
+	cursor := "0"
+	for {
+		v, err := c.Do("SCAN", cursor, "COUNT", "1000")
+		if err != nil || v.Type != '*' || len(v.Elems) != 2 {
+			t.Fatalf("SCAN: %v %v", err, v)
+		}
+		for _, k := range v.Elems[1].Elems {
+			keys = append(keys, string(k.Str))
+		}
+		if cursor = string(v.Elems[0].Str); cursor == "0" {
+			break
+		}
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		typ := c.DoS("TYPE", k)
+		var val string
+		switch typ {
+		case "+string":
+			val = c.DoS("GET", k)
+		case "+hash":
+			v, err := c.Do("HGETALL", k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			val = testutil.Render(v, true)
+		case "+list":
+			val = c.DoS("LRANGE", k, "0", "-1")
+		default:
+			val = c.DoS("DUMP", k)
+		}
+		ttl := "persist"
+		if v, err := c.Do("PTTL", k); err != nil {
+			t.Fatal(err)
+		} else if v.Int >= 0 {
+			ttl = "ttl"
+		}
+		out[k] = typ + " " + ttl + " " + val
+	}
+	return out
+}
+
+// sameKeyspace fails the test unless master and replica hold the same keys
+// with the same types, values and TTL presence in databases 0 and 3.
+func sameKeyspace(t *testing.T, m, r *testutil.Client) {
+	t.Helper()
+	for _, db := range []int{0, 3} {
+		want, got := keyspaceDump(t, m, db), keyspaceDump(t, r, db)
+		if len(want) == 0 && db == 0 {
+			t.Fatal("the master's database 0 is empty")
+		}
+		bad := 0
+		for k, w := range want {
+			if g, ok := got[k]; !ok || g != w {
+				if bad++; bad <= 5 {
+					t.Errorf("db %d key %q: replica %q, master %q", db, k, g, w)
+				}
+			}
+		}
+		for k := range got {
+			if _, ok := want[k]; !ok {
+				if bad++; bad <= 5 {
+					t.Errorf("db %d key %q only on the replica", db, k)
+				}
+			}
+		}
+		if bad > 0 {
+			t.Fatalf("db %d: %d keys differ (master %d keys, replica %d)", db, bad, len(want), len(got))
+		}
+	}
+}
+
+// startParallelPair starts a master and a replica of it with
+// replica-apply-workers set to workers, and returns clients for both.
+func startParallelPair(t *testing.T, workers int) (m, r *testutil.Client, mAddr string) {
+	t.Helper()
+	_, mAddr = testutil.StartServer(t, nil)
+	_, rAddr := testutil.StartServer(t, nil)
+	m, r = testutil.MustDial(t, mAddr), testutil.MustDial(t, rAddr)
+	setApplyWorkers(t, r, workers)
+	replicaOf(t, r, mAddr)
+	waitInfoField(t, r, "replication", "master_link_status:up")
+	return m, r, mAddr
+}
+
+// TestParallelApply_DatasetMatchesMaster checks that a replica applying with
+// 4 workers ends with exactly the master's dataset after a mixed workload
+// from 50 clients in databases 0 and 3, with MULTI/EXEC, cross-shard MSETs
+// and a FLUSHDB of database 3 in the middle.
+func TestParallelApply_DatasetMatchesMaster(t *testing.T) {
+	m, r, mAddr := startParallelPair(t, 4)
+	parallelWorkload(t, mAddr, 50, 20000)
+	if got := m.DoS("WAIT", "1", "0"); got != ":1" {
+		t.Fatalf("WAIT 1 0 = %s, want :1", got)
+	}
+	waitOffsetsEqual(t, m, r)
+	sameKeyspace(t, m, r)
+}
+
+// TestParallelApply_PerKeyOrder checks that with 8 workers per-key order is
+// the master's: INCR and APPEND sequences from 20 clients on 100 keys leave
+// the replica with the master's exact values.
+func TestParallelApply_PerKeyOrder(t *testing.T) {
+	m, r, mAddr := startParallelPair(t, 8)
+	var wg sync.WaitGroup
+	for w := 0; w < 20; w++ {
+		c := testutil.MustDial(t, mAddr)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 500; i++ {
+				k := strconv.Itoa((w + i) % 100)
+				for _, cmd := range [][]string{{"INCR", "n:" + k}, {"APPEND", "a:" + k, strconv.Itoa(w) + "." + strconv.Itoa(i) + ","}} {
+					if v, err := c.Do(cmd...); err != nil || v.Type == '-' {
+						t.Errorf("%v: %v %s", cmd, err, v.Str)
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := m.DoS("WAIT", "1", "0"); got != ":1" {
+		t.Fatalf("WAIT 1 0 = %s, want :1", got)
+	}
+	for i := 0; i < 100; i++ {
+		for _, k := range []string{"n:" + strconv.Itoa(i), "a:" + strconv.Itoa(i)} {
+			if got, want := r.DoS("GET", k), m.DoS("GET", k); got != want {
+				t.Fatalf("GET %s: replica %.80s, master %.80s", k, got, want)
+			}
+		}
+	}
+}
+
+// TestParallelApply_GetackCountsAppliedOnly feeds a replica with 4 workers
+// rounds of 2,000 SETs, each followed by a GETACK in the same write, and
+// checks that when the replica acknowledges a round's offset every SET of
+// that round is already visible on it.
+func TestParallelApply_GetackCountsAppliedOnly(t *testing.T) {
+	const rounds, per = 20, 2000
+	_, rAddr := testutil.StartServer(t, nil)
+	r := testutil.MustDial(t, rAddr)
+	setApplyWorkers(t, r, 4)
+	snap := emptySnapshot(t)
+	getack := resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")
+	type link struct {
+		conn net.Conn
+		acks <-chan int64
+	}
+	links := make(chan link, 1)
+	release := make(chan struct{})
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		links <- link{conn, readAcks(br)}
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	l := <-links
+	waitInfoField(t, r, "replication", "master_link_status:up")
+	var sent int64
+	for round := 0; round < rounds; round++ {
+		var buf []byte
+		for i := 0; i < per; i++ {
+			buf = resp.AppendCommandStrings(buf, "SET", "r"+strconv.Itoa(round)+":"+strconv.Itoa(i), strconv.Itoa(i))
+		}
+		buf = append(buf, getack...)
+		if _, err := l.conn.Write(buf); err != nil {
+			t.Fatal(err)
+		}
+		sent += int64(len(buf))
+		timeout := time.After(10 * time.Second)
+	wait:
+		for {
+			select {
+			case off, ok := <-l.acks:
+				if !ok {
+					t.Fatal("link closed")
+				}
+				if off > sent {
+					t.Fatalf("ACK %d past the %d bytes sent", off, sent)
+				}
+				if off == sent {
+					break wait
+				}
+			case <-timeout:
+				t.Fatalf("round %d: no ACK for offset %d", round, sent)
+			}
+		}
+		if got, want := r.DoS("DBSIZE"), ":"+strconv.Itoa((round+1)*per); got != want {
+			t.Fatalf("round %d: DBSIZE %s right after the ACK, want %s", round, got, want)
+		}
+	}
+}
+
+// TestParallelApply_ConfigSwitchUnderLoad runs the dataset workload while
+// replica-apply-workers flips between 1 and 8 every 50 ms on the replica,
+// and checks that the datasets are still equal at the end.
+func TestParallelApply_ConfigSwitchUnderLoad(t *testing.T) {
+	m, r, mAddr := startParallelPair(t, 1)
+	stop, flipped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(flipped)
+		n := 8
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if got := r.DoS("CONFIG", "SET", "replica-apply-workers", strconv.Itoa(n)); got != "+OK" {
+					t.Errorf("CONFIG SET replica-apply-workers %d: %s", n, got)
+					return
+				}
+				n = 9 - n // 8, 1, 8, ...
+			}
+		}
+	}()
+	parallelWorkload(t, mAddr, 50, 20000)
+	close(stop)
+	<-flipped
+	if got := m.DoS("WAIT", "1", "0"); got != ":1" {
+		t.Fatalf("WAIT 1 0 = %s, want :1", got)
+	}
+	waitOffsetsEqual(t, m, r)
+	sameKeyspace(t, m, r)
+}
+
+// TestParallelApply_WorkerPanicEndsLink makes a worker panic on the 51st of
+// 100 SETs and checks that the link ends as for a panic in the applier: the
+// replica reconnects and asks to continue right after the 50th SET, the
+// last command before which everything was applied.
+func TestParallelApply_WorkerPanicEndsLink(t *testing.T) {
+	_, rAddr := testutil.StartServer(t, nil)
+	r := testutil.MustDial(t, rAddr)
+	setApplyWorkers(t, r, 4)
+	snap := emptySnapshot(t)
+	var stream []byte
+	var mark int
+	for i := 0; i < 100; i++ {
+		if i == 50 {
+			mark = len(stream)
+		}
+		stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), "v")
+	}
+	var fired atomic.Bool
+	server.SetApplyWorkerHook(func(args [][]byte) {
+		if string(args[1]) == "k50" && fired.CompareAndSwap(false, true) {
+			panic("boom from a test worker")
+		}
+	})
+	t.Cleanup(func() { server.SetApplyWorkerHook(nil) })
+	const start = 1000
+	release := make(chan struct{})
+	var conns atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		if conns.Add(1) > 1 {
+			<-release // the reconnect: leave its PSYNC unanswered
+			return
+		}
+		hdr := "+FULLRESYNC " + fakeReplID + " " + strconv.Itoa(start) + "\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		// Let the replica load the snapshot first, so the SETs arrive in
+		// one read and form one batch.
+		time.Sleep(200 * time.Millisecond)
+		_, _ = conn.Write(stream)
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	want := fakeReplID + " " + strconv.Itoa(start+mark+1)
+	deadline := time.Now().Add(20 * time.Second)
+	for fm.psync.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica never reconnected; PSYNCs %v", fm.psyncs())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !fired.Load() {
+		t.Fatal("the hook never ran on a worker")
+	}
+	if got := fm.psyncs()[1]; got != want {
+		t.Fatalf("PSYNC after the worker panic: got %q, want %q", got, want)
+	}
+	if got := r.DoS("EXISTS", "k0", "k49", "k50"); got != ":2" {
+		t.Fatalf("EXISTS k0 k49 k50: got %s, want 2", got)
 	}
 }
