@@ -119,6 +119,6 @@ func cmdExec(c *Ctx) {
 		s.call(cl, q.cmd, q.args, c.W, unit, true, false)
 	}
 	if len(unit.commands) > 0 {
-		s.propagator.propagate(unit.commands, true)
+		cl.noteAckTarget(s.propagator.propagate(unit.commands, true))
 	}
 }

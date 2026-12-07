@@ -566,7 +566,7 @@ func (s *Server) flushUnit(ctx *Ctx) {
 	if u == nil || len(u.commands) == 0 {
 		return
 	}
-	s.propagator.propagate(u.commands, false)
+	ctx.client.noteAckTarget(s.propagator.propagate(u.commands, false))
 	u.commands = nil
 }
 

@@ -90,21 +90,217 @@ type propagator struct {
 	// writerPaused is a test hook: while set, the aofWriter goroutine leaves
 	// the buffer alone, so only the reply path can hand it to the kernel.
 	writerPaused atomic.Bool
+
+	// pending is a lock-free stack (newest first) of units that writers
+	// pushed without taking mu. Whoever holds mu drains it in push order
+	// (drainLocked): lock drains before its caller runs, unlock and tryDrain
+	// after. A push happens while the writer still holds its shard locks, so
+	// push order is execution order for commands on the same key.
+	pending atomic.Pointer[pushedUnit]
+	// pushedBytes counts the payload bytes (without the SELECTs inserted at
+	// drain) of every unit ever pushed, fedBytes those of every unit ever
+	// drained, fed or dropped. Both only grow. A writer adds to pushedBytes
+	// before its push, and drainLocked adds to fedBytes only once the units'
+	// bytes are counted in aofQueued (see ackGate).
+	pushedBytes atomic.Int64
+	fedBytes    atomic.Int64
+	// drained counts the units lock drained for the current holder, so
+	// unlock knows to wake the replica writers. Guarded by mu.
+	drained int
+	// drainSignal asks the drain goroutine to drain on behalf of a writer
+	// that has already drained drainCap units for others (tryDrain).
+	drainSignal chan struct{}
+	drainerOnce sync.Once
+	// aofOn mirrors aofFile != nil for the lock-free check in ackGate. It
+	// changes under mu when the AOF is opened or closed, but not for the
+	// moment a rewrite swaps one file for the next.
+	aofOn atomic.Bool
+	// fsyncPolicy mirrors cfg.AppendFsync. The config field is a plain
+	// string that CONFIG SET rewrites, so the propagator reads this copy,
+	// stored at start and by applyConfigChange after every CONFIG SET.
+	fsyncPolicy atomic.Pointer[string]
 }
+
+// appendFsync returns the current appendfsync policy: always, everysec or
+// no.
+func (p *propagator) appendFsync() string { return *p.fsyncPolicy.Load() }
+
+// setAppendFsync records policy as the current appendfsync policy.
+func (p *propagator) setAppendFsync(policy string) { p.fsyncPolicy.Store(&policy) }
+
+// pushedUnit is one encoded propagation unit on its way from a writer to
+// the stream. buf holds selectRoom bytes of headroom, where drainLocked
+// writes a SELECT when the stream's database differs from db0, followed by
+// the payload; db0 and dbLast are the databases of the unit's first and last
+// commands, and next links the pending stack. Units are pooled (encodeBufs).
+type pushedUnit struct {
+	buf         []byte
+	db0, dbLast int
+	next        *pushedUnit
+}
+
+// drainCap bounds the units one drainLocked call takes, and the units one
+// tryDrain call drains for other writers before it hands over to the drain
+// goroutine, so a client goroutine never drains for others for long.
+const drainCap = 256
+
+// maxPendingBytes bounds the payload bytes pushed but not yet drained. A
+// writer that finds more pending waits for mu (lock, unlock) instead of
+// trying it, so writers faster than the drain cannot grow the stack, and
+// the units it holds, without bound.
+const maxPendingBytes = 64 << 10
 
 func newPropagator(s *Server) *propagator {
 	p := &propagator{server: s, lastDB: -1, replicas: map[*replicaConn]struct{}{},
-		aofSignal: make(chan struct{}, 1), writerDone: make(chan struct{})}
+		aofSignal: make(chan struct{}, 1), writerDone: make(chan struct{}),
+		drainSignal: make(chan struct{}, 1)}
+	p.setAppendFsync(s.cfg.AppendFsync)
 	p.stream.cond.L = &p.stream.wakeMu
 	return p
 }
 
-// lock acquires the propagator mutex. Every acquisition of mu goes through
-// it, so the locking discipline has a single place to change.
-func (p *propagator) lock() { p.mu.Lock() }
+// lock acquires the propagator mutex and drains every unit pushed before it
+// got mu, so the caller sees every write that pushed before it: a snapshot
+// cut must not leave a unit already in its snapshot to be fed after the
+// cut, and WAIT's target must cover the caller's own writes. Unlike
+// tryDrain it is not capped at drainCap, but it stops once fedBytes reaches
+// pushedBytes as read on entry (or the stack is empty), so writers pushing
+// meanwhile cannot keep it draining. Every acquisition of mu goes through it
+// (or tryDrain), so the locking discipline has a single place to change.
+func (p *propagator) lock() {
+	p.mu.Lock()
+	target := p.pushedBytes.Load()
+	for {
+		p.drained += p.drainLocked()
+		if p.fedBytes.Load() >= target || p.pending.Load() == nil {
+			return
+		}
+	}
+}
 
-// unlock releases the propagator mutex taken by lock.
-func (p *propagator) unlock() { p.mu.Unlock() }
+// unlock releases the propagator mutex taken by lock, wakes the replica
+// writers if lock drained anything, and drains the units pushed while mu was
+// held: their writers found mu taken and left them to the holder.
+func (p *propagator) unlock() {
+	n := p.drained
+	p.drained = 0
+	p.mu.Unlock()
+	if n > 0 {
+		p.stream.wake()
+	}
+	if p.pending.Load() != nil {
+		p.tryDrain()
+	}
+}
+
+// push puts u on the pending stack without blocking: a CAS loop on the head.
+// It is ABA-safe because units leave the stack only all at once (Swap), so a
+// head seen again is the current head with its current link, and the head is
+// never dereferenced. Once the CAS succeeds u belongs to the drainer; the
+// caller must not touch it again.
+func (p *propagator) push(u *pushedUnit) {
+	for {
+		head := p.pending.Load()
+		u.next = head
+		if p.pending.CompareAndSwap(head, u) {
+			return
+		}
+	}
+}
+
+// drainLocked takes the pending stack, reverses it to push order and feeds
+// each unit to the stream (inserting a SELECT when its database differs from
+// the stream's), or drops it when the stream has no consumer. Every unit goes
+// back to the pool. It swaps again until the stack is empty or drainCap units
+// were drained, and returns how many were. mu is held; the caller wakes the
+// replica writers after releasing it.
+func (p *propagator) drainLocked() int {
+	n := 0
+	for n < drainCap {
+		list := p.pending.Swap(nil)
+		if list == nil {
+			break
+		}
+		var fifo *pushedUnit
+		for list != nil {
+			next := list.next
+			list.next = fifo
+			fifo, list = list, next
+		}
+		active := p.active()
+		var fed int64
+		for u := fifo; u != nil; {
+			next := u.next
+			fed += int64(len(u.buf) - selectRoom)
+			if active {
+				from := selectRoom
+				if u.db0 != p.lastDB {
+					from = putSelect(u.buf, u.db0)
+				}
+				p.lastDB = u.dbLast
+				p.feedLocked(u.buf[from:], false)
+			}
+			// feedLocked copied every byte it keeps (the stream, the
+			// rewrite buffer, aofBuf), so the unit can be reused at once.
+			putEncodeBuf(u)
+			u = next
+			n++
+		}
+		// Only now: aofQueued already counts these bytes.
+		p.fedBytes.Add(fed)
+	}
+	return n
+}
+
+// tryDrain drains the pending stack if mu is free. When it is not, the
+// holder drains in its unlock, which checks pending after releasing mu, so
+// whichever of a pusher and the holder comes last sees the unit. Once this
+// call has drained drainCap units and more are pending, it signals the drain
+// goroutine and returns, so a writer never drains for others for long.
+func (p *propagator) tryDrain() {
+	total := 0
+	for p.pending.Load() != nil {
+		if !p.mu.TryLock() {
+			return
+		}
+		n := p.drainLocked()
+		p.mu.Unlock()
+		if n > 0 {
+			p.stream.wake()
+		}
+		total += n
+		if total >= drainCap && p.pending.Load() != nil {
+			p.startDrainer()
+			select {
+			case p.drainSignal <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+}
+
+// startDrainer starts the drain goroutine once. It is started with every
+// stream consumer (the AOF, a rewrite, the replication stream), and by
+// tryDrain for a propagator whose consumer a test turned on by hand.
+func (p *propagator) startDrainer() {
+	p.drainerOnce.Do(func() { go p.drainLoop() })
+}
+
+// drainLoop is the drain goroutine: on each signal it takes mu, which
+// drains, and releases it, which drains whatever arrived meanwhile. It stops
+// when the server shuts down.
+func (p *propagator) drainLoop() {
+	for {
+		select {
+		case <-p.server.done:
+			return
+		case <-p.drainSignal:
+			p.lock()
+			p.unlock()
+		}
+	}
+}
 
 // active reports whether the stream has a consumer: the AOF, the
 // replication stream or a rewrite. mu is held.
@@ -195,35 +391,61 @@ var (
 	bExec  = []byte("EXEC")
 )
 
-// propagate encodes and distributes commands. wrap forces MULTI/EXEC.
-func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
+// propagate encodes and distributes commands. wrap forces MULTI/EXEC. It is
+// called while the writer holds its shard locks.
+//
+// With appendfsync always it feeds the unit inline under ioMu and mu (lock
+// drains every unit pushed before it, so order holds across a policy switch)
+// and returns 0. Otherwise it pushes the unit onto the pending stack without
+// taking mu, tries to drain, and returns pushedBytes as read after the push:
+// the writer's ack target (see ackGate).
+func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) int64 {
 	if len(cmds) == 0 || !p.everActive.Load() {
-		return
+		return 0
 	}
 	wrap = wrap || len(cmds) > 1
-	bp := getEncodeBuf()
-	buf := encodeUnit((*bp)[:selectRoom], cmds, wrap)
-	inline := p.server.cfg.AppendFsync == "always"
-	if inline {
-		p.ioMu.Lock()
-		defer p.ioMu.Unlock()
+	u := getEncodeBuf()
+	u.buf = encodeUnit(u.buf[:selectRoom], cmds, wrap)
+	if p.appendFsync() == "always" {
+		p.feedInline(u, cmds)
+		return 0
 	}
+	u.db0, u.dbLast = cmds[0].db, cmds[len(cmds)-1].db
+	p.pushedBytes.Add(int64(len(u.buf) - selectRoom))
+	p.push(u)
+	target := p.pushedBytes.Load()
+	if target-p.fedBytes.Load() > maxPendingBytes {
+		// Backpressure: the drain is behind, so wait for mu like a writer
+		// before the stack existed instead of growing the backlog.
+		p.lock()
+		p.unlock()
+	} else {
+		p.tryDrain()
+	}
+	return target
+}
+
+// feedInline feeds u, the encoding of cmds, under ioMu and mu, with the AOF
+// written and fsynced before it returns (appendfsync always), then returns u
+// to the pool.
+func (p *propagator) feedInline(u *pushedUnit, cmds []propagatedCommand) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.lock()
 	if p.active() {
 		from := selectRoom
 		if cmds[0].db != p.lastDB {
-			from = putSelect(buf, cmds[0].db)
+			from = putSelect(u.buf, cmds[0].db)
 		}
 		p.lastDB = cmds[len(cmds)-1].db
 		// One contiguous feed: one AOF write in always mode.
-		p.feedLocked(buf[from:], inline)
+		p.feedLocked(u.buf[from:], true)
 	}
 	p.unlock()
 	p.stream.wake()
 	// feedLocked copies every byte it keeps and the inline AOF write is
 	// synchronous, so the buffer can be reused once mu is released.
-	*bp = buf
-	putEncodeBuf(bp)
+	putEncodeBuf(u)
 }
 
 // selectRoom is the headroom at the front of every encode buffer; the longest
@@ -278,37 +500,38 @@ func encodeUnit(dst []byte, cmds []propagatedCommand, wrap bool) []byte {
 	return dst
 }
 
-// encodeBufs pools the buffers units are encoded into.
+// encodeBufs pools the units commands are encoded into.
 var encodeBufs = sync.Pool{New: func() any {
-	b := make([]byte, 0, 512)
-	return &b
+	return &pushedUnit{buf: make([]byte, 0, 512)}
 }}
 
 // poisonEncodeBufs is a test hook: returned buffers are filled with 0xEE so a
 // use after release shows up as garbage.
 var poisonEncodeBufs atomic.Bool
 
-// getEncodeBuf returns an empty pooled encode buffer.
-func getEncodeBuf() *[]byte { return encodeBufs.Get().(*[]byte) }
+// getEncodeBuf returns a pooled unit; its buffer's contents are garbage.
+func getEncodeBuf() *pushedUnit { return encodeBufs.Get().(*pushedUnit) }
 
-// putEncodeBuf returns bp to the pool, dropping buffers over 64 KiB.
-func putEncodeBuf(bp *[]byte) {
-	if cap(*bp) > 64<<10 {
+// putEncodeBuf returns u to the pool, dropping units whose buffer grew over
+// 64 KiB. The caller owns u and must not use it afterwards.
+func putEncodeBuf(u *pushedUnit) {
+	u.next = nil
+	if cap(u.buf) > 64<<10 {
 		return
 	}
 	if poisonEncodeBufs.Load() {
-		b := (*bp)[:cap(*bp)]
+		b := u.buf[:cap(u.buf)]
 		for i := range b {
 			b[i] = 0xEE
 		}
 	}
-	encodeBufs.Put(bp)
+	encodeBufs.Put(u)
 }
 
 // feedRaw forwards bytes received from our master verbatim (replica side),
 // tracking SELECTs so the database context stays consistent.
 func (p *propagator) feedRaw(buf []byte, selectDB int) {
-	inline := p.server.cfg.AppendFsync == "always"
+	inline := p.appendFsync() == "always"
 	if inline {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
@@ -336,7 +559,7 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 // batch; a consumer starts only inside a snapshot cut, which waits for
 // replication.applyMu, so none can appear before the batch is published.
 func (p *propagator) feedApplied(n int64, raw []byte, selectDB int) {
-	inline := raw != nil && p.server.cfg.AppendFsync == "always"
+	inline := raw != nil && p.appendFsync() == "always"
 	if inline {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
@@ -394,8 +617,10 @@ func (p *propagator) openAOF() error {
 	}
 	p.everActive.Store(true)
 	p.aofFile = f
+	p.aofOn.Store(true)
 	p.lastDB = -1
 	p.writerOnce.Do(func() { go p.aofWriter() })
+	p.startDrainer()
 	return nil
 }
 
@@ -444,7 +669,7 @@ func (p *propagator) flushAOFLocked() {
 	if err != nil {
 		// Cleared only once a later write is fsynced (setAOFErrLocked(nil)).
 		p.setAOFErrLocked(err)
-	} else if p.server.cfg.AppendFsync == "no" {
+	} else if p.appendFsync() == "no" {
 		p.setAOFErrLocked(nil)
 	}
 	if cap(p.aofBuf) > 4<<20 {
@@ -454,10 +679,22 @@ func (p *propagator) flushAOFLocked() {
 	}
 }
 
-// ackGate is every client writer's resp.Writer.AckGate: replies go out only
-// after the AOF bytes of the writes they acknowledge are in the kernel, as in
-// Redis, which writes the AOF buffer in beforeSleep before sending replies.
-// Only everysec and no ever have bytes buffered; always writes inline.
+// ackGate backs every client writer's resp.Writer.AckGate (Client.ackGate):
+// replies go out only after the AOF bytes of the writes they acknowledge are
+// in the kernel, as in Redis, which writes the AOF buffer in beforeSleep
+// before sending replies. Only everysec and no ever have bytes buffered;
+// always writes inline.
+//
+// target is the client's ack target: pushedBytes as read right after its
+// latest push (propagate's result). While the AOF is open and fedBytes is
+// below target, the client's own unit may still be on the pending stack, not
+// yet counted in aofQueued: with wait the client drains (lock, unlock) until
+// fedBytes reaches target; without wait it reports that sending is not safe
+// yet. fedBytes >= target implies the client's unit was drained: a drain
+// takes the whole stack and feeds it in push order, so a unit pushed after
+// the client's is never fed before it, and the units counted in target other
+// than the client's own sum to less than target. Other clients' units are
+// not waited for, so a reader is never held up by a stalled drain.
 //
 // With wait set (an explicit flush, no shard locks held) a client that finds
 // bytes pending writes the whole buffer itself (writeBatch), so the clients
@@ -465,7 +702,16 @@ func (p *propagator) flushAOFLocked() {
 // all, the rest find their bytes written. Without wait (the auto-flush of a
 // large reply, which can run under shard locks) it only reports whether
 // sending is safe yet.
-func (p *propagator) ackGate(wait bool) bool {
+func (p *propagator) ackGate(target int64, wait bool) bool {
+	if p.aofOn.Load() && p.fedBytes.Load() < target {
+		if !wait {
+			return false
+		}
+		for p.fedBytes.Load() < target {
+			p.lock()
+			p.unlock()
+		}
+	}
 	queued := p.aofQueued.Load()
 	if p.aofWritten.Load() >= queued {
 		return true
@@ -504,7 +750,7 @@ func (p *propagator) writeBatch(target int64) {
 	if err != nil {
 		// Cleared only once a later write is fsynced (setAOFErrLocked(nil)).
 		p.setAOFErrLocked(err)
-	} else if p.server.cfg.AppendFsync == "no" {
+	} else if p.appendFsync() == "no" {
 		p.setAOFErrLocked(nil)
 	}
 	if cap(buf) <= 4<<20 {
@@ -535,7 +781,7 @@ func (p *propagator) aofWriter() {
 			p.writeBatch(p.aofQueued.Load())
 			p.lock()
 			f := p.aofFile
-			fsync := p.server.cfg.AppendFsync == "everysec"
+			fsync := p.appendFsync() == "everysec"
 			p.unlock()
 			if f != nil && fsync {
 				err := f.Sync()
@@ -566,6 +812,7 @@ func (p *propagator) closeAOF() {
 			p.server.log.Warn("closing the AOF failed", "err", err)
 		}
 		p.aofFile = nil
+		p.aofOn.Store(false)
 	}
 	// With the AOF off its write state no longer gates writes.
 	p.setAOFErrLocked(nil)
@@ -631,6 +878,7 @@ func (s *Server) rewriteAOF() error {
 	s.beginSnapshotCut(func() {
 		p.lock()
 		p.everActive.Store(true)
+		p.startDrainer()
 		p.rewrite = &bytes.Buffer{}
 		p.lastDB = -1
 		p.unlock()
@@ -692,6 +940,7 @@ func (s *Server) rewriteAOF() error {
 		if f := p.aofFile; f != nil {
 			p.flushAOFLocked()
 			p.aofFile = nil
+			p.aofOn.Store(false)
 			if cerr := f.Close(); cerr != nil {
 				s.log.Warn("closing AOF after rewrite failed", "err", cerr)
 			}
@@ -735,12 +984,14 @@ func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
 	// where it was.
 	nf, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, dataFileMode)
 	if err != nil {
+		p.aofOn.Store(false)
 		p.setAOFErrLocked(err)
 		p.server.log.Warn("reopening the AOF failed, AOF logging stopped", "err", err)
 		return errors.Join(renameErr, err)
 	}
 	p.everActive.Store(true)
 	p.aofFile = nf
+	p.aofOn.Store(true)
 	if st, err := nf.Stat(); err == nil {
 		p.aofSize = st.Size()
 	}
@@ -748,6 +999,7 @@ func (p *propagator) swapAOFLocked(f *os.File, tmp string) error {
 		p.setAOFErrLocked(nil) // the new file was written and fsynced
 	}
 	p.writerOnce.Do(func() { go p.aofWriter() })
+	p.startDrainer()
 	return renameErr
 }
 

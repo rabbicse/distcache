@@ -303,6 +303,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	err := s.writeSnapshot(&buf, func() {
 		p.lock()
 		p.everActive.Store(true)
+		p.startDrainer()
 		if !p.stream.on {
 			p.stream.reset(p.offset)
 		}

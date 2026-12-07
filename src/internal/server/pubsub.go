@@ -305,12 +305,12 @@ func cmdSUnsubscribe(c *Ctx) { c.unsubscribe(kindShard) }
 
 func cmdPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], false))
-	c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
 func cmdSPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], true))
-	c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
 func cmdPubsub(c *Ctx) {

@@ -628,6 +628,8 @@ func (s *Server) applyConfigChange(name string) {
 		// set; take a fresh one before the new limit is checked.
 		s.refreshClientOutput()
 		s.startBackgroundEviction()
+	case "appendfsync":
+		s.propagator.setAppendFsync(s.cfg.AppendFsync)
 	case "lfu-log-factor":
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 	case "lfu-decay-time":

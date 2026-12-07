@@ -1104,7 +1104,7 @@ func cmdFunction(c *Ctx) {
 			c.Err(err.Error())
 			return
 		}
-		c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+		c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 		c.server.stats.dirtySinceSave.Add(1)
 		c.W.WriteBulkString(name)
 	case "delete":
@@ -1125,7 +1125,7 @@ func cmdFunction(c *Ctx) {
 		delete(e.libs, lib.name)
 		e.libVer.Add(1)
 		e.mu.Unlock()
-		c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+		c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 		c.W.WriteOK()
 	case "flush":
 		e.mu.Lock()
@@ -1133,7 +1133,7 @@ func cmdFunction(c *Ctx) {
 		e.funcs = map[string]*luaFunction{}
 		e.libVer.Add(1)
 		e.mu.Unlock()
-		c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+		c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 		c.W.WriteOK()
 	case "list":
 		pattern := ""
@@ -1229,7 +1229,7 @@ func cmdFunction(c *Ctx) {
 			c.Err(err.Error())
 			return
 		}
-		c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+		c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 		c.W.WriteOK()
 	case "kill":
 		if msg := e.kill(true); msg != "" {

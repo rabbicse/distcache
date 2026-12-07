@@ -44,3 +44,14 @@ func (s *Server) UnexpectedErrors() int64 { return s.stats.unexpectedErrors.Load
 // input instead of the default 60 s. Call it before REPLICAOF; it applies
 // from the next stream the replica starts.
 func (s *Server) SetReplReadTimeout(d time.Duration) { s.replication.readTimeout.Store(int64(d)) }
+
+// LockPropagator takes the propagator mutex directly, without draining the
+// units writers have pushed, as a stalled lock holder would. Release it with
+// exactly one of the returned functions: unlockRaw releases the mutex and
+// nothing else; unlockDrain releases it through propagator.unlock, which
+// drains whatever was pushed while it was held.
+func (s *Server) LockPropagator() (unlockRaw, unlockDrain func()) {
+	p := s.propagator
+	p.mu.Lock()
+	return p.mu.Unlock, p.unlock
+}
