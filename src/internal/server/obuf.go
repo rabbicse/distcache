@@ -215,12 +215,12 @@ func (c *Client) outputMemory() (omem, oll int64) {
 // hz 10, 1/hz seconds below hz 10.
 func (s *Server) checkReplicaLimits(now int64) {
 	p := s.propagator
-	p.mu.Lock()
+	p.lock()
 	reps := s.replicaScratch[:0]
 	for rc := range p.replicas {
 		reps = append(reps, rc)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	lim := s.cfg.OutputLimit(config.ClassReplica)
 	for _, rc := range reps {
 		if rc.limit.check(rc.pending(), lim, now) {

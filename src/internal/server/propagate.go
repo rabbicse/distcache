@@ -99,6 +99,13 @@ func newPropagator(s *Server) *propagator {
 	return p
 }
 
+// lock acquires the propagator mutex. Every acquisition of mu goes through
+// it, so the locking discipline has a single place to change.
+func (p *propagator) lock() { p.mu.Lock() }
+
+// unlock releases the propagator mutex taken by lock.
+func (p *propagator) unlock() { p.mu.Unlock() }
+
 // active reports whether the stream has a consumer: the AOF, the
 // replication stream or a rewrite. mu is held.
 func (p *propagator) active() bool {
@@ -156,8 +163,8 @@ func (p *propagator) detachReplicasLocked() []*replicaConn {
 // attached (sent below 0) hold nothing. It takes mu, so it runs on admin
 // paths and in the cron, never per command.
 func (p *propagator) replBuffers() (total, lagging int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if !p.stream.on {
 		return 0, 0
 	}
@@ -201,7 +208,7 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
 	}
-	p.mu.Lock()
+	p.lock()
 	if p.active() {
 		from := selectRoom
 		if cmds[0].db != p.lastDB {
@@ -211,7 +218,7 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) {
 		// One contiguous feed: one AOF write in always mode.
 		p.feedLocked(buf[from:], inline)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 	// feedLocked copies every byte it keeps and the inline AOF write is
 	// synchronous, so the buffer can be reused once mu is released.
@@ -306,17 +313,17 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
 	}
-	p.mu.Lock()
+	p.lock()
 	if selectDB >= 0 {
 		p.lastDB = selectDB
 	}
 	if !p.active() {
 		p.offset += int64(len(buf))
-		p.mu.Unlock()
+		p.unlock()
 		return
 	}
 	p.feedLocked(buf, inline)
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 }
 
@@ -334,17 +341,17 @@ func (p *propagator) feedApplied(n int64, raw []byte, selectDB int) {
 		p.ioMu.Lock()
 		defer p.ioMu.Unlock()
 	}
-	p.mu.Lock()
+	p.lock()
 	if selectDB >= 0 {
 		p.lastDB = selectDB
 	}
 	if raw == nil || !p.active() {
 		p.offset += n
-		p.mu.Unlock()
+		p.unlock()
 		return
 	}
 	p.feedLocked(raw, inline)
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 }
 
@@ -372,8 +379,8 @@ func (p *propagator) aofPath() string {
 }
 
 func (p *propagator) openAOF() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if p.aofFile != nil {
 		return nil
 	}
@@ -480,19 +487,19 @@ func (p *propagator) writeBatch(target int64) {
 	if p.aofWritten.Load() >= target {
 		return
 	}
-	p.mu.Lock()
+	p.lock()
 	f, buf, end := p.aofFile, p.aofBuf, p.aofQueued.Load()
 	if f == nil || len(buf) == 0 {
 		p.flushAOFLocked()
-		p.mu.Unlock()
+		p.unlock()
 		return
 	}
 	p.aofBuf, p.aofSpare = p.aofSpare[:0], nil
-	p.mu.Unlock()
+	p.unlock()
 
 	n, err := f.Write(buf)
 
-	p.mu.Lock()
+	p.lock()
 	p.aofSize += int64(n)
 	if err != nil {
 		// Cleared only once a later write is fsynced (setAOFErrLocked(nil)).
@@ -504,7 +511,7 @@ func (p *propagator) writeBatch(target int64) {
 		p.aofSpare = buf[:0]
 	}
 	p.aofWritten.Store(end)
-	p.mu.Unlock()
+	p.unlock()
 }
 
 // aofWriter performs group commit: buffered commands are written as soon as
@@ -526,18 +533,18 @@ func (p *propagator) aofWriter() {
 				continue
 			}
 			p.writeBatch(p.aofQueued.Load())
-			p.mu.Lock()
+			p.lock()
 			f := p.aofFile
 			fsync := p.server.cfg.AppendFsync == "everysec"
-			p.mu.Unlock()
+			p.unlock()
 			if f != nil && fsync {
 				err := f.Sync()
-				p.mu.Lock()
+				p.lock()
 				// Clear a recorded error only if nothing failed to reach f.
 				if p.aofFile == f && (err != nil || len(p.aofBuf) == 0) {
 					p.setAOFErrLocked(err)
 				}
-				p.mu.Unlock()
+				p.unlock()
 			}
 		}
 	}
@@ -551,8 +558,8 @@ func (p *propagator) cron() {}
 func (p *propagator) closeAOF() {
 	p.ioMu.Lock()
 	defer p.ioMu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if p.aofFile != nil {
 		p.flushAOFLocked()
 		if err := errors.Join(p.aofFile.Sync(), p.aofFile.Close()); err != nil {
@@ -599,8 +606,8 @@ func (p *propagator) aofWriteError() string {
 }
 
 func (p *propagator) aofStats() (size int64, enabled bool, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	return p.aofSize, p.aofFile != nil, p.aofErr
 }
 
@@ -622,11 +629,11 @@ func (s *Server) rewriteAOF() error {
 		return err
 	}
 	s.beginSnapshotCut(func() {
-		p.mu.Lock()
+		p.lock()
 		p.everActive.Store(true)
 		p.rewrite = &bytes.Buffer{}
 		p.lastDB = -1
-		p.mu.Unlock()
+		p.unlock()
 	})
 	enc := storage.NewEncoder(f)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
@@ -641,7 +648,7 @@ func (s *Server) rewriteAOF() error {
 		// Drain the rewrite buffer in steps to keep the final switch short.
 		for {
 			p.ioMu.Lock() // swapAOFLocked replaces aofFile
-			p.mu.Lock()
+			p.lock()
 			if p.rewrite.Len() < 1<<20 {
 				_, err = f.Write(p.rewrite.Bytes())
 				if err == nil {
@@ -651,25 +658,25 @@ func (s *Server) rewriteAOF() error {
 					err = p.swapAOFLocked(f, tmp)
 				}
 				p.rewrite = nil
-				p.mu.Unlock()
+				p.unlock()
 				p.ioMu.Unlock()
 				break
 			}
 			p.ioMu.Unlock()
 			chunk := append([]byte(nil), p.rewrite.Bytes()...)
 			p.rewrite.Reset()
-			p.mu.Unlock()
+			p.unlock()
 			if _, err = f.Write(chunk); err != nil {
-				p.mu.Lock()
+				p.lock()
 				p.rewrite = nil
-				p.mu.Unlock()
+				p.unlock()
 				break
 			}
 		}
 	} else {
-		p.mu.Lock()
+		p.lock()
 		p.rewrite = nil
-		p.mu.Unlock()
+		p.unlock()
 	}
 	if err != nil {
 		_ = f.Close()      // best-effort: cleanup after failure or teardown
@@ -681,7 +688,7 @@ func (s *Server) rewriteAOF() error {
 	if !s.cfg.AppendOnly.Load() {
 		// Rewrite requested while AOF is off: keep the file but stop logging.
 		p.ioMu.Lock()
-		p.mu.Lock()
+		p.lock()
 		if f := p.aofFile; f != nil {
 			p.flushAOFLocked()
 			p.aofFile = nil
@@ -689,7 +696,7 @@ func (s *Server) rewriteAOF() error {
 				s.log.Warn("closing AOF after rewrite failed", "err", cerr)
 			}
 		}
-		p.mu.Unlock()
+		p.unlock()
 		p.ioMu.Unlock()
 	}
 	s.stats.aofRewrites.Add(1)

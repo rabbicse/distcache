@@ -116,8 +116,8 @@ func (r *replication) changeReplID() {
 // replication.backlog like Redis; 0 while there is no replication stream.
 func (r *replication) backlogBytes() int64 {
 	p := r.server.propagator
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if !p.stream.on {
 		return 0
 	}
@@ -141,9 +141,9 @@ func (r *replication) stop() {
 // links once it is released.
 func (r *replication) closeReplicas() {
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	reps := p.detachReplicasLocked()
-	p.mu.Unlock()
+	p.unlock()
 	for _, rc := range reps {
 		rc.close()
 	}
@@ -163,8 +163,8 @@ func (r *replication) expireBacklog(now int64) bool {
 	p := r.server.propagator
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if !p.stream.on || len(p.replicas) > 0 || now-p.noReplicasSince < ttl {
 		return false
 	}
@@ -185,12 +185,12 @@ func (r *replication) expireBacklog(now int64) bool {
 func (r *replication) cron() {
 	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	if !r.isReplica() && len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
 		r.lastPingOut = time.Now()
 		p.appendReplicasLocked(pingFrame)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 }
 
@@ -273,7 +273,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	preamble := []byte("+CONTINUE " + id + "\r\n")
-	p.mu.Lock()
+	p.lock()
 	if p.stream.on && off > 0 && (replid == id || (replid == id2 && off <= second)) {
 		// PSYNC offsets are 1-based: off is the first byte wanted.
 		if cur, ok := p.stream.cursorAt(off - 1); ok {
@@ -281,7 +281,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 			rc.sent.Store(cur.pos)
 			rc.preamble = preamble
 			p.addReplicaLocked(rc)
-			p.mu.Unlock()
+			p.unlock()
 			r.mu.Unlock()
 			rc.state.Store("online")
 			close(rc.ready)
@@ -290,7 +290,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 			return
 		}
 	}
-	p.mu.Unlock()
+	p.unlock()
 	r.mu.Unlock()
 	if replid != "?" {
 		s.stats.syncPartialErr.Add(1)
@@ -301,7 +301,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	var cutErr error
 	var buf bytes.Buffer
 	err := s.writeSnapshot(&buf, func() {
-		p.mu.Lock()
+		p.lock()
 		p.everActive.Store(true)
 		if !p.stream.on {
 			p.stream.reset(p.offset)
@@ -313,13 +313,13 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 		cur, ok := p.stream.cursorAt(startOff)
 		if !ok {
 			cutErr = fmt.Errorf("replication stream does not hold offset %d (end %d)", startOff, p.stream.end.Load())
-			p.mu.Unlock()
+			p.unlock()
 			return
 		}
 		rc.cur = cur
 		rc.sent.Store(startOff)
 		p.addReplicaLocked(rc)
-		p.mu.Unlock()
+		p.unlock()
 	})
 	if err == nil {
 		err = cutErr
@@ -362,9 +362,9 @@ func (r *replication) removeReplica(rc *replicaConn) {
 	// offset, and a live writer must not follow its old cursor into that.
 	rc.dead.Store(true)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	p.removeReplicaLocked(rc)
-	p.mu.Unlock()
+	p.unlock()
 }
 
 // serveReplica keeps reading REPLCONF ACKs from a replica connection.
@@ -389,7 +389,7 @@ func (r *replication) serveReplica(c *Client) {
 // waitReplicas implements WAIT.
 func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	target := p.offset
 	reps := make([]*replicaConn, 0, len(p.replicas))
 	for rc := range p.replicas {
@@ -398,7 +398,7 @@ func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 	if len(reps) > 0 && target > 0 && p.stream.on {
 		p.appendReplicasLocked(getackFrame)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 	count := func() int {
 		k := 0
@@ -496,9 +496,9 @@ func (r *replication) promote() {
 	r.secondOffset = r.server.propagator.offsetValue() + 1
 	r.replID = randomHex(40)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	p.noReplicasSince = time.Now().Unix()
-	p.mu.Unlock()
+	p.unlock()
 	r.mu.Unlock()
 	r.replicaMode.Store(false)
 	r.linkUp.Store(false)
@@ -506,8 +506,8 @@ func (r *replication) promote() {
 }
 
 func (p *propagator) offsetValue() int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	return p.offset
 }
 
@@ -699,14 +699,14 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		p := r.server.propagator
 		// A sub-replica that attached during the load follows the old
 		// stream: close it before the stream restarts at off.
-		p.mu.Lock()
+		p.lock()
 		reps := p.detachReplicasLocked()
 		p.offset = off
 		p.lastDB = -1
 		if p.stream.on {
 			p.stream.reset(off)
 		}
-		p.mu.Unlock()
+		p.unlock()
 		for _, rc := range reps {
 			rc.close()
 		}
@@ -831,14 +831,14 @@ func (r *replication) discardHistory() {
 	r.mu.Unlock()
 	r.masterOffset.Store(0)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	reps := p.detachReplicasLocked()
 	p.offset = 0
 	p.lastDB = -1
 	if p.stream.on {
 		p.stream.reset(0)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	for _, rc := range reps {
 		rc.close()
 	}
@@ -1076,13 +1076,13 @@ func (r *replication) writeRole(c *Ctx) {
 		return
 	}
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	off := p.offset
 	var reps []*replicaConn
 	for rc := range p.replicas {
 		reps = append(reps, rc)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	c.W.WriteArrayLen(3)
 	c.W.WriteBulkString("master")
 	c.W.WriteInt(off)
@@ -1100,7 +1100,7 @@ func (r *replication) infoSection() string {
 	var b strings.Builder
 	b.WriteString("# Replication\r\n")
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	off := p.offset
 	var reps []*replicaConn
 	for rc := range p.replicas {
@@ -1113,7 +1113,7 @@ func (r *replication) infoSection() string {
 		blHist = p.stream.end.Load() - p.stream.first()
 		blSize = p.backlogLimit()
 	}
-	p.mu.Unlock()
+	p.unlock()
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	r.mu.Unlock()

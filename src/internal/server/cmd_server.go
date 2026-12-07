@@ -1417,10 +1417,10 @@ func cmdWaitAOF(c *Ctx) {
 	if aofOn {
 		p := c.server.propagator
 		p.ioMu.Lock()
-		p.mu.Lock()
+		p.lock()
 		p.flushAOFLocked()
 		f := p.aofFile
-		p.mu.Unlock()
+		p.unlock()
 		p.ioMu.Unlock()
 		if f != nil {
 			_ = f.Sync()
