@@ -265,10 +265,13 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	if !locked && c != nil && c.spareCtx != nil {
 		// Taken, not shared: a nested top-level call would allocate.
 		ctx, c.spareCtx = c.spareCtx, nil
-		*ctx = Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
+		// The spare is already cleared (see the end of call), so only the
+		// fields set here are written instead of the whole struct again.
+		ctx.server, ctx.client, ctx.Cmd, ctx.Args, ctx.W, ctx.inScript = s, c, cmd, args, w, inScript
 	} else {
 		ctx = &Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, inScript: inScript}
 	}
+	ctx.start = start
 	keys, lockAll, ranged := keysInto(cmd, args, ctx.keyBuf[:0])
 	ctx.keys = keys
 	if ranged {
@@ -405,11 +408,12 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.keyspace.ReleaseSnapshots()
 		}
 	}
-	end := ctx.ranAt
-	if end.IsZero() {
-		end = time.Now()
+	// time.Since reads only the monotonic clock, about half the cost of a
+	// time.Now; the duration is the same monotonic difference as before.
+	dur := ctx.ranFor
+	if dur == 0 {
+		dur = time.Since(start)
 	}
-	dur := end.Sub(start)
 	cmd.Calls.Add(1)
 	cmd.Usec.Add(dur.Microseconds())
 	s.stats.commands.Add(1)
@@ -797,5 +801,5 @@ func (c *Ctx) withKeys(keys []string, write bool, fn func()) {
 func (ctx *Ctx) RunLocked() {
 	ctx.server.runHandler(ctx)
 	ctx.server.flushUnit(ctx)
-	ctx.ranAt = time.Now()
+	ctx.ranFor = time.Since(ctx.start)
 }
