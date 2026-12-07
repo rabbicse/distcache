@@ -1,7 +1,11 @@
+// Test-only exports: hooks that let the server_test package reach a few
+// internals (test commands, dispatch, recovered-panic count, link timeout).
+
 package server
 
 import (
 	"io"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -35,3 +39,8 @@ func (s *Server) DispatchFunc(argv [][]byte) func() {
 // UnexpectedErrors returns how many handler or client-loop panics the server
 // has recovered from.
 func (s *Server) UnexpectedErrors() int64 { return s.stats.unexpectedErrors.Load() }
+
+// SetReplReadTimeout makes the replica drop its master link after d without
+// input instead of the default 60 s. Call it before REPLICAOF; it applies
+// from the next stream the replica starts.
+func (s *Server) SetReplReadTimeout(d time.Duration) { s.replication.readTimeout.Store(int64(d)) }

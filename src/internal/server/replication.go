@@ -78,6 +78,9 @@ type replication struct {
 	// Lock order: applyMu, then the snapshot barrier and shard locks, then
 	// propagator.ioMu and propagator.mu.
 	applyMu sync.Mutex
+	// readTimeout overrides replReadTimeout when non-zero (nanoseconds).
+	// Only tests set it, to see the master link time out in seconds.
+	readTimeout atomic.Int64
 
 	// master side: WAIT parks on ackCh, which notifyAck closes when a
 	// replica acknowledges while ackWaiters > 0.
@@ -626,7 +629,8 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	}()
 	r.linkState.Store("handshake")
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-	br := resp.NewReader(conn, replReadBufSize)
+	lr := &linkReader{r: conn}
+	br := resp.NewReader(lr, replReadBufSize)
 	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
 	br.MaxMultiBulk = resp.DefaultMaxMultiBulk
 	if pass := r.server.cfg.MasterAuth(); pass != "" {
@@ -729,7 +733,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	r.linkState.Store("connected")
 	r.lastIO.Store(time.Now().Unix())
 	_ = conn.SetDeadline(time.Time{})
-	return r.streamFromMaster(conn, br, stop)
+	return r.streamFromMaster(conn, br, lr, stop)
 }
 
 // receiveFullSync reads a full-sync payload announced by the bulk header hdr
@@ -886,6 +890,34 @@ const (
 	replReadTimeout = 60 * time.Second
 )
 
+// linkTimeout returns how long the replica waits for input from its master
+// before it drops the link: replReadTimeout unless a test overrides it.
+func (r *replication) linkTimeout() time.Duration {
+	if d := r.readTimeout.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return replReadTimeout
+}
+
+// linkReader is the replica's reader on the master link. It counts the
+// network reads it starts and finishes, so the ACK goroutine can tell
+// whether the apply loop is waiting for the master (an odd count) and
+// whether input arrived since it last looked, without a clock read or a
+// deadline update per read or per command.
+type linkReader struct {
+	r io.Reader
+	// reads is incremented when a read starts and again when it returns.
+	reads atomic.Uint64
+}
+
+// Read reads from the connection, counting the read's start and end.
+func (lr *linkReader) Read(b []byte) (int, error) {
+	lr.reads.Add(1)
+	n, err := lr.r.Read(b)
+	lr.reads.Add(1)
+	return n, err
+}
+
 // Command names the apply loop compares against without allocating.
 var (
 	bPing     = []byte("PING")
@@ -895,8 +927,8 @@ var (
 
 // streamFromMaster applies the master's command stream until the link fails
 // or stop is closed. Commands are applied in master order in batches: a batch
-// is the commands taken from one fill of the read buffer, and ends when the
-// buffer is empty after a command or at a REPLCONF GETACK. While a batch runs
+// ends when the read buffer is empty after a command, when it has consumed
+// replReadBufSize bytes, or at a REPLCONF GETACK. While a batch runs
 // the loop holds r.applyMu, so a snapshot cut on this node (see
 // beginSnapshotCut) falls between batches. At the end of a batch its wire
 // length, counted by the reader, is published with one feedApplied call;
@@ -904,9 +936,11 @@ var (
 // batch's commands, re-encoded into one reused buffer, are fed to them. PING
 // and REPLCONF are counted and forwarded but not executed; GETACK is answered
 // after its batch, which ends with it, is published. The read deadline is
-// refreshed by the 1 Hz ACK goroutine from lastIO, which is stored once per
-// batch, so the link still drops after replReadTimeout without input.
-func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan struct{}) error {
+// kept by the 1 Hz ACK goroutine from lr's read count: it is pushed forward
+// while the loop is applying (however long one command or batch takes) and
+// while input keeps arriving, and left alone while one read waits, so the
+// link drops only after linkTimeout without input from the master.
+func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkReader, stop chan struct{}) error {
 	s := r.server
 	p := s.propagator
 	mc := &Client{s: s, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
@@ -918,12 +952,14 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 	mc.setLastCmd("")
 	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
-	_ = conn.SetReadDeadline(time.Now().Add(replReadTimeout))
+	timeout := r.linkTimeout()
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	ackStop := make(chan struct{})
 	defer close(ackStop)
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
+		seen := lr.reads.Load()
 		for {
 			select {
 			case <-ackStop:
@@ -932,7 +968,15 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 				return
 			case <-t.C:
 				r.sendAck()
-				_ = conn.SetReadDeadline(time.Unix(r.lastIO.Load(), 0).Add(replReadTimeout))
+				// Re-arm unless the same read has been waiting since the
+				// last tick: an even count means no read is in progress
+				// (the loop is applying), a changed one that input arrived.
+				// A waiting read is armed at most a tick after it started,
+				// so a silent master still times out.
+				if n := lr.reads.Load(); n%2 == 0 || n != seen {
+					seen = n
+					_ = conn.SetReadDeadline(time.Now().Add(timeout))
+				}
 			}
 		}
 	}()
@@ -1009,7 +1053,11 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 			// GETACK must account for its own bytes before replying.
 			publish()
 			r.sendAck()
-		} else if br.Buffered() == 0 {
+		} else if br.Buffered() == 0 || done-start >= replReadBufSize {
+			// The size bound keeps offsets, ACKs and forwarding moving
+			// and rawBuf bounded while the replica catches up, when reads
+			// rarely end on a command boundary, and lets a waiting
+			// snapshot cut in after at most one buffer's worth.
 			publish()
 		}
 	}

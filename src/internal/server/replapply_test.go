@@ -10,12 +10,14 @@ package server_test
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,6 +330,75 @@ func slicesEqual(a, b []string) bool {
 	return true
 }
 
+// applyBatchLimit mirrors the server's replReadBufSize: a batch is published
+// once it has consumed this many bytes.
+const applyBatchLimit = 256 << 10
+
+// TestApply_LongStreamPublishesBoundedBatches checks that a long stream is
+// published in batches of about one read buffer even when no read ends
+// exactly at a command boundary. The fake master writes several MiB of SETs
+// and the first bytes of one more command in a single Write, then waits: the
+// replica must count everything but the last batch's tail while the
+// unfinished command keeps its reader blocked, and count the rest once the
+// command and a GETACK complete.
+func TestApply_LongStreamPublishesBoundedBatches(t *testing.T) {
+	_, rAddr := testutil.StartServer(t, nil)
+	r := testutil.MustDial(t, rAddr)
+	snap := emptySnapshot(t)
+	val := strings.Repeat("v", 200)
+	var stream []byte
+	cmdLen := 0
+	for i := 0; len(stream) < 6<<20; i++ {
+		n := len(stream)
+		stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), val)
+		cmdLen = max(cmdLen, len(stream)-n)
+	}
+	last := resp.AppendCommandStrings(nil, "SET", "last", "1")
+	split := len(last) / 2
+	getack := resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")
+	const start = 1000
+	finish := make(chan struct{})
+	release := make(chan struct{})
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " " + strconv.Itoa(start) + "\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		go func() { _, _ = io.Copy(io.Discard, br) }() // drain the 1 Hz ACKs
+		if _, err := conn.Write(append(append([]byte(nil), stream...), last[:split]...)); err != nil {
+			return
+		}
+		select {
+		case <-finish:
+		case <-release:
+			return
+		}
+		_, _ = conn.Write(append(append([]byte(nil), last[split:]...), getack...))
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	end := int64(start + len(stream))
+	low := end - int64(applyBatchLimit+cmdLen)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		off := infoInt(t, r, "replication", "slave_repl_offset")
+		if off > end {
+			t.Fatalf("slave_repl_offset %d counts the unfinished command (stream ends at %d)", off, end)
+		}
+		if off >= low {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slave_repl_offset %d: want at least %d (all but one batch of the %d-byte stream) while the last command is unfinished", off, low, len(stream))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(finish)
+	waitInfoField(t, r, "replication", "slave_repl_offset:"+strconv.FormatInt(end+int64(len(last)+len(getack)), 10))
+	if got := r.DoS("GET", "last"); got != `"1"` {
+		t.Fatalf("GET last: got %s, want \"1\"", got)
+	}
+}
+
 // BenchmarkApplySet measures the replica's apply loop: a fake master streams
 // b.N pre-encoded SETs over loopback TCP to an in-process replica, then a
 // GETACK, and the benchmark ends when the replica acknowledges the whole
@@ -389,5 +460,122 @@ func BenchmarkApplySet(b *testing.B) {
 		case <-timeout:
 			b.Fatalf("no ACK for offset %d", sent)
 		}
+	}
+}
+
+// TestApply_StalledCommandKeepsLink checks that a master-stream command
+// stalled longer than the link timeout (here by CLIENT PAUSE WRITE on the
+// replica) does not drop a healthy link: after the pause the replica keeps
+// reading the same connection and acknowledges what follows.
+func TestApply_StalledCommandKeepsLink(t *testing.T) {
+	const timeout = 2 * time.Second
+	srv, rAddr := testutil.StartServer(t, nil)
+	srv.SetReplReadTimeout(timeout)
+	r := testutil.MustDial(t, rAddr)
+	snap := emptySnapshot(t)
+	setA := resp.AppendCommandStrings(nil, "SET", "a", "1")
+	rest := append(resp.AppendCommandStrings(nil, "SET", "b", "2"), resp.AppendCommandStrings(nil, "REPLCONF", "GETACK", "*")...)
+	const start = 1000
+	acks := make(chan (<-chan int64), 1)
+	sendA, sendRest, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var conns atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		if conns.Add(1) > 1 {
+			return // a reconnect: the test fails on the first link's ACKs
+		}
+		hdr := "+FULLRESYNC " + fakeReplID + " " + strconv.Itoa(start) + "\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		acks <- readAcks(br)
+		for _, step := range []struct {
+			wait <-chan struct{}
+			data []byte
+		}{{sendA, setA}, {sendRest, rest}} {
+			select {
+			case <-step.wait:
+			case <-release:
+				return
+			}
+			if _, err := conn.Write(step.data); err != nil {
+				return
+			}
+		}
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	ch := <-acks
+	waitInfoField(t, r, "replication", "master_link_status:up")
+	pause := 2*timeout + time.Second
+	if got := r.DoS("CLIENT", "PAUSE", strconv.FormatInt(pause.Milliseconds(), 10), "WRITE"); got != "+OK" {
+		t.Fatalf("CLIENT PAUSE: got %s", got)
+	}
+	close(sendA)
+	deadline := time.Now().Add(pause + 10*time.Second)
+	for r.DoS("GET", "a") != `"1"` {
+		if time.Now().After(deadline) {
+			t.Fatal("SET a was never applied")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(sendRest)
+	want := int64(start + len(setA) + len(rest))
+	ackTimeout := time.After(10 * time.Second)
+	for {
+		select {
+		case off, ok := <-ch:
+			if !ok {
+				t.Fatalf("the replica dropped the link after a %v stall (timeout %v); PSYNCs %v", pause, timeout, fm.psyncs())
+			}
+			if off == want {
+				if n := fm.psync.Load(); n != 1 {
+					t.Fatalf("PSYNCs %v: want one", fm.psyncs())
+				}
+				return
+			}
+		case <-ackTimeout:
+			t.Fatalf("no ACK for offset %d", want)
+		}
+	}
+}
+
+// TestApply_SilentMasterTimesOut checks that a master that stops sending in
+// the middle of a command still makes the replica drop the link once the
+// link timeout passes without input, and not much earlier.
+func TestApply_SilentMasterTimesOut(t *testing.T) {
+	const timeout = 2 * time.Second
+	srv, rAddr := testutil.StartServer(t, nil)
+	srv.SetReplReadTimeout(timeout)
+	r := testutil.MustDial(t, rAddr)
+	snap := emptySnapshot(t)
+	half := resp.AppendCommandStrings(nil, "SET", "a", "1")
+	half = half[:len(half)/2]
+	sent := make(chan time.Time, 1)
+	release := make(chan struct{})
+	var conns atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		if conns.Add(1) > 1 {
+			<-release // the reconnect: stay open until the test ends
+			return
+		}
+		go func() { _, _ = io.Copy(io.Discard, br) }() // drain the 1 Hz ACKs
+		hdr := "+FULLRESYNC " + fakeReplID + " 1000\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		time.Sleep(300 * time.Millisecond) // let the replica reach the stream
+		_, _ = conn.Write(half)
+		sent <- time.Now()
+		<-release
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	t0 := <-sent
+	deadline := time.Now().Add(timeout + 10*time.Second)
+	for fm.psync.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica kept a silent master's link for %v (timeout %v)", time.Since(t0), timeout)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d := time.Since(t0); d < timeout*3/4 {
+		t.Fatalf("the replica dropped the link %v after the last input, before the %v timeout", d, timeout)
 	}
 }
