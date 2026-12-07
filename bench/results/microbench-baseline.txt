@@ -29,3 +29,30 @@ BenchmarkLookup-8    	 6306812	       190.5 ns/op	       0 B/op	       0 allocs/
 BenchmarkSet-8       	 5643087	       212.1 ns/op	      72 B/op	       2 allocs/op
 PASS
 ok  	github.com/rabbicse/distcache/internal/storage	4.002s
+
+# Appended 2026-12-07: BenchmarkPropagateReplicas, linux/amd64 i7-4790, bbf6b8e, -count 5
+BenchmarkPropagateReplicas/0-4  	 6580866	       171.9 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/0-4  	 6640399	       177.1 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/0-4  	 6745845	       169.8 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/0-4  	 7076430	       171.4 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/0-4  	 7317274	       171.3 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/1-4  	 5438852	       210.7 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/1-4  	 5633938	       209.9 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/1-4  	 5812242	       204.1 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/1-4  	 5820243	       204.7 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/1-4  	 5846563	       211.0 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/2-4  	 4346090	       270.6 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/2-4  	 4357195	       254.1 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/2-4  	 4434289	       272.3 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/2-4  	 4515576	       245.0 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/2-4  	 4550836	       267.8 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/4-4  	 4042083	       288.7 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/4-4  	 4083272	       288.2 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/4-4  	 4120143	       278.1 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/4-4  	 4146469	       293.2 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/4-4  	 4256804	       300.2 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/8-4  	 3793324	       336.2 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/8-4  	 3816226	       324.2 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/8-4  	 3849432	       329.7 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/8-4  	 3851835	       326.7 ns/op	      37 B/op	       0 allocs/op
+BenchmarkPropagateReplicas/8-4  	 3897960	       308.6 ns/op	      37 B/op	       0 allocs/op
