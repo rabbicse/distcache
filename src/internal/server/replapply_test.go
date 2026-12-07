@@ -584,16 +584,19 @@ func TestApply_SilentMasterTimesOut(t *testing.T) {
 }
 
 // TestApplyPipeline_ReadErrorPublishesParsed checks that when the master link
-// fails in the middle of a command, every command parsed before it (here
-// several batches' worth) is applied and counted, and nothing of the
-// unfinished one: the replica's offset, and the PSYNC it sends when it
-// reconnects, end exactly after the last complete command.
+// fails in the middle of a command, every command parsed before it is
+// applied and counted, and nothing of the unfinished one: the replica's
+// offset, and the PSYNC it sends when it reconnects, end exactly after the
+// last complete command. The commands and the unfinished one go out in one
+// small Write, so they arrive in one read and the batch is still open (the
+// read buffer is not empty after the last complete command) when the next
+// read fails: the reader's error batch carries the commands.
 func TestApplyPipeline_ReadErrorPublishesParsed(t *testing.T) {
 	_, rAddr := testutil.StartServer(t, nil)
 	r := testutil.MustDial(t, rAddr)
 	snap := emptySnapshot(t)
 	val := strings.Repeat("v", 200)
-	const k = 3000 // about 2.6 read buffers of commands
+	const k = 20 // about 4.5 KiB: one read
 	var stream []byte
 	for i := 0; i < k; i++ {
 		stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), val)

@@ -920,7 +920,8 @@ func (lr *linkReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// Command names the apply loop compares against without allocating.
+// Command names the replica's stream reader and applier compare against
+// without allocating.
 var (
 	bPing     = []byte("PING")
 	bReplconf = []byte("REPLCONF")

@@ -16,14 +16,23 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
 // replPipelineDepth is how many batches a master link has. The reader fills
 // one while the rest wait to be applied or are being applied; when all are
-// taken the reader blocks until the applier returns one.
+// taken the reader blocks until the applier returns one. A single command
+// larger than replReadBufSize forms its own batch, so in-flight memory can
+// reach replPipelineDepth times the largest command.
 const replPipelineDepth = 4
+
+// replBatchKeepMax bounds the capacity, in bytes, that a batch's raw buffer
+// and its command records keep between batches. One very large command grows
+// them far beyond a normal batch; above this they are dropped on reset so
+// that command is not pinned for the life of the link.
+const replBatchKeepMax = 4 * replReadBufSize
 
 // replCmd is one command of a batch, as the reader parsed it.
 type replCmd struct {
@@ -61,11 +70,20 @@ type replBatch struct {
 }
 
 // reset empties b for reuse. It drops the references to the arguments so a
-// batch on the free list keeps no command alive, and keeps the capacity.
+// batch on the free list keeps no command alive, and keeps the capacity of
+// cmds and raw unless it exceeds replBatchKeepMax bytes.
 func (b *replBatch) reset() {
-	clear(b.cmds)
-	b.cmds = b.cmds[:0]
-	b.raw = b.raw[:0]
+	if cap(b.cmds)*int(unsafe.Sizeof(replCmd{})) > replBatchKeepMax {
+		b.cmds = nil
+	} else {
+		clear(b.cmds)
+		b.cmds = b.cmds[:0]
+	}
+	if cap(b.raw) > replBatchKeepMax {
+		b.raw = nil
+	} else {
+		b.raw = b.raw[:0]
+	}
 	b.getack, b.forward, b.err = false, false, nil
 }
 
@@ -148,6 +166,8 @@ func (pl *replPipeline) send(b *replBatch) bool {
 func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 	defer close(pl.done)
 	p := r.server.propagator
+	// With one P nothing runs in parallel; read once, not per batch.
+	oneProc := runtime.GOMAXPROCS(0) == 1
 	var b *replBatch // the batch being filled
 	mark := br.Consumed()
 	err := func() (err error) {
@@ -191,7 +211,7 @@ func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 				if !sent {
 					return nil
 				}
-				if runtime.GOMAXPROCS(0) == 1 {
+				if oneProc {
 					// Nothing runs in parallel: let the applier take the
 					// batch while it is still in the CPU cache rather
 					// than after the reader has filled the free list.
@@ -263,11 +283,13 @@ func (a *replApplier) apply(b *replBatch) {
 	s := r.server
 	a.pl.applying.Add(1)
 	r.applyMu.Lock()
-	a.b = b
+	// Reset the marks before a.b is set, so a deferred publish after a
+	// panic never sees the previous batch's.
+	a.done, a.rawDone, a.selectDB = b.start, 0, -1
 	if !b.forward && s.propagator.everActive.Load() {
 		b.encode()
 	}
-	a.done, a.rawDone, a.selectDB = b.start, 0, -1
+	a.b = b
 	mc := a.mc
 	for i := range b.cmds {
 		c := &b.cmds[i]
