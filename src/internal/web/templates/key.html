@@ -175,7 +175,7 @@
       <label class="check"><input type="checkbox" name="replace" value="on"> Replace an existing key</label>
       <button type="submit">Save</button></form>
   </details>
-  <details class="key-actions add-form"><summary>Delete</summary>
+  <details class="key-actions add-form op-delete"><summary>Delete</summary>
     <form class="edit-add" hx-post="/key/edit" hx-target="#edit-panel" hx-swap="innerHTML"><input type="hidden" name="k" value="{{.K}}"><input type="hidden" name="db" value="{{.DB}}"><input type="hidden" name="kind" value="delete"><input type="hidden" name="oldtype" value="{{.Header.Type}}">
       <button type="submit" class="secondary">Delete this key</button></form>
   </details>

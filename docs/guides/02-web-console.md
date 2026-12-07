@@ -316,7 +316,7 @@ sorted-set member never overwrites another one: if the new name exists, Save
 says "a field with that name already exists" (or "a member …"), and if it
 appears before Confirm, Confirm reports a conflict.
 
-**Flush.** The Keyspace page has FLUSHDB and FLUSHALL. FLUSHDB needs `db<N>`
+**Flush.** The Keyspace page has FLUSHDB and FLUSHALL, in the Danger zone at the bottom of the page. FLUSHDB needs `db<N>`
 typed (for example `db3`), FLUSHALL needs `all`; the confirm panel follows
 and says how many keys go. A database number the server does not have is
 refused at Save.
@@ -463,7 +463,8 @@ running there; then it stays on its database and the page says so (run
 ![Explore: ZINCRBY on a sorted set, with the key before and after the run](../assets/screenshots/explore.png)
 
 A catalogue of the commands, grouped by family, with a filter box. Pick one
-to see what it does. The catalogue covers every command the server lists in
+to see what it does; before you pick, the page shows how a run works, a few
+commands to start with and every family at a glance. The catalogue covers every command the server lists in
 `COMMAND LIST`. Each command's
 panel has a summary, a syntax line and one to three examples, and each
 panel has an address of its own (`/explore/op?name=ZINCRBY`) you can link
@@ -551,7 +552,9 @@ are tiny and the snapshot of a key is capped at 200 elements and 64 KiB.
 A command box. Type a command with the same quoting as `distcache-cli` and see
 the reply formatted by type. The last 100 commands are kept per browser
 session and reachable with the arrow keys. The page lists example commands
-for each type.
+for each type: click one to put it in the command box, or its run button (or
+Shift+click) to run it at once. Load sample data adds one `sample:` key of
+every type for the examples to work on.
 
 A few commands are refused. `SUBSCRIBE`, `PSUBSCRIBE` and `SSUBSCRIBE` get a
 pointer to the Pub/Sub page; commands that would take over the console's

@@ -8,7 +8,7 @@
     <div id="explore-list">{{template "explore-list" .}}</div>
   </aside>
   <section class="explore-main">
-    <div id="explore-panel">{{if .Panel}}{{template "explore-panel" .Panel}}{{else if .Missing}}<p class="msg msg-error" role="alert">No operation named {{.Missing}}.</p>{{else}}<p class="muted">Pick a command on the left to see what it does and run a small example.</p>{{end}}</div>
+    <div id="explore-panel">{{if .Panel}}{{template "explore-panel" .Panel}}{{else if .Missing}}<p class="msg msg-error" role="alert">No operation named {{.Missing}}.</p>{{else}}{{template "explore-start" .}}{{end}}</div>
   </section>
 </div>{{end}}
 
@@ -83,3 +83,25 @@
 {{range .Rows}}<tr class="{{.Mark}}">{{range .Cells}}<td class="data">{{.}}</td>{{end}}</tr>
 {{end}}</tbody></table>{{end}}
 {{end}}{{end}}{{end}}
+
+{{define "explore-start"}}<div class="explore-start">
+  <header>
+    <h2>Learn a command by running it</h2>
+    <p>Examples change only the explorer's own <code>ex:…</code> keys, never your data. You see each reply and the key before and after, side by side.</p>
+  </header>
+  <ol class="explore-how">
+    <li><strong>Pick a command</strong>Search the list on the left, or start with one below.</li>
+    <li><strong>Edit the last step</strong>Setup lines build sample keys; change the final command to try your own arguments.</li>
+    <li><strong>Run and compare</strong>Replies appear in order, with what changed in each key highlighted.</li>
+  </ol>
+  <section>
+    <h3>Start with</h3>
+    <ul class="explore-quick"><li><a href="/explore/op?ex=0&amp;name=SET" hx-get="/explore/op?ex=0&amp;name=SET" hx-target="#explore-panel" hx-push-url="true"><b>SET</b><span>Store a string</span></a></li><li><a href="/explore/op?ex=0&amp;name=INCR" hx-get="/explore/op?ex=0&amp;name=INCR" hx-target="#explore-panel" hx-push-url="true"><b>INCR</b><span>Count atomically</span></a></li><li><a href="/explore/op?ex=0&amp;name=EXPIRE" hx-get="/explore/op?ex=0&amp;name=EXPIRE" hx-target="#explore-panel" hx-push-url="true"><b>EXPIRE</b><span>Make a key expire</span></a></li><li><a href="/explore/op?ex=0&amp;name=HSET" hx-get="/explore/op?ex=0&amp;name=HSET" hx-target="#explore-panel" hx-push-url="true"><b>HSET</b><span>Fields of a hash</span></a></li><li><a href="/explore/op?ex=0&amp;name=LPUSH" hx-get="/explore/op?ex=0&amp;name=LPUSH" hx-target="#explore-panel" hx-push-url="true"><b>LPUSH</b><span>Push onto a list</span></a></li><li><a href="/explore/op?ex=0&amp;name=ZADD" hx-get="/explore/op?ex=0&amp;name=ZADD" hx-target="#explore-panel" hx-push-url="true"><b>ZADD</b><span>Rank with scores</span></a></li><li><a href="/explore/op?ex=0&amp;name=XADD" hx-get="/explore/op?ex=0&amp;name=XADD" hx-target="#explore-panel" hx-push-url="true"><b>XADD</b><span>Append to a stream</span></a></li><li><a href="/explore/op?ex=0&amp;name=MULTI" hx-get="/explore/op?ex=0&amp;name=MULTI" hx-target="#explore-panel" hx-push-url="true"><b>MULTI</b><span>Run a transaction</span></a></li></ul>
+  </section>
+  <section>
+    <h3>All families</h3>
+    <div class="explore-groups">{{range .Groups}}<section class="explore-group"><h4>{{.Title}} <span>{{len .Ops}}</span></h4>
+      <ul>{{range $i, $op := .Ops}}{{if lt $i 8}}<li><a href="{{$op.Href}}" hx-get="{{$op.Href}}" hx-target="#explore-panel" hx-push-url="true">{{$op.Name}}</a></li>{{end}}{{end}}{{if gt (len .Ops) 8}}<li class="muted">and more in the list</li>{{end}}</ul>
+    </section>{{end}}</div>
+  </section>
+</div>{{end}}

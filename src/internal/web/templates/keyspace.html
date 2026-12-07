@@ -1,24 +1,15 @@
 {{define "keyspace"}}<section class="keyspace">
-  <form class="key-filter" method="post" action="/keyspace/db">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Database <select name="db">{{range .DBs}}<option value="{{.N}}"{{if .Selected}} selected{{end}}>db{{.N}} ({{.Keys}} keys)</option>{{end}}</select></label>
-    <button type="submit">Switch</button>
-  </form>
-  <form class="key-filter" method="get" action="/keyspace"><button type="submit">Refresh</button></form>
-  <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
-  <form class="key-filter keyspace-flush" hx-post="/keyspace/flush" hx-target="#edit-panel" hx-swap="innerHTML">
-    <input type="hidden" name="kind" value="flushdb"><input type="hidden" name="db" value="{{.DB}}">
-    <label>Flush db{{.DB}}: type db{{.DB}} <input name="typed" class="mono" autocomplete="off" spellcheck="false" required></label>
-    <button type="submit" class="secondary">Flush database</button>
-  </form>
-  <form class="key-filter keyspace-flush" hx-post="/keyspace/flush" hx-target="#edit-panel" hx-swap="innerHTML">
-    <input type="hidden" name="kind" value="flushall"><input type="hidden" name="db" value="{{.DB}}">
-    <label>Flush every database: type all <input name="typed" class="mono" autocomplete="off" spellcheck="false" required></label>
-    <button type="submit" class="secondary">Flush all</button>
-  </form>
+  <div class="keyspace-toolbar">
+    <form method="post" action="/keyspace/db">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>Database <select name="db">{{range .DBs}}<option value="{{.N}}"{{if .Selected}} selected{{end}}>db{{.N}} ({{.Keys}} keys)</option>{{end}}</select></label>
+      <button type="submit" class="secondary">Switch</button>
+    </form>
+    <form method="get" action="/keyspace"><button type="submit" class="secondary">Refresh</button></form>
+  </div>
   {{if .ConsoleBehind}}<p class="muted" role="status" data-console-db="{{.ConsoleDB}}">The console stays on db{{.ConsoleDB}}: it had an open transaction or a running command when you switched, so it was left alone. Run SELECT {{.DB}} in the console to follow.</p>{{end}}
-  {{if .Empty}}<p class="muted">Database db{{.DB}} is empty.</p>{{else}}
-  <p class="muted">{{.Note}}</p>
+  {{if .Empty}}<div class="empty-state"><strong>Database db{{.DB}} is empty.</strong><p>Add keys from the Console or the Keys page, or switch to another database above.</p></div>{{else}}
+  <p class="muted note">{{.Note}}</p>
   <h2>Keys by type</h2>
   {{template "stacked" .Types}}
   <ul class="legend">{{range .TypeLegend}}<li><a href="{{.Href}}"><span class="badge {{.Class}}">{{.Label}}</span></a> {{.Text}}</li>{{end}}</ul>
@@ -32,4 +23,19 @@
   {{end}}
   {{if .HasDBCount}}<h2>Keys per database</h2>
   {{template "hbars" .DBCounts}}{{end}}
+  <section class="danger-zone" aria-labelledby="danger-title">
+    <h2 id="danger-title">Danger zone</h2>
+    <p>Flushing deletes keys for good, on this server and its replicas. Type the word each label asks for to confirm.</p>
+    <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
+    <form class="key-filter keyspace-flush" hx-post="/keyspace/flush" hx-target="#edit-panel" hx-swap="innerHTML">
+      <input type="hidden" name="kind" value="flushdb"><input type="hidden" name="db" value="{{.DB}}">
+      <label>Flush db{{.DB}}: type db{{.DB}} <input name="typed" class="mono" autocomplete="off" spellcheck="false" required></label>
+      <button type="submit" class="danger">Flush database</button>
+    </form>
+    <form class="key-filter keyspace-flush" hx-post="/keyspace/flush" hx-target="#edit-panel" hx-swap="innerHTML">
+      <input type="hidden" name="kind" value="flushall"><input type="hidden" name="db" value="{{.DB}}">
+      <label>Flush every database: type all <input name="typed" class="mono" autocomplete="off" spellcheck="false" required></label>
+      <button type="submit" class="danger">Flush all</button>
+    </form>
+  </section>
 </section>{{end}}

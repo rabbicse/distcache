@@ -8,13 +8,13 @@
       <button type="submit">Run</button>
     </form>
     <div id="console-hint" class="console-hint muted" aria-live="polite"></div>
-    <p class="muted console-keys">Up/Down: history. Tab: complete. Ctrl+L: clear. Shift+click an example to run it.</p>
+    <p class="muted console-keys"><kbd>↑</kbd><kbd>↓</kbd> history · <kbd>Tab</kbd> complete · <kbd>Ctrl</kbd>+<kbd>L</kbd> clear · click an example to edit it, or its run button to run it (Shift+click also runs).</p>
     <ol id="history" hidden>{{range .History}}<li>{{.}}</li>{{end}}</ol>
   </section>
   <aside class="console-samples" aria-label="Sample commands">
     <button type="button" class="seed" hx-post="/console/seed" hx-target="#output" hx-swap="beforeend">Load sample data</button>
     {{range .Samples}}<details open><summary>{{.Name}}</summary>
-      <ul>{{range .Examples}}<li><button type="button" class="sample mono" data-cmd="{{.Cmd}}" title="{{.Desc}}">{{.Cmd}}</button><span class="muted">{{.Desc}}</span></li>{{end}}</ul>
+      <ul>{{range .Examples}}<li><button type="button" class="sample mono" data-cmd="{{.Cmd}}" title="Put in the command line: {{.Cmd}}">{{.Cmd}}</button><span class="muted">{{.Desc}}</span><button type="button" class="sample-run" data-run="{{.Cmd}}" aria-label="Run {{.Cmd}}" title="Run"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1.2v7.6L8.6 5z" fill="currentColor"/></svg></button></li>{{end}}</ul>
     </details>{{end}}
   </aside>
 </div>{{end}}

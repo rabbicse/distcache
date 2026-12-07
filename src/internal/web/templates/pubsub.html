@@ -3,7 +3,7 @@
     <section class="panel">
       <h2>Publish</h2>
       <form hx-post="/pubsub/publish" hx-target="#publish-result" hx-swap="innerHTML">
-        <label>Channel <input class="mono" type="text" name="channel" required spellcheck="false" autocomplete="off"></label>
+        <label>Channel <input class="mono" type="text" name="channel" placeholder="e.g. news" required spellcheck="false" autocomplete="off"></label>
         <label>Message <textarea class="mono" name="message" rows="3" spellcheck="false"></textarea></label>
         <button type="submit">Publish</button>
       </form>
@@ -12,8 +12,8 @@
     <section class="panel">
       <h2>Subscribe</h2>
       <form method="get" action="/pubsub">
-        <label>Channels <span class="muted">comma-separated</span> <input class="mono" type="text" name="ch" value="{{.Ch}}" spellcheck="false" autocomplete="off"></label>
-        <label>Patterns <span class="muted">comma-separated, e.g. news.*</span> <input class="mono" type="text" name="pat" value="{{.Pat}}" spellcheck="false" autocomplete="off"></label>
+        <label>Channels <input class="mono" type="text" name="ch" value="{{.Ch}}" placeholder="comma-separated, e.g. news, alerts" spellcheck="false" autocomplete="off"></label>
+        <label>Patterns <input class="mono" type="text" name="pat" value="{{.Pat}}" placeholder="comma-separated, e.g. news.*" spellcheck="false" autocomplete="off"></label>
         <button type="submit">Subscribe</button>
       </form>
       <p class="muted">Up to {{.MaxRows}} messages stay on screen; payloads are cut at 4 KiB.</p>

@@ -75,3 +75,26 @@
     }
   });
 })();
+
+// Key operation menus (Expiry, Rename, Delete) open as popovers: a click
+// outside an open one, or Escape, closes it.
+(function () {
+  "use strict";
+  function closeOps(except) {
+    document.querySelectorAll(".key-ops details[open]").forEach(function (d) {
+      if (d !== except) d.open = false;
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var inside = e.target instanceof Element ? e.target.closest(".key-ops details") : null;
+    closeOps(inside);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var open = document.querySelector(".key-ops details[open]");
+    if (!open) return;
+    open.open = false;
+    var s = open.querySelector("summary");
+    if (s) s.focus();
+  });
+})();
