@@ -100,16 +100,17 @@ func (r *replication) changeReplID() {
 	r.mu.Unlock()
 }
 
-// backlogSize is the replication backlog's configured window, or 0 while
-// there is no replication stream.
-func (r *replication) backlogSize() int {
+// backlogBytes is the replication history the backlog retains now (end
+// minus the first retained offset), which MEMORY STATS reports as
+// replication.backlog like Redis; 0 while there is no replication stream.
+func (r *replication) backlogBytes() int64 {
 	p := r.server.propagator
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.stream.on {
 		return 0
 	}
-	return int(p.backlogLimit())
+	return p.stream.end.Load() - p.stream.first()
 }
 
 func (r *replication) stop() {

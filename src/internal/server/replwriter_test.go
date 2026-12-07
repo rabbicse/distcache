@@ -510,3 +510,55 @@ func TestReplBuffers_CountedOnce(t *testing.T) {
 		t.Fatalf("total %d lagging %d, want %d and 0", total, lagging, end-first)
 	}
 }
+
+// memoryStatsBacklog returns MEMORY STATS replication.backlog on s.
+func memoryStatsBacklog(t *testing.T, s *Server) int64 {
+	t.Helper()
+	v, err := s.Exec("MEMORY", "STATS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i+1 < len(v.Elems); i += 2 {
+		if string(v.Elems[i].Str) == "replication.backlog" {
+			return v.Elems[i+1].Int
+		}
+	}
+	t.Fatal("MEMORY STATS has no replication.backlog")
+	return 0
+}
+
+// TestMemoryStats_BacklogIsRetainedBytes checks that MEMORY STATS
+// replication.backlog is the history the backlog holds (0 with no stream and
+// right after it starts), not the configured repl-backlog-size.
+func TestMemoryStats_BacklogIsRetainedBytes(t *testing.T) {
+	cfg := config.Default()
+	cfg.Dir = t.TempDir()
+	if err := cfg.Set("repl-backlog-size", "16384", false); err != nil {
+		t.Fatal(err)
+	}
+	s := New(cfg, nil)
+	p := s.propagator
+	if got := memoryStatsBacklog(t, s); got != 0 {
+		t.Fatalf("no stream: replication.backlog %d, want 0", got)
+	}
+	p.mu.Lock()
+	p.everActive.Store(true)
+	p.stream.reset(0)
+	p.mu.Unlock()
+	if got := memoryStatsBacklog(t, s); got != 0 {
+		t.Fatalf("stream just started: replication.backlog %d, want 0", got)
+	}
+	p.mu.Lock()
+	p.appendReplicasLocked(pingFrame)
+	p.mu.Unlock()
+	if got := memoryStatsBacklog(t, s); got != int64(len(pingFrame)) {
+		t.Fatalf("after one PING: replication.backlog %d, want %d", got, len(pingFrame))
+	}
+	p.mu.Lock()
+	p.appendReplicasLocked(make([]byte, 3*streamBlockSize))
+	want := p.stream.end.Load() - p.stream.first()
+	p.mu.Unlock()
+	if got := memoryStatsBacklog(t, s); got != want || want >= 3*streamBlockSize {
+		t.Fatalf("after trimming: replication.backlog %d, want %d (end - first)", got, want)
+	}
+}

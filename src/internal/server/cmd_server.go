@@ -793,7 +793,7 @@ func cmdMemory(c *Ctx) {
 			v int64
 		}{
 			{"peak.allocated", int64(ms.HeapSys)}, {"total.allocated", int64(ms.HeapAlloc)},
-			{"startup.allocated", 0}, {"replication.backlog", int64(c.server.replication.backlogSize())},
+			{"startup.allocated", 0}, {"replication.backlog", c.server.replication.backlogBytes()},
 			{"clients.slaves", outReplica}, {"clients.normal", outNormal},
 			{"aof.buffer", 0}, {"keys.count", keys}, {"dataset.bytes", used},
 		}
@@ -1180,8 +1180,8 @@ func cmdInfo(c *Ctx) {
 	if want("memory", true) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		outNormal, outReplica := s.clientOutput()
-		replTotal, _ := s.propagator.replBuffers()
+		outNormal := s.clientOutputNormal()
+		replTotal, outReplica := s.propagator.replBuffers()
 		dataset := s.keyspace.UsedMemory()
 		used := dataset + outNormal + outReplica
 		maxm := s.cfg.MaxMemory.Load()
