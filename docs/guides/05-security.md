@@ -111,9 +111,11 @@ client-output-buffer-limit pubsub 33554432 8388608 60
 - Replica connections use `replica`. Clients with subscriptions use `pubsub`.
   `MONITOR` clients use `pubsub` too (Redis counts them as normal).
 - A replica's usage is the number of bytes it is behind the end of the shared
-  replication stream. The server checks it about every 100 ms, so a stalled
-  replica can pass its limit by up to the write rate times 100 ms before it is
-  closed.
+  replication stream. The server checks it on its cron, so the interval
+  depends on `hz`: 100 ms at the default `hz 10` (never more than 100 ms at
+  `hz` 10 or more), `1/hz` seconds below that (1 s at `hz 1`). A stalled
+  replica can pass its limit by up to the write rate times that interval
+  before it is closed.
 - `pubsub-max-queued-messages` (default 100000) still caps the queue by
   count.
 - Queued output counts in `used_memory`. Output queued for normal and pubsub

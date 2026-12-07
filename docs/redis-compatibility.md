@@ -42,7 +42,7 @@ by one, and running the comparison tests.
 | Automatic failover (Sentinel, `FAILOVER`) | yes | no | |
 | Cluster mode | yes | no | `CLUSTER` replies "cluster support disabled", as a standalone Redis does |
 | Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
-| `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked about every 100 ms, so a stalled replica can pass its limit by up to the stream rate times 100 ms |
+| `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked on the server cron, so the interval depends on `hz`: 100 ms at the default `hz 10` (never more than 100 ms apart at `hz` 10 or more), `1/hz` seconds below that. A stalled replica can pass its limit by up to the stream rate times that interval |
 | ACL users and permissions | yes | no | Only the `default` user; `ACL SETUSER` replies with an error |
 | Protected mode, protected configs, `enable-debug-command` | yes | yes | Same defaults as Redis |
 | TLS | yes | no | Use a TLS-terminating proxy or a private network |
