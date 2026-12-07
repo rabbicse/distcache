@@ -278,6 +278,8 @@ three rounds, medians. All server containers shared four hardware threads
 the other four, so every setup had the same CPU budget. The numbers show
 how each setup uses one machine's CPUs, not what separate machines would do.
 `redis-benchmark` drove every variant because it can talk to Redis Cluster.
+Setting `REPLICA_CPUS` puts the replicas on their own CPUs instead, with the
+master alone on `SERVER_CPUS`; the tables here used the default, shared CPUs.
 Raw output:
 [2026-12-02-linux-i7-4790-multi-node.md](../bench/results/2026-12-02-linux-i7-4790-multi-node.md).
 

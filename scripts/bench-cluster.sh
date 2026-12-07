@@ -26,7 +26,9 @@
 #
 # All server containers share SERVER_CPUS and redis-benchmark runs on
 # CLIENT_CPUS, so the setups get the same CPU budget and the numbers show
-# how they use it, not what separate machines would do. Variants take turns,
+# how they use it, not what separate machines would do. REPLICA_CPUS moves
+# the replicas of the replicas setup onto their own CPUs, so the master's
+# throughput and the replicas' apply rate stop competing for the same cores. Variants take turns,
 # REPS times; the tables show medians. redis-benchmark drives every variant
 # because it is the load tool that speaks Redis Cluster.
 #
@@ -37,6 +39,8 @@
 #   REPS          rounds per variant (default 3)
 #   SERVER_CPUS   CPUs for all server containers (default 0,1,4,5)
 #   CLIENT_CPUS   CPUs for redis-benchmark (default 2,3,6,7)
+#   REPLICA_CPUS  CPUs for the replicas of the replicas setup (default:
+#                 SERVER_CPUS, so master and replicas share them)
 #   BENCH_SSH     run on another machine, e.g. "ssh user@host"
 #   BENCH_GOARCH  that machine's architecture (default: this machine's)
 #   BENCH_IMAGE   image with redis-server and redis-benchmark (default redis:8.4)
@@ -66,6 +70,7 @@ IMAGE="${BENCH_IMAGE:-redis:8.4}"
 REPS="${REPS:-3}"
 SERVER_CPUS="${SERVER_CPUS:-0,1,4,5}"
 CLIENT_CPUS="${CLIENT_CPUS:-2,3,6,7}"
+REPLICA_CPUS="${REPLICA_CPUS:-$SERVER_CPUS}"
 SETUPS="${SETUPS:-replicas sharded}"
 NODES="${NODES:-1 2 3 5}"
 REPLICA_MODE="${REPLICA_MODE:-real}"
@@ -78,6 +83,7 @@ cleanup() {
   [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+echo "cpus: master/servers $SERVER_CPUS, replicas $REPLICA_CPUS, client $CLIENT_CPUS, apply $APPLY_CPU" >&2
 
 cli() { local port="$1"; shift; docker exec "$P-$port" redis-cli -p "$port" "$@"; }
 info() { cli "$1" INFO "$2" | tr -d '\r' | awk -F: -v k="$3" '$1 == k { print $2 }'; }
@@ -119,7 +125,7 @@ replicas() { # kind nodes
   fi
   start_node "$kind" 7101
   for i in $(seq 2 "$n"); do
-    start_node "$kind" $((7100 + i)) --replicaof 127.0.0.1 7101
+    SERVER_CPUS="$REPLICA_CPUS" start_node "$kind" $((7100 + i)) --replicaof 127.0.0.1 7101
   done
   for _ in $(seq 1 300); do
     local up=0
@@ -254,7 +260,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}' NODES='${NODES:-1 2 3 5}' REPLICA_MODE=${REPLICA_MODE:-real} APPLY_CPU=${APPLY_CPU:-0}"
+env_args="REPS=${REPS:-3} SERVER_CPUS=${SERVER_CPUS:-0,1,4,5} CLIENT_CPUS=${CLIENT_CPUS:-2,3,6,7} REPLICA_CPUS=${REPLICA_CPUS:-${SERVER_CPUS:-0,1,4,5}} BENCH_IMAGE=${BENCH_IMAGE:-redis:8.4} SETUPS='${SETUPS:-replicas sharded}' NODES='${NODES:-1 2 3 5}' REPLICA_MODE=${REPLICA_MODE:-real} APPLY_CPU=${APPLY_CPU:-0}"
 rc=0
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-cluster.$$"
