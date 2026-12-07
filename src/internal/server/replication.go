@@ -463,6 +463,11 @@ func cmdReplicaOf(c *Ctx) {
 	c.W.WriteSimple("OK")
 }
 
+// promote turns a replica into a master (REPLICAOF NO ONE). The former
+// master's id becomes replid2, so siblings can continue with PSYNC, and the
+// repl-backlog-ttl clock restarts, as in Redis replicationUnsetMaster:
+// otherwise a node whose last replica left long ago would free its backlog,
+// and replid2 with it, at the next cron tick.
 func (r *replication) promote() {
 	r.mu.Lock()
 	if r.stopCh != nil {
@@ -475,6 +480,10 @@ func (r *replication) promote() {
 	r.replID2 = r.replID
 	r.secondOffset = r.server.propagator.offsetValue() + 1
 	r.replID = randomHex(40)
+	p := r.server.propagator
+	p.mu.Lock()
+	p.noReplicasSince = time.Now().Unix()
+	p.mu.Unlock()
 	r.mu.Unlock()
 	r.replicaMode.Store(false)
 	r.linkUp.Store(false)
