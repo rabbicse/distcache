@@ -485,8 +485,10 @@ func (a *replApplier) applyParallel(b *replBatch, n int) {
 // marks stop before the first command (in stream order) that was not
 // applied, and drain panics so the link ends as for a panic on the applier:
 // syncOnce recovers it and streamFromMaster publishes up to the marks.
-// Commands after that one which other workers applied are not published;
-// a partial resync sends them again.
+// Commands after that one which other workers applied are not published,
+// and a partial resync from the marks would apply them twice (an INCR, an
+// APPEND), so drain first sets fullSyncNeeded: the next sync replaces the
+// dataset.
 func (a *replApplier) drain(b *replBatch, upTo, n int) {
 	db := a.mc.db
 	for _, w := range a.workers[:n] {
@@ -514,7 +516,11 @@ func (a *replApplier) drain(b *replBatch, upTo, n int) {
 		a.done, a.rawDone = c.end, c.rawEnd
 	}
 	if pv != nil {
-		panic(fmt.Sprintf("replication apply worker: %v", pv))
+		a.r.fullSyncNeeded.Store(true)
+		if err, ok := pv.(error); ok {
+			panic(fmt.Errorf("replication apply worker: %w", err))
+		}
+		panic(fmt.Errorf("replication apply worker: %v", pv))
 	}
 }
 

@@ -8,8 +8,10 @@
 // with their link. The ParallelApply tests run the replica with
 // replica-apply-workers above 1: the dataset still matches the master's
 // after a mixed workload (also while the setting flips under load), per-key
-// order holds, a GETACK reports only applied commands, and a worker panic
-// ends the link with the offset before the first unapplied command.
+// order holds, frequent SELECT barriers mixed with MOVE and COPY ... DB
+// leave every database equal, a GETACK reports only applied commands, and a
+// worker panic ends the link with the offset before the first unapplied
+// command and makes the next sync a full resync.
 // BenchmarkApplySet measures the loop's cost per applied SET, and
 // BenchmarkApplySetWorkers the same with 1, 2 and 4 workers.
 
@@ -845,9 +847,16 @@ func keyspaceDump(t *testing.T, c *testutil.Client, db int) map[string]string {
 // with the same types, values and TTL presence in databases 0 and 3.
 func sameKeyspace(t *testing.T, m, r *testutil.Client) {
 	t.Helper()
-	for _, db := range []int{0, 3} {
+	sameKeyspaceIn(t, m, r, 0, 3)
+}
+
+// sameKeyspaceIn is sameKeyspace for the databases dbs; the first must not
+// be empty on the master.
+func sameKeyspaceIn(t *testing.T, m, r *testutil.Client, dbs ...int) {
+	t.Helper()
+	for _, db := range dbs {
 		want, got := keyspaceDump(t, m, db), keyspaceDump(t, r, db)
-		if len(want) == 0 && db == 0 {
+		if len(want) == 0 && db == dbs[0] {
 			t.Fatal("the master's database 0 is empty")
 		}
 		bad := 0
@@ -1030,9 +1039,11 @@ func TestParallelApply_ConfigSwitchUnderLoad(t *testing.T) {
 }
 
 // TestParallelApply_WorkerPanicEndsLink makes a worker panic on the 51st of
-// 100 SETs and checks that the link ends as for a panic in the applier: the
-// replica reconnects and asks to continue right after the 50th SET, the
-// last command before which everything was applied.
+// 100 INCRs on distinct keys and checks that the link ends as for a panic
+// in the applier, with the offset published up to the 50th INCR, the last
+// command before which everything was applied. Other workers may already
+// have applied INCRs after the 51st, so a partial resync from that offset
+// would apply them twice: the replica must reconnect with PSYNC ? -1.
 func TestParallelApply_WorkerPanicEndsLink(t *testing.T) {
 	_, rAddr := testutil.StartServer(t, nil)
 	r := testutil.MustDial(t, rAddr)
@@ -1044,7 +1055,7 @@ func TestParallelApply_WorkerPanicEndsLink(t *testing.T) {
 		if i == 50 {
 			mark = len(stream)
 		}
-		stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), "v")
+		stream = resp.AppendCommandStrings(stream, "INCR", "k"+strconv.Itoa(i))
 	}
 	var fired atomic.Bool
 	server.SetApplyWorkerHook(func(args [][]byte) {
@@ -1071,7 +1082,6 @@ func TestParallelApply_WorkerPanicEndsLink(t *testing.T) {
 	})
 	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
 	replicaOf(t, r, fm.addr)
-	want := fakeReplID + " " + strconv.Itoa(start+mark+1)
 	deadline := time.Now().Add(20 * time.Second)
 	for fm.psync.Load() < 2 {
 		if time.Now().After(deadline) {
@@ -1082,10 +1092,63 @@ func TestParallelApply_WorkerPanicEndsLink(t *testing.T) {
 	if !fired.Load() {
 		t.Fatal("the hook never ran on a worker")
 	}
-	if got := fm.psyncs()[1]; got != want {
-		t.Fatalf("PSYNC after the worker panic: got %q, want %q", got, want)
+	if got := fm.psyncs()[1]; got != "? -1" {
+		t.Fatalf("PSYNC after the worker panic: got %q, want a full resync (? -1)", got)
+	}
+	if off := infoInt(t, r, "replication", "master_repl_offset"); off != int64(start+mark) {
+		t.Fatalf("master_repl_offset after the worker panic: %d, want %d", off, start+mark)
 	}
 	if got := r.DoS("EXISTS", "k0", "k49", "k50"); got != ":2" {
 		t.Fatalf("EXISTS k0 k49 k50: got %s, want 2", got)
 	}
+}
+
+// TestParallelApply_SelectMoveCopy runs a replica with 4 workers against
+// 16 clients spread over databases 0 to 3 that write, MOVE keys to another
+// database and COPY keys into another database, so the stream switches
+// database often (a SELECT barrier each time) and has single-key commands
+// that touch a second database. Every database must end equal to the
+// master's.
+func TestParallelApply_SelectMoveCopy(t *testing.T) {
+	m, r, mAddr := startParallelPair(t, 4)
+	var wg sync.WaitGroup
+	for w := 0; w < 16; w++ {
+		c := testutil.MustDial(t, mAddr)
+		db := w % 4
+		mustOK(t, c, "SELECT", strconv.Itoa(db))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			other := strconv.Itoa((db + 1) % 4)
+			for i := 0; i < 400; i++ {
+				k := strconv.Itoa((w*400 + i) % 1000)
+				v := strconv.Itoa(i)
+				var cmds [][]string
+				switch i % 5 {
+				case 0:
+					cmds = [][]string{{"SET", "s:" + k, v}, {"MOVE", "s:" + k, other}}
+				case 1:
+					cmds = [][]string{{"INCR", "n:" + k}, {"COPY", "n:" + k, "n:" + k, "DB", other, "REPLACE"}}
+				case 2:
+					cmds = [][]string{{"APPEND", "a:" + k, v}, {"COPY", "a:" + k, "c:" + k, "DB", other, "REPLACE"}}
+				case 3:
+					cmds = [][]string{{"LPUSH", "l:" + k, v}, {"MOVE", "l:" + k, other}}
+				case 4:
+					cmds = [][]string{{"COPY", "s:" + k, "t:" + k, "REPLACE"}, {"DEL", "n:" + k}}
+				}
+				for _, cmd := range cmds {
+					if v, err := c.Do(cmd...); err != nil || v.Type == '-' {
+						t.Errorf("client %d %v: %v %s", w, cmd, err, v.Str)
+						return
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := m.DoS("WAIT", "1", "0"); got != ":1" {
+		t.Fatalf("WAIT 1 0 = %s, want :1", got)
+	}
+	waitOffsetsEqual(t, m, r)
+	sameKeyspaceIn(t, m, r, 0, 1, 2, 3)
 }

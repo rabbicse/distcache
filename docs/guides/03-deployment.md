@@ -255,9 +255,23 @@ readers of the replica:
 - At the end of every batch (about 256 KiB of stream) the replica's data is
   the master's at that offset, and offsets, `WAIT` and the replica's own
   replicas and AOF only ever see whole batches.
-- Within a batch, a reader may see a later write to one key before an earlier
-  write to another key. Keep 1 if your readers depend on the order of writes
-  across keys, for example a flag key set after the data it guards.
+- Within a batch, a later write to one key may land before an earlier write
+  to another key. Anything on the replica that looks at several keys can see
+  that in-between state, not only plain reads:
+  - keyspace notifications from the replica, which can arrive in a different
+    order across keys than on the master;
+  - blocking reads on several keys (`BLPOP`, `XREAD` with several streams);
+  - multi-key reads (`MGET`, `SUNION`, ...) and `WATCH`/`MULTI` on the
+    replica;
+  - a `SAVE` or `BGSAVE` taken on the replica, which can capture a mid-batch
+    state across keys. (Snapshots store no replication offset, so a restarted
+    replica does a full sync from its master anyway.)
+
+  Keep 1 if anything depends on the order of writes across keys, for example
+  a flag key set after the data it guards.
+- If applying a command panics on a worker, the replica drops the link and
+  does a full resync, since some later commands may already have been
+  applied.
 
 The base includes a NetworkPolicy: only pods labelled
 `distcache-client: "true"` and the replica pods may reach port 6379. Label

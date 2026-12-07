@@ -71,6 +71,13 @@ type replication struct {
 	masterConn   net.Conn
 	lastPingOut  time.Time
 
+	// fullSyncNeeded makes the next sync with the master a full resync
+	// (PSYNC ? -1). Set when a parallel-apply worker panicked: other
+	// workers may have applied commands past the published offset, so a
+	// partial resync from it would apply them twice. Cleared when a
+	// FULLRESYNC starts.
+	fullSyncNeeded atomic.Bool
+
 	// applyMu is held by the replica's applier (replApplier.apply) from the
 	// first command of a batch until the batch is published, and by
 	// beginSnapshotCut across a snapshot cut that starts a stream consumer,
@@ -662,7 +669,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	r.mu.Unlock()
 	cachedOff := r.server.propagator.offsetValue()
 	psyncID, psyncOff := "?", "-1"
-	if r.masterOffset.Load() > 0 || cachedOff > 0 {
+	if (r.masterOffset.Load() > 0 || cachedOff > 0) && !r.fullSyncNeeded.Load() {
 		psyncID = cachedID
 		psyncOff = strconv.FormatInt(cachedOff+1, 10)
 	}
@@ -682,6 +689,9 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		// The dataset is about to be replaced: whatever happens next, our
 		// old history no longer describes it.
 		r.discardHistory()
+		// From here a failed load retries with PSYNC ? -1 anyway, since
+		// discardHistory reset the offset.
+		r.fullSyncNeeded.Store(false)
 		hdr, err := br.ReadLine()
 		if err != nil {
 			return err
