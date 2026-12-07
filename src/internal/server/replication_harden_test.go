@@ -47,7 +47,7 @@ func (fm *fakeMasterServer) psyncs() []string {
 // answers AUTH, PING and REPLCONF with +OK/+PONG, and when PSYNC arrives it
 // runs script with the connection and its buffered reader. Connections and
 // the listener are closed on cleanup.
-func fakeMaster(t *testing.T, script func(conn net.Conn, br *bufio.Reader)) *fakeMasterServer {
+func fakeMaster(t testing.TB, script func(conn net.Conn, br *bufio.Reader)) *fakeMasterServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -129,7 +129,7 @@ func fakeMaster(t *testing.T, script func(conn net.Conn, br *bufio.Reader)) *fak
 }
 
 // replicaOf points c at addr with REPLICAOF.
-func replicaOf(t *testing.T, c *testutil.Client, addr string) {
+func replicaOf(t testing.TB, c *testutil.Client, addr string) {
 	t.Helper()
 	host, port, _ := net.SplitHostPort(addr)
 	if got := c.DoS("REPLICAOF", host, port); got != "+OK" {
@@ -267,7 +267,7 @@ func TestReplicaSurvivesGarbageSnapshot(t *testing.T) {
 }
 
 // emptySnapshot returns a valid full-sync payload taken from a fresh server.
-func emptySnapshot(t *testing.T) []byte {
+func emptySnapshot(t testing.TB) []byte {
 	t.Helper()
 	_, addr := testutil.StartServer(t, nil)
 	sc := testutil.MustDial(t, addr)

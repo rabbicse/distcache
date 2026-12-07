@@ -320,6 +320,34 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 	p.stream.wake()
 }
 
+// feedApplied publishes a batch of commands the replica's apply loop took
+// from its master: n is the batch's wire length and selectDB the database of
+// its last SELECT, or -1. It takes mu once. Without a consumer the offset
+// just advances by n; with one, raw, the batch re-encoded (len(raw) == n for
+// the canonical RESP masters send), is fed exactly as feedRaw feeds a
+// command. raw is nil only when everActive was false at the start of the
+// batch; a consumer starts only inside a snapshot cut, which waits for
+// replication.applyMu, so none can appear before the batch is published.
+func (p *propagator) feedApplied(n int64, raw []byte, selectDB int) {
+	inline := raw != nil && p.server.cfg.AppendFsync == "always"
+	if inline {
+		p.ioMu.Lock()
+		defer p.ioMu.Unlock()
+	}
+	p.mu.Lock()
+	if selectDB >= 0 {
+		p.lastDB = selectDB
+	}
+	if raw == nil || !p.active() {
+		p.offset += n
+		p.mu.Unlock()
+		return
+	}
+	p.feedLocked(raw, inline)
+	p.mu.Unlock()
+	p.stream.wake()
+}
+
 // feedLocked appends buf to the stream. mu is held, and ioMu too when inline
 // (appendfsync always) asks for the AOF to be written and fsynced now. The
 // replication stream copies buf, so the caller may reuse it once mu is
@@ -593,7 +621,7 @@ func (s *Server) rewriteAOF() error {
 		s.stats.lastAofRewriteOK.Store(false)
 		return err
 	}
-	s.keyspace.BeginSnapshot(func() {
+	s.beginSnapshotCut(func() {
 		p.mu.Lock()
 		p.everActive.Store(true)
 		p.rewrite = &bytes.Buffer{}

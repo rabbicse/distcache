@@ -114,9 +114,14 @@ func (s *Server) loadKey(db int, key string, v any, exp int64) bool {
 }
 
 // writeSnapshot writes a point-in-time snapshot to w. cut runs at the
-// snapshot instant with all shards locked.
+// snapshot instant with all shards locked; a snapshot with a cut starts a
+// stream consumer, so it begins through beginSnapshotCut.
 func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
-	s.keyspace.BeginSnapshot(cut)
+	if cut != nil {
+		s.beginSnapshotCut(cut)
+	} else {
+		s.keyspace.BeginSnapshot(nil)
+	}
 	enc := storage.NewEncoder(w)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })
@@ -126,6 +131,21 @@ func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
 		enc.WriteAux("function", []byte(code))
 	}
 	return enc.Close()
+}
+
+// beginSnapshotCut begins a snapshot whose cut starts a consumer of the
+// propagation stream (a sub-replica's full sync, an AOF rewrite). It holds
+// replication.applyMu across BeginSnapshot, so on a replica the cut falls
+// between two published batches of the master's stream, never inside one:
+// every command in the snapshot is counted in the offset the consumer starts
+// from, and every command after it is fed to the consumer. The lock is
+// released once the cut is taken; the snapshot itself is written without
+// it. Lock order: applyMu, then the snapshot barrier and the shard locks,
+// then propagator.mu (inside cut). On a master applyMu is never contended.
+func (s *Server) beginSnapshotCut(cut func()) {
+	s.replication.applyMu.Lock()
+	defer s.replication.applyMu.Unlock()
+	s.keyspace.BeginSnapshot(cut)
 }
 
 // loadAux restores auxiliary snapshot records.

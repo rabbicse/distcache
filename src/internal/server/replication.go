@@ -71,6 +71,14 @@ type replication struct {
 	masterConn   net.Conn
 	lastPingOut  time.Time
 
+	// applyMu is held by streamFromMaster from the first command of a batch
+	// until the batch is published, and by beginSnapshotCut across a
+	// snapshot cut that starts a stream consumer, so the cut never sees a
+	// command applied to the dataset but not yet counted in the offset.
+	// Lock order: applyMu, then the snapshot barrier and shard locks, then
+	// propagator.ioMu and propagator.mu.
+	applyMu sync.Mutex
+
 	// master side: WAIT parks on ackCh, which notifyAck closes when a
 	// replica acknowledges while ackWaiters > 0.
 	ackWaiters atomic.Int32
@@ -167,12 +175,15 @@ func (r *replication) expireBacklog(now int64) bool {
 	return true
 }
 
-// cron runs once per second.
+// cron runs once per second. Only a master PINGs its replicas: a replica
+// forwards its master's stream, PINGs included, byte for byte, so that its
+// sub-replicas' offsets stay those of the top-level master (Redis'
+// replicationFeedSlaves returns early on a replica for the same reason).
 func (r *replication) cron() {
 	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
 	p.mu.Lock()
-	if len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
+	if !r.isReplica() && len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
 		r.lastPingOut = time.Now()
 		p.appendReplicasLocked(pingFrame)
 	}
@@ -615,7 +626,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	}()
 	r.linkState.Store("handshake")
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-	br := resp.NewReader(conn, 64*1024)
+	br := resp.NewReader(conn, replReadBufSize)
 	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
 	br.MaxMultiBulk = resp.DefaultMaxMultiBulk
 	if pass := r.server.cfg.MasterAuth(); pass != "" {
@@ -865,8 +876,39 @@ func (r *replication) sendAck() {
 	ackMu.Unlock()
 }
 
+// Replica read side of the master link.
+const (
+	// replReadBufSize is the replica's read buffer on the master link. One
+	// buffer's worth of commands is applied and published as one batch.
+	replReadBufSize = 256 << 10
+	// replReadTimeout is how long the replica waits for anything (commands
+	// or the master's PINGs) from its master before it drops the link.
+	replReadTimeout = 60 * time.Second
+)
+
+// Command names the apply loop compares against without allocating.
+var (
+	bPing     = []byte("PING")
+	bReplconf = []byte("REPLCONF")
+	bGetack   = []byte("GETACK")
+)
+
+// streamFromMaster applies the master's command stream until the link fails
+// or stop is closed. Commands are applied in master order in batches: a batch
+// is the commands taken from one fill of the read buffer, and ends when the
+// buffer is empty after a command or at a REPLCONF GETACK. While a batch runs
+// the loop holds r.applyMu, so a snapshot cut on this node (see
+// beginSnapshotCut) falls between batches. At the end of a batch its wire
+// length, counted by the reader, is published with one feedApplied call;
+// when this node has consumers of its own (sub-replicas, AOF, a rewrite) the
+// batch's commands, re-encoded into one reused buffer, are fed to them. PING
+// and REPLCONF are counted and forwarded but not executed; GETACK is answered
+// after its batch, which ends with it, is published. The read deadline is
+// refreshed by the 1 Hz ACK goroutine from lastIO, which is stored once per
+// batch, so the link still drops after replReadTimeout without input.
 func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan struct{}) error {
 	s := r.server
+	p := s.propagator
 	mc := &Client{s: s, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
 	mc.writer = resp.NewWriter(nil, 2)
 	mc.reader = br
@@ -876,6 +918,7 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 	mc.setLastCmd("")
 	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
+	_ = conn.SetReadDeadline(time.Now().Add(replReadTimeout))
 	ackStop := make(chan struct{})
 	defer close(ackStop)
 	go func() {
@@ -889,11 +932,44 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 				return
 			case <-t.C:
 				r.sendAck()
+				_ = conn.SetReadDeadline(time.Unix(r.lastIO.Load(), 0).Add(replReadTimeout))
 			}
 		}
 	}()
+	var (
+		inBatch  bool
+		forward  bool   // the batch is fed to this node's own consumers
+		rawBuf   []byte // the batch re-encoded, while forward
+		selectDB = -1   // the database of the batch's last SELECT
+		// start is the reader's byte count where the batch began, done
+		// where its last handled command ended, rawDone the length of
+		// rawBuf at that point.
+		start   = br.Consumed()
+		done    = start
+		rawDone int
+	)
+	// publish ends the batch at its last handled command: it counts and
+	// forwards the batch, then lets a waiting snapshot cut in.
+	publish := func() {
+		var raw []byte
+		if forward {
+			raw = rawBuf[:rawDone]
+		}
+		p.feedApplied(done-start, raw, selectDB)
+		r.masterOffset.Store(p.offsetValue())
+		start = done
+		inBatch = false
+		r.applyMu.Unlock()
+	}
+	// On a read error, and on a panic that syncOnce recovers, the commands
+	// already applied are still counted (a partial resync must not resend
+	// them) and applyMu is released.
+	defer func() {
+		if inBatch {
+			publish()
+		}
+	}()
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		args, err := br.ReadCommand()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -901,32 +977,41 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 			}
 			return err
 		}
-		if len(args) == 0 { // blank line or empty multibulk
-			continue
+		if !inBatch {
+			r.applyMu.Lock()
+			inBatch = true
+			forward = p.everActive.Load()
+			rawBuf, rawDone = rawBuf[:0], 0
+			selectDB = -1
+			r.lastIO.Store(time.Now().Unix())
 		}
-		r.lastIO.Store(time.Now().Unix())
-		raw := resp.AppendCommand(nil, args...)
-		name := strings.ToLower(string(args[0]))
-		selectDB := -1
-		if name == "select" && len(args) == 2 {
-			if n, ok := parseInt(args[1]); ok {
-				selectDB = int(n)
+		getack := false
+		if len(args) > 0 { // not a blank line or an empty multibulk
+			if forward {
+				rawBuf = resp.AppendCommand(rawBuf, args...)
+			}
+			switch {
+			case bytes.EqualFold(args[0], bReplconf):
+				getack = len(args) >= 2 && bytes.EqualFold(args[1], bGetack)
+			case bytes.EqualFold(args[0], bPing):
+			default:
+				if len(args) == 2 && bytes.EqualFold(args[0], bSelect) {
+					if n, ok := parseInt(args[1]); ok {
+						selectDB = int(n)
+					}
+				}
+				s.processCommand(mc, args)
+				mc.writer.Reset()
 			}
 		}
-		if name == "replconf" {
+		done, rawDone = br.Consumed(), len(rawBuf)
+		if getack {
 			// GETACK must account for its own bytes before replying.
-			s.propagator.feedRaw(raw, -1)
-			if len(args) >= 2 && strings.EqualFold(string(args[1]), "getack") {
-				r.sendAck()
-			}
-			continue
+			publish()
+			r.sendAck()
+		} else if br.Buffered() == 0 {
+			publish()
 		}
-		if name != "ping" {
-			s.processCommand(mc, args)
-			mc.writer.Reset()
-		}
-		s.propagator.feedRaw(raw, selectDB)
-		r.masterOffset.Store(s.propagator.offsetValue())
 	}
 }
 
