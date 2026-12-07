@@ -555,9 +555,10 @@ func (p *propagator) feedRaw(buf []byte, selectDB int) {
 // its last SELECT, or -1. It takes mu once. Without a consumer the offset
 // just advances by n; with one, raw, the batch re-encoded (len(raw) == n for
 // the canonical RESP masters send), is fed exactly as feedRaw feeds a
-// command. raw is nil only when everActive was false at the start of the
-// batch; a consumer starts only inside a snapshot cut, which waits for
-// replication.applyMu, so none can appear before the batch is published.
+// command. raw is nil only when everActive was false when the applier took
+// replication.applyMu for the batch; a consumer starts only inside a
+// snapshot cut, which waits for applyMu, so none can appear before the
+// batch is published.
 func (p *propagator) feedApplied(n int64, raw []byte, selectDB int) {
 	inline := raw != nil && p.appendFsync() == "always"
 	if inline {

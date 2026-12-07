@@ -71,10 +71,11 @@ type replication struct {
 	masterConn   net.Conn
 	lastPingOut  time.Time
 
-	// applyMu is held by streamFromMaster from the first command of a batch
-	// until the batch is published, and by beginSnapshotCut across a
-	// snapshot cut that starts a stream consumer, so the cut never sees a
-	// command applied to the dataset but not yet counted in the offset.
+	// applyMu is held by the replica's applier (replApplier.apply) from the
+	// first command of a batch until the batch is published, and by
+	// beginSnapshotCut across a snapshot cut that starts a stream consumer,
+	// so the cut never sees a command applied to the dataset but not yet
+	// counted in the offset.
 	// Lock order: applyMu, then the snapshot barrier and shard locks, then
 	// propagator.ioMu and propagator.mu.
 	applyMu sync.Mutex
@@ -902,7 +903,7 @@ func (r *replication) linkTimeout() time.Duration {
 
 // linkReader is the replica's reader on the master link. It counts the
 // network reads it starts and finishes, so the ACK goroutine can tell
-// whether the apply loop is waiting for the master (an odd count) and
+// whether the stream reader is waiting for the master (an odd count) and
 // whether input arrived since it last looked, without a clock read or a
 // deadline update per read or per command.
 type linkReader struct {
@@ -927,40 +928,44 @@ var (
 )
 
 // streamFromMaster applies the master's command stream until the link fails
-// or stop is closed. Commands are applied in master order in batches: a batch
-// ends when the read buffer is empty after a command, when it has consumed
-// replReadBufSize bytes, or at a REPLCONF GETACK. While a batch runs
-// the loop holds r.applyMu, so a snapshot cut on this node (see
-// beginSnapshotCut) falls between batches. At the end of a batch its wire
-// length, counted by the reader, is published with one feedApplied call;
-// when this node has consumers of its own (sub-replicas, AOF, a rewrite) the
-// batch's commands, re-encoded into one reused buffer, are fed to them. PING
-// and REPLCONF are counted and forwarded but not executed; GETACK is answered
-// after its batch, which ends with it, is published. The read deadline is
-// kept by the 1 Hz ACK goroutine from lr's read count: it is pushed forward
-// while the loop is applying (however long one command or batch takes) and
-// while input keeps arriving, and left alone while one read waits, so the
-// link drops only after linkTimeout without input from the master.
+// or stop is closed (which closes conn). A reader goroutine (readStream)
+// parses the stream into batches and an applier on this goroutine
+// (replApplier) applies them in master order, publishing each with one
+// feedApplied call; see replapply.go. The batches are those the loop has
+// always had, so offsets, ACKs and the forwarded bytes do not change. When
+// the applier returns, after the reader's error or a panic that syncOnce
+// recovers, the commands already applied are published (a partial resync
+// must not resend them), applyMu is released, and the reader and the ACK
+// goroutine have exited before streamFromMaster returns.
+//
+// The read deadline is kept by the 1 Hz ACK goroutine from lr's read count
+// and the applier's batch count: it is pushed forward while no read is in
+// progress (the reader is parsing or waiting for a free batch), while input
+// keeps arriving, and while the applier is busy or has been since the last
+// tick (however long one command or batch takes), and left alone while one
+// read waits with nothing left to apply, so the link drops only after
+// linkTimeout without input from the master.
 func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkReader, stop chan struct{}) error {
 	s := r.server
-	p := s.propagator
+	// The master client has no reader: the stream is read on another
+	// goroutine, so nothing on the apply path may touch br.
 	mc := &Client{s: s, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
 	mc.writer = resp.NewWriter(nil, 2)
-	mc.reader = br
 	mc.name.Store("")
 	mc.libName.Store("")
 	mc.libVer.Store("")
 	mc.setLastCmd("")
 	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
+	pl := newReplPipeline()
 	timeout := r.linkTimeout()
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	ackStop := make(chan struct{})
-	defer close(ackStop)
+	ackStop, ackDone := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(ackDone)
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
-		seen := lr.reads.Load()
+		seen, seenApply := lr.reads.Load(), pl.applying.Load()
 		for {
 			select {
 			case <-ackStop:
@@ -970,98 +975,36 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkR
 			case <-t.C:
 				r.sendAck()
 				// Re-arm unless the same read has been waiting since the
-				// last tick: an even count means no read is in progress
-				// (the loop is applying), a changed one that input arrived.
-				// A waiting read is armed at most a tick after it started,
-				// so a silent master still times out.
-				if n := lr.reads.Load(); n%2 == 0 || n != seen {
-					seen = n
+				// last tick with nothing applied meanwhile: an even read
+				// count means no read is in progress, a changed one that
+				// input arrived, an odd or changed batch count that the
+				// replica is (or was) behind on its own. A waiting read is
+				// armed at most a tick after the applier went idle, so a
+				// silent master still times out.
+				n, a := lr.reads.Load(), pl.applying.Load()
+				if n%2 == 0 || n != seen || a%2 == 1 || a != seenApply {
+					seen, seenApply = n, a
 					_ = conn.SetReadDeadline(time.Now().Add(timeout))
 				}
 			}
 		}
 	}()
-	var (
-		inBatch  bool
-		forward  bool   // the batch is fed to this node's own consumers
-		rawBuf   []byte // the batch re-encoded, while forward
-		selectDB = -1   // the database of the batch's last SELECT
-		// start is the reader's byte count where the batch began, done
-		// where its last handled command ended, rawDone the length of
-		// rawBuf at that point.
-		start   = br.Consumed()
-		done    = start
-		rawDone int
-	)
-	// publish ends the batch at its last handled command: it counts and
-	// forwards the batch, then lets a waiting snapshot cut in.
-	publish := func() {
-		var raw []byte
-		if forward {
-			raw = rawBuf[:rawDone]
-		}
-		p.feedApplied(done-start, raw, selectDB)
-		r.masterOffset.Store(p.offsetValue())
-		start = done
-		inBatch = false
-		r.applyMu.Unlock()
-	}
-	// On a read error, and on a panic that syncOnce recovers, the commands
-	// already applied are still counted (a partial resync must not resend
-	// them) and applyMu is released.
+	go r.readStream(pl, br)
+	ap := &replApplier{r: r, mc: mc, pl: pl}
 	defer func() {
-		if inBatch {
-			publish()
+		if ap.b != nil {
+			ap.publish()
 		}
+		// Stop the reader: it returns once it sees quit, or once its
+		// pending read fails on the expired deadline. The ACK goroutine
+		// goes first so it cannot re-arm that deadline.
+		close(pl.quit)
+		close(ackStop)
+		<-ackDone
+		_ = conn.SetReadDeadline(time.Unix(1, 0))
+		<-pl.done
 	}()
-	for {
-		args, err := br.ReadCommand()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return errors.New("master closed the connection")
-			}
-			return err
-		}
-		if !inBatch {
-			r.applyMu.Lock()
-			inBatch = true
-			forward = p.everActive.Load()
-			rawBuf, rawDone = rawBuf[:0], 0
-			selectDB = -1
-			r.lastIO.Store(time.Now().Unix())
-		}
-		getack := false
-		if len(args) > 0 { // not a blank line or an empty multibulk
-			if forward {
-				rawBuf = resp.AppendCommand(rawBuf, args...)
-			}
-			switch {
-			case bytes.EqualFold(args[0], bReplconf):
-				getack = len(args) >= 2 && bytes.EqualFold(args[1], bGetack)
-			case bytes.EqualFold(args[0], bPing):
-			default:
-				if len(args) == 2 && bytes.EqualFold(args[0], bSelect) {
-					if n, ok := parseInt(args[1]); ok {
-						selectDB = int(n)
-					}
-				}
-				s.processCommand(mc, args)
-				mc.writer.Reset()
-			}
-		}
-		done, rawDone = br.Consumed(), len(rawBuf)
-		if getack {
-			// GETACK must account for its own bytes before replying.
-			publish()
-			r.sendAck()
-		} else if br.Buffered() == 0 || done-start >= replReadBufSize {
-			// The size bound keeps offsets, ACKs and forwarding moving
-			// and rawBuf bounded while the replica catches up, when reads
-			// rarely end on a command boundary, and lets a waiting
-			// snapshot cut in after at most one buffer's worth.
-			publish()
-		}
-	}
+	return ap.run()
 }
 
 func (r *replication) writeRole(c *Ctx) {

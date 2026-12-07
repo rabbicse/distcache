@@ -3,7 +3,9 @@
 // receives its master's bytes unchanged, GETACK in the middle of a read
 // buffer reports the offset that ends at itself, and a snapshot cut on the
 // replica (sub-replica full sync, AOF rewrite) never sees a half-published
-// batch. BenchmarkApplySet measures the loop's cost per applied SET.
+// batch. The pipeline tests check that a read error publishes exactly the
+// commands parsed before it and that the reader and applier goroutines end
+// with their link. BenchmarkApplySet measures the loop's cost per applied SET.
 
 package server_test
 
@@ -14,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -577,5 +580,106 @@ func TestApply_SilentMasterTimesOut(t *testing.T) {
 	}
 	if d := time.Since(t0); d < timeout*3/4 {
 		t.Fatalf("the replica dropped the link %v after the last input, before the %v timeout", d, timeout)
+	}
+}
+
+// TestApplyPipeline_ReadErrorPublishesParsed checks that when the master link
+// fails in the middle of a command, every command parsed before it (here
+// several batches' worth) is applied and counted, and nothing of the
+// unfinished one: the replica's offset, and the PSYNC it sends when it
+// reconnects, end exactly after the last complete command.
+func TestApplyPipeline_ReadErrorPublishesParsed(t *testing.T) {
+	_, rAddr := testutil.StartServer(t, nil)
+	r := testutil.MustDial(t, rAddr)
+	snap := emptySnapshot(t)
+	val := strings.Repeat("v", 200)
+	const k = 3000 // about 2.6 read buffers of commands
+	var stream []byte
+	for i := 0; i < k; i++ {
+		stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), val)
+	}
+	tail := resp.AppendCommandStrings(nil, "SET", "partial", "1")
+	tail = tail[:len(tail)-3]
+	const start = 1000
+	release := make(chan struct{})
+	var conns atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		if conns.Add(1) > 1 {
+			<-release // the reconnect: leave its PSYNC unanswered
+			return
+		}
+		hdr := "+FULLRESYNC " + fakeReplID + " " + strconv.Itoa(start) + "\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		_, _ = conn.Write(append(append([]byte(nil), stream...), tail...))
+	})
+	t.Cleanup(func() { close(release) }) // runs before fakeMaster's cleanup
+	replicaOf(t, r, fm.addr)
+	end := int64(start + len(stream))
+	want := fakeReplID + " " + strconv.FormatInt(end+1, 10)
+	deadline := time.Now().Add(20 * time.Second)
+	for fm.psync.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica never reconnected; PSYNCs %v", fm.psyncs())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := fm.psyncs()[1]; got != want {
+		t.Fatalf("PSYNC after the read error: got %q, want %q", got, want)
+	}
+	if off := infoInt(t, r, "replication", "master_repl_offset"); off != end {
+		t.Fatalf("master_repl_offset %d, want %d", off, end)
+	}
+	if got := r.DoS("DBSIZE"); got != ":"+strconv.Itoa(k) {
+		t.Fatalf("DBSIZE: got %s, want %d", got, k)
+	}
+	if got := r.DoS("EXISTS", "k0", "k"+strconv.Itoa(k-1), "partial"); got != ":2" {
+		t.Fatalf("EXISTS first, last, partial: got %s, want 2", got)
+	}
+}
+
+// TestApplyPipeline_NoGoroutineLeak drops a streaming master link 20 times
+// (REPLICAOF to the same master closes the old link) and checks that once
+// the replica is promoted the goroutine count is back to where it was before
+// the first link: nothing the apply loop starts outlives its link.
+func TestApplyPipeline_NoGoroutineLeak(t *testing.T) {
+	_, rAddr := testutil.StartServer(t, nil)
+	r := testutil.MustDial(t, rAddr)
+	snap := emptySnapshot(t)
+	var conns atomic.Int32
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		n := conns.Add(1)
+		hdr := "+FULLRESYNC " + fakeReplID + " 1000\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		msg := append([]byte(hdr), snap...)
+		msg = resp.AppendCommandStrings(msg, "SET", "n", strconv.Itoa(int(n)))
+		if _, err := conn.Write(msg); err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, br) // until the replica drops the link
+	})
+	base := runtime.NumGoroutine()
+	for i := 1; i <= 20; i++ {
+		replicaOf(t, r, fm.addr)
+		deadline := time.Now().Add(10 * time.Second)
+		for r.DoS("GET", "n") != `"`+strconv.Itoa(i)+`"` {
+			if time.Now().After(deadline) {
+				t.Fatalf("link %d: the replica never applied its stream (GET n = %s)", i, r.DoS("GET", "n"))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if got := r.DoS("REPLICAOF", "NO", "ONE"); got != "+OK" {
+		t.Fatalf("REPLICAOF NO ONE: got %s", got)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		n := runtime.NumGoroutine()
+		if n <= base+2 {
+			return
+		}
+		if time.Now().After(deadline) {
+			buf := make([]byte, 1<<20)
+			t.Fatalf("%d goroutines after 20 links, %d before:\n%s", n, base, buf[:runtime.Stack(buf, true)])
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
