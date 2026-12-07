@@ -153,3 +153,46 @@ Not for implementers. Same host, image, Go and Redis versions as phase 1; build 
 - [ ] WAIT latency (`waitlat`, 2 and 4 replicas, ×3) and T7 (paused replica + control).
 - [ ] Crash e2e ×3 on the host.
 - [ ] Record as measured in `docs/benchmarks.md` + `bench/results/`; commit `docs(bench): replica fan-out phases 2 and 4 results`.
+
+---
+
+## Amendment (2026-12-07): apply pipeline and parallel apply
+
+Added after the T5 probe measured 1.6x. Spec: `docs/superpowers/specs/2026-12-07-replica-parallel-apply-design.md` (read it; it is the authority for Tasks 7 and 8). Task 4b (fewer allocations per parsed command) is recorded in the ledger. Task 6 runs after Task 8, and its T5 line becomes: apply probe old vs new at `APPLY_CPU=0`, at `APPLY_CPU=0,1,4,5` with workers 1, and with workers 4; T5 is judged on the 4-CPU runs. T1/T3 are also run with `replica-apply-workers 4`.
+
+### Task 7: Replica apply pipeline (reader and applier goroutines, strict order)
+
+**Files:**
+- Modify: `src/internal/server/replication.go` (`streamFromMaster` and helpers); create `src/internal/server/replapply.go` for the batch type, free list and the two stages if that keeps `replication.go` readable
+- Test: `src/internal/server/replapply_test.go`, `src/internal/server/export_test.go`
+
+**Interfaces:**
+- Consumes: `resp.Reader.ReadCommand`/`Consumed`/`Buffered`, `linkReader.reads`, `p.feedApplied(n, raw, selectDB)`, `r.applyMu`, `replReadBufSize`, the `SetReplReadTimeout` test hook.
+- Produces: an applier that takes a `*replBatch` and applies it in order; Task 8 dispatches the same batch to workers. Keep the per-command record (`args`, the `Consumed` mark after it) in the batch so Task 8 can reuse it.
+
+- [ ] **Step 1: Write the failing tests:** `TestApplyPipeline_ReadErrorPublishesParsed` (fake master writes K complete commands then a truncated one and closes; the replica's offset equals exactly the bytes of the K commands and the K keys exist); `TestApplyPipeline_NoGoroutineLeak` (connect/drop the link 20 times; `runtime.NumGoroutine` returns to within +2 of the baseline). The existing `TestApply_StalledCommandKeepsLink`, `TestApply_SilentMasterTimesOut`, `TestApply_LongStreamPublishesBoundedBatches` keep passing unchanged.
+- [ ] **Step 2: Run** them; the leak and read-error tests may already pass on the old loop. Note which.
+- [ ] **Step 3: Implement** per the spec "Stage 1": bounded channel, at most 4 batches in flight, batch reuse through a free list (no allocation per batch in steady state), error batch last, GETACK ends its batch and is answered by the applier after publish, forwarding bytes built by the reader, clean shutdown.
+- [ ] **Step 4: Verify:** `go test ./src/internal/server -race -count=3 -run 'Apply|Repl|Psync|Wait|Getack|AOF|Backlog'`; `go test ./src/internal/... ./src/test/functional/...`; `cd src/test/e2e && go test -run 'Crash|Replica' -count=1 ./...`; `BenchmarkApplySet` count 5 before/after at `-cpu 1` and default: at most 5% slower at `-cpu 1`, allocs/op not higher.
+- [ ] **Step 5: Commit** `perf(replication): replicas read and apply the stream on separate goroutines`.
+
+### Task 8: Opt-in parallel apply (`replica-apply-workers`)
+
+**Files:**
+- Modify: `src/internal/config/config.go` (`intParam("replica-apply-workers", ..., 1, 64)`, default 1, live), `src/internal/server/replapply.go` (dispatch, workers), `scripts/bench-cluster.sh` (`APPLY_ARGS`: extra server args for `apply_probe`, default empty), the doc that describes replicas (ordering guarantee with workers > 1), `deploy/distcache.conf` (commented entry), `docs/commands.md` only if `make docs-commands` changes it
+- Test: `src/internal/server/replapply_test.go`, config tests
+
+**Interfaces:**
+- Consumes: Task 7's batch and applier; `keysInto` and the command table flags to classify; the keyspace shard index of a key.
+- Produces: `replica-apply-workers` (1 = Task 7 behaviour exactly).
+
+- [ ] **Step 1: Write the failing tests:**
+  - `TestParallelApply_DatasetMatchesMaster`: workers 4; 50 clients on the master write interleaved SET/INCR/APPEND/HSET/LPUSH/EXPIRE across 10,000 keys in db 0 and db 3, with MULTI/EXEC blocks, MSET across shards and one FLUSHDB of db 3 mid-run. After `WAIT 1 0`, the replica's dump of every key (type, value, TTL present or not) equals the master's.
+  - `TestParallelApply_PerKeyOrder`: INCR and APPEND sequences on 100 keys; the final values equal the master's.
+  - `TestParallelApply_GetackCountsAppliedOnly`: a GETACK after a batch reports an offset at which every command of that batch is visible on the replica.
+  - `TestParallelApply_ConfigSwitchUnderLoad`: CONFIG SET `replica-apply-workers` 1↔8 every 50 ms during the dataset test; the datasets are still equal at the end.
+  - A config param test: range, default 1, CONFIG GET/SET/REWRITE.
+- [ ] **Step 2: Run** them to see them fail (the config param is missing).
+- [ ] **Step 3: Implement** per the spec "Stage 2": dispatch rule, barrier for everything else, per-worker master `Client` whose db follows SELECT barriers, wait for idle workers at batch end before publish, worker panic recovered and returned to the applier.
+- [ ] **Step 4: Verify:** all Task 7 commands, plus `-race -count=3 -run ParallelApply`; `BenchmarkApplySetWorkers/{1,2,4}` count 5; `bash -n scripts/bench-cluster.sh`; `make docs-commands` is clean if it applies.
+- [ ] **Step 5: Commit** `feat(replication): replica-apply-workers applies single-key writes on per-shard workers`.
