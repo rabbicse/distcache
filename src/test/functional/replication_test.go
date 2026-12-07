@@ -39,6 +39,9 @@ func syncReplica(t *testing.T, master *testutil.Client) {
 	expect(t, master, ":1", "WAIT", "1", "5000")
 }
 
+// TestReplication_FollowsEveryDataType checks that a replica receives a full
+// sync of every data type and then follows live writes of every command
+// family, TTLs included.
 func TestReplication_FollowsEveryDataType(t *testing.T) {
 	master, replica, maddr := replicationPair(t)
 	populate(t, master) // data present before the replica attaches: full sync
@@ -73,6 +76,8 @@ func TestReplication_FollowsEveryDataType(t *testing.T) {
 	expect(t, replica, ":0", "EXISTS", "hash:ttl", "str:ttl")
 }
 
+// TestReplication_ReplicaIsReadOnly checks that a replica rejects writes with
+// READONLY, still serves reads, and that both sides report their role.
 func TestReplication_ReplicaIsReadOnly(t *testing.T) {
 	master, replica, maddr := replicationPair(t)
 	attach(t, replica, maddr)
@@ -92,6 +97,8 @@ func TestReplication_ReplicaIsReadOnly(t *testing.T) {
 	}
 }
 
+// TestReplication_ExpiryPropagates checks that a key expiring on the master
+// disappears from the replica while others stay.
 func TestReplication_ExpiryPropagates(t *testing.T) {
 	master, replica, maddr := replicationPair(t)
 	attach(t, replica, maddr)
@@ -102,6 +109,9 @@ func TestReplication_ExpiryPropagates(t *testing.T) {
 	expect(t, replica, `"v"`, "GET", "keep")
 }
 
+// TestReplication_DetachAndResync checks that a replica detached with
+// REPLICAOF NO ONE and then attached again converges on the master's dataset,
+// dropping its local writes, and keeps following.
 func TestReplication_DetachAndResync(t *testing.T) {
 	master, replica, maddr := replicationPair(t)
 	master.DoS("SET", "before", "1")
@@ -160,6 +170,9 @@ func sameDigest(t *testing.T, master *testutil.Client, replicas ...*testutil.Cli
 	}
 }
 
+// TestReplication_FourReplicasFollowMixedWorkload checks that four replicas
+// reading one shared stream all end with the master's digest after a mixed
+// workload of every data type, MULTI/EXEC and EVAL.
 func TestReplication_FourReplicasFollowMixedWorkload(t *testing.T) {
 	_, maddr := testutil.StartServer(t, nil)
 	master := testutil.MustDial(t, maddr)
@@ -207,6 +220,9 @@ func TestReplication_FourReplicasFollowMixedWorkload(t *testing.T) {
 	}
 }
 
+// TestReplication_ReattachWithinBacklogIsPartial checks that a replica whose
+// link is killed reconnects with a partial resync while its offset is still
+// in the backlog, and ends with the master's digest.
 func TestReplication_ReattachWithinBacklogIsPartial(t *testing.T) {
 	master, replica, maddr := replicationPair(t)
 	attach(t, replica, maddr)
@@ -228,6 +244,9 @@ func TestReplication_ReattachWithinBacklogIsPartial(t *testing.T) {
 	sameDigest(t, master, replica)
 }
 
+// TestReplication_ReattachAfterBacklogIsFull checks that a replica whose
+// offset has left a 16 KiB backlog by the time it reconnects gets a full
+// resync, and ends with the master's digest.
 func TestReplication_ReattachAfterBacklogIsFull(t *testing.T) {
 	_, maddr := testutil.StartServer(t, nil)
 	_, raddr := testutil.StartServer(t, nil)
@@ -257,6 +276,9 @@ func TestReplication_ReattachAfterBacklogIsFull(t *testing.T) {
 	sameDigest(t, master, replica)
 }
 
+// TestReplication_BacklogTTLThenReattach checks that with repl-backlog-ttl 1
+// the master frees its backlog and takes a new replication ID soon after its
+// last replica leaves, and that a replica attaching afterwards still syncs.
 func TestReplication_BacklogTTLThenReattach(t *testing.T) {
 	_, maddr := testutil.StartServer(t, nil)
 	_, raddr := testutil.StartServer(t, nil)

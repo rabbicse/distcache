@@ -1,11 +1,14 @@
 // Tests for repl-backlog-ttl: expiring the replication stream when no
 // replica is attached, what it keeps while the AOF or a rewrite needs the
-// serialized path, and a race with replicas attaching.
+// serialized path, and that a promotion restarts the ttl. The race with
+// replicas attaching is in repl_ttl_race_test.go.
 
 package server
 
 import (
 	"bytes"
+	"io"
+	"net"
 	"testing"
 
 	"github.com/rabbicse/distcache/src/internal/config"
@@ -121,6 +124,74 @@ func TestBacklogTTL_KeepsWhenInUse(t *testing.T) {
 		}
 		if !s.propagator.everActive.Load() {
 			t.Fatal("everActive cleared during a rewrite")
+		}
+	})
+}
+
+// promotedServer returns a ttl-10 server whose last replica left at second
+// 100, that then replicated from another master (a stream holding one PING)
+// and was promoted. It returns the former master's id and the offset a
+// sibling continues from.
+func promotedServer(t *testing.T) (s *Server, oldID string, second int64) {
+	t.Helper()
+	s = ttlServer(t, "10")
+	r, p := s.replication, s.propagator
+	p.mu.Lock()
+	p.appendReplicasLocked(pingFrame)
+	p.mu.Unlock()
+	r.replicaMode.Store(true)
+	r.mu.Lock()
+	oldID = r.replID
+	r.mu.Unlock()
+	r.promote()
+	return s, oldID, int64(len(pingFrame)) + 1
+}
+
+// TestBacklogTTL_PromotionRestartsTTL checks that a node promoted long after
+// its last replica left keeps its backlog and replid2 through a cron tick,
+// that a sibling still continues with the former master's id, and that the
+// ttl then counts from the promotion (Redis replicationUnsetMaster).
+func TestBacklogTTL_PromotionRestartsTTL(t *testing.T) {
+	s, oldID, second := promotedServer(t)
+	r, p := s.replication, s.propagator
+	r.cron()
+	p.mu.Lock()
+	on := p.stream.on
+	p.mu.Unlock()
+	r.mu.Lock()
+	id2, sec := r.replID2, r.secondOffset
+	r.mu.Unlock()
+	if !on || id2 != oldID || sec != second {
+		t.Fatalf("after a cron tick: stream on=%v replid2=%q (want %q) second=%d (want %d)", on, id2, oldID, sec, second)
+	}
+
+	// A sibling of the promoted node asks to continue with the old id.
+	local, far := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, far) }()
+	c := &Client{s: s, conn: local}
+	rc := newReplicaConn(c, &p.stream)
+	c.replica = rc
+	c.replicaLink.Store(rc)
+	t.Cleanup(func() {
+		rc.close()
+		_ = far.Close() // best-effort: test cleanup
+	})
+	r.attachReplica(rc, oldID, second, true)
+	if ok, full := s.stats.syncPartialOK.Load(), s.stats.syncFull.Load(); ok != 1 || full != 0 {
+		t.Fatalf("sibling PSYNC %s %d: partial=%d full=%d, want a +CONTINUE", oldID, second, ok, full)
+	}
+
+	t.Run("ttl counts from the promotion", func(t *testing.T) {
+		s, _, _ := promotedServer(t)
+		p := s.propagator
+		p.mu.Lock()
+		since := p.noReplicasSince
+		p.mu.Unlock()
+		if s.replication.expireBacklog(since + 9) {
+			t.Fatal("expired before ttl seconds after the promotion")
+		}
+		if !s.replication.expireBacklog(since + 10) {
+			t.Fatal("did not expire ttl seconds after the promotion")
 		}
 	})
 }

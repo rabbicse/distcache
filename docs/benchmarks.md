@@ -33,6 +33,9 @@ With several nodes on one machine, Redis is ahead: Redis Cluster on the same
 CPUs beats one DistCache node, and a DistCache master slows much more than a
 Redis master when it feeds replicas; see
 [Several nodes in Docker](#several-nodes-in-docker-2026-12-02).
+A shared replication stream has since made a master with 4 replicas that do
+no work faster than Redis, but with real replicas Redis is still ahead; see
+[Replica fan-out phase 1](#replica-fan-out-phase-1-2026-12-07).
 Later work on hash, set and sorted-set writes put DistCache ahead of Redis
 on that server for `HSET`, `SADD` and `ZADD` over many keys and `ZADD` to one
 key, and level on `SADD` to one key; see
@@ -494,6 +497,107 @@ Also tried in this round, before combining, on the development Mac only: no yiel
 all before parking (`ZADD` to one key 17% faster, `SADD` to one key 5%
 slower) and spinning without ever parking (both slower: the spinning
 clients took the CPUs the lock holder needed). Neither was kept.
+
+## Replica fan-out phase 1 (2026-12-07)
+
+Phase 1 changed how the master feeds its replicas. Each write is encoded once
+into one shared stream. Each replica has its own goroutine that reads the
+stream from its own position and writes to its socket. Encoding now happens
+outside the propagation lock. Before this, the master copied every write into
+every replica's buffer. The setup is the same Linux box, image and Redis as the
+[baseline](#several-nodes-in-docker-2026-12-02). Every binary was built from a
+clean checkout of 4633442 (before) and bbf6b8e (phase 1). Raw output:
+[2026-12-07-linux-i7-4790-replica-phase1.md](../bench/results/2026-12-07-linux-i7-4790-replica-phase1.md).
+
+| Check | Target | Measured | Result |
+|---|---|---|---|
+| No replicas, AOF off, 12 commands × loads | at least 0.97 times before | 0.99 to 1.02 times | pass |
+| No replicas, `appendfsync everysec` | at least 0.97 times before | 0.98 to 1.34 times; writes 6 to 34% faster | pass |
+| `SET` pipeline 16 with 4 null replicas | at least 90% of no replicas | 79 to 80% | **fail** |
+| `SET` pipeline 16 p99 with 2 and 4 replicas | at most 1.5 times no replicas | 3.3 and 7.9 times | **fail** |
+| Replicas caught up after a burst | at most Redis + 2 ms | 2,293 ms (2 replicas) and 566 ms (4) against 6 and 12 ms | **fail** |
+| One replica paused (`SIGSTOP`), 4 attached | it is dropped and the others keep up | dropped at the hard limit; the other 3 at the master's offset; it resynced after `SIGCONT` | pass |
+| Same, master memory added by the paused replica | at most 282 MB (hard limit + 10%) | 260 and 258 MB | pass |
+| Crash tests, 3 times | every acknowledged write kept | all passed, including with replicas | pass |
+
+`SET` on the master, pipeline 16, thousands per second, median of three runs:
+
+| Nodes | Real replicas: before / phase 1 / Redis | Null replicas: before / phase 1 / Redis |
+|---|---:|---:|
+| 1 (no replicas) | 1,000 / 1,000 / 888 | 1,000 / 1,000 / 888 |
+| 3 (2 replicas) | 258 / 470 / 615 | 400 / — / 666 |
+| 5 (4 replicas) | 154 / 205 / 421 | 296 / 800 / 666 |
+
+- **With null replicas DistCache now runs 2.7 times faster than before and
+  ahead of Redis** (800 against 666 thousand). Before, it was at 296 thousand.
+- **With real replicas it gained 1.8 times (2 replicas) and 1.3 times (4) but
+  is still behind Redis**, at 0.77 and 0.49 times. This setup flatters
+  Redis. Every replica container is pinned to the same four hyperthreads as
+  the master. A DistCache replica uses all four and competes with its master
+  for them, while a Redis replica uses one. Replicas on other machines would
+  not compete like this; that was not measured.
+- These runs took about 2 s each. `redis-benchmark` with `--threads` ends a
+  run on a 250 ms tick (2,000,000 / 999,500 = 2.001 s, 2,000,000 / 799,680 =
+  2.501 s), so these figures move in steps of up to 12%. The null-replica
+  check was therefore rerun with 10,000,000 `SET`s per run:
+
+| Null replicas | `SET` pipeline 16 (three runs) | Ratio | Master CPU per `SET` |
+|---|---:|---:|---:|
+| 0 | 1,080,964 / 1,080,964 / 1,080,847 | 1.00 | 3.60 µs |
+| 1 | 930,146 / 930,146 / 930,060 | 0.86 | 4.19 µs |
+| 4 | 850,919 / 869,414 / 850,919 | 0.79 to 0.80 | 4.54 µs |
+
+**Why the three checks fail.**
+
+- *Null replicas, 80%.* The cost is mostly fixed, not per replica. Once
+  anything reads the stream, each write takes the one propagation lock
+  while still holding its shard lock. The first reader costs 14% (0.59 µs of
+  master CPU per `SET`). Each further replica costs about 3% (0.12 µs) for
+  its socket writes. A mutex profile of the 4-replica run put 30.5% of lock
+  waiting on the propagation lock. The other 69% was on shard locks, which
+  writers hold while they queue for the propagation lock. Phase 1 kept this
+  lock by design. Removing it from the write path is the phase 2 decision.
+- *p99, 3.3 and 7.9 times.* Partly the same queue: a write that waits for
+  the propagation lock keeps its shard locked, so the next write to that
+  shard waits too. Partly the shared CPUs described above.
+- *Catch-up, seconds against milliseconds.* A replica applies the stream on
+  one connection, at about 300,000 `SET`s a second, the same rate as one
+  DistCache client pipelining 16. The master accepts writes from 50 clients
+  faster than that, so a replica falls behind during a burst and finishes
+  late. A Redis master is single-threaded and never outruns its replica.
+  This also explains the 1.2 s catch-up the baseline left open. Sending
+  faster cannot fix it; the replica must apply in parallel (phase 2).
+
+**`WAIT`.** `SET` then `WAIT 1 0` on one connection, 20,000 times,
+microseconds, median and p99 of each run's latencies, three runs:
+
+| Replicas | DistCache before the fix | DistCache with the fix | Redis, first session / second session |
+|---|---:|---:|---:|
+| 2 | 6,414 / 6,759 | 1,263 / 1,734 | 115 / 178 ; 131 / 541 |
+| 4 | 5,765 / 7,213 | 311 / 1,636 | 141 / 203 ; 149 / 481 |
+
+Before the fix, `WAIT` checked the replicas' acknowledgements every 5 ms,
+so it always took 5 to 7 ms. This was older than the fan-out work. Now an
+acknowledgement wakes `WAIT` directly (f384a11). With 4 replicas the median
+is 0.3 ms, about 2 times Redis. With 2 replicas two of three runs had a
+median of 1.27 ms and the third 0.39 ms; the 1.27 ms runs are not explained
+yet. The runs with the fix were taken while other projects' containers kept
+the machine's load average at 10 to 15. Redis's p99 rose in the same
+session (178 to 541 µs with 2 replicas), so the p99 figures in the second
+session are less reliable than the medians.
+
+**Paused replica, memory.** The master's container memory was sampled every
+0.5 s during a burst of 1,500,000 1 KiB `SET`s with 4 replicas. In each
+round, one run paused a replica and one control run paused none. The
+paused replica's runs grew by 428 and 453 MB. The control runs grew by 168
+and 195 MB: Go's heap headroom and socket buffers. The difference, 260 and
+258 MB, is what the paused replica held before it was dropped at its
+256 MB hard limit.
+
+The microbenchmark of the propagation call alone (no sockets) on this
+machine: 171 ns with no readers, 210 ns with 1, 268 ns with 2, 289 ns with
+4 and 327 ns with 8 (medians of 5). Cost grows with readers but far slower
+than one copy per replica.
 
 ## Limits of these numbers
 

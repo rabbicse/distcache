@@ -57,6 +57,9 @@ func newEncodeUnit(lastDB int, cmds []propagatedCommand, wrap bool) ([]byte, int
 	return buf[from:], cmds[len(cmds)-1].db
 }
 
+// TestEncodeUnit_MatchesLegacyEncoder checks that encodeUnit plus putSelect
+// produces the same bytes and final db as the old encoder under p.mu, for
+// every previous db and for single, multi-db, wrapped and large-db units.
 func TestEncodeUnit_MatchesLegacyEncoder(t *testing.T) {
 	set := func(db int) propagatedCommand {
 		return propagatedCommand{db: db, args: [][]byte{[]byte("SET"), []byte("k"), []byte("v")}}
@@ -92,6 +95,8 @@ func TestEncodeUnit_MatchesLegacyEncoder(t *testing.T) {
 	}
 }
 
+// TestPutSelect_LargeDB checks that putSelect fits the SELECT frame of any db
+// number, up to 1<<62, into the reserved headroom.
 func TestPutSelect_LargeDB(t *testing.T) {
 	for _, db := range []int{0, 15, 16, 63, math.MaxInt32, 1 << 62} {
 		buf := make([]byte, selectRoom)
@@ -119,6 +124,9 @@ func aofServer(t *testing.T) *Server {
 	return s
 }
 
+// TestPropagate_PooledBuffersNotReused runs concurrent writers with pooled
+// buffers poisoned on return and checks that the AOF holds every SET intact
+// and no poison byte, so no buffer is reused while it is still being read.
 func TestPropagate_PooledBuffersNotReused(t *testing.T) {
 	poisonEncodeBufs.Store(true)
 	t.Cleanup(func() { poisonEncodeBufs.Store(false) })
@@ -177,6 +185,8 @@ func TestPropagate_PooledBuffersNotReused(t *testing.T) {
 	}
 }
 
+// TestPropagate_NoAllocsAfterWarmup checks that propagating a single-command
+// unit to the AOF allocates nothing once the buffer pool is warm.
 func TestPropagate_NoAllocsAfterWarmup(t *testing.T) {
 	s := aofServer(t)
 	t.Cleanup(s.propagator.closeAOF)

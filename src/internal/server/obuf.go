@@ -6,9 +6,11 @@
 // Where output waits differs by class. Pub/sub messages and MONITOR lines
 // queue on a client's push channel. Replication output waits in the shared
 // replication stream: a replica's pending output is the stream between its
-// cursor and the end, checked against the replica limit by the cron every
-// ~100 ms (checkReplicaLimits), so a stalled replica can overshoot its limit
-// by at most the stream rate times 100 ms. Normal replies are written
+// cursor and the end, checked against the replica limit on the server cron
+// (checkReplicaLimits) every max(1, hz/10) ticks: at most 100 ms apart with
+// hz 10 or more (the default is 10), every 1/hz seconds below that. A stalled
+// replica can overshoot its limit by at most the stream rate times that
+// interval. Normal replies are written
 // synchronously by the client's resp.Writer, which flushes every 64 KiB, so
 // for a normal client the limit bounds one buffered reply (plus any queued
 // pushes) rather than a backlog of replies. mem_clients_normal counts queued
@@ -92,24 +94,31 @@ func (m *outputMeter) doneN(n, msgs int64) {
 // clientsMu's read lock and takes the propagator's lock, so it runs on admin
 // paths and in the cron, never per command.
 func (s *Server) clientOutput() (normal, replica int64) {
+	normal = s.clientOutputNormal()
+	_, replica = s.propagator.replBuffers()
+	return normal, replica
+}
+
+// clientOutputNormal is clientOutput's normal sum alone
+// (mem_clients_normal). It walks the client table under clientsMu's read
+// lock and does not take the propagator's lock.
+func (s *Server) clientOutputNormal() (normal int64) {
 	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
 	for _, c := range s.clients {
 		normal += c.out.bytes.Load() + c.replyBytes.Load()
 	}
 	for c := range s.pushSessions {
 		normal += c.out.bytes.Load()
 	}
-	s.clientsMu.RUnlock()
-	_, replica = s.propagator.replBuffers()
-	return normal, replica
+	return normal
 }
 
 // refreshClientOutput stores the current mem_clients_normal sum where
 // evictionMemory reads it. The cron calls it every 100 ms while maxmemory is
 // set.
 func (s *Server) refreshClientOutput() {
-	normal, _ := s.clientOutput()
-	s.normalOutput.Store(normal)
+	s.normalOutput.Store(s.clientOutputNormal())
 }
 
 // usedMemory is the memory INFO reports as used_memory: the keyspace plus all
@@ -201,8 +210,9 @@ func (c *Client) outputMemory() (omem, oll int64) {
 // checkReplicaLimits closes every replica whose pending stream bytes are
 // over the replica class's output buffer limit at now (Unix seconds). A
 // replica still waiting for or receiving its snapshot has its cursor pinned
-// at the sync start, so it is checked the same way. The cron calls it about
-// every 100 ms while replicas are attached.
+// at the sync start, so it is checked the same way. The cron calls it every
+// max(1, hz/10) ticks while replicas are attached: 100 ms at the default
+// hz 10, 1/hz seconds below hz 10.
 func (s *Server) checkReplicaLimits(now int64) {
 	p := s.propagator
 	p.mu.Lock()

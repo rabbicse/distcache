@@ -81,6 +81,16 @@ func (r *replicaConn) pending() int64 {
 	return max(r.stream.end.Load()-sent, 0)
 }
 
+// recordAck stores an acknowledged offset (REPLCONF ACK) and wakes any
+// WAIT that is counting acknowledgements.
+func (r *replicaConn) recordAck(off int64) {
+	r.ackOffset.Store(off)
+	r.ackTime.Store(time.Now().Unix())
+	if r.c.s != nil { // test fixtures run a link without a server
+		r.c.s.replication.notifyAck()
+	}
+}
+
 // close ends the replica link once: it marks it dead, wakes its writer and
 // closes the socket.
 func (r *replicaConn) close() {

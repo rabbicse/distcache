@@ -9,17 +9,22 @@
   Each replica has its own writer, which sends with `writev` and joins small
   writes.
 - The replica `client-output-buffer-limit` now acts on how far a replica is
-  behind the end of the shared stream. The server checks it about every
-  100 ms, so a stalled replica can pass its limit by up to the write rate
-  times 100 ms.
-- `INFO` has a new field, `mem_total_replication_buffers`. `mem_clients_slaves`
-  and a replica's output memory now count only the bytes beyond the backlog
-  window.
+  behind the end of the shared stream. The server checks it on its cron, so
+  the interval depends on `hz`: 100 ms at the default `hz 10`, `1/hz` seconds
+  below that. A stalled replica can pass its limit by up to the write rate
+  times that interval.
+- `INFO` has a new field, `mem_total_replication_buffers`. A replica's `omem`
+  in `CLIENT LIST` is how far it is behind the end of the stream;
+  `mem_clients_slaves` counts only the part beyond the backlog window.
+- `MEMORY STATS` `replication.backlog` reports the bytes the backlog holds
+  now, not the configured `repl-backlog-size`.
 - `repl-backlog-ttl` (default 3600) frees the backlog after that many seconds
   with no replicas and gives the server a new replication ID. 0 keeps it
-  forever.
+  forever. As in Redis, `REPLICAOF NO ONE` restarts the count.
 - `repl-disable-tcp-nodelay` (default no) sets whether replica links use
   Nagle's algorithm.
+- `WAIT` now returns as soon as the replica's acknowledgement arrives, instead
+  of on the next 5 ms poll.
 
 ## 2.0.0
 

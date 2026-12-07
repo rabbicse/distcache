@@ -76,7 +76,8 @@ type propagator struct {
 	// point that starts the consumer, while writers are excluded from the
 	// shards being captured: a write therefore either lands in that snapshot
 	// or sees the flag. expireBacklog clears it (under mu) when the backlog
-	// expires with no AOF and no rewrite. That is safe: a writer that read
+	// expires with no AOF and no rewrite, and closeAOF when the AOF is turned
+	// off with no stream and no rewrite. That is safe: a writer that read
 	// true before the clear takes mu and finds !active(), so it skips the
 	// write; a writer that read false needs no stream, and any later consumer
 	// sets the flag again inside its snapshot cut, so it captures every write
@@ -516,6 +517,9 @@ func (p *propagator) aofWriter() {
 
 func (p *propagator) cron() {}
 
+// closeAOF flushes, fsyncs and closes the AOF (CONFIG SET appendonly no and
+// shutdown), clears its write error and, when neither the replication stream
+// nor a rewrite needs the serialized path, clears everActive.
 func (p *propagator) closeAOF() {
 	p.ioMu.Lock()
 	defer p.ioMu.Unlock()
@@ -530,6 +534,11 @@ func (p *propagator) closeAOF() {
 	}
 	// With the AOF off its write state no longer gates writes.
 	p.setAOFErrLocked(nil)
+	// With no other consumer, writes go back to propagate's early return.
+	// Safe for the reasons given on everActive.
+	if !p.stream.on && p.rewrite == nil {
+		p.everActive.Store(false)
+	}
 }
 
 // setAOFErrLocked records the outcome of an AOF write or fsync: an error

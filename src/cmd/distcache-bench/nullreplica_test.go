@@ -15,6 +15,8 @@ import (
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
+// TestNullReplica_AttachesAndAcks checks that two null replicas come online,
+// acknowledge writes so WAIT 2 succeeds, and report the bytes they read.
 func TestNullReplica_AttachesAndAcks(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -60,6 +62,9 @@ func TestNullReplica_AttachesAndAcks(t *testing.T) {
 	}
 }
 
+// TestNullReplica_SkipsKeepaliveNewlines checks, against a fake master, that
+// a null replica skips the keepalive newlines before the snapshot and ACKs
+// the offset of the stream after it (14 bytes: one PING).
 func TestNullReplica_SkipsKeepaliveNewlines(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -121,6 +126,8 @@ func TestNullReplica_SkipsKeepaliveNewlines(t *testing.T) {
 	}
 }
 
+// TestRealMain_NullReplicaFlag checks that --null-replica runs for the given
+// duration and prints one null-replica CSV line.
 func TestRealMain_NullReplicaFlag(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	var out, errOut bytes.Buffer

@@ -1,5 +1,8 @@
 //go:build load
 
+// This file holds the replicas load scenario: pipelined writers on a master
+// that feeds several in-process replicas from one shared replication stream.
+
 package load
 
 import (
@@ -162,17 +165,18 @@ func TestReplicas(t *testing.T) {
 	if got, gerr := wantInt(v); err != nil || gerr != nil || got != int64(n) {
 		t.Fatalf("WAIT %d 10000 = %d, %v %v; want %d", n, got, err, gerr, n)
 	}
-	masterOff, err := s.ctl.infoField("replication", "master_repl_offset")
-	if err != nil {
-		t.Fatal(err)
-	}
 	want, err := debugDigest(s.ctl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, c := range replicas {
-		off := ""
+		// The master's offset is read again on every poll: its cron PINGs
+		// the replicas, which moves the offset after the writers stop.
+		off, masterOff := "", ""
 		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if masterOff, err = s.ctl.infoField("replication", "master_repl_offset"); err != nil {
+				t.Fatal(err)
+			}
 			if off, err = c.infoField("replication", "slave_repl_offset"); err == nil && off == masterOff {
 				break
 			}
