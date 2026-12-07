@@ -37,6 +37,9 @@ const (
 // Reader reads RESP requests from a connection.
 type Reader struct {
 	br *bufio.Reader
+	// consumed is the number of wire bytes read through the Reader's own
+	// methods; see Consumed.
+	consumed int64
 	// MaxBulkLen caps bulk string lengths (proto-max-bulk-len).
 	MaxBulkLen int64
 	// MaxMultiBulk caps aggregate lengths. Internal readers of trusted data
@@ -74,6 +77,12 @@ func NewReader(r io.Reader, size int) *Reader {
 // The server uses it to batch replies for pipelined requests.
 func (r *Reader) Buffered() int { return r.br.Buffered() }
 
+// Consumed returns the total number of wire bytes of everything the Reader has
+// returned or skipped so far: type markers, lengths, payloads and CRLFs, plus
+// blank lines and "*0" requests. It is monotonic and not safe for concurrent
+// use. Reads made directly on Underlying are not counted.
+func (r *Reader) Consumed() int64 { return r.consumed }
+
 // readLine returns a line without the trailing CRLF. The returned slice is
 // only valid until the next read.
 func (r *Reader) readLine() ([]byte, error) {
@@ -93,6 +102,7 @@ func (r *Reader) readLine() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.consumed += int64(len(line))
 	n := len(line) - 1
 	if n > 0 && line[n-1] == '\r' {
 		n--
@@ -129,6 +139,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		}
 		return out, nil
 	}
+	r.consumed++ // the '*' marker
 	line, err := r.readLine()
 	if err != nil {
 		return nil, err
@@ -154,6 +165,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		if b != '$' {
 			return nil, &ProtocolError{fmt.Sprintf("expected '$', got '%c'", b)}
 		}
+		r.consumed++
 		line, err := r.readLine()
 		if err != nil {
 			return nil, err
@@ -177,6 +189,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		if _, err := io.ReadFull(r.br, buf); err != nil {
 			return nil, err
 		}
+		r.consumed += l + 2
 		args = append(args, buf[:l:l])
 	}
 	return args, nil
@@ -208,6 +221,7 @@ func (r *Reader) readValue(depth int) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
+	r.consumed++
 	line, err := r.readLine()
 	if err != nil {
 		return Value{}, err
@@ -302,6 +316,7 @@ func (r *Reader) readBulk(n int64) ([]byte, error) {
 	if buf[n] != '\r' || buf[n+1] != '\n' {
 		return nil, &ProtocolError{"bulk string not terminated by CRLF"}
 	}
+	r.consumed += n + 2
 	return buf[:n:n], nil
 }
 

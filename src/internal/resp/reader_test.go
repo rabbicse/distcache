@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func newTestReader(s string) *Reader { return NewReader(strings.NewReader(s), 0) }
@@ -311,5 +312,59 @@ func TestReadValueDeepInputNoStackOverflow(t *testing.T) {
 	in := strings.Repeat("*1\r\n", 8_000_000) + ":1\r\n"
 	if _, err := newTestReader(in).ReadValue(); err == nil {
 		t.Fatal("8M nested levels were accepted")
+	}
+}
+
+// TestReader_Consumed checks that Consumed tracks the exact wire offset after
+// every ReadCommand, including skipped blank lines, "*0" and inline commands,
+// with the input delivered whole and one byte at a time.
+func TestReader_Consumed(t *testing.T) {
+	const in = "*1\r\n$4\r\nPING\r\n\r\n*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nabc\r\n*0\r\nPING\r\n"
+	// Offset just past the input each ReadCommand call consumes, derived
+	// from the literal: PING, blank line, SET, "*0", inline PING.
+	ping := strings.Index(in, "PING\r\n") + len("PING\r\n")
+	ends := []int{
+		ping,
+		ping + len("\r\n"),
+		strings.Index(in, "abc\r\n") + len("abc\r\n"),
+		strings.Index(in, "*0\r\n") + len("*0\r\n"),
+		len(in),
+	}
+	for name, src := range map[string]io.Reader{
+		"whole":    strings.NewReader(in),
+		"one-byte": iotest.OneByteReader(strings.NewReader(in)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := NewReader(src, 0)
+			if r.Consumed() != 0 {
+				t.Fatalf("initial Consumed = %d", r.Consumed())
+			}
+			for i, want := range ends {
+				if _, err := r.ReadCommand(); err != nil {
+					t.Fatalf("call %d: %v", i, err)
+				}
+				if got := r.Consumed(); got != int64(want) {
+					t.Fatalf("call %d: Consumed = %d, want %d", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestReader_ConsumedValue checks ReadValue also advances Consumed.
+func TestReader_ConsumedValue(t *testing.T) {
+	const in = "+OK\r\n*2\r\n$3\r\nfoo\r\n:5\r\n"
+	r := newTestReader(in)
+	if _, err := r.ReadValue(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Consumed(); got != 5 {
+		t.Fatalf("after +OK: %d", got)
+	}
+	if _, err := r.ReadValue(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Consumed(); got != int64(len(in)) {
+		t.Fatalf("after array: %d, want %d", got, len(in))
 	}
 }
