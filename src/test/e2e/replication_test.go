@@ -178,7 +178,15 @@ func TestFourReplicasSurviveKillUnderPipelinedLoad(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	var failed sync.Once
+	var failed, stopOnce sync.Once
+	// halt stops the writers and waits for them. It is deferred too, so a
+	// Fatal before the normal stop does not leave writers running against a
+	// master the cleanup is about to kill.
+	halt := func() {
+		stopOnce.Do(func() { close(stop) })
+		wg.Wait()
+	}
+	defer halt()
 	for w := range 8 {
 		wg.Add(1)
 		go func() {
@@ -213,8 +221,7 @@ func TestFourReplicasSurviveKillUnderPipelinedLoad(t *testing.T) {
 	_, _ = victim.cmd.Process.Wait()
 	reps[2] = startProc(t, dirs[2], "--replicaof", host+" "+port)
 	time.Sleep(2 * time.Second)
-	close(stop)
-	wg.Wait()
+	halt()
 
 	waitFor(t, 10*time.Second, "restarted replica linked", func() bool {
 		return infoField(t, reps[2].rc, "replication", "master_link_status") == "up"
