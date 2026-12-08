@@ -267,3 +267,22 @@ func TestHLLSet_CorruptSparse(t *testing.T) {
 		t.Errorf("got r=%d, want -1", r)
 	}
 }
+
+// TestHLLSelfTest runs PFSELFTEST's body and checks the sparse DECODE form.
+func TestHLLSelfTest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("adds 10 million elements")
+	}
+	if msg := HLLSelfTest(3000); msg != "" {
+		t.Fatal(msg)
+	}
+}
+
+func TestHLLSparseDecode(t *testing.T) {
+	if s, ok := HLLSparseDecode(NewHLLSparse()); !ok || s != "Z:16384" {
+		t.Fatalf("empty sparse = %q, %v", s, ok)
+	}
+	if _, ok := HLLSparseDecode(NewHLLString()); ok {
+		t.Fatal("dense HLL decoded")
+	}
+}
