@@ -191,9 +191,13 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	if !ss.s.beginCommand() {
 		return resp.Value{}, errShuttingDown
 	}
+	tracked := ss.c.trackUsed // one check per command; see serveClient
+	if tracked {
+		ss.c.trackBusy()
+	}
 	ss.s.processCommand(ss.c, argv)
 	ss.s.endCommand()
-	if ss.c.trackUsed {
+	if tracked {
 		ss.s.trackAfterCommand(ss.c, argv[0])
 	}
 	if ss.c.shutdownReq {
@@ -204,7 +208,7 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 			return resp.Value{}, errShuttingDown
 		}
 	}
-	if err := ss.c.flush(); err != nil {
+	if err := ss.c.flushAs(tracked); err != nil {
 		return resp.Value{}, fmt.Errorf("exec: flush reply: %w", err)
 	}
 	v, err := ss.r.ReadValue()

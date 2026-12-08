@@ -633,6 +633,9 @@ func cmdConfig(c *Ctx) {
 // applyConfigChange reacts to runtime config changes.
 func (s *Server) applyConfigChange(name string) {
 	switch name {
+	case "tracking-table-max-keys":
+		// Start evicting now rather than at the next tracked read.
+		s.trackCheckLimit()
 	case "appendonly":
 		if s.cfg.AppendOnly.Load() {
 			go s.enableAOF()
@@ -1039,6 +1042,9 @@ func (s *Server) debugReload() error {
 	s.keyspace.LockAll(true)
 	defer s.keyspace.UnlockAll(true)
 	s.keyspace.FlushAll()
+	// Redis empties the dataset through emptyData, which sends the
+	// tracking flush null.
+	s.trackFlush()
 	_, err := s.loadSnapshot(newBufioReader(buf.b))
 	return err
 }

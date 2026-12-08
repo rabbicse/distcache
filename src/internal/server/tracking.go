@@ -10,26 +10,45 @@
 // value" and "the write found the reader in the table" are ordered by that
 // key's shard lock, as Redis's single thread orders them.
 //
-// Cost when nobody tracks. A read checks one field of its own client
-// (Client.trackOn, owned by the client's goroutine); a write that changed
-// data loads one atomic (tracker.active), which stays zero while no key is
-// tracked and no BCAST prefix is registered. Nothing else on the command
-// path touches tracking state.
+// Cost when nobody tracks. Per command, the client loop reads one plain
+// field of its client (Client.trackUsed) once and reuses it for every
+// tracking hook of the command and for the batch flush. A read-only command
+// then tests its command flag and one plain client field (Client.trackOn,
+// in the cache line of noTouch, which every command reads). A write that
+// changed data loads one atomic (tracker.active), zero while no key is
+// tracked and no BCAST prefix registered; only with BCAST prefixes does it
+// take the prefix table's read lock (tracker.nprefixes is checked first).
+// An expired or evicted key costs one atomic load on that path.
 //
-// Order of an invalidation and the reply it is about. An invalidation sent
-// to a client's own connection (RESP3, no REDIRECT) must not overtake a
-// reply that carried the old value and still sits in the client's reply
-// buffer, or the client would cache that value after dropping it. Each
-// remembering read therefore bumps the client's gen counter before it adds
-// itself to the table, and each flush of the client's replies records the
-// gen it covered (flushed). A writer that finds gen ahead of flushed parks
-// the message in the client's pending list instead of queueing it for the
-// push goroutine; the client writes its pending messages after its buffered
-// replies at its next command boundary or flush. Messages for the writer's
-// own connection are always parked, so they follow the writer's reply (and,
-// in MULTI/EXEC or a script, the whole EXEC or script reply), as Redis's
-// tracking_pending_keys does. A redirected message goes to another
-// connection, where no such order exists, and is queued at once.
+// Order of an invalidation and the replies around it. Redis appends pushes
+// to the reply buffer between commands, so an invalidation always follows
+// the reply that carried the old value and never lands inside a reply.
+// Here replies are buffered per client and pushes have their own goroutine,
+// so a client that has used tracking is "busy" from the start of each
+// command to the flush that ends its batch (clientTracking.busy). Every
+// push for a busy client (invalidations, BCAST messages, flush nulls,
+// tracking-redir-broken, and Pub/Sub messages too) is parked in its pending
+// list and written after its replies: after each command's reply (so an
+// own write's invalidation follows that reply, or the whole EXEC or script
+// reply, like tracking_pending_keys) and at the end of the batch. An idle
+// client's parked messages are written by its push goroutine. Parked bytes
+// count as queued output (omem, client-output-buffer-limit) until written.
+// The push goroutine also never writes while the client's last socket write
+// was a 64 KiB auto-flush that may have split a reply (resp.Writer
+// MidReply), which also keeps pushes to non-tracking clients (a RESP3
+// REDIRECT target, a subscriber) out of large replies.
+//
+// Known differences from Redis 8.4, all on the safe side for caches: a
+// BCAST message covers the keys of one command, not of one event loop pass,
+// and merges a client's prefixes into one message (Redis sends one per
+// prefix); a multi-key write other than the store commands may invalidate a
+// listed key it did not change (DEL of a missing key, the keys LMPOP did not
+// pop); a blocking read-only command remembers its keys when it completes,
+// not on its first, blocked run; when two new prefixes other than the
+// first overlap, CLIENT TRACKING replies with the error only (Redis 8.4 also
+// sends +OK and enables tracking); and a REDIRECT target that does not track
+// itself may get the invalidation of its own write before or after that
+// write's reply (Redis writes it before).
 
 package server
 
@@ -41,10 +60,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/rabbicse/distcache/src/internal/config"
 )
 
 // Tracking mode bits, as Redis's CLIENT_TRACKING_* flags. A client keeps
-// them twice: Client.trackMode for its own goroutine and
+// them twice: clientTracking.mode for its own goroutine and
 // clientTracking.flags for the writers on other goroutines.
 const (
 	trackOn          uint32 = 1 << iota // CLIENT TRACKING ON
@@ -78,24 +99,33 @@ var (
 	bClient = []byte("client")
 )
 
-// clientTracking is the part of a client's tracking state that writers on
-// other goroutines read or change. The zero value is ready to use.
+// clientTracking is a client's tracking state: created when the client
+// turns tracking on or first receives an invalidation, then kept for the
+// client's life.
 type clientTracking struct {
-	// flags are the trackOn... bits; redirect is the REDIRECT client ID
-	// (0 for none).
+	// owner is the client. A script's internal client shares its caller's
+	// state, so owner names the caller there.
+	owner *Client
+	// flags are the trackOn... bits and redirect the REDIRECT client ID
+	// (0 for none), for other goroutines.
 	flags    atomic.Uint32
 	redirect atomic.Int64
-	// gen counts remembering reads; it is bumped before the reader enters
-	// the table, so a writer that finds the reader there sees the bump.
-	gen atomic.Uint64
 
-	mu sync.Mutex // guards flushed and pending
-	// flushed is the gen value every reply written so far covers.
-	flushed uint64
-	// pending holds encoded messages to write after the client's buffered
-	// replies; hasPending is len(pending) > 0, read without mu.
-	pending    [][]byte
-	hasPending atomic.Bool
+	// mode and prefixes belong to the owner's goroutine: the trackOn...
+	// bits and the BCAST prefixes in the order registered.
+	mode     uint32
+	prefixes []string
+
+	// busy is set by the owner from the start of each command until the
+	// flush that ends its batch; pushes arriving meanwhile are parked. It
+	// is set without mu and cleared under mu once pending is empty.
+	busy atomic.Bool
+	mu   sync.Mutex // guards pending
+	// pending holds encoded pushes to write after the owner's replies;
+	// their bytes are counted in the owner's queued output.
+	pending [][]byte
+	// wake asks the push goroutine to write pending (capacity 1).
+	wake chan struct{}
 }
 
 // trackShard is one shard of the tracking table: key name -> IDs of the
@@ -116,6 +146,9 @@ type tracker struct {
 	clients atomic.Int64
 	keys    atomic.Int64
 	items   atomic.Int64
+	// nprefixes is len(prefixes), read before taking mu (Redis checks
+	// raxSize(PrefixTable) the same way).
+	nprefixes atomic.Int64
 
 	shards []trackShard
 	// byID maps the ID of every client with tracking on to the client.
@@ -150,11 +183,7 @@ func (t *tracker) client(id int64) *Client {
 }
 
 // prefixCount returns INFO's tracking_total_prefixes.
-func (t *tracker) prefixCount() int {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	return len(t.prefixes)
-}
+func (t *tracker) prefixCount() int64 { return t.nprefixes.Load() }
 
 // take removes key from shard i of the table and returns the IDs that
 // tracked it, or nil.
@@ -178,15 +207,43 @@ func (t *tracker) dropped(keys, items int) {
 	t.items.Add(-int64(items))
 }
 
-// trackingEnabled reports whether client-side caching is on for c (CLIENT
-// TRACKING ON). Owner goroutine only.
-func (c *Client) trackingEnabled() bool { return c.trackMode&trackOn != 0 }
+// trackState returns c's tracking state, creating it on first use. A push
+// goroutine that is already running is nudged so it starts watching the
+// new state's wake channel. Safe from any goroutine.
+func (c *Client) trackState() *clientTracking {
+	if t := c.trk.Load(); t != nil {
+		return t
+	}
+	t := &clientTracking{owner: c, wake: make(chan struct{}, 1)}
+	if !c.trk.CompareAndSwap(nil, t) {
+		return c.trk.Load()
+	}
+	c.pushMu.Lock()
+	if c.pushCh != nil && !c.dead {
+		select {
+		case c.pushCh <- nil:
+		default: // a full queue keeps the goroutine looping anyway
+		}
+	}
+	c.pushMu.Unlock()
+	return t
+}
+
+// trackMode returns c's tracking mode bits. Owner goroutine only.
+func (c *Client) trackMode() uint32 {
+	if t := c.trk.Load(); t != nil {
+		return t.mode
+	}
+	return 0
+}
 
 // trackOwner returns the client a command's tracking applies to: the
 // calling client for a script's internal client, c otherwise.
 func trackOwner(c *Client) *Client {
-	if c != nil && c.scriptOwner != nil {
-		return c.scriptOwner
+	if c != nil {
+		if t := c.trk.Load(); t != nil {
+			return t.owner
+		}
 	}
 	return c
 }
@@ -198,7 +255,7 @@ func trackOwner(c *Client) *Client {
 // ctx.client.trackOn and still holds the command's shard locks.
 func (s *Server) trackRead(ctx *Ctx) {
 	c := trackOwner(ctx.client)
-	mode := c.trackMode
+	mode := c.trackMode()
 	if mode&trackBcast != 0 || ctx.Cmd.noTrack || len(ctx.keys) == 0 {
 		return
 	}
@@ -206,8 +263,6 @@ func (s *Server) trackRead(ctx *Ctx) {
 		return
 	}
 	t := s.tracking
-	// Before the table entries: see clientTracking.gen.
-	c.trk.gen.Add(1)
 	added := false
 	for _, k := range ctx.keys {
 		sh := &t.shards[s.keyspace.ShardOf(k)]
@@ -227,9 +282,16 @@ func (s *Server) trackRead(ctx *Ctx) {
 		sh.mu.Unlock()
 	}
 	if added {
-		if max := s.cfg.TrackingTableMaxKeys.Load(); max > 0 && t.keys.Load() > max {
-			s.trackLimit()
-		}
+		s.trackCheckLimit()
+	}
+}
+
+// trackCheckLimit runs trackLimit when the table holds more keys than
+// tracking-table-max-keys. Reads that add keys, the cron and CONFIG SET call
+// it (Redis checks before every command and in its cron).
+func (s *Server) trackCheckLimit() {
+	if max := s.cfg.TrackingTableMaxKeys.Load(); max > 0 && s.tracking.keys.Load() > max {
+		s.trackLimit()
 	}
 }
 
@@ -264,7 +326,7 @@ func (s *Server) trackInvalidateKey(key string) {
 // expiry and eviction; NOLOOP clients get nothing about their own writes.
 func (s *Server) trackInvalidate(writer *Client, keys []string, bcast bool) {
 	t := s.tracking
-	if bcast && len(keys) > 0 {
+	if bcast && len(keys) > 0 && t.nprefixes.Load() > 0 {
 		s.trackBroadcast(writer, keys)
 	}
 	if t.keys.Load() == 0 {
@@ -287,7 +349,7 @@ func (s *Server) trackNotify(writer *Client, key string, ids map[int64]struct{})
 		if target == nil {
 			continue
 		}
-		f := target.trk.flags.Load()
+		f := target.trk.Load().flags.Load()
 		// A client that switched to BCAST since it read the key gets no
 		// key-mode messages, as in Redis.
 		if f&trackOn == 0 || f&trackBcast != 0 || (f&trackNoloop != 0 && target == writer) {
@@ -296,7 +358,7 @@ func (s *Server) trackNotify(writer *Client, key string, ids map[int64]struct{})
 		if body == nil {
 			body = keysBody([]string{key})
 		}
-		s.trackSend(target, writer, body)
+		s.trackSend(target, body)
 	}
 }
 
@@ -309,8 +371,9 @@ type bcastHit struct {
 
 // trackBroadcast sends changed keys to the BCAST clients whose prefixes
 // match them, one message per client with all of its keys. Redis gathers
-// the keys of a whole event loop iteration; here a message covers one
-// command (or one expired or evicted key).
+// the keys of a whole event loop iteration, one message per prefix; here a
+// message covers one command (or one expired or evicted key) and all of the
+// client's prefixes.
 func (s *Server) trackBroadcast(writer *Client, keys []string) {
 	t := s.tracking
 	var hits []bcastHit
@@ -321,7 +384,7 @@ func (s *Server) trackBroadcast(writer *Client, keys []string) {
 				continue
 			}
 			for c := range set {
-				if c == writer && c.trk.flags.Load()&trackNoloop != 0 {
+				if c == writer && c.trk.Load().flags.Load()&trackNoloop != 0 {
 					continue
 				}
 				hits = addBcastHit(hits, c, k)
@@ -330,7 +393,7 @@ func (s *Server) trackBroadcast(writer *Client, keys []string) {
 	}
 	t.mu.RUnlock()
 	for _, h := range hits {
-		s.trackSend(h.c, writer, keysBody(h.keys))
+		s.trackSend(h.c, keysBody(h.keys))
 	}
 }
 
@@ -370,23 +433,23 @@ func keysBody(keys []string) []byte {
 	return b
 }
 
-// trackFlush handles FLUSHALL, FLUSHDB and a replica's full resync, as
-// Redis's trackingInvalidateKeysOnFlush: every tracking client gets a null
-// invalidation ("every key"), whatever its mode, and the table is emptied.
-// writer is the flushing client, nil when the flush has none.
-func (s *Server) trackFlush(writer *Client) {
+// trackFlush handles FLUSHALL, FLUSHDB, DEBUG RELOAD and a replica's full
+// resync, as Redis's trackingInvalidateKeysOnFlush: every tracking client
+// gets a null invalidation ("every key"), whatever its mode, and the table
+// is emptied.
+func (s *Server) trackFlush() {
 	t := s.tracking
 	if t.clients.Load() > 0 {
 		t.byID.Range(func(_, v any) bool {
 			c := v.(*Client)
-			if c.trk.flags.Load()&trackOn == 0 {
+			if c.trk.Load().flags.Load()&trackOn == 0 {
 				return true
 			}
 			body := nullResp2
 			if c.respVer.Load() >= 3 {
 				body = nullResp3
 			}
-			s.trackSend(c, writer, body)
+			s.trackSend(c, body)
 			return true
 		})
 	}
@@ -472,18 +535,26 @@ func (t *tracker) takeAny(i *int) (string, map[int64]struct{}) {
 // __redis__:invalidate. A RESP2 client without a redirect gets nothing. If
 // the redirect client is gone, target is flagged and, over RESP3, told so
 // with a tracking-redir-broken push.
-func (s *Server) trackSend(target, writer *Client, body []byte) {
+func (s *Server) trackSend(target *Client, body []byte) {
+	tt := target.trk.Load()
 	dest := target
-	redir := target.trk.redirect.Load()
+	redir := tt.redirect.Load()
 	if redir != 0 {
 		dest = s.clientByID(redir)
 		if dest == nil {
-			target.trk.flags.Or(trackBrokenRedir)
+			// Only while tracking is on: disabling clears the flag, as in
+			// Redis, and must not be undone by a late writer.
+			for {
+				f := tt.flags.Load()
+				if f&trackOn == 0 || tt.flags.CompareAndSwap(f, f|trackBrokenRedir) {
+					break
+				}
+			}
 			if target.respVer.Load() >= 3 {
 				msg := append([]byte(nil), pushRedirBroken...)
 				msg = strconv.AppendInt(msg, redir, 10)
 				msg = append(msg, '\r', '\n')
-				s.trackDeliver(target, writer, msg)
+				s.trackDeliver(target, msg)
 			}
 			return
 		}
@@ -499,32 +570,77 @@ func (s *Server) trackSend(target, writer *Client, body []byte) {
 	}
 	msg := make([]byte, 0, len(head)+len(body))
 	msg = append(append(msg, head...), body...)
-	s.trackDeliver(dest, writer, msg)
+	s.trackDeliver(dest, msg)
 }
 
-// trackDeliver queues msg for dest, after dest's buffered replies when the
-// order matters (see the file comment): when dest is the writer and has used
-// tracking, or when dest tracks and has replies of remembering reads not yet
-// flushed. Otherwise dest's push goroutine sends it.
-func (s *Server) trackDeliver(dest, writer *Client, msg []byte) {
-	// dest == writer means this goroutine runs dest's command, so reading
-	// dest's own trackUsed is safe; only a client that has used tracking
-	// drains parked messages.
-	own := dest == writer && dest.trackUsed
-	if own || dest.trk.flags.Load()&trackOn != 0 {
-		o := &dest.trk
-		o.mu.Lock()
-		if own || o.gen.Load() != o.flushed {
-			o.pending = append(o.pending, msg)
-			o.hasPending.Store(true)
-			o.mu.Unlock()
-			return
-		}
-		o.mu.Unlock()
-	}
+// trackDeliver parks msg for dest, counted as dest's queued output against
+// its class's client-output-buffer-limit like any reply (a client over it
+// is closed, as Redis does), and wakes dest's push goroutine unless dest is
+// busy, in which case dest writes it after its replies. Writers never
+// block on a slow client.
+func (s *Server) trackDeliver(dest *Client, msg []byte) {
 	dest.startPush()
+	t := dest.trackState()
 	lims := s.cfg.OutputLimits()
-	dest.push(msg, &lims, s.unixTime.Load())
+	if !dest.parkPush(t, msg, &lims, s.unixTime.Load()) {
+		return
+	}
+	if !t.busy.Load() {
+		select {
+		case t.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// parkPush counts msg as c's queued output and appends it to t.pending; it
+// reports false when c is closed or went over its output limit (then it is
+// closed).
+func (c *Client) parkPush(t *clientTracking, msg []byte, lims *config.OutputLimits, now int64) bool {
+	c.pushMu.Lock()
+	defer c.pushMu.Unlock()
+	if c.dead {
+		return false
+	}
+	n := int64(len(msg))
+	if c.pushAdd(n, lims[c.outputClass()], now) {
+		c.pushDone(n)
+		c.closePushLocked()
+		c.s.closeForOutputLimit(c)
+		return false
+	}
+	t.mu.Lock()
+	t.pending = append(t.pending, msg)
+	t.mu.Unlock()
+	return true
+}
+
+// park appends msg, already counted as queued output, to pending if the
+// owner is busy, and reports whether it did. The push goroutine calls it
+// holding writeMu.
+func (t *clientTracking) park(msg []byte) bool {
+	if !t.busy.Load() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.busy.Load() {
+		return false
+	}
+	t.pending = append(t.pending, msg)
+	return true
+}
+
+// takeIdle returns and clears pending unless the owner is busy.
+func (t *clientTracking) takeIdle() [][]byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.busy.Load() {
+		return nil
+	}
+	p := t.pending
+	t.pending = nil
+	return p
 }
 
 // clientByID returns the connected client with the given ID, or nil.
@@ -534,98 +650,95 @@ func (s *Server) clientByID(id int64) *Client {
 	return s.clients[id]
 }
 
-// takePending returns and clears the client's parked invalidations, and
-// records gen as flushed when flushed is true.
-func (c *Client) takePending(gen uint64, flushed bool) [][]byte {
-	o := &c.trk
-	o.mu.Lock()
-	if flushed {
-		o.flushed = gen
-	}
-	p := o.pending
-	o.pending = nil
-	o.hasPending.Store(false)
-	o.mu.Unlock()
-	return p
-}
+// trackBusy marks the start of a command of a client that has used
+// tracking: pushes are parked until the batch is flushed.
+func (c *Client) trackBusy() { c.trk.Load().busy.Store(true) }
 
-// drainInvalidations appends the client's parked invalidations to its reply
-// buffer, after the replies already there. Owner goroutine only, at a reply
-// boundary.
-func (c *Client) drainInvalidations() {
-	if !c.trk.hasPending.Load() {
-		return
-	}
-	for _, m := range c.takePending(0, false) {
+// drainPending appends the parked pushes to the reply buffer, after the
+// replies already there. Owner goroutine only, at a reply boundary.
+func (c *Client) drainPending(t *clientTracking) {
+	t.mu.Lock()
+	p := t.pending
+	t.pending = nil
+	t.mu.Unlock()
+	for _, m := range p {
 		c.writer.WriteRaw(m)
+		c.pushDone(int64(len(m)))
 	}
 }
 
 // flushTracked is flush for a client that has used tracking: it writes the
-// buffered replies with the parked invalidations after them, then records
-// that every remembering read so far is flushed, so writers may push to the
-// client directly again. Invalidations parked meanwhile are written last.
+// buffered replies and the parked pushes after them, then ends the busy
+// period once nothing is parked, so the push goroutine writes again.
 func (c *Client) flushTracked() error {
-	c.drainInvalidations()
-	gen := c.trk.gen.Load()
+	t := c.trk.Load()
+	c.drainPending(t)
 	err := c.writer.Flush()
-	if p := c.takePending(gen, true); len(p) > 0 {
-		for _, m := range p {
-			c.writer.WriteRaw(m)
+	for {
+		t.mu.Lock()
+		if len(t.pending) == 0 {
+			t.busy.Store(false)
+			t.mu.Unlock()
+			return err
 		}
+		t.mu.Unlock()
+		c.drainPending(t)
 		err = c.writer.Flush()
 	}
-	return err
 }
 
 // trackAfterCommand runs after each command of a client that has used
 // tracking, as Redis's resetClient and afterCommand: CLIENT CACHING lasts
-// for one command (or one MULTI/EXEC), and the invalidations the command
-// caused for this connection follow its reply.
+// for one command (or one MULTI/EXEC), and the pushes parked during the
+// command follow its reply.
 func (s *Server) trackAfterCommand(c *Client, name []byte) {
 	if c.trackCaching && c.multi == nil && !bytes.EqualFold(name, bClient) {
 		c.trackCaching = false
 	}
-	c.drainInvalidations()
+	c.drainPending(c.trk.Load())
 }
 
 // ---- CLIENT TRACKING state ----
 
 // trackEnable turns tracking on for c with the given REDIRECT ID (0 for
 // none), mode bits (trackBcast, trackOptin, trackOptout, trackNoloop) and
-// BCAST prefixes, as Redis's enableTracking. Owner goroutine only.
+// BCAST prefixes, as Redis's enableTracking. Owner goroutine only, inside a
+// command.
 func (s *Server) trackEnable(c *Client, redirect int64, mode uint32, prefixes []string) {
-	t := s.tracking
-	if !c.trackingEnabled() {
-		t.clients.Add(1)
+	tr := s.tracking
+	t := c.trackState()
+	if t.mode&trackOn == 0 {
+		tr.clients.Add(1)
 	}
 	m := trackOn | mode&(trackOptin|trackOptout|trackNoloop)
-	c.trk.redirect.Store(redirect)
+	t.redirect.Store(redirect)
 	if mode&trackBcast != 0 {
 		m |= trackBcast
 		if len(prefixes) == 0 {
 			prefixes = []string{""}
 		}
-		t.mu.Lock()
+		tr.mu.Lock()
 		for _, p := range prefixes {
-			set := t.prefixes[p]
+			set := tr.prefixes[p]
 			if set == nil {
 				set = map[*Client]struct{}{}
-				t.prefixes[p] = set
-				t.active.Add(1)
+				tr.prefixes[p] = set
+				tr.nprefixes.Add(1)
+				tr.active.Add(1)
 			}
 			if _, ok := set[c]; !ok {
 				set[c] = struct{}{}
-				c.trackPrefixes = append(c.trackPrefixes, p)
+				t.prefixes = append(t.prefixes, p)
 			}
 		}
-		t.mu.Unlock()
+		tr.mu.Unlock()
 	}
-	c.trackMode = m
+	t.mode = m
 	c.trackOn = true
+	// From the next command on, the client loop marks the client busy.
 	c.trackUsed = true
-	c.trk.flags.Store(m)
-	t.byID.Store(c.id, c)
+	t.flags.Store(m)
+	tr.byID.Store(c.id, c)
 }
 
 // trackDisable turns tracking off for c, as Redis's disableTracking: its
@@ -633,28 +746,33 @@ func (s *Server) trackEnable(c *Client, redirect int64, mode uint32, prefixes []
 // keys change or are evicted (they are skipped then). It is called by CLIENT
 // TRACKING OFF, RESET and when the client goes away.
 func (s *Server) trackDisable(c *Client) {
-	t := s.tracking
-	if len(c.trackPrefixes) > 0 {
-		t.mu.Lock()
-		for _, p := range c.trackPrefixes {
-			if set := t.prefixes[p]; set != nil {
+	t := c.trk.Load()
+	if t == nil || t.owner != c {
+		return
+	}
+	tr := s.tracking
+	if len(t.prefixes) > 0 {
+		tr.mu.Lock()
+		for _, p := range t.prefixes {
+			if set := tr.prefixes[p]; set != nil {
 				delete(set, c)
 				if len(set) == 0 {
-					delete(t.prefixes, p)
-					t.active.Add(-1)
+					delete(tr.prefixes, p)
+					tr.nprefixes.Add(-1)
+					tr.active.Add(-1)
 				}
 			}
 		}
-		t.mu.Unlock()
-		c.trackPrefixes = nil
+		tr.mu.Unlock()
+		t.prefixes = nil
 	}
-	if c.trackingEnabled() {
-		t.clients.Add(-1)
-		t.byID.Delete(c.id)
-		c.trackMode = 0
+	if t.mode&trackOn != 0 {
+		tr.clients.Add(-1)
+		tr.byID.Delete(c.id)
+		t.mode = 0
 		c.trackOn = false
 		c.trackCaching = false
-		c.trk.flags.Store(0)
+		t.flags.Store(0)
 	}
 }
 
@@ -662,10 +780,11 @@ func (s *Server) trackDisable(c *Client) {
 // CLIENT TRACKINGINFO show: the REDIRECT ID (0 for none) while tracking is
 // on, -1 otherwise. Safe from any goroutine.
 func (c *Client) trackRedirectShown() int64 {
-	if c.trk.flags.Load()&trackOn == 0 {
+	t := c.trk.Load()
+	if t == nil || t.flags.Load()&trackOn == 0 {
 		return -1
 	}
-	return c.trk.redirect.Load()
+	return t.redirect.Load()
 }
 
 // ---- commands ----
@@ -714,7 +833,7 @@ func cmdClientTracking(c *Ctx) {
 	}
 	switch {
 	case c.Is(2, "on"):
-		cur := cl.trackMode
+		cur := cl.trackMode()
 		switch {
 		case mode&trackBcast == 0 && len(prefixes) > 0:
 			c.Err("ERR PREFIX option requires BCAST mode to be enabled")
@@ -728,7 +847,11 @@ func cmdClientTracking(c *Ctx) {
 			c.Err("ERR You can't switch OPTIN/OPTOUT mode before disabling tracking for this client, and then re-enabling it with a different mode.")
 		default:
 			if mode&trackBcast != 0 {
-				if msg := prefixCollision(cl.trackPrefixes, prefixes); msg != "" {
+				var existing []string
+				if t := cl.trk.Load(); t != nil {
+					existing = t.prefixes
+				}
+				if msg := prefixCollision(existing, prefixes); msg != "" {
 					c.Err(msg)
 					return
 				}
@@ -779,7 +902,7 @@ func prefixesOverlap(a, b string) bool {
 // cmdClientCaching is CLIENT CACHING YES|NO.
 func cmdClientCaching(c *Ctx) {
 	cl := c.client
-	mode := cl.trackMode
+	mode := cl.trackMode()
 	if mode&trackOn == 0 {
 		c.Err("ERR CLIENT CACHING can be called only when the client is in tracking mode with OPTIN or OPTOUT mode enabled")
 		return
@@ -807,7 +930,13 @@ func cmdClientCaching(c *Ctx) {
 // redirect ID and the BCAST prefixes.
 func cmdClientTrackingInfo(c *Ctx) {
 	cl := c.client
-	m := cl.trackMode
+	t := cl.trk.Load()
+	var m uint32
+	var prefixes []string
+	if t != nil {
+		m = t.mode
+		prefixes = append(prefixes, t.prefixes...)
+	}
 	flags := []string{"off"}
 	if m&trackOn != 0 {
 		flags[0] = "on"
@@ -830,7 +959,7 @@ func cmdClientTrackingInfo(c *Ctx) {
 	if m&trackNoloop != 0 {
 		flags = append(flags, "noloop")
 	}
-	if cl.trk.flags.Load()&trackBrokenRedir != 0 {
+	if t != nil && t.flags.Load()&trackBrokenRedir != 0 {
 		flags = append(flags, "broken_redirect")
 	}
 	c.W.WriteMapLen(3)
@@ -842,7 +971,6 @@ func cmdClientTrackingInfo(c *Ctx) {
 	c.W.WriteBulkString("redirect")
 	c.W.WriteInt(cl.trackRedirectShown())
 	c.W.WriteBulkString("prefixes")
-	prefixes := append([]string(nil), cl.trackPrefixes...)
 	sort.Strings(prefixes)
 	c.W.WriteStrings(prefixes)
 }
@@ -850,7 +978,11 @@ func cmdClientTrackingInfo(c *Ctx) {
 // trackFlagString is the tracking part of CLIENT LIST's flags: t (tracking
 // on), R (broken redirect) and B (BCAST). Safe from any goroutine.
 func (c *Client) trackFlagString(b *strings.Builder) {
-	f := c.trk.flags.Load()
+	t := c.trk.Load()
+	if t == nil {
+		return
+	}
+	f := t.flags.Load()
 	if f&trackOn != 0 {
 		b.WriteByte('t')
 	}

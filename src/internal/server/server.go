@@ -543,6 +543,10 @@ func (s *Server) cron() {
 		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() {
 			shardCursor = s.activeExpireCycle(shardCursor)
 		}
+		// tracking-table-max-keys, also after CONFIG SET lowers it.
+		if s.tracking.clients.Load() > 0 {
+			s.trackCheckLimit()
+		}
 		curHz := s.cfg.Hz.Load()
 		if curHz != hz && curHz > 0 {
 			hz = curHz

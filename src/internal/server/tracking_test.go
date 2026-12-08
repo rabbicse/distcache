@@ -234,9 +234,24 @@ func TestTracking_RESP3Redirect(t *testing.T) {
 	w.do("+OK", "SET", "k", "v")
 	target.expect(pushInv("k"))
 	// The redirect target's own write of a key the tracking client holds.
+	// Redis delays a push only for the tracking client's own command, so
+	// it writes this one before SET's +OK; here the target, which does not
+	// track, gets the two in either order.
 	r.do(`"v"`, "GET", "k")
-	target.do("+OK", "SET", "k", "t")
-	target.expect(pushInv("k"))
+	if err := target.Send("SET", "k", "t"); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		v, err := target.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[testutil.Render(v, false)] = true
+	}
+	if !got["+OK"] || !got[pushInv("k")] {
+		t.Fatalf("target's SET: %v", got)
+	}
 }
 
 func TestTracking_BrokenRedirect(t *testing.T) {
@@ -517,6 +532,31 @@ func TestTracking_TableMaxKeys(t *testing.T) {
 	if got := infoStr(t, w.Client, "stats", "tracking_total_keys"); got != "2" {
 		t.Fatalf("tracking_total_keys: %s", got)
 	}
+	// Lowering the limit evicts without waiting for another tracked read.
+	w.do("+OK", "CONFIG", "SET", "tracking-table-max-keys", "1")
+	if v, err = r.Read(); err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.Render(v, false); !strings.HasPrefix(got, `>["invalidate", *["`) {
+		t.Fatalf("eviction push: %s", got)
+	}
+	if got := infoStr(t, w.Client, "stats", "tracking_total_keys"); got != "1" {
+		t.Fatalf("tracking_total_keys: %s", got)
+	}
+}
+
+// DEBUG RELOAD empties the dataset before loading it again, so tracking
+// clients get the flush null, as with FLUSHALL.
+func TestTracking_DebugReloadSendsFlushNull(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	r := dialTrack(t, addr, true)
+	w := dialTrack(t, addr, false)
+	w.do("+OK", "SET", "k", "v")
+	r.do("+OK", "CLIENT", "TRACKING", "ON")
+	r.do(`"v"`, "GET", "k")
+	w.do("+OK", "DEBUG", "RELOAD")
+	r.expect(pushInv("(nil)"))
+	r.do(`"v"`, "GET", "k")
 }
 
 // Expired and evicted keys are invalidated like changed ones.
@@ -794,4 +834,146 @@ func TestTracking_InvalidationWaitsForBufferedReply(t *testing.T) {
 	r.expect(`"old"`)
 	r.expect("+OK")
 	r.expect(pushInv("k"))
+}
+
+// The BCAST and flush variants of the test above: neither involves a
+// tracked read, so only the busy period of the reading client keeps the
+// push behind the reply it buffered before the write.
+func TestTracking_BcastInvalidationWaitsForBufferedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write []string
+		push  string
+	}{
+		{"write", []string{"SET", "k", "new"}, pushInv("k")},
+		{"flushall", []string{"FLUSHALL"}, pushInv("(nil)")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, addr := testutil.StartServer(t, nil)
+			r := dialTrack(t, addr, true)
+			w := dialTrack(t, addr, false)
+			w.do("+OK", "SET", "k", "old")
+			r.do("+OK", "CLIENT", "TRACKING", "ON", "BCAST")
+			batch := resp.AppendCommandStrings(resp.AppendCommandStrings(nil, "GET", "k"), "DEBUG", "SLEEP", "0.3")
+			if _, err := r.Conn.Write(batch); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond) // the GET has run; DEBUG SLEEP is sleeping
+			w.do("+OK", tc.write...)
+			r.expect(`"old"`)
+			r.expect("+OK")
+			r.expect(tc.push)
+		})
+	}
+}
+
+// A reply larger than the writer's 64 KiB auto-flush goes out in several
+// writes; an invalidation that arrives while the client is still reading it
+// must not land between two of them.
+func TestTracking_InvalidationAfterChunkedReply(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	r := dialTrack(t, addr, true)
+	w := dialTrack(t, addr, false)
+	const n, size = 20000, 250
+	elem := strings.Repeat("x", size)
+	for i := 0; i < n; i += 1000 {
+		args := []string{"RPUSH", "big"}
+		for j := 0; j < 1000; j++ {
+			args = append(args, elem)
+		}
+		if v, err := w.Do(args...); err != nil || v.Type != ':' {
+			t.Fatalf("RPUSH: %v %s", err, testutil.Render(v, false))
+		}
+	}
+	r.do("+OK", "CLIENT", "TRACKING", "ON")
+	for round := 0; round < 3; round++ {
+		r.do("(nil)", "GET", "k1")
+		if err := r.Send("LRANGE", "big", "0", "-1"); err != nil {
+			t.Fatal(err)
+		}
+		// The 5 MB reply fills the socket buffers, so the server is
+		// between two writes of it when the invalidation is queued.
+		time.Sleep(50 * time.Millisecond)
+		w.do("+OK", "SET", "k1", "v")
+		w.do(":1", "DEL", "k1")
+		v, err := r.Read()
+		if err != nil {
+			t.Fatalf("round %d: LRANGE reply: %v", round, err)
+		}
+		if v.Type != '*' || len(v.Elems) != n {
+			t.Fatalf("round %d: LRANGE reply type %c, %d elements", round, v.Type, len(v.Elems))
+		}
+		for i, e := range v.Elems {
+			if e.Type != '$' || string(e.Str) != elem {
+				t.Fatalf("round %d: element %d is %s", round, i, testutil.Render(e, false))
+			}
+		}
+		r.expect(pushInv("k1"))
+		r.quiet()
+	}
+}
+
+// Invalidations parked while the client runs a command are queued output:
+// they count toward client-output-buffer-limit like any other push.
+func TestTracking_ParkedPushesHitOutputLimit(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	r := dialTrack(t, addr, true)
+	w := dialTrack(t, addr, false)
+	r.do("+OK", "CLIENT", "TRACKING", "ON")
+	const n = 200
+	for i := 0; i < n; i++ {
+		r.do("(nil)", "GET", "tracked-key:"+strconv.Itoa(i))
+	}
+	w.do("+OK", "CONFIG", "SET", "client-output-buffer-limit", "normal 2kb 0 0")
+	if err := r.Send("DEBUG", "SLEEP", "0.5"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	for i := 0; i < n; i++ { // ~7 KB of invalidations, parked
+		w.do("+OK", "SET", "tracked-key:"+strconv.Itoa(i), "v")
+	}
+	if got := infoStr(t, w.Client, "stats", "client_output_buffer_limit_disconnections"); got != "1" {
+		t.Fatalf("client_output_buffer_limit_disconnections: %s", got)
+	}
+	_ = r.Conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		if _, err := r.Read(); err != nil {
+			break // closed, as Redis closes a client over its limit
+		}
+	}
+}
+
+// The same holds for a Pub/Sub message to a RESP3 client that never used
+// tracking: the push goroutine waits for the reply's last write.
+func TestPushAfterChunkedReply(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	r := dialTrack(t, addr, true)
+	w := dialTrack(t, addr, false)
+	const n, size = 20000, 250
+	elem := strings.Repeat("x", size)
+	for i := 0; i < n; i += 1000 {
+		args := []string{"RPUSH", "big"}
+		for j := 0; j < 1000; j++ {
+			args = append(args, elem)
+		}
+		if _, err := w.Do(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.do(`>["subscribe", "ch", :1]`, "SUBSCRIBE", "ch")
+	if err := r.Send("LRANGE", "big", "0", "-1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	w.do(":1", "PUBLISH", "ch", "hi")
+	v, err := r.Read()
+	if err != nil || v.Type != '*' || len(v.Elems) != n {
+		t.Fatalf("LRANGE reply: %v type %c, %d elements", err, v.Type, len(v.Elems))
+	}
+	for i, e := range v.Elems {
+		if e.Type != '$' {
+			t.Fatalf("element %d is %s", i, testutil.Render(e, false))
+		}
+	}
+	r.expect(`>["message", "ch", "hi"]`)
 }

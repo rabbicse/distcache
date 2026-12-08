@@ -369,6 +369,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 			}
 			outcome := s.waitBlocked(c, waiter, ctx)
+			if c.trackUsed {
+				// waitBlocked's flush ended the busy period; the reply
+				// still to come must again precede the pushes.
+				c.trackBusy()
+			}
 			if outcome != blockWoken {
 				if outcome == blockUnblockErr {
 					w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
@@ -469,10 +474,12 @@ func (s *Server) runHandler(ctx *Ctx) {
 	if ctx.blocked {
 		return
 	}
-	// Client-side caching: a plain field of the client, no atomic, when the
-	// client does not track (see tracking.go).
-	if cl := ctx.client; cl != nil && cl.trackOn && cmd.Has(FlagReadonly) {
-		s.trackRead(ctx)
+	// Client-side caching: for a read-only command, one plain field of the
+	// client, no atomic, when the client does not track (see tracking.go).
+	if cmd.Has(FlagReadonly) {
+		if cl := ctx.client; cl != nil && cl.trackOn {
+			s.trackRead(ctx)
+		}
 	}
 	if ctx.dirty > 0 {
 		for _, k := range ctx.keys {
