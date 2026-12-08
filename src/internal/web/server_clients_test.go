@@ -78,6 +78,10 @@ func clientsFixture(t *testing.T, addr string) (blockedID string, blpop chan err
 	return strconv.FormatInt(id.Int, 10), blpop
 }
 
+// blockedRow is the end of the clients table row of a client blocked in
+// BLPOP: its command, then the "b" flag, set once it is really waiting.
+const blockedRow = `class="mono">blpop</td><td class="mono">b<`
+
 // waitForBody polls GET path until its body contains want.
 func waitForBody(t *testing.T, e *consoleEnv, path, want string) string {
 	t.Helper()
@@ -97,7 +101,7 @@ func waitForBody(t *testing.T, e *consoleEnv, path, want string) string {
 func TestServer_ClientsShowsNetworkClients(t *testing.T) {
 	e, addr := newClientsEnv(t)
 	id, _ := clientsFixture(t, addr)
-	body := waitForBody(t, e, "/server/clients", "blpop")
+	body := waitForBody(t, e, "/server/clients", blockedRow)
 	if !strings.Contains(body, "app&lt;b&gt;") || strings.Contains(body, "app<b>") {
 		t.Errorf("name not escaped: %s", body)
 	}
@@ -121,7 +125,7 @@ func TestServer_ClientsShowsNetworkClients(t *testing.T) {
 func TestServer_ClientKillFlow(t *testing.T) {
 	e, addr := newClientsEnv(t)
 	id, blpop := clientsFixture(t, addr)
-	waitForBody(t, e, "/server/clients", "blpop")
+	waitForBody(t, e, "/server/clients", blockedRow)
 	rec := e.post(t, "/server/action", url.Values{"kind": {"client-kill"}, "id": {id}})
 	m := confirmIDRe.FindStringSubmatch(rec.Body.String())
 	if rec.Code != http.StatusOK || m == nil {

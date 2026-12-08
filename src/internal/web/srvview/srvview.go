@@ -69,10 +69,23 @@ type Client struct {
 	Mem int64
 }
 
+// VerbatimText returns the text of a RESP3 verbatim string without its
+// three-letter format and colon ("txt:"), or b unchanged when it has none.
+func VerbatimText(b []byte) []byte {
+	if len(b) >= 4 && b[3] == ':' {
+		return b[4:]
+	}
+	return b
+}
+
 // ParseClientList decodes the text of CLIENT LIST: one client per line, each
 // a run of space-separated key=value fields. Unknown fields are ignored and a
-// missing or malformed number is 0.
+// missing or malformed number is 0. A RESP3 verbatim format prefix ("txt:")
+// is dropped, so the first line keeps its id.
 func ParseClientList(s string) []Client {
+	if len(s) >= 4 && s[3] == ':' {
+		s = s[4:]
+	}
 	var out []Client
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
