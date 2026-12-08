@@ -480,23 +480,37 @@ func cmdCommand(c *Ctx) {
 	case "list":
 		names := s.sortedCommandNames()
 		if len(c.Args) == 5 && c.Is(2, "filterby") {
-			var out []string
+			// As Redis's commandListWithFilter: each command, then its
+			// subcommands by full name ("config|get"); ACLCAT takes a
+			// category name without "@" and an unknown one lists nothing.
+			var match func(full string, ac *acl.Command) bool
 			val := strings.ToLower(c.Arg(4))
+			switch strings.ToLower(c.Arg(3)) {
+			case "aclcat":
+				bit := acl.CategoryByName(val)
+				match = func(_ string, ac *acl.Command) bool { return bit != 0 && ac != nil && ac.Categories&bit != 0 }
+			case "pattern":
+				match = func(full string, _ *acl.Command) bool { return matchGlob(val, full) }
+			case "module":
+				match = func(string, *acl.Command) bool { return false }
+			default:
+				c.SyntaxErr()
+				return
+			}
+			var out []string
 			for _, n := range names {
 				cmd := s.commands[n]
-				switch strings.ToLower(c.Arg(3)) {
-				case "aclcat":
-					if cmd.Group == strings.TrimPrefix(val, "@") {
-						out = append(out, n)
+				if match(n, cmd.acl) {
+					out = append(out, n)
+				}
+				for _, sub := range slices.Sorted(slices.Values(cmd.Subs)) {
+					var ac *acl.Command
+					if cmd.acl != nil {
+						ac = cmd.acl.Subs[sub]
 					}
-				case "pattern":
-					if matchGlob(val, n) {
-						out = append(out, n)
+					if full := n + "|" + sub; match(full, ac) {
+						out = append(out, full)
 					}
-				case "module":
-				default:
-					c.SyntaxErr()
-					return
 				}
 			}
 			names = out

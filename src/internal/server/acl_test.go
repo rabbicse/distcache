@@ -540,6 +540,66 @@ func TestACLSortPatterns(t *testing.T) {
 	mustDo(t, admin, "*[]", "ACL", "LOG")
 }
 
+// TestCommandListFilterByACLCat checks that COMMAND LIST FILTERBY ACLCAT
+// filters by ACL category, subcommands included, as Redis's
+// commandListWithFilter does, and PATTERN matches subcommand full names.
+func TestCommandListFilterByACLCat(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	list := func(args ...string) []string {
+		t.Helper()
+		v, err := c.Do(append([]string{"COMMAND", "LIST", "FILTERBY"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range v.Elems {
+			out = append(out, string(e.Str))
+		}
+		return out
+	}
+	has := func(names []string, n string) bool {
+		for _, x := range names {
+			if x == n {
+				return true
+			}
+		}
+		return false
+	}
+	read := list("ACLCAT", "read")
+	for _, want := range []string{"get", "lrange", "sort_ro", "object|encoding"} {
+		if !has(read, want) {
+			t.Errorf("ACLCAT read lacks %s: %v", want, read)
+		}
+	}
+	if has(read, "set") {
+		t.Errorf("ACLCAT read has set")
+	}
+	dangerous := list("ACLCAT", "DANGEROUS")
+	for _, want := range []string{"flushall", "keys", "config|set", "client|kill"} {
+		if !has(dangerous, want) {
+			t.Errorf("ACLCAT dangerous lacks %s: %v", want, dangerous)
+		}
+	}
+	if has(dangerous, "client|id") || has(dangerous, "get") {
+		t.Errorf("ACLCAT dangerous = %v", dangerous)
+	}
+	// keyspace is the ACL category, not the server's command group.
+	if ks := list("ACLCAT", "keyspace"); !has(ks, "del") || !has(ks, "object|freq") || has(ks, "get") {
+		t.Errorf("ACLCAT keyspace = %v", ks)
+	}
+	// An unknown category, or a name with "@", lists nothing.
+	if got := list("ACLCAT", "@read"); len(got) != 0 {
+		t.Errorf("ACLCAT @read = %v", got)
+	}
+	if got := list("ACLCAT", "nosuch"); len(got) != 0 {
+		t.Errorf("ACLCAT nosuch = %v", got)
+	}
+	if got := list("PATTERN", "config|*"); !has(got, "config|get") || has(got, "config") {
+		t.Errorf("PATTERN config|* = %v", got)
+	}
+}
+
 // TestACLBlockedRecheck checks that a blocked command is checked again when
 // it wakes, as Redis re-runs it through processCommand (blocked.c): a
 // client whose key permission was revoked while it waited gets NOPERM and
