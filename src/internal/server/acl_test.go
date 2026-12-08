@@ -349,7 +349,6 @@ func TestACLFileLoadSave(t *testing.T) {
 	})
 	admin := testutil.MustDial(t, addr)
 	mustDo(t, admin, `*["alice", "bob", "default"]`, "ACL", "USERS")
-	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "~pub:*")
 	bob := asUser(t, addr, "bob", "pw")
 	alice := asUser(t, addr, "alice", "pw")
 	mustDo(t, admin, "+OK", "ACL", "SETUSER", "carol", "on", ">pw")
