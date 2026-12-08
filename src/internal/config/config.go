@@ -122,6 +122,14 @@ type Config struct {
 	SlowlogMaxLen         atomic.Int64
 	NotifyFlags           atomic.Int64
 	ProtoMaxBulkLen       atomic.Int64
+	// ReplicaApplyWorkers is how many goroutines a replica applies its
+	// master's stream with (replica-apply-workers, 1 to 64). 1, the
+	// default, applies every command in the master's order. Above 1,
+	// single-shard writes run on per-shard workers: order is kept per key,
+	// and the data equals the master's at every batch boundary, but a reader
+	// of the replica may see a later write to one key before an earlier
+	// write to another key of the same batch. Read at each batch start.
+	ReplicaApplyWorkers atomic.Int64
 	// LuaTimeLimit is the legacy alias of busy-reply-threshold: it points at
 	// BusyReplyThreshold, so both names read and write one value.
 	LuaTimeLimit   *atomic.Int64
@@ -299,6 +307,7 @@ func Default() *Config {
 	c.ReplicaReadOnly.Store(true)
 	c.ReplBacklogSize.Store(1 << 20)
 	c.ReplBacklogTTL.Store(3600)
+	c.ReplicaApplyWorkers.Store(1)
 	c.Hz.Store(10)
 	c.SlowlogSlowerThan.Store(10000)
 	c.SlowlogMaxLen.Store(128)
@@ -598,6 +607,7 @@ func (c *Config) registerParams() {
 	c.intParam("repl-backlog-ttl", &c.ReplBacklogTTL, 0, 1<<31)
 	c.boolParam("repl-disable-tcp-nodelay", &c.ReplDisableTCPNoDelay)
 	c.boolParam("replica-read-only", &c.ReplicaReadOnly)
+	c.intParam("replica-apply-workers", &c.ReplicaApplyWorkers, 1, 64)
 	c.boolParam("stop-writes-on-bgsave-error", &c.StopWritesOnBgsave)
 	c.boolParam("lazyfree-lazy-user-del", &c.LazyFreeUserDel)
 	c.boolParam("active-expire-enabled", &c.ActiveExpire)

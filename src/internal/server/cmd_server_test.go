@@ -112,7 +112,7 @@ func TestServerCmdCommandsDifferential(t *testing.T) {
 }
 
 // waitInfoField polls INFO section until it contains line, failing after 5s.
-func waitInfoField(t *testing.T, c *testutil.Client, section, line string) {
+func waitInfoField(t testing.TB, c *testutil.Client, section, line string) {
 	t.Helper()
 	testutil.RecordCommands(t)("info")
 	deadline := time.Now().Add(5 * time.Second)

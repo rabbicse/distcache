@@ -43,7 +43,7 @@ arguments win. `deploy/distcache.conf` documents each setting.
 | `requirepass`, `requirepass-file` | unset | The password, or the file that holds it (see [the security guide](05-security.md)). Without one, protected mode serves only clients on the same machine, and a server that is reachable from other hosts with protected mode off generates one. |
 | `protected-mode` | `yes` | Leave it on unless the network itself is the access control (a container port, a private subnet). |
 | `dir` | `.` | Where `dump.dcs` and `appendonly.aof` live. Put it on a persistent disk. |
-| `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. `everysec` and `no` lose nothing when only the process dies (`kill -9`, OOM killer); on a power loss `everysec` can lose about the last second and `no` whatever the OS had not flushed. `always` loses nothing and is slower. Turning `appendonly` on over an existing `dump.dcs` keeps its data: the first start writes the AOF from it. |
+| `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. With `everysec` and `no`, every write a client was told succeeded survives a crash of the process alone (`kill -9`, OOM killer). One difference from Redis: another client can read a new value a few microseconds before its AOF bytes reach the kernel, and if the process dies in that window the value is lost even though someone saw it (Redis writes the AOF before any reply). A write that depends on a value it read is acknowledged only after both are written. On a power loss `everysec` can lose about the last second and `no` whatever the OS had not flushed. `always` loses nothing and is slower. Turning `appendonly` on over an existing `dump.dcs` keeps its data: the first start writes the AOF from it. |
 | `save` | `3600 1 300 100 60 10000` | Automatic snapshots. They are also what a server without the AOF restarts from. |
 | `maxmemory`, `maxmemory-policy` | `0`, `noeviction` | Cap the data set, for example `4gb`. Leave room for client buffers and Go's own overhead: about 60% of the machine or container limit is a safe start. |
 | `shards` | `256` | Number of keyspace shards. Fixed at startup; the default suits up to a few dozen cores. |
@@ -233,6 +233,47 @@ reloads its own data; the replicas reconnect by themselves. Clients cannot
 write during that time. A replica is not promoted for you. If you need a
 primary that survives the loss of a node without waiting for the restart,
 DistCache is not ready for that yet (cluster mode is planned).
+
+#### Faster apply on replicas with more CPUs
+
+A replica applies its master's stream in the master's exact order, one
+command at a time, like Redis. A replica with two or more CPUs that falls
+behind its master can apply in parallel:
+
+```sh
+redis-cli -h distcache-replica CONFIG SET replica-apply-workers 4
+```
+
+or `replica-apply-workers 4` in the replica's config file. The value is 1 to
+64 (default 1) and takes effect at the next batch. Writes to a single key (or
+to keys on one shard) then run on per-shard workers; everything else
+(`SELECT`, transactions, scripts, `FLUSHDB`, commands on keys of several
+shards) runs alone once the workers have finished. What this changes for
+readers of the replica:
+
+- Each key still changes in the master's order.
+- At the end of every batch (about 256 KiB of stream) the replica's data is
+  the master's at that offset, and offsets, `WAIT` and the replica's own
+  replicas and AOF only ever see whole batches.
+- Within a batch, a later write to one key may land before an earlier write
+  to another key. Anything on the replica that looks at several keys can see
+  that in-between state, not only plain reads:
+  - keyspace notifications from the replica, which can arrive in a different
+    order across keys than on the master;
+  - blocking reads on several keys (`BLPOP`, `XREAD` with several streams);
+  - multi-key reads (`MGET`, `SUNION`, ...) and `WATCH`/`MULTI` on the
+    replica;
+  - a `SAVE` or `BGSAVE` taken on the replica, which can capture a mid-batch
+    state across keys. (Snapshots store no replication offset, so a restarted
+    replica does a full sync from its master anyway.)
+
+  Keep 1 if anything depends on the order of writes across keys, for example
+  a flag key set after the data it guards.
+- If applying a command panics on a worker, the replica drops the link and
+  does a full resync, since some later commands may already have been
+  applied. If the node is promoted (`REPLICAOF NO ONE`) after such a panic
+  and before that full resync, it keeps the commands applied past its offset,
+  and its own replicas may diverge from it: let it resync first.
 
 The base includes a NetworkPolicy: only pods labelled
 `distcache-client: "true"` and the replica pods may reach port 6379. Label

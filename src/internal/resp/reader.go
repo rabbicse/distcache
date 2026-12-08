@@ -7,6 +7,7 @@ package resp
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -37,6 +38,9 @@ const (
 // Reader reads RESP requests from a connection.
 type Reader struct {
 	br *bufio.Reader
+	// consumed is the number of wire bytes read through the Reader's own
+	// methods; see Consumed.
+	consumed int64
 	// MaxBulkLen caps bulk string lengths (proto-max-bulk-len).
 	MaxBulkLen int64
 	// MaxMultiBulk caps aggregate lengths. Internal readers of trusted data
@@ -74,6 +78,12 @@ func NewReader(r io.Reader, size int) *Reader {
 // The server uses it to batch replies for pipelined requests.
 func (r *Reader) Buffered() int { return r.br.Buffered() }
 
+// Consumed returns the total number of wire bytes of everything the Reader has
+// returned or skipped so far: type markers, lengths, payloads and CRLFs, plus
+// blank lines and "*0" requests. It is monotonic and not safe for concurrent
+// use. Reads made directly on Underlying are not counted.
+func (r *Reader) Consumed() int64 { return r.consumed }
+
 // readLine returns a line without the trailing CRLF. The returned slice is
 // only valid until the next read.
 func (r *Reader) readLine() ([]byte, error) {
@@ -93,6 +103,7 @@ func (r *Reader) readLine() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.consumed += int64(len(line))
 	n := len(line) - 1
 	if n > 0 && line[n-1] == '\r' {
 		n--
@@ -102,7 +113,125 @@ func (r *Reader) readLine() ([]byte, error) {
 
 // ReadCommand reads one request. Empty requests (blank inline lines, "*0")
 // return a nil slice and nil error and should simply be skipped.
+//
+// Every returned argument has len == cap and owns its bytes, so callers may
+// keep or append to it. Small arguments of one request share allocations of
+// at most argChunkMax bytes (see readBuffered); larger ones get their own.
 func (r *Reader) ReadCommand() ([][]byte, error) {
+	if r.br.Buffered() == 0 {
+		// Wait for input here so a request that arrives in one read takes
+		// the buffered fast path.
+		if _, err := r.br.Peek(1); err != nil {
+			return nil, err
+		}
+	}
+	args, ok := r.readBuffered()
+	if ok {
+		return args, nil
+	}
+	return r.readCommand(args[:0])
+}
+
+// argChunkMax caps the bytes the arguments of one request share in a single
+// allocation, and so what a retained argument can keep alive beyond its own
+// bytes. Arguments larger than this are allocated alone.
+const argChunkMax = 64
+
+// readBuffered parses a multibulk request that is already complete in the
+// read buffer without copying it out piece by piece: it checks the headers
+// and lengths in place, then copies the payloads into allocations of at most
+// argChunkMax bytes (shareArgs) and consumes the request in one step.
+//
+// It handles only well-formed requests within every limit. Anything else (an
+// inline or empty request, a request that is not fully buffered, a bulk
+// larger than maxPrealloc, any limit or syntax violation) returns ok false
+// with nothing consumed, and ReadCommand parses it from the start the
+// established way, which produces the errors. args is then a slice
+// readCommand may reuse for the arguments (it may be nil).
+func (r *Reader) readBuffered() (args [][]byte, ok bool) {
+	buf, _ := r.br.Peek(r.br.Buffered())
+	if len(buf) == 0 || buf[0] != '*' {
+		return nil, false
+	}
+	n, pos, ok := lineInt(buf, 1)
+	// Each argument takes at least 6 bytes ("$0\r\n\r\n"), so a count the
+	// buffer cannot hold means the request is incomplete.
+	if !ok || n <= 0 || n > r.MaxMultiBulk || (r.Unauthenticated && n > unauthMultiBulk) || n > int64(len(buf)-pos)/6 {
+		return nil, false
+	}
+	args = make([][]byte, 0, min(n, maxElemPrealloc))
+	for range n {
+		if pos >= len(buf) || buf[pos] != '$' {
+			return args, false
+		}
+		l, p, ok := lineInt(buf, pos+1)
+		if !ok || l < 0 || l > r.MaxBulkLen || l > maxPrealloc || (r.Unauthenticated && l > unauthBulkLen) {
+			return args, false
+		}
+		end := p + int(l)
+		if end+2 > len(buf) {
+			return args, false
+		}
+		// The two bytes after the payload are skipped unchecked, as the
+		// slow path does for bulks up to maxPrealloc.
+		args = append(args, buf[p:end:end])
+		pos = end + 2
+	}
+	shareArgs(args)
+	_, _ = r.br.Discard(pos) // pos <= Buffered, so this cannot fail
+	r.consumed += int64(pos)
+	return args, true
+}
+
+// shareArgs replaces each argument, which aliases the read buffer, with a
+// copy. Runs of consecutive arguments that fit in argChunkMax bytes together
+// share one exactly sized allocation; each copy is capped at its length so an
+// append cannot run into its neighbour.
+func shareArgs(args [][]byte) {
+	for i := 0; i < len(args); {
+		if len(args[i]) > argChunkMax {
+			args[i] = append(make([]byte, 0, len(args[i])), args[i]...)
+			i++
+			continue
+		}
+		j, size := i, 0
+		for j < len(args) && size+len(args[j]) <= argChunkMax {
+			size += len(args[j])
+			j++
+		}
+		chunk := make([]byte, size)
+		for ; i < j; i++ {
+			n := copy(chunk, args[i])
+			args[i] = chunk[:n:n]
+			chunk = chunk[n:]
+		}
+	}
+}
+
+// lineInt parses the integer on the line starting at buf[start], ended by
+// "\n" with an optional "\r" before it, as readLine and parseInt do. next is
+// the index just past the "\n". ok is false if the line is incomplete or not
+// an integer.
+func lineInt(buf []byte, start int) (n int64, next int, ok bool) {
+	if start > len(buf) {
+		return 0, 0, false
+	}
+	i := bytes.IndexByte(buf[start:], '\n')
+	if i < 0 {
+		return 0, 0, false
+	}
+	line := buf[start : start+i]
+	if k := len(line) - 1; k >= 0 && line[k] == '\r' {
+		line = line[:k]
+	}
+	n, ok = parseInt(line)
+	return n, start + i + 1, ok
+}
+
+// readCommand reads one request from the start, consuming as it goes; it
+// handles everything readBuffered does not. args is reused for the
+// arguments when it has room.
+func (r *Reader) readCommand(args [][]byte) ([][]byte, error) {
 	b, err := r.br.ReadByte()
 	if err != nil {
 		return nil, err
@@ -129,6 +258,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		}
 		return out, nil
 	}
+	r.consumed++ // the '*' marker
 	line, err := r.readLine()
 	if err != nil {
 		return nil, err
@@ -145,7 +275,9 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 	}
 	// Declared counts and lengths are only trusted up to maxElemPrealloc
 	// and maxPrealloc, so memory tracks the bytes actually received.
-	args := make([][]byte, 0, min(n, maxElemPrealloc))
+	if args == nil {
+		args = make([][]byte, 0, min(n, maxElemPrealloc))
+	}
 	for range n {
 		b, err := r.br.ReadByte()
 		if err != nil {
@@ -154,6 +286,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		if b != '$' {
 			return nil, &ProtocolError{fmt.Sprintf("expected '$', got '%c'", b)}
 		}
+		r.consumed++
 		line, err := r.readLine()
 		if err != nil {
 			return nil, err
@@ -177,6 +310,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		if _, err := io.ReadFull(r.br, buf); err != nil {
 			return nil, err
 		}
+		r.consumed += l + 2
 		args = append(args, buf[:l:l])
 	}
 	return args, nil
@@ -208,6 +342,7 @@ func (r *Reader) readValue(depth int) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
+	r.consumed++
 	line, err := r.readLine()
 	if err != nil {
 		return Value{}, err
@@ -302,6 +437,7 @@ func (r *Reader) readBulk(n int64) ([]byte, error) {
 	if buf[n] != '\r' || buf[n+1] != '\n' {
 		return nil, &ProtocolError{"bulk string not terminated by CRLF"}
 	}
+	r.consumed += n + 2
 	return buf[:n:n], nil
 }
 

@@ -143,7 +143,7 @@ func promotedServer(t *testing.T) (s *Server, oldID string, second int64) {
 	r.mu.Lock()
 	oldID = r.replID
 	r.mu.Unlock()
-	r.promote()
+	r.promote(true, nil)
 	return s, oldID, int64(len(pingFrame)) + 1
 }
 

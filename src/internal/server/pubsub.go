@@ -19,6 +19,7 @@ type pubsubHub struct {
 	shard    map[string]map[*Client]struct{}
 }
 
+// newPubsubHub returns an empty subscription registry.
 func newPubsubHub() *pubsubHub {
 	return &pubsubHub{
 		channels: map[string]map[*Client]struct{}{},
@@ -27,6 +28,7 @@ func newPubsubHub() *pubsubHub {
 	}
 }
 
+// hubAdd adds c to the subscribers of name in m.
 func hubAdd(m map[string]map[*Client]struct{}, name string, c *Client) {
 	set := m[name]
 	if set == nil {
@@ -36,6 +38,8 @@ func hubAdd(m map[string]map[*Client]struct{}, name string, c *Client) {
 	set[c] = struct{}{}
 }
 
+// hubDel removes c from the subscribers of name in m, and name once it has
+// none.
 func hubDel(m map[string]map[*Client]struct{}, name string, c *Client) {
 	if set := m[name]; set != nil {
 		delete(set, c)
@@ -45,6 +49,8 @@ func hubDel(m map[string]map[*Client]struct{}, name string, c *Client) {
 	}
 }
 
+// unsubscribeAll removes every channel, pattern and shard channel
+// subscription of c, as when it disconnects.
 func (h *pubsubHub) unsubscribeAll(c *Client) {
 	if c.subCount.Load() == 0 {
 		return
@@ -67,6 +73,8 @@ func (h *pubsubHub) unsubscribeAll(c *Client) {
 	c.nssubs.Store(0)
 }
 
+// encodePush encodes parts as a push message (an array under RESP2) of
+// bulk strings and returns a copy of the bytes.
 func encodePush(proto int, parts ...[]byte) []byte {
 	w := resp.NewWriter(nil, proto)
 	w.WritePushLen(len(parts))
@@ -159,6 +167,8 @@ const (
 	kindShard
 )
 
+// names returns the subscribe and unsubscribe command names of k, as they
+// appear in replies.
 func (k subKind) names() (sub, unsub string) {
 	switch k {
 	case kindPattern:
@@ -169,6 +179,7 @@ func (k subKind) names() (sub, unsub string) {
 	return "subscribe", "unsubscribe"
 }
 
+// subMap returns a pointer to c's subscription set of kind k.
 func (c *Client) subMap(k subKind) *map[string]struct{} {
 	switch k {
 	case kindPattern:
@@ -179,6 +190,7 @@ func (c *Client) subMap(k subKind) *map[string]struct{} {
 	return &c.subs
 }
 
+// hubMap returns the hub's subscriber map of kind k.
 func (h *pubsubHub) hubMap(k subKind) map[string]map[*Client]struct{} {
 	switch k {
 	case kindPattern:
@@ -189,6 +201,8 @@ func (h *pubsubHub) hubMap(k subKind) map[string]map[*Client]struct{} {
 	return h.channels
 }
 
+// updateSubCounts stores c's subscription counts in the atomics that
+// CLIENT LIST and the hot path read.
 func (c *Client) updateSubCounts() {
 	c.nsubs.Store(int32(len(c.subs)))
 	c.npsubs.Store(int32(len(c.psubs)))
@@ -196,6 +210,8 @@ func (c *Client) updateSubCounts() {
 	c.subCount.Store(int32(len(c.subs) + len(c.psubs) + len(c.ssubs)))
 }
 
+// subscribe is SUBSCRIBE, PSUBSCRIBE and SSUBSCRIBE: it adds each named
+// channel or pattern of kind and replies once per name.
 func (c *Ctx) subscribe(kind subKind) {
 	cl := c.client
 	if cl == nil {
@@ -248,6 +264,9 @@ func (c *Ctx) subscribe(kind subKind) {
 	}
 }
 
+// unsubscribe is UNSUBSCRIBE, PUNSUBSCRIBE and SUNSUBSCRIBE: it removes
+// the named subscriptions of kind, or all of them without names, and
+// replies once per name.
 func (c *Ctx) unsubscribe(kind subKind) {
 	cl := c.client
 	if cl == nil {
@@ -296,23 +315,41 @@ func (c *Ctx) unsubscribe(kind subKind) {
 	}
 }
 
-func cmdSubscribe(c *Ctx)    { c.subscribe(kindChannel) }
-func cmdPSubscribe(c *Ctx)   { c.subscribe(kindPattern) }
-func cmdSSubscribe(c *Ctx)   { c.subscribe(kindShard) }
-func cmdUnsubscribe(c *Ctx)  { c.unsubscribe(kindChannel) }
+// cmdSubscribe is SUBSCRIBE channel ...
+func cmdSubscribe(c *Ctx) { c.subscribe(kindChannel) }
+
+// cmdPSubscribe is PSUBSCRIBE pattern ...
+func cmdPSubscribe(c *Ctx) { c.subscribe(kindPattern) }
+
+// cmdSSubscribe is SSUBSCRIBE shardchannel ...
+func cmdSSubscribe(c *Ctx) { c.subscribe(kindShard) }
+
+// cmdUnsubscribe is UNSUBSCRIBE [channel ...].
+func cmdUnsubscribe(c *Ctx) { c.unsubscribe(kindChannel) }
+
+// cmdPUnsubscribe is PUNSUBSCRIBE [pattern ...].
 func cmdPUnsubscribe(c *Ctx) { c.unsubscribe(kindPattern) }
+
+// cmdSUnsubscribe is SUNSUBSCRIBE [shardchannel ...].
 func cmdSUnsubscribe(c *Ctx) { c.unsubscribe(kindShard) }
 
+// cmdPublish is PUBLISH channel message: it delivers message to the
+// channel's and matching patterns' subscribers, replies with how many
+// received it, and propagates the command so replicas deliver it too.
 func cmdPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], false))
-	c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
+// cmdSPublish is SPUBLISH shardchannel message: like PUBLISH, for the
+// shard channel's subscribers only.
 func cmdSPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], true))
-	c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false)
+	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
+// cmdPubsub is PUBSUB CHANNELS, SHARDCHANNELS, NUMSUB, SHARDNUMSUB and
+// NUMPAT.
 func cmdPubsub(c *Ctx) {
 	sub := string(lowerBytes(c.Args[1]))
 	h := c.server.pubsub

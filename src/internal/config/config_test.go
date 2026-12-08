@@ -775,3 +775,47 @@ func TestReplParams_Defaults(t *testing.T) {
 		t.Fatalf("load file: %v, %d", err, d.ReplBacklogTTL.Load())
 	}
 }
+
+// TestReplicaApplyWorkers_Param checks replica-apply-workers: default 1,
+// range 1 to 64, live through CONFIG SET, loaded from a file and written
+// back by CONFIG REWRITE.
+func TestReplicaApplyWorkers_Param(t *testing.T) {
+	c := Default()
+	if got := c.Get("replica-apply-workers"); len(got) != 1 || got[0][1] != "1" {
+		t.Fatalf("CONFIG GET replica-apply-workers = %v, want 1", got)
+	}
+	if c.ReplicaApplyWorkers.Load() != 1 {
+		t.Fatalf("default %d, want 1", c.ReplicaApplyWorkers.Load())
+	}
+	for _, v := range []string{"1", "4", "64"} {
+		if err := c.Set("replica-apply-workers", v, false); err != nil {
+			t.Fatalf("CONFIG SET %s: %v", v, err)
+		}
+		if got := c.Get("replica-apply-workers")[0][1]; got != v {
+			t.Fatalf("after SET %s, GET = %s", v, got)
+		}
+	}
+	for _, bad := range []string{"0", "65", "-1", "x"} {
+		if err := c.Set("replica-apply-workers", bad, false); err == nil {
+			t.Errorf("replica-apply-workers %q accepted", bad)
+		}
+	}
+	if c.ReplicaApplyWorkers.Load() != 64 {
+		t.Fatalf("rejected values changed the setting to %d", c.ReplicaApplyWorkers.Load())
+	}
+	path := writeFile(t, t.TempDir(), "a.conf", "replica-apply-workers 3\n")
+	d := Default()
+	if err := d.LoadFile(path); err != nil || d.ReplicaApplyWorkers.Load() != 3 {
+		t.Fatalf("load file: %v, %d", err, d.ReplicaApplyWorkers.Load())
+	}
+	if err := d.Set("replica-apply-workers", "8", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Rewrite(); err != nil {
+		t.Fatal(err)
+	}
+	e := Default()
+	if err := e.LoadFile(path); err != nil || e.ReplicaApplyWorkers.Load() != 8 {
+		t.Fatalf("after rewrite: %v, %d", err, e.ReplicaApplyWorkers.Load())
+	}
+}

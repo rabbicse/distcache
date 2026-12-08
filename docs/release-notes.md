@@ -25,6 +25,13 @@
   Nagle's algorithm.
 - `WAIT` now returns as soon as the replica's acknowledgement arrives, instead
   of on the next 5 ms poll.
+- A replica reads and parses its master's stream on one goroutine and applies
+  it on another, still in the master's order.
+- New setting `replica-apply-workers` (1 to 64, default 1, live). Above 1 a
+  replica applies single-shard writes on that many per-shard workers. Each
+  key keeps the master's order and the data equals the master's at every
+  batch boundary, but within a batch a reader may see writes to different
+  keys out of order. The default keeps the exact order.
 
 ## 2.0.0
 

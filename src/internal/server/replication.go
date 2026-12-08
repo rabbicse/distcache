@@ -5,6 +5,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
@@ -59,17 +60,41 @@ type replication struct {
 	secondOffset int64
 
 	// replica side
-	replicaMode  atomic.Bool
-	masterHost   string
-	masterPort   string
-	linkUp       atomic.Bool
-	linkState    atomic.Value // string
-	stopCh       chan struct{}
+	replicaMode atomic.Bool
+	masterHost  string
+	masterPort  string
+	linkUp      atomic.Bool
+	linkState   atomic.Value // string
+	stopCh      chan struct{}
+	// linkDone is closed when the link goroutine started with stopCh has
+	// returned, after its applier, reader, workers and ACK goroutine. A new
+	// link waits for it before its PSYNC reads the offset, and REPLICAOF
+	// waits for it before it replies.
+	linkDone     chan struct{}
 	masterOffset atomic.Int64
 	lastIO       atomic.Int64
 	syncing      atomic.Bool
 	masterConn   net.Conn
 	lastPingOut  time.Time
+
+	// fullSyncNeeded makes the next sync with the master a full resync
+	// (PSYNC ? -1). Set when a parallel-apply worker panicked: other
+	// workers may have applied commands past the published offset, so a
+	// partial resync from it would apply them twice. Cleared when a
+	// FULLRESYNC starts.
+	fullSyncNeeded atomic.Bool
+
+	// applyMu is held by the replica's applier (replApplier.apply) from the
+	// first command of a batch until the batch is published, and by
+	// beginSnapshotCut across a snapshot cut that starts a stream consumer,
+	// so the cut never sees a command applied to the dataset but not yet
+	// counted in the offset.
+	// Lock order: applyMu, then the snapshot barrier and shard locks, then
+	// propagator.ioMu and propagator.mu.
+	applyMu sync.Mutex
+	// readTimeout overrides replReadTimeout when non-zero (nanoseconds).
+	// Only tests set it, to see the master link time out in seconds.
+	readTimeout atomic.Int64
 
 	// master side: WAIT parks on ackCh, which notifyAck closes when a
 	// replica acknowledges while ackWaiters > 0.
@@ -78,22 +103,28 @@ type replication struct {
 	ackCh      chan struct{}
 }
 
+// newReplication returns the replication state of s: a master with a fresh
+// replication ID and no history.
 func newReplication(s *Server) *replication {
 	r := &replication{server: s, replID: randomHex(40), secondOffset: -1}
 	r.linkState.Store("none")
 	return r
 }
 
+// randomHex returns n random hexadecimal characters (n/2 random bytes).
 func randomHex(n int) string {
 	b := make([]byte, n/2)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
+// sha1Sum returns the SHA-1 digest of b.
 func sha1Sum(b []byte) [20]byte { return sha1.Sum(b) }
 
+// isReplica reports whether this node follows a master (REPLICAOF host port).
 func (r *replication) isReplica() bool { return r.replicaMode.Load() }
 
+// changeReplID gives this node a new random replication ID.
 func (r *replication) changeReplID() {
 	r.mu.Lock()
 	r.replID = randomHex(40)
@@ -105,14 +136,16 @@ func (r *replication) changeReplID() {
 // replication.backlog like Redis; 0 while there is no replication stream.
 func (r *replication) backlogBytes() int64 {
 	p := r.server.propagator
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if !p.stream.on {
 		return 0
 	}
 	return p.stream.end.Load() - p.stream.first()
 }
 
+// stop ends replication at shutdown: it stops the master link, if any,
+// without waiting for it, and closes every attached replica.
 func (r *replication) stop() {
 	r.mu.Lock()
 	if r.stopCh != nil {
@@ -130,9 +163,9 @@ func (r *replication) stop() {
 // links once it is released.
 func (r *replication) closeReplicas() {
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	reps := p.detachReplicasLocked()
-	p.mu.Unlock()
+	p.unlock()
 	for _, rc := range reps {
 		rc.close()
 	}
@@ -152,8 +185,8 @@ func (r *replication) expireBacklog(now int64) bool {
 	p := r.server.propagator
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	if !p.stream.on || len(p.replicas) > 0 || now-p.noReplicasSince < ttl {
 		return false
 	}
@@ -167,21 +200,28 @@ func (r *replication) expireBacklog(now int64) bool {
 	return true
 }
 
-// cron runs once per second.
+// cron runs once per second. Only a master PINGs its replicas: a replica
+// forwards its master's stream, PINGs included, byte for byte, so that its
+// sub-replicas' offsets stay those of the top-level master (Redis'
+// replicationFeedSlaves returns early on a replica for the same reason).
 func (r *replication) cron() {
 	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
-	p.mu.Lock()
-	if len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
+	p.lock()
+	if !r.isReplica() && len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
 		r.lastPingOut = time.Now()
 		p.appendReplicasLocked(pingFrame)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 }
 
 // ---- master side ----
 
+// cmdReplconf is REPLCONF option value ...: listening-port and the accepted
+// capabilities are recorded or ignored, ACK and FACK record a replica's
+// offset (no reply), and GETACK from the master link is answered with an ACK
+// on that link.
 func cmdReplconf(c *Ctx) {
 	if len(c.Args)%2 != 1 {
 		c.SyntaxErr()
@@ -203,7 +243,7 @@ func cmdReplconf(c *Ctx) {
 			return // no reply to ACK
 		case "getack":
 			if cl.isMaster {
-				c.server.replication.sendAck()
+				c.server.replication.sendAck(cl.conn)
 			}
 			return
 		default:
@@ -214,6 +254,9 @@ func cmdReplconf(c *Ctx) {
 	c.W.WriteOK()
 }
 
+// cmdSync is SYNC and PSYNC replid offset: the connection becomes a replica
+// link, which attachReplica serves with a partial resync from the backlog
+// or a full sync.
 func cmdSync(c *Ctx) {
 	cl := c.client
 	if cl.isMaster || c.inMulti || c.inScript {
@@ -259,7 +302,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	preamble := []byte("+CONTINUE " + id + "\r\n")
-	p.mu.Lock()
+	p.lock()
 	if p.stream.on && off > 0 && (replid == id || (replid == id2 && off <= second)) {
 		// PSYNC offsets are 1-based: off is the first byte wanted.
 		if cur, ok := p.stream.cursorAt(off - 1); ok {
@@ -267,7 +310,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 			rc.sent.Store(cur.pos)
 			rc.preamble = preamble
 			p.addReplicaLocked(rc)
-			p.mu.Unlock()
+			p.unlock()
 			r.mu.Unlock()
 			rc.state.Store("online")
 			close(rc.ready)
@@ -276,7 +319,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 			return
 		}
 	}
-	p.mu.Unlock()
+	p.unlock()
 	r.mu.Unlock()
 	if replid != "?" {
 		s.stats.syncPartialErr.Add(1)
@@ -287,8 +330,9 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	var cutErr error
 	var buf bytes.Buffer
 	err := s.writeSnapshot(&buf, func() {
-		p.mu.Lock()
+		p.lock()
 		p.everActive.Store(true)
+		p.startDrainer()
 		if !p.stream.on {
 			p.stream.reset(p.offset)
 		}
@@ -299,13 +343,13 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 		cur, ok := p.stream.cursorAt(startOff)
 		if !ok {
 			cutErr = fmt.Errorf("replication stream does not hold offset %d (end %d)", startOff, p.stream.end.Load())
-			p.mu.Unlock()
+			p.unlock()
 			return
 		}
 		rc.cur = cur
 		rc.sent.Store(startOff)
 		p.addReplicaLocked(rc)
-		p.mu.Unlock()
+		p.unlock()
 	})
 	if err == nil {
 		err = cutErr
@@ -342,15 +386,16 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	s.log.Info("synchronization with replica succeeded", "replica", rc.c.addr, "bytes", buf.Len())
 }
 
+// removeReplica marks rc dead and detaches it from the propagator.
 func (r *replication) removeReplica(rc *replicaConn) {
 	// Mark it dead first (atomic, no lock): once it is out of p.replicas an
 	// expiry may drop the stream and a full sync may reset it at the same
 	// offset, and a live writer must not follow its old cursor into that.
 	rc.dead.Store(true)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	p.removeReplicaLocked(rc)
-	p.mu.Unlock()
+	p.unlock()
 }
 
 // serveReplica keeps reading REPLCONF ACKs from a replica connection.
@@ -375,7 +420,7 @@ func (r *replication) serveReplica(c *Client) {
 // waitReplicas implements WAIT.
 func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	target := p.offset
 	reps := make([]*replicaConn, 0, len(p.replicas))
 	for rc := range p.replicas {
@@ -384,7 +429,7 @@ func (r *replication) waitReplicas(n int, timeoutMs int64) int {
 	if len(reps) > 0 && target > 0 && p.stream.on {
 		p.appendReplicasLocked(getackFrame)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	p.stream.wake()
 	count := func() int {
 		k := 0
@@ -447,11 +492,23 @@ func (r *replication) notifyAck() {
 
 // ---- replica side ----
 
+// cmdReplicaOf is REPLICAOF (and SLAVEOF) host port, or NO ONE to promote
+// this node to a master. Outside EXEC it replies only once the old master
+// link has stopped.
 func cmdReplicaOf(c *Ctx) {
 	s := c.server
+	// Inside EXEC the transaction may hold shard locks the old link's
+	// applier waits for, so the command does not wait for that link to
+	// stop; a new link still waits before its PSYNC. Nor does a REPLICAOF
+	// that arrives on the master link itself: that link's applier is the
+	// one running it, so waiting for the link would wait for itself.
+	wait := !c.inMulti && !c.isMaster
+	// A REPLICAOF from the master link acts only while that link is the
+	// current one (promote and startReplica check under r.mu).
+	from := c.client.linkStop
 	if c.Is(1, "no") && c.Is(2, "one") {
 		if s.replication.isReplica() {
-			s.replication.promote()
+			s.replication.promote(wait, from)
 		}
 		c.W.WriteOK()
 		return
@@ -460,7 +517,7 @@ func cmdReplicaOf(c *Ctx) {
 		c.Err("ERR Invalid master port")
 		return
 	}
-	s.replication.startReplica(c.Arg(1), c.Arg(2))
+	s.replication.startReplica(c.Arg(1), c.Arg(2), wait, from)
 	c.W.WriteSimple("OK")
 }
 
@@ -469,8 +526,25 @@ func cmdReplicaOf(c *Ctx) {
 // repl-backlog-ttl clock restarts, as in Redis replicationUnsetMaster:
 // otherwise a node whose last replica left long ago would free its backlog,
 // and replid2 with it, at the next cron tick.
-func (r *replication) promote() {
+//
+// With wait, promote first waits, outside r.mu, for the master link to stop
+// (at most the batch its applier is on), so nothing from the old master is
+// applied after the caller replies, and replid2's offset covers everything
+// applied. Without wait (REPLICAOF inside EXEC) the link may still apply
+// that batch afterwards; secondOffset is then lower than it could be, which
+// only makes a sibling's PSYNC fall back to a full resync sooner. If another
+// REPLICAOF started a new link meanwhile, that one wins and promote does
+// nothing more.
+//
+// from is the stop channel of the link a REPLICAOF arrived on, or nil for a
+// command from a user. If it is no longer the current link's (r.stopCh), the
+// master that sent it was already replaced, and promote does nothing.
+func (r *replication) promote(wait bool, from chan struct{}) {
 	r.mu.Lock()
+	if from != nil && r.stopCh != from {
+		r.mu.Unlock()
+		return
+	}
 	if r.stopCh != nil {
 		close(r.stopCh)
 		r.stopCh = nil
@@ -478,46 +552,85 @@ func (r *replication) promote() {
 	if r.masterConn != nil {
 		_ = r.masterConn.Close() // best-effort: cleanup after failure or teardown
 	}
+	if done := r.linkDone; wait && done != nil {
+		r.mu.Unlock()
+		<-done
+		r.mu.Lock()
+		if r.stopCh != nil || !r.replicaMode.Load() {
+			// A new link started, or a concurrent REPLICAOF NO ONE
+			// already promoted: promoting again would replace replid2
+			// with that promotion's id.
+			r.mu.Unlock()
+			return
+		}
+	}
 	r.replID2 = r.replID
 	r.secondOffset = r.server.propagator.offsetValue() + 1
 	r.replID = randomHex(40)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	p.noReplicasSince = time.Now().Unix()
-	p.mu.Unlock()
+	p.unlock()
+	r.replicaMode.Store(false) // under r.mu: the recheck above reads it
 	r.mu.Unlock()
-	r.replicaMode.Store(false)
 	r.linkUp.Store(false)
 	r.server.log.Info("MASTER MODE enabled")
 }
 
+// offsetValue returns the replication offset under the propagator lock.
 func (p *propagator) offsetValue() int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock()
+	defer p.unlock()
 	return p.offset
 }
 
-func (r *replication) startReplica(host, port string) {
+// startReplica makes this node a replica of host:port: it stops the current
+// master link, if any, and starts a new one. The new link waits for the old
+// one to return before it dials, so its PSYNC offset counts everything the
+// old applier applied and nothing is applied twice. With wait, startReplica
+// itself also waits for the old link (at most the batch its applier is on)
+// before it returns.
+//
+// from is as in promote: a REPLICAOF from a replaced master link is ignored.
+func (r *replication) startReplica(host, port string, wait bool, from chan struct{}) {
 	r.mu.Lock()
+	if from != nil && r.stopCh != from {
+		r.mu.Unlock()
+		return
+	}
 	if r.stopCh != nil {
 		close(r.stopCh)
 	}
 	if r.masterConn != nil {
 		_ = r.masterConn.Close() // best-effort: cleanup after failure or teardown
 	}
-	stop := make(chan struct{})
-	r.stopCh = stop
+	prev := r.linkDone
+	stop, done := make(chan struct{}), make(chan struct{})
+	r.stopCh, r.linkDone = stop, done
 	r.masterHost, r.masterPort = host, port
-	r.mu.Unlock()
+	// Under r.mu, so the last REPLICAOF to take it decides the role: a
+	// promote that runs while this one waits for prev is not undone.
 	r.replicaMode.Store(true)
 	r.linkUp.Store(false)
 	r.linkState.Store("connect")
+	r.mu.Unlock()
+	if wait && prev != nil {
+		<-prev
+	}
 	// Disconnect our own replicas: they must resync with the new history.
 	r.closeReplicas()
 	r.server.log.Info("connecting to MASTER", "host", host, "port", port)
-	go r.linkLoop(host, port, stop)
+	go func() {
+		defer close(done)
+		if prev != nil {
+			<-prev
+		}
+		r.linkLoop(host, port, stop)
+	}()
 }
 
+// linkLoop keeps a master link to host:port: it runs syncOnce, and retries
+// a second after each failure, until stop is closed.
 func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 	for {
 		select {
@@ -544,6 +657,8 @@ func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 	}
 }
 
+// sendCmd writes args as a command on conn and returns the reply line read
+// from br (handshake use only).
 func (r *replication) sendCmd(conn net.Conn, br *resp.Reader, args ...string) (string, error) {
 	if _, err := conn.Write(resp.AppendCommandStrings(nil, args...)); err != nil {
 		return "", err
@@ -585,9 +700,23 @@ func (r *replication) syncOnce(host, port string, stop chan struct{}) (err error
 }
 
 // syncWithMaster dials the master at host:port and runs the replication
-// protocol on that connection until it fails or stop is closed.
+// protocol on that connection until it fails or stop is closed. Closing stop
+// also cancels the dial, so REPLICAOF, which waits for the old link, does
+// not wait out the dial timeout of an unreachable master.
 func (r *replication) syncWithMaster(host, port string, stop chan struct{}) error {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 5*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	dialed := make(chan struct{})
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-dialed:
+		}
+	}()
+	d := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	close(dialed)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -615,7 +744,8 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	}()
 	r.linkState.Store("handshake")
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-	br := resp.NewReader(conn, 64*1024)
+	lr := &linkReader{r: conn}
+	br := resp.NewReader(lr, replReadBufSize)
 	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
 	br.MaxMultiBulk = resp.DefaultMaxMultiBulk
 	if pass := r.server.cfg.MasterAuth(); pass != "" {
@@ -645,7 +775,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	r.mu.Unlock()
 	cachedOff := r.server.propagator.offsetValue()
 	psyncID, psyncOff := "?", "-1"
-	if r.masterOffset.Load() > 0 || cachedOff > 0 {
+	if (r.masterOffset.Load() > 0 || cachedOff > 0) && !r.fullSyncNeeded.Load() {
 		psyncID = cachedID
 		psyncOff = strconv.FormatInt(cachedOff+1, 10)
 	}
@@ -665,6 +795,9 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		// The dataset is about to be replaced: whatever happens next, our
 		// old history no longer describes it.
 		r.discardHistory()
+		// From here a failed load retries with PSYNC ? -1 anyway, since
+		// discardHistory reset the offset.
+		r.fullSyncNeeded.Store(false)
 		hdr, err := br.ReadLine()
 		if err != nil {
 			return err
@@ -684,14 +817,14 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		p := r.server.propagator
 		// A sub-replica that attached during the load follows the old
 		// stream: close it before the stream restarts at off.
-		p.mu.Lock()
+		p.lock()
 		reps := p.detachReplicasLocked()
 		p.offset = off
 		p.lastDB = -1
 		if p.stream.on {
 			p.stream.reset(off)
 		}
-		p.mu.Unlock()
+		p.unlock()
 		for _, rc := range reps {
 			rc.close()
 		}
@@ -718,7 +851,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	r.linkState.Store("connected")
 	r.lastIO.Store(time.Now().Unix())
 	_ = conn.SetDeadline(time.Time{})
-	return r.streamFromMaster(conn, br, stop)
+	return r.streamFromMaster(conn, br, lr, stop)
 }
 
 // receiveFullSync reads a full-sync payload announced by the bulk header hdr
@@ -816,14 +949,14 @@ func (r *replication) discardHistory() {
 	r.mu.Unlock()
 	r.masterOffset.Store(0)
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	reps := p.detachReplicasLocked()
 	p.offset = 0
 	p.lastDB = -1
 	if p.stream.on {
 		p.stream.reset(0)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	for _, rc := range reps {
 		rc.close()
 	}
@@ -850,37 +983,122 @@ func (r *replication) rewriteAOFAfterSync() error {
 	return nil
 }
 
+// ackMu serializes the REPLCONF ACK writes of a link's ACK goroutine and
+// its applier (GETACK).
 var ackMu sync.Mutex
 
-func (r *replication) sendAck() {
-	r.mu.Lock()
-	conn := r.masterConn
-	r.mu.Unlock()
+// sendAck writes REPLCONF ACK <offset> on conn, the connection of the master
+// link the caller belongs to, never the current r.masterConn: a link that
+// is stopping must not acknowledge on its successor's connection. The write
+// has a deadline of linkTimeout (replReadTimeout, 60 s, unless a test
+// overrides it), the same bound the link allows a silent master, so a master
+// that stopped reading cannot hold the link's teardown, which waits for the
+// ACK goroutine. Errors are ignored: the read side ends a dead link.
+func (r *replication) sendAck(conn net.Conn) {
 	if conn == nil || !r.linkUp.Load() {
 		return
 	}
 	off := r.server.propagator.offsetValue()
 	ackMu.Lock()
+	_ = conn.SetWriteDeadline(time.Now().Add(r.linkTimeout()))
 	_, _ = conn.Write(resp.AppendCommandStrings(nil, "REPLCONF", "ACK", strconv.FormatInt(off, 10)))
 	ackMu.Unlock()
 }
 
-func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan struct{}) error {
-	s := r.server
-	mc := &Client{s: s, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
+// Replica read side of the master link.
+const (
+	// replReadBufSize is the replica's read buffer on the master link. One
+	// buffer's worth of commands is applied and published as one batch.
+	replReadBufSize = 256 << 10
+	// replReadTimeout is how long the replica waits for anything (commands
+	// or the master's PINGs) from its master before it drops the link.
+	replReadTimeout = 60 * time.Second
+)
+
+// linkTimeout returns how long the replica waits for input from its master
+// before it drops the link: replReadTimeout unless a test overrides it.
+func (r *replication) linkTimeout() time.Duration {
+	if d := r.readTimeout.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return replReadTimeout
+}
+
+// linkReader is the replica's reader on the master link. It counts the
+// network reads it starts and finishes, so the ACK goroutine can tell
+// whether the stream reader is waiting for the master (an odd count) and
+// whether input arrived since it last looked, without a clock read or a
+// deadline update per read or per command.
+type linkReader struct {
+	r io.Reader
+	// reads is incremented when a read starts and again when it returns.
+	reads atomic.Uint64
+}
+
+// Read reads from the connection, counting the read's start and end.
+func (lr *linkReader) Read(b []byte) (int, error) {
+	lr.reads.Add(1)
+	n, err := lr.r.Read(b)
+	lr.reads.Add(1)
+	return n, err
+}
+
+// Command names the replica's stream reader and applier compare against
+// without allocating.
+var (
+	bPing     = []byte("PING")
+	bReplconf = []byte("REPLCONF")
+	bGetack   = []byte("GETACK")
+)
+
+// newMasterClient returns a client that runs commands from the master on
+// conn: authenticated, flagged isMaster, with a reply writer that discards
+// and no reader, since the stream is read on another goroutine and nothing
+// on the apply path may touch it. The applier and each parallel-apply worker
+// have their own.
+func (r *replication) newMasterClient(conn net.Conn) *Client {
+	mc := &Client{s: r.server, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
 	mc.writer = resp.NewWriter(nil, 2)
-	mc.reader = br
 	mc.name.Store("")
 	mc.libName.Store("")
 	mc.libVer.Store("")
 	mc.setLastCmd("")
 	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
-	ackStop := make(chan struct{})
-	defer close(ackStop)
+	return mc
+}
+
+// streamFromMaster applies the master's command stream until the link fails
+// or stop is closed (which closes conn). A reader goroutine (readStream)
+// parses the stream into batches and an applier on this goroutine
+// (replApplier) applies them in master order, publishing each with one
+// feedApplied call; see replapply.go. The batches are those the loop has
+// always had, so offsets, ACKs and the forwarded bytes do not change. When
+// the applier returns, after the reader's error or a panic that syncOnce
+// recovers, the commands already applied are published (a partial resync
+// must not resend them), applyMu is released, and the reader and the ACK
+// goroutine and the parallel-apply workers have exited before
+// streamFromMaster returns.
+//
+// The read deadline is kept by the 1 Hz ACK goroutine from lr's read count
+// and the applier's batch count: it is pushed forward while no read is in
+// progress (the reader is parsing or waiting for a free batch), while input
+// keeps arriving, and while the applier is busy or has been since the last
+// tick (however long one command or batch takes), and left alone while one
+// read waits with nothing left to apply, so the link drops only after
+// linkTimeout without input from the master.
+func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkReader, stop chan struct{}) error {
+	mc := r.newMasterClient(conn)
+	mc.linkStop = stop
+	pl := newReplPipeline()
+	timeout := r.linkTimeout()
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	ackStop, ackDone := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(ackDone)
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
+		seen, seenApply := lr.reads.Load(), pl.applying.Load()
 		for {
 			select {
 			case <-ackStop:
@@ -888,48 +1106,45 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, stop chan
 			case <-stop:
 				return
 			case <-t.C:
-				r.sendAck()
+				r.sendAck(conn)
+				// Re-arm unless the same read has been waiting since the
+				// last tick with nothing applied meanwhile: an even read
+				// count means no read is in progress, a changed one that
+				// input arrived, an odd or changed batch count that the
+				// replica is (or was) behind on its own. A waiting read is
+				// armed at most a tick after the applier went idle, so a
+				// silent master still times out.
+				n, a := lr.reads.Load(), pl.applying.Load()
+				if n%2 == 0 || n != seen || a%2 == 1 || a != seenApply {
+					seen, seenApply = n, a
+					_ = conn.SetReadDeadline(time.Now().Add(timeout))
+				}
 			}
 		}
 	}()
-	for {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		args, err := br.ReadCommand()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return errors.New("master closed the connection")
-			}
-			return err
+	go r.readStream(pl, br)
+	ap := &replApplier{r: r, mc: mc, pl: pl, stop: stop}
+	defer func() {
+		if ap.b != nil {
+			ap.publish()
 		}
-		if len(args) == 0 { // blank line or empty multibulk
-			continue
-		}
-		r.lastIO.Store(time.Now().Unix())
-		raw := resp.AppendCommand(nil, args...)
-		name := strings.ToLower(string(args[0]))
-		selectDB := -1
-		if name == "select" && len(args) == 2 {
-			if n, ok := parseInt(args[1]); ok {
-				selectDB = int(n)
-			}
-		}
-		if name == "replconf" {
-			// GETACK must account for its own bytes before replying.
-			s.propagator.feedRaw(raw, -1)
-			if len(args) >= 2 && strings.EqualFold(string(args[1]), "getack") {
-				r.sendAck()
-			}
-			continue
-		}
-		if name != "ping" {
-			s.processCommand(mc, args)
-			mc.writer.Reset()
-		}
-		s.propagator.feedRaw(raw, selectDB)
-		r.masterOffset.Store(s.propagator.offsetValue())
-	}
+		// The workers are idle here: the applier waits for them before
+		// it runs anything itself, returns or panics.
+		ap.stopWorkers()
+		// Stop the reader: it returns once it sees quit, or once its
+		// pending read fails on the expired deadline. The ACK goroutine
+		// goes first so it cannot re-arm that deadline.
+		close(pl.quit)
+		close(ackStop)
+		<-ackDone
+		_ = conn.SetReadDeadline(time.Unix(1, 0))
+		<-pl.done
+	}()
+	return ap.run()
 }
 
+// writeRole writes the ROLE reply: the master link's state and offset on a
+// replica, the offset and attached replicas on a master.
 func (r *replication) writeRole(c *Ctx) {
 	if r.isReplica() {
 		state := r.linkState.Load().(string)
@@ -943,13 +1158,13 @@ func (r *replication) writeRole(c *Ctx) {
 		return
 	}
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	off := p.offset
 	var reps []*replicaConn
 	for rc := range p.replicas {
 		reps = append(reps, rc)
 	}
-	p.mu.Unlock()
+	p.unlock()
 	c.W.WriteArrayLen(3)
 	c.W.WriteBulkString("master")
 	c.W.WriteInt(off)
@@ -963,11 +1178,12 @@ func (r *replication) writeRole(c *Ctx) {
 	}
 }
 
+// infoSection returns INFO's # Replication section.
 func (r *replication) infoSection() string {
 	var b strings.Builder
 	b.WriteString("# Replication\r\n")
 	p := r.server.propagator
-	p.mu.Lock()
+	p.lock()
 	off := p.offset
 	var reps []*replicaConn
 	for rc := range p.replicas {
@@ -980,7 +1196,7 @@ func (r *replication) infoSection() string {
 		blHist = p.stream.end.Load() - p.stream.first()
 		blSize = p.backlogLimit()
 	}
-	p.mu.Unlock()
+	p.unlock()
 	r.mu.Lock()
 	id, id2, second := r.replID, r.replID2, r.secondOffset
 	r.mu.Unlock()

@@ -99,3 +99,4 @@ fuzz:
 	go test -run '^$$' -fuzz '^FuzzReplicaSync$$' -fuzztime $(FUZZTIME) ./src/internal/server
 	go test -run '^$$' -fuzz '^FuzzReadValue$$' -fuzztime $(FUZZTIME) ./src/internal/resp
 	go test -run '^$$' -fuzz '^FuzzReadCommand$$' -fuzztime $(FUZZTIME) ./src/internal/resp
+	go test -run '^$$' -fuzz '^FuzzReadCommand_BufferedMatchesStreamed$$' -fuzztime $(FUZZTIME) ./src/internal/resp

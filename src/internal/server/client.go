@@ -62,7 +62,10 @@ type Client struct {
 	pushCh chan []byte
 	dead   bool
 
-	isMaster  bool
+	isMaster bool
+	// linkStop, on a master client, is its link's stop channel: REPLICAOF
+	// from that master acts only while it is still the current link's.
+	linkStop  chan struct{}
 	isReplica bool
 	isMonitor bool
 	// monitorHidden keeps this client's commands out of MONITOR (set for
@@ -76,6 +79,12 @@ type Client struct {
 	blockedNow      atomic.Bool
 	unblockCh       chan int
 	replyMode       int
+	// ackTarget is the propagator ack target of this client's latest pushed
+	// write (see propagator.ackGate); 0 before any. Replies wait for it, so
+	// a write is acknowledged only once its AOF bytes (and those of every
+	// write pushed before it) are in the kernel; a read reply does not wait
+	// for the AOF bytes of other clients' writes it returns.
+	ackTarget       atomic.Int64
 	noEvict         bool
 	noTouch         bool
 	addr, laddr     string
@@ -127,7 +136,7 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
 	c.writer.Mu = &c.writeMu
 	c.writer.Meter = c
-	c.writer.AckGate = s.propagator.ackGate
+	c.writer.AckGate = c.ackGate
 	c.reader.MaxBulkLen = s.cfg.ProtoMaxBulkLen.Load()
 	c.name.Store("")
 	c.libName.Store("")
@@ -510,4 +519,19 @@ func (c *Client) info() string {
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
 		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+}
+
+// ackGate is the client writer's resp.Writer.AckGate: the propagator's
+// ackGate with this client's ack target.
+func (c *Client) ackGate(wait bool) bool {
+	return c.s.propagator.ackGate(c.ackTarget.Load(), wait)
+}
+
+// noteAckTarget records target, propagate's result for a write this client
+// ran, as its ack target, so its next reply waits until that write is
+// drained. A zero target (nothing pushed) or a nil client changes nothing.
+func (c *Client) noteAckTarget(target int64) {
+	if c != nil && target > 0 {
+		c.ackTarget.Store(target)
+	}
 }

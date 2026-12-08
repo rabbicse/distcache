@@ -412,3 +412,18 @@ func TestKeyspace_LockWaitRecordedOnlyWhenContended(t *testing.T) {
 		t.Errorf("contended wait: got %v, want >= 15ms", got)
 	}
 }
+
+// TestShardOfBytes_MatchesShardOf checks that a key's shard is the same
+// whether it is given as bytes or as a string.
+func TestShardOfBytes_MatchesShardOf(t *testing.T) {
+	ks := New(256, 1)
+	for i := range 1000 {
+		k := fmt.Sprintf("key-%d", i)
+		if got, want := ks.ShardOfBytes([]byte(k)), ks.ShardOf(k); got != want {
+			t.Fatalf("ShardOfBytes(%q) = %d, ShardOf = %d", k, got, want)
+		}
+	}
+	if got, want := ks.ShardOfBytes(nil), ks.ShardOf(""); got != want {
+		t.Fatalf("empty key: ShardOfBytes %d, ShardOf %d", got, want)
+	}
+}

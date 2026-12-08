@@ -278,6 +278,8 @@ three rounds, medians. All server containers shared four hardware threads
 the other four, so every setup had the same CPU budget. The numbers show
 how each setup uses one machine's CPUs, not what separate machines would do.
 `redis-benchmark` drove every variant because it can talk to Redis Cluster.
+Setting `REPLICA_CPUS` puts the replicas on their own CPUs instead, with the
+master alone on `SERVER_CPUS`; the tables here used the default, shared CPUs.
 Raw output:
 [2026-12-02-linux-i7-4790-multi-node.md](../bench/results/2026-12-02-linux-i7-4790-multi-node.md).
 
@@ -598,6 +600,215 @@ The microbenchmark of the propagation call alone (no sockets) on this
 machine: 171 ns with no readers, 210 ns with 1, 268 ns with 2, 289 ns with
 4 and 327 ns with 8 (medians of 5). Cost grows with readers but far slower
 than one copy per replica.
+
+## Replica fan-out phases 2 and 4 (2026-12-08)
+
+Phase 2 changed how a replica applies its master's stream. It counts the
+bytes it reads instead of re-encoding each command (b267050). It reads and
+parses on one goroutine and applies on another (1b97e32). A new setting,
+`replica-apply-workers` (1 to 64, default 1), applies single-key writes on
+per-shard workers (ec1dd15). Phase 4 changed the master. A write no longer
+takes the propagation lock while it holds its shard locks. It pushes its
+encoded unit onto a lock-free stack, and whoever holds the lock drains the
+stack (319a850). An `ackGate` holds the reply to a write until its AOF bytes
+reach the kernel with `appendfsync everysec` or `no`. A fix wave then stopped
+the old applier before a master switch or promotion (ff9e3f5) and took the
+inline `appendfsync always` path only with an open AOF (8b3a309).
+
+The setup is the same Linux box, image and Redis as phase 1. Three builds were
+measured: 1bcde0a is phase 1 ("old"), ae28e21 is phases 2 and 4 before the fix
+wave ("new"), and 2ba3dcf is the branch head after it ("fixed"). Most checks
+ran on ae28e21. T2, T5, T7 and the `everysec` check were run again on 2ba3dcf.
+Other projects' containers were running on the host. Its 1-minute load
+average was 0.39 to 8.88 across the runs. Raw output:
+[2026-12-08-linux-i7-4790-replica-phase2.md](../bench/results/2026-12-08-linux-i7-4790-replica-phase2.md).
+
+| Check | Target | Measured | Result |
+|---|---|---|---|
+| No replicas, AOF off, 12 cells (ae28e21) | at least 0.97 times old | 1.00 to 1.04 times | pass |
+| No replicas, `appendfsync everysec` (ae28e21) | at least 0.97 times old | 0.956 to 1.04 times; P16 c50 `SET` 0.956 | **fail** |
+| Same, rerun (2ba3dcf) | at least 0.97 times old | 0.975 to 1.06 times | pass |
+| Microbenchmarks (ae28e21) | allocs/op unchanged, ns/op within 5% | allocs/op equal or lower everywhere; ns/op within +4.2% except storage `BenchmarkSet`, +46.7% in one run and −0.5% in a ×10 rerun | pass |
+| T2: `SET` P16 with 1 and 4 null replicas (2ba3dcf) | at least 90% of no replicas | 82.9% and 77.2% | **fail** |
+| T3: `SET` P16 p99, 2 and 4 replicas, shared CPUs (ae28e21) | at most 1.5 times no replicas | 3.81 and 6.76 times (1 worker); 4.07 and 6.72 (4 workers) | **fail** |
+| T3, replicas on their own CPUs (ae28e21) | at most 1.5 times no replicas | 1.23 and 1.07 times (1 worker); 1.20 and 1.11 (4 workers) | pass |
+| T5: replica apply rate, 4 CPUs, 4 workers (ae28e21) | at least 2 times phase 1 on the same CPUs | 2.79 times | pass |
+| T5: same, 1 worker, the default (ae28e21) | at least 2 times phase 1 on the same CPUs | 1.80 times | **fail** |
+| T6: catch-up after a burst, shared CPUs (ae28e21) | at most Redis + 2 ms | 1 worker: 6 against 6 ms (2 replicas), 12 against 12 ms (4); 4 workers: 6 against 6 ms, 15 against 12 ms | pass with 1 worker; **fail** with 4 workers at 4 replicas |
+| T6, replicas on their own CPUs (ae28e21) | at most Redis + 2 ms | 1 worker: 252 against 8 ms, 5,273 against 2,521 ms; 4 workers: 521 against 6 ms, 6,022 against 2,312 ms | **fail** |
+| T7: one of 4 replicas paused, behaviour (ae28e21, 2ba3dcf) | it is dropped and the others keep up | dropped; the other 3 at the master's offset; it resynced after `SIGCONT` | pass |
+| T7: master memory added by the paused replica (ae28e21) | at most 281.6 MiB (256 MiB hard limit + 10%) | 296.3 MiB, one round | **fail** |
+| Same (2ba3dcf) | at most 281.6 MiB | 220.7 and 228.6 MiB, two rounds | pass |
+| Crash and replication e2e, 3 times (ae28e21) | every acknowledged write kept | all passed; `TestPartialResyncAfterReplicaRestart` skipped itself each time (known bug B27) | pass |
+| T1: DistCache at least Redis, shared CPUs (ae28e21) | reported only | P16: 0.66 and 0.68 times Redis; P1: 0.99 and 0.88 times (2 and 4 replicas, 1 worker) | reported |
+
+T1, T3 and T6 ran only on ae28e21. The fix wave changed the replica's apply
+code. The T5 rerun shows that 2ba3dcf applies at the same rate. The crash
+tests and the AOF-off comparison were not rerun on 2ba3dcf.
+
+`SET` on the master, pipeline 16, median of three runs. Each cell is
+DistCache / Redis from the same session. "Shared": the replicas use the
+master's CPUs 0,1,4,5. "Split": master on CPUs 0,4, replicas on 1,5.
+
+| CPUs, nodes | old | new, 1 worker | new, 4 workers |
+|---|---:|---:|---:|
+| shared, 1 (no replicas) | 999,500 / 888,494 | 1,142,204 / 888,494 | 1,142,204 / 888,494 |
+| shared, 3 (2 replicas) | 470,478 / 615,006 | 444,247 / 665,779 | 420,787 / 614,817 |
+| shared, 5 (4 replicas) | 210,349 / 420,433 | 275,596 / 399,521 | 266,383 / 420,345 |
+| split, 1 | 533,191 / 888,494 | 571,265 / 799,680 | 600,420 / 799,680 |
+| split, 3 | 499,875 / 666,222 | 470,478 / 666,001 | 470,478 / 666,001 |
+| split, 5 | 499,750 / 614,817 | 499,875 / 666,001 | 499,875 / 614,817 |
+
+`SET` pipeline 1, same layout:
+
+| CPUs, nodes | old | new, 1 worker | new, 4 workers |
+|---|---:|---:|---:|
+| shared, 1 | 145,402 / 133,289 | 145,402 / 133,289 | 133,289 / 123,039 |
+| shared, 3 | 114,253 / 114,253 | 114,220 / 114,253 | 106,638 / 106,638 |
+| shared, 5 | 94,096 / 106,638 | 94,096 / 106,638 | 94,096 / 106,610 |
+| split, 1 | 106,638 / 133,289 | 106,638 / 133,289 | 106,638 / 133,289 |
+| split, 3 | 84,193 / 114,253 | 84,193 / 114,220 | 79,984 / 123,039 |
+| split, 5 | 79,984 / 106,638 | 79,984 / 114,253 | 80,000 / 114,253 |
+
+With 4 replicas on shared CPUs the new build is 1.31 times old at P16. With
+2 replicas it is lower than old: 444,247 against 470,478 (0.944 times). The
+P16 runs are 2,000,000 `SET`s and end on the 250 ms tick described in phase
+1: 4.502 s against 4.251 s, one step apart.
+
+`SET` pipeline 16 p99 on the master, ms, median of the three runs' p99, and
+the ratio to the same build's 1-node p99:
+
+| CPUs, nodes | old | new, 1 worker | new, 4 workers |
+|---|---:|---:|---:|
+| shared, 1 | 3.343 | 3.135 | 3.143 |
+| shared, 3 | 10.975 (3.28×) | 11.967 (3.81×) | 12.815 (4.07×) |
+| shared, 5 | 24.895 (7.44×) | 21.215 (6.76×) | 21.151 (6.72×) |
+| split, 1 | 6.255 | 5.791 | 5.679 |
+| split, 3 | 6.463 (1.03×) | 7.135 (1.23×) | 6.855 (1.20×) |
+| split, 5 | 6.135 (0.98×) | 6.199 (1.07×) | 6.311 (1.11×) |
+
+Catch-up after the burst, ms, median of three, DistCache / Redis:
+
+| CPUs, nodes | old | new, 1 worker | new, 4 workers |
+|---|---:|---:|---:|
+| shared, 3 | 2,241 / 6 | 6 / 6 | 6 / 6 |
+| shared, 5 | 449 / 12 | 12 / 12 | 15 / 12 |
+| split, 3 | 3,391 / 7 | 252 / 8 | 521 / 6 |
+| split, 5 | 11,533 / 2,326 | 5,273 / 2,521 | 6,022 / 2,312 |
+
+Null replicas (T2), 10,000,000 `SET`s per run, pipeline 16, 50 clients,
+median of three runs, ratio to the same build's 0-replica rate, and master
+CPU per `SET`:
+
+| Null replicas | old (1bcde0a) | new (ae28e21) | fixed (2ba3dcf) |
+|---|---:|---:|---:|
+| 0 | 1,080,964, 1.000, 3.619 µs | 1,142,726, 1.000, 3.368 µs | 1,176,332, 1.000, 3.340 µs |
+| 1 | 930,146, 0.860, 4.211 µs | 974,849, 0.853, 4.053 µs | 975,419, 0.829, 4.047 µs |
+| 4 | 850,919, 0.787, 4.540 µs | 888,810, 0.777, 4.360 µs | 908,926, 0.772, 4.357 µs |
+
+Replica apply probe (T5), `SET`s applied per second by one replica, median
+of three runs, old and new alternating in one session:
+
+| Replica CPUs, workers | old (1bcde0a) | new (ae28e21) | new / old |
+|---|---:|---:|---:|
+| 1 CPU, 1 worker | 530,631 | 873,025 | 1.64 |
+| 4 CPUs, 1 worker | 579,763 | 1,048,364 | 1.80 |
+| 4 CPUs, 4 workers | 579,763 (phase 1 has no workers) | 1,619,803 | 2.79 |
+
+The 2.79 is the median of the three 4-CPU, 4-worker runs on ae28e21
+(1,619,803) divided by the median of the three 4-CPU runs on 1bcde0a
+(579,763). Redis's replica applied 1,444,470 to 1,521,921 `SET`s a second in
+the same runs. In the rerun, 2ba3dcf applied 873,673 (1 CPU) and 1,628,841
+(4 CPUs, 4 workers) against ae28e21's 875,803 and 1,629,787 in that session.
+
+**Why the checks fail.**
+
+- *Null replicas, 77%.* The master is out of CPU. With 0, 1 and 4 null
+  replicas it used 3.92, 3.94 and 3.96 of its 4 CPUs (CPU time over run
+  time). A `SET` costs 3.340, 4.047 and 4.357 µs of master CPU. The CPU
+  ratios, 0.825 and 0.766, are within 1% of the throughput ratios, 0.829
+  and 0.772. In the CPU profile of the 4-replica run, `propagate` (encoding
+  and pushing each unit) is 10.15% cumulative and the replica writers
+  (`writev` to the replica sockets) 8.99%. The mutex profile recorded
+  1.06 s of lock waiting in total, from the server's start to the end of
+  the CPU profile. Unlocks of the propagation lock account for 26.98% of
+  it and shard-lock unlocks for 70.26%. That is still above the 10%
+  share the design's gate (§6.9) used. But waiting does not use CPU, and the
+  CPUs were full. The remaining gap is the CPU the master spends encoding
+  the stream and writing it to replica sockets. These runs end on
+  `redis-benchmark`'s 250 ms tick, a step of 2 to 3% at this length. The
+  0-replica rate of ae28e21 (1,142,726) and 2ba3dcf (1,176,332) differ by
+  exactly one step, which is why ae28e21's ratios look better.
+- *p99 with shared CPUs, 3.8 and 6.8 times.* It barely moved from phase 1:
+  10.975 to 11.967 ms with 2 replicas, 24.895 to 21.215 ms with 4. With the
+  replicas on their own CPUs the same build stays within 1.23 times. This
+  points to the replicas competing with the master for its CPUs. The split
+  ratio starts from a higher 0-replica p99, though: 5.791 ms, against
+  3.135 ms, because the master has only 2 CPUs there.
+- *Apply rate with 1 worker, 1.80 times.* A replica with the default
+  setting applies 1,048,364 `SET`s a second on 4 CPUs. The 2 times needs
+  `replica-apply-workers` above 1.
+- *Catch-up with split CPUs.* With shared CPUs, the replicas now finish
+  with Redis's: 6 against 6 ms and 12 against 12 ms with 1 worker. Phase 1
+  took 2,241 and 449 ms in this session. With split CPUs they do not: 252 ms
+  (runs 7, 252 and 291) and 5,273 ms. With 4 replicas on CPUs 1 and 5, Redis
+  falls behind too, by 2,521 ms. The apply probe gives one replica 873,025
+  `SET`s a second on one CPU. That is above the master's 470,478 with 2
+  replicas, so the probe rate alone does not explain the split result. These
+  files do not show the cause; it was not investigated. With only CPUs 1 and
+  5 for the replicas, 4 workers made catch-up slower, not faster (521 and
+  6,022 ms).
+- *Catch-up with shared CPUs, 4 workers, 4 replicas: 15 against 12 ms.*
+  The runs were 12, 15 and 15 ms; Redis's were 12, 12 and 18 ms. It misses
+  the target by 1 ms.
+- *`everysec`, 0.956 on ae28e21.* The P16 c50 `SET` cell's five runs were
+  918, 927, 1,040, 1,060 and 1,071 thousand. On 2ba3dcf the same cell came
+  out at 0.987 and every cell at 0.975 or more. The files cannot tell
+  whether the fix wave or run-to-run noise moved it.
+- *Paused replica memory, 296.3 MiB on ae28e21.* That build had one round.
+  Its paused run grew by 442.6 MB and its control by 131.9 MB. On 2ba3dcf
+  the paused runs grew by 342.7 and 360.3 MB and the controls by 111.4 and
+  120.6 MB. The files do not show whether a code change or variation between
+  runs made the difference. Note on units: phase 1's 260 and 258 "MB" were
+  decimal megabytes (247.6 and 246.3 MiB). They pass in either unit.
+
+**`replica-apply-workers` above 1 changes the ordering guarantee.** With the
+default, 1, a replica applies commands in exactly the master's order, as
+Redis does. With more workers, each key (each shard) still changes in the
+master's order. Across shards, within one batch of at most 256 KiB of
+stream, a client reading the replica may see a later write before an
+earlier one. At every batch boundary the replica's data equals the master's
+at that offset. Offsets, `WAIT`, the replica's own replicas and its AOF see
+only whole batches. The [deployment guide](guides/03-deployment.md) lists
+what this means for readers of the replica.
+
+**`WAIT`.** `SET` then `WAIT 1 0` on one connection, 20,000 times, ae28e21,
+microseconds, median of three runs:
+
+| Replicas | DistCache p50 / p99 | Redis p50 / p99 |
+|---|---:|---:|
+| 2 | 389 / 1,484 | 111 / 146 |
+| 4 | 273 / 1,391 | 136 / 175 |
+
+Phase 1 had two of three 2-replica runs at a median of about 1.27 ms. Now all
+three are between 387 and 393 µs. DistCache's median is still 3.5 times
+Redis's with 2 replicas and 2.0 times with 4. Its p99 is 10.1 times
+Redis's with 2 replicas and 7.9 times with 4.
+
+**Microbenchmarks.** The propagation call alone now costs about the same
+with any number of readers: 126.1 ns with none and 119.2 ns with 8, against
+174.1 and 314.9 ns on 1bcde0a (medians of 5). `ReadCommand` dropped from 4
+to 2 allocations and `Pipeline16` from 5 to 4. `ParallelHotKeySAdd` was
+4.2% slower and `ParallelHotKeyZAdd` 2.8%. Storage `BenchmarkSet` came out
+at 598.5 against 407.9 ns in the first run. Storage only gained
+`ShardOfBytes` in this branch. A rerun of 10 alternating runs gave medians
+of 537.05 (new) and 540.0 ns (old). Single runs ranged from 300.9 to
+696.0 ns, so this machine cannot resolve 5% on that benchmark.
+
+**Memory per key.** One server without replicas, 2,000,000 `SET`s over
+1,000,000 keys, one run each. `used_memory` matched within 0.1% between
+1bcde0a and 2ba3dcf. RSS on 2ba3dcf was 8.83% higher with 16 B values,
+4.44% lower with 64 B values and 18.03% lower with 1 KiB values.
 
 ## Limits of these numbers
 

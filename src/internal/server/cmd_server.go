@@ -628,6 +628,8 @@ func (s *Server) applyConfigChange(name string) {
 		// set; take a fresh one before the new limit is checked.
 		s.refreshClientOutput()
 		s.startBackgroundEviction()
+	case "appendfsync":
+		s.propagator.setAppendFsync(s.cfg.AppendFsync)
 	case "lfu-log-factor":
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 	case "lfu-decay-time":
@@ -1417,10 +1419,10 @@ func cmdWaitAOF(c *Ctx) {
 	if aofOn {
 		p := c.server.propagator
 		p.ioMu.Lock()
-		p.mu.Lock()
+		p.lock()
 		p.flushAOFLocked()
 		f := p.aofFile
-		p.mu.Unlock()
+		p.unlock()
 		p.ioMu.Unlock()
 		if f != nil {
 			_ = f.Sync()

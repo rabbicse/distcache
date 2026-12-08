@@ -215,6 +215,14 @@ entry with its delivery time and count, and a script becomes the commands it
 ran. A replica with `appendonly yes` rewrites its own AOF from the snapshot
 after a full sync.
 
+A replica reads and parses the stream on one goroutine and applies it on
+another, in batches of about 256 KiB, publishing its offset once per
+batch. With `replica-apply-workers` above 1, writes whose keys are all in one
+shard go to the worker that owns that shard, and every other command waits
+for the workers to finish and runs alone; a batch is published only when the
+workers are idle. Order is then kept per key and at batch boundaries, not
+across keys within a batch.
+
 Known gaps: the snapshot does not store the replication ID and offset, so a
 restarted replica always does a full resync (B27), and there is no automatic
 failover.
