@@ -18,8 +18,11 @@ Built-in types (string, list, hash, set, zset, stream) keep their concrete
 cases in the type switches of `keyspace.go`, `codec.go` and `cmd_keys.go`. A
 module value implements `storage.ModuleValue` and is reached only in the
 `default`/interface branch of those switches, so GET, HSET, snapshot encoding
-and the other built-in paths cost nothing extra. Measured numbers are in the
-foundation report. Each layer has one registration call, and the call is made
+and the other built-in paths cost nothing extra. Watch the inlining budget
+when touching those helpers: `TypeName` inlines only because streams and
+module values go through the out-of-line `otherTypeName`. Check with
+`go build -gcflags='<pkg>=-m=2'` and the microbenchmarks in
+`src/internal/storage/bench_test.go`. Each layer has one registration call, and the call is made
 from an `init` function in the type's own file:
 
 | Layer | Registration | File of the type |
