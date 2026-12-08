@@ -142,11 +142,17 @@ func TestDebug_Commands(t *testing.T) {
 	}
 }
 
+// TestModuleList checks MODULE LIST reports the built-in module types as
+// loaded modules; each module type branch adds its own entry, so only the
+// Bloom entry is checked here.
 func TestModuleList(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
-	testutil.RunScript(t, testutil.MustDial(t, addr), []testutil.Step{
-		testutil.S("*[]", "MODULE", "LIST"),
-	})
+	c := testutil.MustDial(t, addr)
+	testutil.RecordCommands(t)("module")
+	got := c.DoS("MODULE", "LIST")
+	if !strings.HasPrefix(got, "*[") || !strings.Contains(got, `*["name", "bf", "ver", :80400, `) {
+		t.Fatalf("MODULE LIST = %s", got)
+	}
 }
 
 func TestReplicationHandshake_Replconf(t *testing.T) {

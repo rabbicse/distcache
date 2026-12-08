@@ -73,6 +73,9 @@ const (
 	// (RESTORE-ASKING). It is only reported by COMMAND INFO; it has no effect
 	// on dispatch because this server never runs in cluster mode.
 	FlagAsking
+	// FlagModule marks a command of a Redis 8 module (BF.ADD, JSON.SET ...);
+	// addModuleCommands sets it. COMMAND INFO reports it as "module".
+	FlagModule
 )
 
 var flagNames = map[string]Flag{
@@ -116,6 +119,12 @@ type Command struct {
 	// Notification metadata.
 	NotifyClass int64
 	Event       string
+	// Module is the module name of a module command ("bf"), empty for a
+	// built-in. ACL lists its explicit ACL categories without '@'; Summary,
+	// Complexity and Since are its COMMAND DOCS fields (module.go).
+	Module                     string
+	ACL                        []string
+	Summary, Complexity, Since string
 }
 
 // Has reports whether f is set.

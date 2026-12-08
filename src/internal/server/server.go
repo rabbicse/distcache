@@ -73,6 +73,11 @@ type Server struct {
 	keyspace *storage.Keyspace // sharded data; callers hold shard locks
 	log      *slog.Logger
 	commands map[string]*Command
+	// modules are the Redis 8 modules with registered commands, and
+	// moduleACLCats the ACL categories they add, in registration order
+	// (module.go). Both are fixed once registerCommands returns.
+	modules       []*moduleInfo
+	moduleACLCats []string
 
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener

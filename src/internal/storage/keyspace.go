@@ -38,14 +38,16 @@ const EntryOverhead = 72
 
 // Entry is a key's value plus metadata.
 type Entry struct {
-	Value    any   // []byte | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream
+	Value    any   // []byte | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream | ModuleValue
 	ExpireAt int64 // absolute unix ms, 0 = persistent
 	Mem      int64 // accounted memory
 	lru      atomic.Uint32
 	lfu      atomic.Uint32
 }
 
-// TypeName returns the Redis type name of the value.
+// TypeName returns the Redis type name of the value. It stays within the
+// inlining budget so TYPE and SCAN ... TYPE cost what they did before module
+// types: streams and module values take the out-of-line otherTypeName.
 func TypeName(v any) string {
 	switch v.(type) {
 	case []byte:
@@ -58,8 +60,20 @@ func TypeName(v any) string {
 		return TypeZSet
 	case *ds.Hash:
 		return TypeHash
+	}
+	return otherTypeName(v)
+}
+
+// otherTypeName is TypeName for the less common values: streams, module
+// values (their registered TYPE name) and anything else (TypeNone).
+//
+//go:noinline
+func otherTypeName(v any) string {
+	switch x := v.(type) {
 	case *ds.Stream:
 		return TypeStream
+	case ModuleValue:
+		return x.ModuleType().Name
 	}
 	return TypeNone
 }
@@ -79,6 +93,8 @@ func ValueBytes(v any) int64 {
 		return x.Bytes()
 	case *ds.Stream:
 		return x.Bytes()
+	case ModuleValue:
+		return x.MemUsage()
 	}
 	return 0
 }
@@ -98,6 +114,8 @@ func CloneValue(v any) any {
 		return x.Clone()
 	case *ds.Stream:
 		return x.Clone()
+	case ModuleValue:
+		return x.CloneModule()
 	}
 	return v
 }

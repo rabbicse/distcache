@@ -161,6 +161,15 @@ func sideView(s, other keySnap, view string, d keyDiff, withDiff bool) exSide {
 	case "stream":
 		v.streamView(s, marks, removed)
 	default:
+		if mt := moduleType(s.Type); mt != nil && mt.InfoCommand != "" {
+			rows := make([]exRow, len(s.Fields))
+			for i, p := range s.Fields {
+				l := showText(p.Field)
+				rows[i] = exRow{Cells: []string{l, showText(p.Value)}, Mark: marks[l]}
+			}
+			v.addTable(mt.InfoCommand, []string{"Property", "Value"}, rows, removed, false)
+			break
+		}
 		v.Kind, v.Text = "text", "(type "+showText(s.Type)+" is not shown)"
 	}
 	return v

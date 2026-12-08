@@ -311,6 +311,7 @@ func (s *Server) registerCommands() {
 	for _, sp := range specs {
 		s.addCommand(sp, renamed, notifyClass)
 	}
+	s.addModuleCommands(renamed)
 	s.commands["config"].Subs = []string{"get", "set", "resetstat", "rewrite", "help"}
 	s.commands["client"].Subs = []string{"id", "getname", "setname", "setinfo", "info", "list", "kill", "pause", "unpause", "reply", "no-evict", "no-touch", "unblock", "help"}
 	s.commands["object"].Subs = []string{"encoding", "freq", "idletime", "refcount", "help"}
@@ -391,7 +392,7 @@ var flagWire = []struct {
 	f    Flag
 	name string
 }{
-	{FlagWrite, "write"}, {FlagReadonly, "readonly"}, {FlagDenyOOM, "denyoom"}, {FlagAdmin, "admin"},
+	{FlagWrite, "write"}, {FlagReadonly, "readonly"}, {FlagDenyOOM, "denyoom"}, {FlagModule, "module"}, {FlagAdmin, "admin"},
 	{FlagPubSub, "pubsub"}, {FlagNoScript, "noscript"}, {FlagBlocking, "blocking"}, {FlagLoading, "loading"},
 	{FlagStale, "stale"}, {FlagSkipMonitor, "skip_monitor"}, {FlagSkipSlowlog, "skip_slowlog"},
 	{FlagFast, "fast"}, {FlagNoAuth, "no_auth"}, {FlagMayReplicate, "may_replicate"}, {FlagAllowBusy, "allow_busy"},
@@ -421,23 +422,11 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	w.WriteInt(int64(cmd.First))
 	w.WriteInt(int64(cmd.Last))
 	w.WriteInt(int64(cmd.Step))
-	cats := []string{"@" + cmd.Group}
-	if cmd.Has(FlagWrite) {
-		cats = append(cats, "@write")
-	}
-	if cmd.Has(FlagReadonly) {
-		cats = append(cats, "@read")
-	}
-	if cmd.Has(FlagFast) {
-		cats = append(cats, "@fast")
+	var cats []string
+	if cmd.Module != "" {
+		cats = c.server.moduleCategories(cmd)
 	} else {
-		cats = append(cats, "@slow")
-	}
-	if cmd.Has(FlagBlocking) {
-		cats = append(cats, "@blocking")
-	}
-	if cmd.Has(FlagAdmin) {
-		cats = append(cats, "@admin", "@dangerous")
+		cats = c.builtinCategories(cmd)
 	}
 	w.WriteSetLen(len(cats))
 	for _, cat := range cats {
@@ -459,6 +448,30 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 		w.WriteArrayLen(0)
 		w.WriteArrayLen(0)
 	}
+}
+
+// builtinCategories returns a built-in command's ACL categories: its group
+// plus the implicit ones Redis derives from the flags.
+func (c *Ctx) builtinCategories(cmd *Command) []string {
+	cats := []string{"@" + cmd.Group}
+	if cmd.Has(FlagWrite) {
+		cats = append(cats, "@write")
+	}
+	if cmd.Has(FlagReadonly) {
+		cats = append(cats, "@read")
+	}
+	if cmd.Has(FlagFast) {
+		cats = append(cats, "@fast")
+	} else {
+		cats = append(cats, "@slow")
+	}
+	if cmd.Has(FlagBlocking) {
+		cats = append(cats, "@blocking")
+	}
+	if cmd.Has(FlagAdmin) {
+		cats = append(cats, "@admin", "@dangerous")
+	}
+	return cats
 }
 
 func cmdCommand(c *Ctx) {
@@ -501,6 +514,10 @@ func cmdCommand(c *Ctx) {
 		c.W.WriteMapLen(len(found))
 		for _, cmd := range found {
 			c.W.WriteBulkString(cmd.Name)
+			if cmd.Module != "" {
+				c.writeModuleDocs(cmd)
+				continue
+			}
 			c.W.WriteMapLen(3)
 			c.W.WriteBulkString("summary")
 			c.W.WriteBulkString("See https://redis.io/commands/" + cmd.Name)
@@ -518,7 +535,8 @@ func cmdCommand(c *Ctx) {
 				cmd := s.commands[n]
 				switch strings.ToLower(c.Arg(3)) {
 				case "aclcat":
-					if cmd.Group == strings.TrimPrefix(val, "@") {
+					cat := strings.TrimPrefix(val, "@")
+					if cmd.Group == cat && cmd.Module == "" || cmd.inACLCategory(cat) {
 						out = append(out, n)
 					}
 				case "pattern":
@@ -526,6 +544,9 @@ func cmdCommand(c *Ctx) {
 						out = append(out, n)
 					}
 				case "module":
+					if cmd.Module != "" && strings.EqualFold(cmd.Module, c.Arg(4)) {
+						out = append(out, n)
+					}
 				default:
 					c.SyntaxErr()
 					return

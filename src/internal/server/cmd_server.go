@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,7 +187,7 @@ func cmdHello(c *Ctx) {
 	c.W.WriteBulkString("role")
 	c.W.WriteBulkString(role)
 	c.W.WriteBulkString("modules")
-	c.W.WriteArrayLen(0)
+	c.server.writeModuleList(c)
 }
 
 func validClientName(b []byte) bool {
@@ -860,7 +861,7 @@ func cmdLolwut(c *Ctx) {
 func cmdModule(c *Ctx) {
 	switch strings.ToLower(c.Arg(1)) {
 	case "list":
-		c.W.WriteArrayLen(0)
+		c.server.writeModuleList(c)
 	case "help":
 		c.writeHelp("MODULE", []string{"LIST", "    Return a list of loaded modules."})
 	default:
@@ -881,13 +882,17 @@ func cmdACL(c *Ctx) {
 		}
 		c.W.WriteStrings([]string{"user default on " + pass + " sanitize-payload ~* &* +@all"})
 	case "cat":
-		cats := []string{"keyspace", "read", "write", "set", "sortedset", "list", "hash", "string", "bitmap",
-			"hyperloglog", "geo", "stream", "pubsub", "admin", "fast", "slow", "blocking", "dangerous",
-			"connection", "transaction", "scripting"}
+		cats := append(slices.Clip(aclCategories), c.server.moduleACLCats...)
 		if len(c.Args) == 3 {
 			cat := strings.ToLower(c.Arg(2))
 			var names []string
 			for _, cmd := range c.server.commands {
+				if cmd.Module != "" {
+					if cmd.inACLCategory(cat) {
+						names = append(names, cmd.Name)
+					}
+					continue
+				}
 				if cmd.Group == cat || (cat == "write" && cmd.Has(FlagWrite)) || (cat == "read" && cmd.Has(FlagReadonly)) ||
 					(cat == "fast" && cmd.Has(FlagFast)) || (cat == "admin" && cmd.Has(FlagAdmin)) || (cat == "blocking" && cmd.Has(FlagBlocking)) {
 					names = append(names, cmd.Name)
@@ -1278,7 +1283,7 @@ func cmdInfo(c *Ctx) {
 		)
 	}
 	if want("modules", true) {
-		add("Modules")
+		add("Modules", s.moduleInfoLines()...)
 	}
 	if want("commandstats", false) {
 		var kv []any

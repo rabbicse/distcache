@@ -158,7 +158,9 @@ type Config struct {
 	AuthThrottle atomic.Bool
 
 	params map[string]*param
-	order  []string
+	// mod holds the module data types' parameters (module.go).
+	mod   moduleValues
+	order []string
 }
 
 // param is one CONFIG parameter: how to read and change it.
@@ -335,6 +337,7 @@ func Default() *Config {
 	c.LuaTimeLimit = &c.BusyReplyThreshold
 	c.initCredentials()
 	c.registerParams()
+	c.registerModuleParams()
 	return c
 }
 
