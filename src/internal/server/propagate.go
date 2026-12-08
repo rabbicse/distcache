@@ -150,6 +150,7 @@ const drainCap = 256
 // the units it holds, without bound.
 const maxPendingBytes = 64 << 10
 
+// newPropagator returns s's propagator with no AOF, replicas or stream.
 func newPropagator(s *Server) *propagator {
 	p := &propagator{server: s, lastDB: -1, replicas: map[*replicaConn]struct{}{},
 		aofSignal: make(chan struct{}, 1), writerDone: make(chan struct{}),
@@ -861,6 +862,8 @@ func (p *propagator) aofWriteError() string {
 	return ""
 }
 
+// aofStats returns the AOF's size, whether it is open, and its last write
+// or fsync error.
 func (p *propagator) aofStats() (size int64, enabled bool, err error) {
 	p.lock()
 	defer p.unlock()
@@ -1120,11 +1123,13 @@ func (s *Server) loadAOF(path string) error {
 	return nil
 }
 
+// posReader counts the bytes read through it, for AOF loading positions.
 type posReader struct {
 	r io.Reader
 	n int64
 }
 
+// Read reads from the underlying reader and counts the bytes read.
 func (p *posReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	p.n += int64(n)

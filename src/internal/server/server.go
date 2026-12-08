@@ -352,6 +352,8 @@ func (s *Server) listenTCP() ([]net.Listener, error) {
 	return lns, nil
 }
 
+// acceptLoop accepts connections on ln and serves each on its own
+// goroutine until the listener fails or the server is closing.
 func (s *Server) acceptLoop(ln net.Listener) error {
 	for {
 		conn, err := ln.Accept()
@@ -572,6 +574,8 @@ func (s *Server) cron() {
 	}
 }
 
+// sampleOps records the commands run since the last sample, for
+// instantaneous_ops_per_sec.
 func (s *Server) sampleOps() {
 	cur := s.stats.commands.Load()
 	d := cur - s.stats.lastOpsCount
@@ -591,6 +595,8 @@ func (s *Server) sampleOps() {
 	}
 }
 
+// checkClientTimeouts closes normal clients idle for longer than timeout
+// seconds; masters, replicas, subscribers and blocked clients are exempt.
 func (s *Server) checkClientTimeouts(now time.Time) {
 	to := s.cfg.Timeout.Load()
 	if to <= 0 {
@@ -608,6 +614,8 @@ func (s *Server) checkClientTimeouts(now time.Time) {
 	}
 }
 
+// checkSaveRules starts a BGSAVE when a save rule (seconds, changes) is
+// met and no snapshot or AOF rewrite is running.
 func (s *Server) checkSaveRules(now time.Time) {
 	if s.bgsave.Load() || s.aofRewriting.Load() {
 		return
@@ -628,6 +636,7 @@ func (s *Server) checkSaveRules(now time.Time) {
 	})
 }
 
+// clientCount returns the number of connected clients.
 func (s *Server) clientCount() int {
 	s.clientsMu.RLock()
 	defer s.clientsMu.RUnlock()

@@ -103,22 +103,28 @@ type replication struct {
 	ackCh      chan struct{}
 }
 
+// newReplication returns the replication state of s: a master with a fresh
+// replication ID and no history.
 func newReplication(s *Server) *replication {
 	r := &replication{server: s, replID: randomHex(40), secondOffset: -1}
 	r.linkState.Store("none")
 	return r
 }
 
+// randomHex returns n random hexadecimal characters (n/2 random bytes).
 func randomHex(n int) string {
 	b := make([]byte, n/2)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
+// sha1Sum returns the SHA-1 digest of b.
 func sha1Sum(b []byte) [20]byte { return sha1.Sum(b) }
 
+// isReplica reports whether this node follows a master (REPLICAOF host port).
 func (r *replication) isReplica() bool { return r.replicaMode.Load() }
 
+// changeReplID gives this node a new random replication ID.
 func (r *replication) changeReplID() {
 	r.mu.Lock()
 	r.replID = randomHex(40)
@@ -138,6 +144,8 @@ func (r *replication) backlogBytes() int64 {
 	return p.stream.end.Load() - p.stream.first()
 }
 
+// stop ends replication at shutdown: it stops the master link, if any,
+// without waiting for it, and closes every attached replica.
 func (r *replication) stop() {
 	r.mu.Lock()
 	if r.stopCh != nil {
@@ -210,6 +218,10 @@ func (r *replication) cron() {
 
 // ---- master side ----
 
+// cmdReplconf is REPLCONF option value ...: listening-port and the accepted
+// capabilities are recorded or ignored, ACK and FACK record a replica's
+// offset (no reply), and GETACK from the master link is answered with an ACK
+// on that link.
 func cmdReplconf(c *Ctx) {
 	if len(c.Args)%2 != 1 {
 		c.SyntaxErr()
@@ -242,6 +254,9 @@ func cmdReplconf(c *Ctx) {
 	c.W.WriteOK()
 }
 
+// cmdSync is SYNC and PSYNC replid offset: the connection becomes a replica
+// link, which attachReplica serves with a partial resync from the backlog
+// or a full sync.
 func cmdSync(c *Ctx) {
 	cl := c.client
 	if cl.isMaster || c.inMulti || c.inScript {
@@ -371,6 +386,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	s.log.Info("synchronization with replica succeeded", "replica", rc.c.addr, "bytes", buf.Len())
 }
 
+// removeReplica marks rc dead and detaches it from the propagator.
 func (r *replication) removeReplica(rc *replicaConn) {
 	// Mark it dead first (atomic, no lock): once it is out of p.replicas an
 	// expiry may drop the stream and a full sync may reset it at the same
@@ -476,6 +492,9 @@ func (r *replication) notifyAck() {
 
 // ---- replica side ----
 
+// cmdReplicaOf is REPLICAOF (and SLAVEOF) host port, or NO ONE to promote
+// this node to a master. Outside EXEC it replies only once the old master
+// link has stopped.
 func cmdReplicaOf(c *Ctx) {
 	s := c.server
 	// Inside EXEC the transaction may hold shard locks the old link's
@@ -542,6 +561,7 @@ func (r *replication) promote(wait bool) {
 	r.server.log.Info("MASTER MODE enabled")
 }
 
+// offsetValue returns the replication offset under the propagator lock.
 func (p *propagator) offsetValue() int64 {
 	p.lock()
 	defer p.unlock()
@@ -585,6 +605,8 @@ func (r *replication) startReplica(host, port string, wait bool) {
 	}()
 }
 
+// linkLoop keeps a master link to host:port: it runs syncOnce, and retries
+// a second after each failure, until stop is closed.
 func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 	for {
 		select {
@@ -611,6 +633,8 @@ func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 	}
 }
 
+// sendCmd writes args as a command on conn and returns the reply line read
+// from br (handshake use only).
 func (r *replication) sendCmd(conn net.Conn, br *resp.Reader, args ...string) (string, error) {
 	if _, err := conn.Write(resp.AppendCommandStrings(nil, args...)); err != nil {
 		return "", err
@@ -1094,6 +1118,8 @@ func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkR
 	return ap.run()
 }
 
+// writeRole writes the ROLE reply: the master link's state and offset on a
+// replica, the offset and attached replicas on a master.
 func (r *replication) writeRole(c *Ctx) {
 	if r.isReplica() {
 		state := r.linkState.Load().(string)
@@ -1127,6 +1153,7 @@ func (r *replication) writeRole(c *Ctx) {
 	}
 }
 
+// infoSection returns INFO's # Replication section.
 func (r *replication) infoSection() string {
 	var b strings.Builder
 	b.WriteString("# Replication\r\n")
