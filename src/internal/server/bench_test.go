@@ -87,7 +87,9 @@ func BenchmarkProcessCommandGet(b *testing.B) {
 }
 
 // BenchmarkProcessCommandSet is BenchmarkProcessCommandGet for a single-shard
-// write, which goes through the shard combiner's path.
+// write, which goes through the shard combiner's path, including its
+// post-processing (WATCH, wake-ups, notifications and client-side caching
+// invalidation, all off here).
 func BenchmarkProcessCommandSet(b *testing.B) {
 	s, _, _ := startBenchServer(b)
 	run := s.DispatchFunc([][]byte{[]byte("SET"), []byte("key:42"), []byte("yyy")})

@@ -98,6 +98,7 @@ type Server struct {
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry
+	tracking    *tracker
 	propagator  *propagator
 	replication *replication
 	scripts     *scriptEngine
@@ -205,6 +206,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.pubsub = newPubsubHub()
 	s.blocker = newBlocker()
 	s.watches = newWatchRegistry()
+	s.tracking = newTracker(ks.NumShards())
 	s.slowlog = newSlowlog()
 	s.propagator = newPropagator(s)
 	s.replication = newReplication(s)
@@ -553,6 +555,10 @@ func (s *Server) cron() {
 		s.keyspace.LFUDecayTime.Store(s.cfg.LFUDecayTime.Load())
 		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() {
 			shardCursor = s.activeExpireCycle(shardCursor)
+		}
+		// tracking-table-max-keys, also after CONFIG SET lowers it.
+		if s.tracking.clients.Load() > 0 {
+			s.trackCheckLimit()
 		}
 		curHz := s.cfg.Hz.Load()
 		if curHz != hz && curHz > 0 {

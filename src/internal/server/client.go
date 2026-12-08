@@ -77,18 +77,29 @@ type Client struct {
 	lastInteraction atomic.Int64
 	lastCmd         atomic.Pointer[string] // name of the last command; see setLastCmd
 	blockedNow      atomic.Bool
-	unblockCh       chan int
-	replyMode       int
+	// respVer mirrors proto for other goroutines, which encode
+	// invalidations in the receiver's protocol; 0 means RESP2. It fills
+	// padding, so the struct does not grow.
+	respVer   atomic.Int32
+	unblockCh chan int
+	replyMode int
 	// ackTarget is the propagator ack target of this client's latest pushed
 	// write (see propagator.ackGate); 0 before any. Replies wait for it, so
 	// a write is acknowledged only once its AOF bytes (and those of every
 	// write pushed before it) are in the kernel; a read reply does not wait
 	// for the AOF bytes of other clients' writes it returns.
-	ackTarget       atomic.Int64
-	noEvict         bool
-	noTouch         bool
-	addr, laddr     string
-	closeAfterReply bool
+	ackTarget atomic.Int64
+	noEvict   bool
+	noTouch   bool
+	// Client-side caching flags, owned by the client's goroutine and kept
+	// in this padding next to noTouch, which every command reads: trackOn
+	// is CLIENT TRACKING ON (read-only commands remember their keys);
+	// trackUsed says tracking was ever on, so the client loop parks pushes
+	// while a batch runs (see tracking.go); trackCaching is CLIENT CACHING,
+	// which lasts for one command.
+	trackOn, trackUsed, trackCaching bool
+	addr, laddr                      string
+	closeAfterReply                  bool
 	// shutdownReq is set by SHUTDOWN; the caller of processCommand runs the
 	// shutdown (saving when shutdownSave) after leaving execGate.
 	shutdownReq  bool
@@ -117,6 +128,14 @@ type Client struct {
 	// without a socket. Like the fields above it, it comes after master's
 	// fields so their offsets are unchanged.
 	authSrc netip.Prefix
+	// trk is the client's tracking state, created when it turns tracking on
+	// or first receives an invalidation; nil for every other client. A
+	// script's internal client shares its caller's. See tracking.go.
+	trk atomic.Pointer[clientTracking]
+	// boundary is signalled when a Flush ends a reply that an auto-flush
+	// split, and when the client is closed: the push goroutine waits on it
+	// in lockWriteAtBoundary.
+	boundary chan struct{}
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -135,6 +154,8 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.reader = resp.NewReader(c.in, clientReadBuffer)
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
 	c.writer.Mu = &c.writeMu
+	c.boundary = make(chan struct{}, 1)
+	c.writer.OnBoundary = c.signalBoundary
 	c.writer.Meter = c
 	c.writer.AckGate = c.ackGate
 	c.reader.MaxBulkLen = s.cfg.ProtoMaxBulkLen.Load()
@@ -209,22 +230,36 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 // flush sends buffered replies. The writer takes wmu itself (see newClient),
-// so callers must not hold wmu.
+// so callers must not hold wmu. A client that has used client-side caching
+// also writes its parked invalidations (see flushTracked).
 func (c *Client) flush() error {
+	return c.flushAs(c.trackUsed)
+}
+
+// flushAs is flush with trackUsed already read by the caller, so a command
+// costs one check of it however many places need it.
+func (c *Client) flushAs(tracked bool) error {
+	if tracked {
+		return c.flushTracked()
+	}
 	return c.writer.Flush()
 }
 
 func (c *Client) inPubSub() bool { return c.subCount.Load() > 0 }
 
 // flushBatch writes the buffered replies once no more input is buffered (the
-// end of a pipelined batch) or once they pass 64 KiB. It reports false when
+// end of a pipelined batch) or once they pass 64 KiB; tracked is the
+// client's trackUsed (see flushAs). It reports false when
 // the flush failed and the connection must close; a flush over the output
 // limit closes the client for it first.
-func (s *Server) flushBatch(c *Client) bool {
-	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 {
+func (s *Server) flushBatch(c *Client, tracked bool) bool {
+	// A reply an auto-flush split is finished now: send its tail even with
+	// more input buffered, so the push goroutine is not held back until the
+	// client sends more (the owner may read its writer's MidReply).
+	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 && !c.writer.MidReply() {
 		return true
 	}
-	if err := c.flush(); err != nil {
+	if err := c.flushAs(tracked); err != nil {
 		if errors.Is(err, resp.ErrOutputLimit) {
 			s.closeForOutputLimit(c)
 		}
@@ -268,7 +303,7 @@ func (s *Server) serveClient(c *Client) {
 			// a batch: send what earlier commands in it replied, as Redis
 			// does, through the same flush as after a command.
 			c.lastInteraction.Store(s.unixTime.Load())
-			if !s.flushBatch(c) {
+			if !s.flushBatch(c, c.trackUsed) {
 				return
 			}
 			continue
@@ -290,8 +325,17 @@ func (s *Server) serveClient(c *Client) {
 			_ = c.flush()
 			return
 		}
+		// The only client-side caching check of a command: one plain
+		// field, read once for the hooks and the flush below.
+		tracked := c.trackUsed
+		if tracked {
+			c.trackBusy()
+		}
 		s.processCommand(c, args)
 		s.endCommand()
+		if tracked {
+			s.trackAfterCommand(c, args[0])
+		}
 		// A sentinel compare: no call while the writer has no error.
 		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {
 			s.closeForOutputLimit(c)
@@ -308,7 +352,7 @@ func (s *Server) serveClient(c *Client) {
 			_ = c.flush()
 			return
 		}
-		if !s.flushBatch(c) {
+		if !s.flushBatch(c, tracked) {
 			return
 		}
 		if c.isReplica {
@@ -320,12 +364,14 @@ func (s *Server) serveClient(c *Client) {
 }
 
 // closeClient tears down a connection: socket, subscriptions, watches,
-// MONITOR, push queue, client table entry and, for a replica, its link.
+// MONITOR, tracking, push queue, client table entry and, for a replica, its
+// link.
 func (s *Server) closeClient(c *Client) {
 	_ = c.conn.Close() // best-effort: cleanup after failure or teardown
 	s.pubsub.unsubscribeAll(c)
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)
+	s.trackDisable(c)
 	c.pushMu.Lock()
 	c.closePushLocked()
 	c.pushMu.Unlock()
@@ -345,6 +391,7 @@ func (s *Server) closeClient(c *Client) {
 // is cleared after closing. The caller holds pushMu.
 func (c *Client) closePushLocked() {
 	c.dead = true
+	c.signalBoundary() // a push goroutine waiting for a boundary sees dead
 	if c.pushCh != nil {
 		close(c.pushCh)
 		c.pushCh = nil
@@ -388,30 +435,121 @@ func (c *Client) startPush() {
 		c.s.pushSessions[c] = struct{}{}
 		c.s.clientsMu.Unlock()
 	}
-	go func() {
-		for msg := range ch {
-			c.writeMu.Lock()
-			err := c.writePush(msg)
-			c.writeMu.Unlock()
-			c.pushDone(int64(len(msg)))
-			if err != nil {
-				// A session the byte limit already closed is counted once,
-				// in closeForOutputLimit.
-				if errors.Is(err, ErrSessionOverflow) && !c.obufClosed.Load() {
-					c.s.stats.evictedClients.Add(1)
-					c.s.log.Warn("in-process session closed for overcoming of output buffer limits", "id", c.id)
-				}
-				c.dropOutput()
-				c.pushMu.Lock()
-				c.closePushLocked() // publishers stop queueing for a dead client
-				c.pushMu.Unlock()
-				for msg := range ch {
-					c.pushDone(int64(len(msg)))
-				}
+	go c.pushLoop(ch)
+}
+
+// pushLoop is the push goroutine: it writes the messages queued on ch and,
+// when woken, the invalidations parked in the client's tracking state (see
+// tracking.go), until ch is closed or a write fails.
+func (c *Client) pushLoop(ch chan []byte) {
+	for {
+		// Read each time: the tracking state may appear after the loop
+		// started; its creator then sends an empty message to get here.
+		var wake chan struct{}
+		if t := c.trk.Load(); t != nil {
+			wake = t.wake
+		}
+		var err error
+		select {
+		case msg, ok := <-ch:
+			if !ok {
 				return
 			}
+			if len(msg) > 0 {
+				err = c.writeQueued(msg)
+			}
+		case <-wake:
+			err = c.writeParked()
 		}
-	}()
+		if err != nil {
+			// A session the byte limit already closed is counted once,
+			// in closeForOutputLimit.
+			if errors.Is(err, ErrSessionOverflow) && !c.obufClosed.Load() {
+				c.s.stats.evictedClients.Add(1)
+				c.s.log.Warn("in-process session closed for overcoming of output buffer limits", "id", c.id)
+			}
+			c.dropOutput()
+			c.pushMu.Lock()
+			c.closePushLocked() // publishers stop queueing for a dead client
+			c.pushMu.Unlock()
+			for msg := range ch {
+				c.pushDone(int64(len(msg)))
+			}
+			return
+		}
+	}
+}
+
+// errPushClosed ends the push goroutine of a client closed while it waited
+// for a reply boundary.
+var errPushClosed = errors.New("push: client closed")
+
+// lockWriteAtBoundary takes writeMu at a reply boundary: while the client's
+// last write to the socket was an auto-flush that may have split a reply,
+// it waits for the flush that ends it, so a push is never written inside a
+// reply. It fails once the client is closed.
+func (c *Client) lockWriteAtBoundary() error {
+	for {
+		c.writeMu.Lock()
+		if !c.writer.MidReply() {
+			return nil
+		}
+		c.writeMu.Unlock()
+		c.pushMu.Lock()
+		dead := c.dead
+		c.pushMu.Unlock()
+		if dead {
+			return errPushClosed
+		}
+		<-c.boundary
+	}
+}
+
+// signalBoundary wakes the push goroutine if it waits in
+// lockWriteAtBoundary; a signal sent while nobody waits is kept for the
+// next wait, which then re-checks. It never blocks.
+func (c *Client) signalBoundary() {
+	select {
+	case c.boundary <- struct{}{}:
+	default:
+	}
+}
+
+// writeQueued writes one queued message, or parks it when the client is in
+// a tracked batch (see clientTracking.busy).
+func (c *Client) writeQueued(msg []byte) error {
+	if err := c.lockWriteAtBoundary(); err != nil {
+		c.pushDone(int64(len(msg)))
+		return err
+	}
+	if t := c.trk.Load(); t != nil && t.park(msg) {
+		c.writeMu.Unlock()
+		return nil
+	}
+	err := c.writePush(msg)
+	c.writeMu.Unlock()
+	c.pushDone(int64(len(msg)))
+	return err
+}
+
+// writeParked writes the parked messages unless the client is in a tracked
+// batch, which writes them itself when it flushes.
+func (c *Client) writeParked() error {
+	if err := c.lockWriteAtBoundary(); err != nil {
+		return err
+	}
+	defer c.writeMu.Unlock()
+	p := c.trk.Load().takeIdle()
+	for i, m := range p {
+		if err := c.writePush(m); err != nil {
+			for _, r := range p[i:] {
+				c.pushDone(int64(len(r)))
+			}
+			return err
+		}
+		c.pushDone(int64(len(m)))
+	}
+	return nil
 }
 
 // pushSink is an output that bounds out-of-band frames itself: the buffer of
@@ -494,6 +632,7 @@ func (c *Client) flagString() string {
 	if c.blockedNow.Load() {
 		b.WriteByte('b')
 	}
+	c.trackFlagString(&b)
 	if c.casDirty.Load() {
 		b.WriteByte('d')
 	}
@@ -515,10 +654,10 @@ func (c *Client) info() string {
 	now := time.Now()
 	multi := int(c.multiLen.Load())
 	omem, oll := c.outputMemory()
-	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=-1 resp=%d lib-name=%s lib-ver=%s",
+	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=%d resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }
 
 // ackGate is the client writer's resp.Writer.AckGate: the propagator's

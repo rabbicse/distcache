@@ -145,6 +145,8 @@ func (s *Server) NewSession() *Session {
 	}
 	c.writer = resp.NewWriter(ss.buf, 2)
 	c.writer.Mu = &c.writeMu
+	c.boundary = make(chan struct{}, 1)
+	c.writer.OnBoundary = c.signalBoundary
 	c.writer.AckGate = c.ackGate
 	c.name.Store("")
 	c.libName.Store("")
@@ -191,8 +193,15 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	if !ss.s.beginCommand() {
 		return resp.Value{}, errShuttingDown
 	}
+	tracked := ss.c.trackUsed // one check per command; see serveClient
+	if tracked {
+		ss.c.trackBusy()
+	}
 	ss.s.processCommand(ss.c, argv)
 	ss.s.endCommand()
+	if tracked {
+		ss.s.trackAfterCommand(ss.c, argv[0])
+	}
 	if ss.c.shutdownReq {
 		ss.c.shutdownReq = false
 		if err := ss.s.shutdown(ss.c.shutdownSave, true); err != nil {
@@ -201,7 +210,7 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 			return resp.Value{}, errShuttingDown
 		}
 	}
-	if err := ss.c.flush(); err != nil {
+	if err := ss.c.flushAs(tracked); err != nil {
 		return resp.Value{}, fmt.Errorf("exec: flush reply: %w", err)
 	}
 	v, err := ss.r.ReadValue()
@@ -261,6 +270,7 @@ func (ss *Session) Close() {
 	s.pubsub.unsubscribeAll(c)
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)
+	s.trackDisable(c)
 	// Release an Exec blocked in waitBlocked (no socket, so no EOF signal).
 	select {
 	case c.unblockCh <- blockClosed:

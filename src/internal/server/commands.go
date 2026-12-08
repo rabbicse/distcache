@@ -313,7 +313,7 @@ func (s *Server) registerCommands() {
 	}
 	s.addModuleCommands(renamed)
 	s.commands["config"].Subs = []string{"get", "set", "resetstat", "rewrite", "help"}
-	s.commands["client"].Subs = []string{"id", "getname", "setname", "setinfo", "info", "list", "kill", "pause", "unpause", "reply", "no-evict", "no-touch", "unblock", "help"}
+	s.commands["client"].Subs = []string{"id", "getname", "setname", "setinfo", "info", "list", "kill", "pause", "unpause", "reply", "no-evict", "no-touch", "unblock", "caching", "getredir", "tracking", "trackinginfo", "help"}
 	s.commands["object"].Subs = []string{"encoding", "freq", "idletime", "refcount", "help"}
 	s.commands["xgroup"].Subs = []string{"create", "setid", "destroy", "createconsumer", "delconsumer", "help"}
 	s.commands["xinfo"].Subs = []string{"stream", "groups", "consumers", "help"}
@@ -377,6 +377,15 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 		case "migrate":
 			cmd.Event = "del" // the keys it moves away are deleted here
 		}
+	}
+	switch sp.name {
+	case "eval_ro", "evalsha_ro", "fcall_ro":
+		cmd.noTrack = true
+	case "sinterstore", "sunionstore", "sdiffstore", "zunionstore", "zinterstore", "zdiffstore",
+		"zrangestore", "geosearchstore", "pfmerge", "bitop":
+		cmd.trackWrites = trackWritesFirst
+	case "copy", "sort", "georadius", "georadiusbymember":
+		cmd.trackWrites = trackWritesLast
 	}
 	name := sp.name
 	if nn, ok := renamed[name]; ok {

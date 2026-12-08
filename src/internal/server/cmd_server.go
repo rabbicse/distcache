@@ -64,8 +64,10 @@ func cmdReset(c *Ctx) {
 	cl.db = 0
 	cl.dbAtomic.Store(0)
 	cl.proto = 2
+	cl.respVer.Store(2)
 	cl.writer.Proto = 2
 	c.W.Proto = 2
+	c.server.trackDisable(cl)
 	cl.name.Store("")
 	cl.replyMode = replyOn
 	cl.noEvict = false
@@ -167,6 +169,7 @@ func cmdHello(c *Ctx) {
 		cl.name.Store(name)
 	}
 	cl.proto = proto
+	cl.respVer.Store(int32(proto))
 	cl.writer.Proto = proto
 	c.W.Proto = proto
 	role := "master"
@@ -391,24 +394,33 @@ func cmdClient(c *Ctx) {
 			c.W.WriteInt(0)
 		}
 	case "getredir":
-		c.W.WriteInt(-1)
-	case "tracking":
-		if len(c.Args) >= 3 && c.Is(2, "off") {
-			c.W.WriteOK()
+		if len(c.Args) != 2 {
+			c.WrongSubArgs()
 			return
 		}
-		c.Err("ERR client-side caching (CLIENT TRACKING) is not supported by DistCache yet")
+		c.W.WriteInt(cl.trackRedirectShown())
+	case "tracking":
+		if len(c.Args) < 3 {
+			c.WrongSubArgs()
+			return
+		}
+		cmdClientTracking(c)
+	case "caching":
+		if len(c.Args) != 3 {
+			c.WrongSubArgs()
+			return
+		}
+		cmdClientCaching(c)
 	case "trackinginfo":
-		c.W.WriteMapLen(3)
-		c.W.WriteBulkString("flags")
-		c.W.WriteArrayLen(1)
-		c.W.WriteBulkString("off")
-		c.W.WriteBulkString("redirect")
-		c.W.WriteInt(-1)
-		c.W.WriteBulkString("prefixes")
-		c.W.WriteArrayLen(0)
+		if len(c.Args) != 2 {
+			c.WrongSubArgs()
+			return
+		}
+		cmdClientTrackingInfo(c)
 	case "help":
 		c.writeHelp("CLIENT", []string{
+			"CACHING (YES|NO)", "    Enable/disable tracking of the keys for next command in OPTIN/OPTOUT modes.",
+			"GETREDIR", "    Return the client ID we are redirecting to when tracking is enabled.",
 			"GETNAME", "    Return the name of the current connection.",
 			"ID", "    Return the ID of the current connection.",
 			"INFO", "    Return information about the current client connection.",
@@ -421,6 +433,10 @@ func cmdClient(c *Ctx) {
 			"SETNAME <name>", "    Assign the name <name> to the current connection.",
 			"SETINFO <option> <value>", "    Set client meta attr. Options are: LIB-NAME, LIB-VER.",
 			"UNBLOCK <clientid> [TIMEOUT|ERROR]", "    Unblock the specified blocked client.",
+			"TRACKING (ON|OFF) [REDIRECT <id>] [BCAST] [PREFIX <prefix> [...]]",
+			"         [OPTIN] [OPTOUT] [NOLOOP]",
+			"    Control server assisted client side caching.",
+			"TRACKINGINFO", "    Report tracking status for the current connection.",
 			"NO-EVICT (ON|OFF)", "    Protect the current client connection from eviction.",
 			"NO-TOUCH (ON|OFF)", "    Will not touch LRU/LFU stats when this mode is on.",
 		})
@@ -618,6 +634,9 @@ func cmdConfig(c *Ctx) {
 // applyConfigChange reacts to runtime config changes.
 func (s *Server) applyConfigChange(name string) {
 	switch name {
+	case "tracking-table-max-keys":
+		// Start evicting now rather than at the next tracked read.
+		s.trackCheckLimit()
 	case "appendonly":
 		if s.cfg.AppendOnly.Load() {
 			go s.enableAOF()
@@ -1030,6 +1049,9 @@ func (s *Server) debugReload() error {
 	s.keyspace.LockAll(true)
 	defer s.keyspace.UnlockAll(true)
 	s.keyspace.FlushAll()
+	// Redis empties the dataset through emptyData, which sends the
+	// tracking flush null.
+	s.trackFlush()
 	_, err := s.loadSnapshot(newBufioReader(buf.b))
 	return err
 }
@@ -1176,7 +1198,7 @@ func cmdInfo(c *Ctx) {
 			"client_recent_max_input_buffer", 0,
 			"client_recent_max_output_buffer", 0,
 			"blocked_clients", blocked,
-			"tracking_clients", 0,
+			"tracking_clients", s.tracking.clients.Load(),
 			"pubsub_clients", pubsub,
 			"watching_clients", watching,
 			"clients_in_timeout_table", blocked,
@@ -1263,6 +1285,9 @@ func cmdInfo(c *Ctx) {
 			"pubsub_patterns", s.pubsubPatterns(),
 			"pubsubshard_channels", s.pubsubShardChannels(),
 			"total_blocking_keys", s.blocker.count.Load(),
+			"tracking_total_keys", s.tracking.keys.Load(),
+			"tracking_total_items", s.tracking.items.Load(),
+			"tracking_total_prefixes", s.tracking.prefixCount(),
 			"total_error_replies", s.stats.errorReplies.Load(),
 			"total_writes_processed", s.stats.totalWritesProc.Load(),
 			"client_output_buffer_limit_disconnections", s.obufDisconnections.Load(),
