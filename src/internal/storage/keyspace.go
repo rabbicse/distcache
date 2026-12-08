@@ -45,7 +45,9 @@ type Entry struct {
 	lfu      atomic.Uint32
 }
 
-// TypeName returns the Redis type name of the value.
+// TypeName returns the Redis type name of the value. It stays within the
+// inlining budget so TYPE and SCAN ... TYPE cost what they did before module
+// types: streams and module values take the out-of-line otherTypeName.
 func TypeName(v any) string {
 	switch v.(type) {
 	case []byte:
@@ -58,11 +60,20 @@ func TypeName(v any) string {
 		return TypeZSet
 	case *ds.Hash:
 		return TypeHash
+	}
+	return otherTypeName(v)
+}
+
+// otherTypeName is TypeName for the less common values: streams, module
+// values (their registered TYPE name) and anything else (TypeNone).
+//
+//go:noinline
+func otherTypeName(v any) string {
+	switch x := v.(type) {
 	case *ds.Stream:
 		return TypeStream
-	}
-	if m, ok := v.(ModuleValue); ok {
-		return m.ModuleType().Name
+	case ModuleValue:
+		return x.ModuleType().Name
 	}
 	return TypeNone
 }
