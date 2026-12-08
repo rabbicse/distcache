@@ -85,12 +85,21 @@ The `ModuleValue` contract (see `src/internal/storage/module.go`):
   uses it, and so does the copy-on-write view of a running BGSAVE.
 - **`AppendEncoded`** writes the value to snapshots, the AOF preamble, DUMP
   and replica full sync. Start it with a format version byte and keep the
-  layout stable forever.
+  layout stable forever. The output must be deterministic: the same value
+  gives the same bytes on every call, for a clone, and after a decode round
+  trip. DEBUG DIGEST hashes it, so sort anything unordered (Go maps) before
+  writing it.
 - **`Decode`** reads input that may come from an untrusted RESTORE. Validate
   everything, and check sizes before allocating so that a short payload
   cannot request gigabytes. Return an error, never a value that breaks the
   type's invariants. The codec turns any error into `ErrInvalidValue` (DUMP
   payload version or checksum is wrong).
+- **Resource bounds are the same on every path.** Any limit the type puts on
+  growth (a memory cap, say) must be checked identically where the value is
+  built by commands and where it is decoded. Otherwise a value that commands
+  can build fails to load, and then the whole snapshot fails to load. Also
+  bound per-operation cost: a decoded value must not declare parameters, such
+  as a hash count, that no command could produce.
 - **`Encoding`** is the OBJECT ENCODING reply. Leave it empty to get `"raw"`,
   which is what Redis reports for every module type.
 - **`InfoCommand` and `CountCommand`** must be read-only commands that take
@@ -205,7 +214,12 @@ Use `src/internal/ds/bloom/bloom_test.go` and
 - **Data structure (unit, `ds/<type>`).**
   - Bit-exact goldens from the module's own test suite, such as BF.DEBUG
     lines, sizes and MEMORY figures. Use the same hash functions and seeds.
-  - An `AppendEncoded`/`Decode` round trip.
+  - Hash test vectors computed by the module's own C hash code, not
+    trivial inputs.
+  - An `AppendEncoded`/`Decode` round trip, and the same value encoded
+    twice gives the same bytes.
+  - With any memory cap lowered through a test hook, a value grown to the
+    cap by commands still decodes.
   - `Decode` rejects truncated, oversized and corrupt input without
     allocating out of proportion to the input.
   - `CloneModule` shares no memory with the original.

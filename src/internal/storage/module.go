@@ -29,7 +29,11 @@ type ModuleValue interface {
 	// AppendEncoded appends the value's serialized form to dst and returns
 	// the extended slice. The form must be stable across versions: it is
 	// stored in snapshots, AOF preambles and DUMP payloads, and sent to
-	// replicas. Start it with a format version byte.
+	// replicas. Start it with a format version byte. The output must be
+	// deterministic (canonical): equal values encode to equal bytes, every
+	// call, for clones and after a decode round trip. DEBUG DIGEST hashes
+	// it, so never walk a Go map or any other unordered structure without
+	// sorting first.
 	AppendEncoded(dst []byte) []byte
 }
 

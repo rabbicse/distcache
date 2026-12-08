@@ -178,6 +178,11 @@ func TestModuleValueDumpRoundTrip(t *testing.T) {
 	if !slices.Equal(got.(*counterValue).n, v.n) {
 		t.Fatalf("got %v", got)
 	}
+	// DEBUG DIGEST hashes this encoding, so it must not vary between calls,
+	// clones or a decode/encode round trip.
+	if !bytes.Equal(EncodeValue(v), p) || !bytes.Equal(EncodeValue(CloneValue(v)), p) || !bytes.Equal(EncodeValue(got), p) {
+		t.Fatal("module value encoding is not deterministic")
+	}
 }
 
 // reseal recomputes the DUMP trailer (version and CRC) after body is edited,
