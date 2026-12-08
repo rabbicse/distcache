@@ -111,14 +111,28 @@ INFO reports `tracking_clients` and `tracking_total_keys`/`_items`/`_prefixes`.
 The table holds at most `tracking-table-max-keys` keys (default 1000000, 0
 for no limit); past it, random keys are dropped and invalidated.
 
-Commands run in parallel in DistCache, but the order Redis gives is kept: an
-invalidation never arrives before a reply that carried the old value, and
-the invalidation of a client's own write comes right after that write's
-reply (after the whole `EXEC` or script). Two differences remain: a `BCAST`
-message covers the keys of one command, not of one event-loop pass, and a
-multi-key write such as `DEL a b` or `LMPOP` may also invalidate keys it
-listed but did not change (store commands such as `SUNIONSTORE`, `COPY` and
-`SORT ... STORE` invalidate only their destination, as in Redis).
+Commands run in parallel in DistCache, but the order Redis gives is kept.
+While a tracking client runs a command, every push for it (invalidations,
+`BCAST` messages, flush nulls and Pub/Sub messages) waits until the replies
+it has buffered are sent. So an invalidation never arrives before a reply
+that carried the old value, and never inside a reply, however large. The
+invalidation of a client's own write comes right after that write's reply,
+or after the whole `EXEC` or script. Pushes waiting this way count toward
+`client-output-buffer-limit`.
+
+Some differences remain, none of which can leave a stale cache:
+
+- A `BCAST` message covers the keys of one command, not of one event-loop
+  pass, and holds the keys of all of a client's matching prefixes (Redis
+  sends one message per prefix).
+- A multi-key write such as `DEL a b` or `LMPOP` may also invalidate keys it
+  listed but did not change. Store commands such as `SUNIONSTORE`, `COPY` and
+  `SORT ... STORE` invalidate only their destination, as in Redis.
+- A blocking read such as `XREAD BLOCK` remembers its keys when it completes,
+  not on its first, blocked run.
+- When two new prefixes overlap and the first of them is not the first prefix
+  given, `CLIENT TRACKING` replies with the error only. Redis 8.4 also sends
+  `OK` and turns tracking on.
 
 ## 7. Lua scripting
 
