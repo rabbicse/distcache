@@ -103,11 +103,21 @@ const bpeLimit = 1550
 
 // calcBPE returns the bits per entry for error rate e.
 func calcBPE(e float64) float64 {
-	bpe := -(math.Log(e) / ln2Squared)
+	bpe := -(ln(e) / ln2Squared)
 	if bpe < 0 {
 		bpe = -bpe
 	}
 	return bpe
+}
+
+// ln is math.Log made correct for subnormal x. On amd64 math.Log is wrong
+// below the smallest normal double, which would size a filter differently
+// there than on arm64 or in RedisBloom; such x is scaled up first.
+func ln(x float64) float64 {
+	if x > 0 && x < 0x1p-1022 {
+		return math.Log(x*0x1p52) - 52*math.Ln2
+	}
+	return math.Log(x)
 }
 
 // newLink is bloom_init: it sizes and allocates one link for entries items
