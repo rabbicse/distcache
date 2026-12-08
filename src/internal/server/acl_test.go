@@ -256,6 +256,33 @@ func TestACLScripts(t *testing.T) {
 	}
 }
 
+// TestACLScriptSeesLiveRules checks that redis.call checks the caller's
+// current rules, as Redis's scriptCall reads the user on every call: a key
+// pattern revoked while the script runs denies its later calls.
+func TestACLScriptSeesLiveRules(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	admin := testutil.MustDial(t, addr)
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "s", "on", ">pw", "+eval", "+get", "+time", "~k*")
+	c := asUser(t, addr, "s", "pw")
+	const script = `local t0 = tonumber(redis.call('time')[1])
+local i = 0
+while true do
+  i = i + 1
+  local r = redis.pcall('get', KEYS[1])
+  if type(r) == 'table' and r['err'] then return i end
+  if tonumber(redis.call('time')[1]) - t0 >= 3 then return 0 end
+end`
+	if err := c.Send("EVAL", script, "1", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "s", "resetkeys")
+	v, err := c.Read()
+	if err != nil || v.Type != ':' || v.Int == 0 {
+		t.Fatalf("EVAL = %v %s, want the iteration that was denied", err, testutil.Render(v, false))
+	}
+}
+
 func TestACLMultiExec(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	admin := testutil.MustDial(t, addr)

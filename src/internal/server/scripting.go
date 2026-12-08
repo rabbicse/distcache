@@ -182,7 +182,7 @@ func (e *scriptEngine) newVM() *luaVM {
 		if vm.ctx == nil || vm.sc == nil {
 			L.RuntimeError("redis.acl_check_cmd can only be called inside a script invocation")
 		}
-		u := vm.sc.perms.Load()
+		u := vm.livePerms()
 		if u == nil {
 			return one(true)
 		}
@@ -549,7 +549,7 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if cmd.Has(FlagNoScript) {
 		return fail("ERR This Redis command is not allowed from script")
 	}
-	if r, idx, ac := aclCheck(vm.sc.perms.Load(), cmd, args); r != acl.OK {
+	if r, idx, ac := aclCheck(vm.livePerms(), cmd, args); r != acl.OK {
 		user := vm.sc.userName()
 		s.aclLogDenial(vm.ctx.client, r, acl.CtxLua, ac, args, idx, user)
 		return fail("ERR ACL failure in script: " + acl.ErrorMessage(r, user, ac, string(args[idx]), false))
@@ -639,6 +639,22 @@ func (e *scriptEngine) endRun(run *scriptRun) {
 	if run.isWrite {
 		e.busySince.Store(0)
 	}
+}
+
+// livePerms returns the perms of the client running the script, read now,
+// and gives them to the script client (which SORT's pattern check reads),
+// as Redis's scriptCall reads the caller's user on every call: a rule
+// change or a revocation while the script runs applies to its next call.
+func (vm *luaVM) livePerms() *acl.User {
+	if vm.ctx != nil && vm.ctx.client != nil {
+		u := vm.ctx.client.perms.Load()
+		if vm.sc.perms.Load() != u {
+			vm.sc.perms.Store(u)
+			vm.sc.userRef.Store(vm.ctx.client.userRef.Load())
+		}
+		return u
+	}
+	return vm.sc.perms.Load()
 }
 
 func (e *scriptEngine) scriptClient(c *Ctx) *Client {
