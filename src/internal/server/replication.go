@@ -543,7 +543,10 @@ func (r *replication) promote(wait bool) {
 		r.mu.Unlock()
 		<-done
 		r.mu.Lock()
-		if r.stopCh != nil {
+		if r.stopCh != nil || !r.replicaMode.Load() {
+			// A new link started, or a concurrent REPLICAOF NO ONE
+			// already promoted: promoting again would replace replid2
+			// with that promotion's id.
 			r.mu.Unlock()
 			return
 		}
@@ -555,8 +558,8 @@ func (r *replication) promote(wait bool) {
 	p.lock()
 	p.noReplicasSince = time.Now().Unix()
 	p.unlock()
+	r.replicaMode.Store(false) // under r.mu: the recheck above reads it
 	r.mu.Unlock()
-	r.replicaMode.Store(false)
 	r.linkUp.Store(false)
 	r.server.log.Info("MASTER MODE enabled")
 }
