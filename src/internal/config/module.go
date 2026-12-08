@@ -1,0 +1,254 @@
+// Configuration parameters of the module data types (bf-error-rate,
+// cf-bucket-size, ts-retention-policy ...). Redis 8 registers them through
+// the module API as plain, unprefixed CONFIG parameters; DistCache lets each
+// module type register its own from an init function in its own file, so
+// adding a type never edits registerParams.
+
+package config
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"sync/atomic"
+)
+
+// ModuleIntParam declares an integer module parameter. CONFIG SET accepts a
+// value in [Min, Max]; CONFIG GET returns the value exactly as last set.
+type ModuleIntParam struct {
+	Name              string
+	Default, Min, Max int64
+	// Check, when set, runs after the range check and may reject the value
+	// with an error whose text becomes the CONFIG SET reply. It runs with
+	// the configuration write lock held, so it may read other module
+	// parameters through their handles' Get but must not call Set.
+	Check func(c *Config, v int64) error
+}
+
+// ModuleFloatParam declares a floating-point module parameter. CONFIG SET
+// accepts a value in the open interval (Min, Max), as RedisBloom does.
+type ModuleFloatParam struct {
+	Name              string
+	Default, Min, Max float64
+	// Adjust, when set, maps an accepted value to the one stored (RedisBloom
+	// caps bf-error-rate at 0.25). CONFIG GET then shows the adjusted value.
+	Adjust func(v float64) float64
+}
+
+// ModuleStringParam declares a free-form string module parameter.
+type ModuleStringParam struct {
+	Name, Default string
+	// Check, when set, validates a new value; its error text becomes the
+	// CONFIG SET reply.
+	Check func(v string) error
+}
+
+// ModuleInt is the handle of a registered integer module parameter.
+type ModuleInt struct{ idx int }
+
+// ModuleFloat is the handle of a registered floating-point module parameter.
+type ModuleFloat struct{ idx int }
+
+// ModuleString is the handle of a registered string module parameter.
+type ModuleString struct{ idx int }
+
+// moduleParamKind tells which value slice a registered parameter uses.
+type moduleParamKind int
+
+const (
+	modInt moduleParamKind = iota
+	modFloat
+	modString
+)
+
+// moduleParamDef is one registered module parameter.
+type moduleParamDef struct {
+	kind moduleParamKind
+	idx  int // index into the per-Config slice of its kind
+	i    ModuleIntParam
+	f    ModuleFloatParam
+	s    ModuleStringParam
+}
+
+// moduleDefs lists the registered module parameters. Registration happens
+// in package init functions, before any Config exists, and the list is
+// read-only afterwards.
+var (
+	moduleDefs                []moduleParamDef
+	nModInt, nModFloat, nModS int
+)
+
+// moduleValues holds one Config's module parameter values. The numbers are
+// atomics so command handlers read them without the configuration lock; text
+// is the CONFIG GET form of every parameter, guarded by Config.mu.
+type moduleValues struct {
+	ints   []atomic.Int64
+	floats []atomic.Uint64 // math.Float64bits
+	strs   []atomic.Pointer[string]
+	text   map[string]string
+}
+
+// RegisterModuleInt registers an integer module parameter. Call it from an
+// init function; it panics on a duplicate name.
+func RegisterModuleInt(p ModuleIntParam) ModuleInt {
+	checkModuleName(p.Name)
+	moduleDefs = append(moduleDefs, moduleParamDef{kind: modInt, idx: nModInt, i: p})
+	nModInt++
+	return ModuleInt{nModInt - 1}
+}
+
+// RegisterModuleFloat registers a floating-point module parameter. Call it
+// from an init function; it panics on a duplicate name.
+func RegisterModuleFloat(p ModuleFloatParam) ModuleFloat {
+	checkModuleName(p.Name)
+	moduleDefs = append(moduleDefs, moduleParamDef{kind: modFloat, idx: nModFloat, f: p})
+	nModFloat++
+	return ModuleFloat{nModFloat - 1}
+}
+
+// RegisterModuleString registers a string module parameter. Call it from an
+// init function; it panics on a duplicate name.
+func RegisterModuleString(p ModuleStringParam) ModuleString {
+	checkModuleName(p.Name)
+	moduleDefs = append(moduleDefs, moduleParamDef{kind: modString, idx: nModS, s: p})
+	nModS++
+	return ModuleString{nModS - 1}
+}
+
+// checkModuleName panics when name is empty, not lower case or taken.
+func checkModuleName(name string) {
+	if name == "" || name != strings.ToLower(name) {
+		panic("config: module parameter names must be non-empty and lower case: " + name)
+	}
+	for _, d := range moduleDefs {
+		if d.name() == name {
+			panic("config: module parameter registered twice: " + name)
+		}
+	}
+}
+
+// name returns the parameter name.
+func (d *moduleParamDef) name() string {
+	switch d.kind {
+	case modInt:
+		return d.i.Name
+	case modFloat:
+		return d.f.Name
+	}
+	return d.s.Name
+}
+
+// Get returns the parameter's current value in c. It reads one atomic and
+// takes no lock.
+func (h ModuleInt) Get(c *Config) int64 { return c.mod.ints[h.idx].Load() }
+
+// Get returns the parameter's current value in c. It reads one atomic and
+// takes no lock.
+func (h ModuleFloat) Get(c *Config) float64 {
+	return math.Float64frombits(c.mod.floats[h.idx].Load())
+}
+
+// Get returns the parameter's current value in c. It takes no lock.
+func (h ModuleString) Get(c *Config) string { return *c.mod.strs[h.idx].Load() }
+
+// registerModuleParams sets the module parameters of c to their defaults and
+// adds them to the CONFIG table. Default calls it after registerParams.
+func (c *Config) registerModuleParams() {
+	m := &c.mod
+	m.ints = make([]atomic.Int64, nModInt)
+	m.floats = make([]atomic.Uint64, nModFloat)
+	m.strs = make([]atomic.Pointer[string], nModS)
+	m.text = make(map[string]string, len(moduleDefs))
+	for i := range moduleDefs {
+		d := &moduleDefs[i]
+		name := d.name()
+		switch d.kind {
+		case modInt:
+			m.ints[d.idx].Store(d.i.Default)
+			m.text[name] = strconv.FormatInt(d.i.Default, 10)
+		case modFloat:
+			m.floats[d.idx].Store(math.Float64bits(d.f.Default))
+			m.text[name] = strconv.FormatFloat(d.f.Default, 'g', -1, 64)
+		case modString:
+			v := d.s.Default
+			m.strs[d.idx].Store(&v)
+			m.text[name] = v
+		}
+		c.add(name, true, func(c *Config) string { return c.mod.text[name] },
+			func(c *Config, v string) error { return c.setModuleParam(d, v) })
+	}
+}
+
+// setModuleParam validates and stores v for d, with RedisBloom's error
+// texts. The caller holds c.mu.
+func (c *Config) setModuleParam(d *moduleParamDef, v string) error {
+	name := d.name()
+	switch d.kind {
+	case modInt:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || !canonicalInt(v) {
+			return fmt.Errorf("Invalid value for `%s`", name)
+		}
+		if n < d.i.Min || n > d.i.Max {
+			return fmt.Errorf("Value for `%s` must be in the range [%d, %d]", name, d.i.Min, d.i.Max)
+		}
+		if d.i.Check != nil {
+			if err := d.i.Check(c, n); err != nil {
+				return err
+			}
+		}
+		c.mod.ints[d.idx].Store(n)
+	case modFloat:
+		f, ok := parseModuleFloat(v)
+		if !ok {
+			return fmt.Errorf("Invalid value for `%s`", name)
+		}
+		if !(f > d.f.Min && f < d.f.Max) {
+			return fmt.Errorf("Value for `%s` must be in the range (%f, %f)", name, d.f.Min, d.f.Max)
+		}
+		if d.f.Adjust != nil {
+			if a := d.f.Adjust(f); a != f {
+				f = a
+				v = strconv.FormatFloat(f, 'g', -1, 64)
+			}
+		}
+		c.mod.floats[d.idx].Store(math.Float64bits(f))
+	case modString:
+		if d.s.Check != nil {
+			if err := d.s.Check(v); err != nil {
+				return err
+			}
+		}
+		s := v
+		c.mod.strs[d.idx].Store(&s)
+	}
+	c.mod.text[name] = v
+	return nil
+}
+
+// canonicalInt reports whether s is an integer the way Redis's string2ll
+// accepts it: no sign other than a leading '-', no leading zeros, no spaces.
+func canonicalInt(s string) bool {
+	t := strings.TrimPrefix(s, "-")
+	return t != "" && (t == "0" && s == "0" || t[0] != '0') && !strings.ContainsAny(t, "+ ")
+}
+
+// parseModuleFloat parses a double the way Redis's getDoubleFromObject does:
+// strtod syntax, no surrounding spaces, no NaN, no overflow.
+func parseModuleFloat(s string) (float64, bool) {
+	if s == "" || s[0] == ' ' || s[len(s)-1] == ' ' || strings.ContainsAny(s, "_xXpP\t\r\n") {
+		return 0, false
+	}
+	switch strings.ToLower(s) {
+	case "inf", "+inf", "infinity", "+infinity":
+		return math.Inf(1), true
+	case "-inf", "-infinity":
+		return math.Inf(-1), true
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) {
+		return 0, false
+	}
+	return f, true
+}
