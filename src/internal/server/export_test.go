@@ -4,7 +4,9 @@
 package server
 
 import (
+	"context"
 	"io"
+	"net"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
@@ -78,3 +80,24 @@ func SetReaderBatchHook(h func(forward bool)) {
 	}
 	readerBatchHook.Store(&h)
 }
+
+// MigrateCached returns how many idle MIGRATE target connections are cached.
+func (s *Server) MigrateCached() int { return s.migrate.cachedCount() }
+
+// MigrateCloseIdle runs the cron's idle sweep of the MIGRATE connection cache
+// as if the time were now.
+func (s *Server) MigrateCloseIdle(now time.Time) { s.migrate.closeIdle(now) }
+
+// SetMigrateDial replaces the dialer MIGRATE uses for new target
+// connections. Call it before any MIGRATE runs.
+func (s *Server) SetMigrateDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	s.migrate.mu.Lock()
+	defer s.migrate.mu.Unlock()
+	s.migrate.dial = dial
+}
+
+// RedactArgs exposes redactArgs for its benchmark.
+func RedactArgs(cmd *Command, args [][]byte) [][]byte { return redactArgs(cmd, args) }
+
+// LookupCommand returns the command table entry for name.
+func (s *Server) LookupCommand(name string) *Command { return s.lookupCommand([]byte(name)) }

@@ -85,6 +85,7 @@ func (s *Server) registerCommands() {
 		{"object", -2, "readonly", 2, 2, 1, "keyspace", cmdObject, nil},
 		{"dump", 2, "readonly", 1, 1, 1, "keyspace", cmdDump, nil},
 		{"restore", -4, "write denyoom", 1, 1, 1, "keyspace", cmdRestore, nil},
+		{"migrate", -6, "write nocombine", 3, 3, 1, "keyspace", cmdMigrate, migrateKeys},
 		{"sort", -2, "write denyoom", 1, 1, 1, "keyspace", cmdSort, sortKeys},
 		{"sort_ro", -2, "readonly", 1, 1, 1, "keyspace", cmdSortRO, sortKeys},
 		{"dbsize", 1, "readonly fast", 0, 0, 0, "keyspace", cmdDBSize, nil},
@@ -367,6 +368,8 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 			// in Redis's order; the dispatcher's single event would come
 			// after anything the handler fires.
 			cmd.NotifyClass = 0
+		case "migrate":
+			cmd.Event = "del" // the keys it moves away are deleted here
 		}
 	}
 	name := sp.name

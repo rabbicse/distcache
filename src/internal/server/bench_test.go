@@ -72,6 +72,17 @@ func BenchmarkProcessCommandGet(b *testing.B) {
 	}
 }
 
+// BenchmarkProcessCommandSet is BenchmarkProcessCommandGet for a single-shard
+// write, which goes through the shard combiner's path.
+func BenchmarkProcessCommandSet(b *testing.B) {
+	s, _, _ := startBenchServer(b)
+	run := s.DispatchFunc([][]byte{[]byte("SET"), []byte("key:42"), []byte("yyy")})
+	b.ReportAllocs()
+	for b.Loop() {
+		run()
+	}
+}
+
 // parallelExec runs cmd(i) on one Session per goroutine.
 func parallelExec(b *testing.B, s *server.Server, cmd func(i int) []string) {
 	b.Helper()

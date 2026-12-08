@@ -68,6 +68,9 @@ func init() {
 		opCard("SWAPDB", "keyspace", con, "Swap the contents of two databases", "SWAPDB index1 index2", "SWAPDB 0 1"),
 		opCard("FLUSHDB", "keyspace", con, "Delete every key of the current database", "FLUSHDB [ASYNC | SYNC]", "FLUSHDB"),
 		opCard("FLUSHALL", "keyspace", con, "Delete every key of every database", "FLUSHALL [ASYNC | SYNC]", "FLUSHALL"),
+		opCard("MIGRATE", "keyspace", con, "Move keys to another DistCache server, deleting them here unless COPY is given",
+			"MIGRATE host port key | \"\" destination-db timeout [COPY] [REPLACE] [AUTH password | AUTH2 username password] [KEYS key [key ...]]",
+			"MIGRATE 10.0.0.2 6379 mykey 0 5000", "MIGRATE 10.0.0.2 6379 \"\" 0 5000 COPY KEYS key1 key2"),
 
 		// Pub/Sub.
 		opCard("PUBLISH", "pubsub", ref, "Send a message to every client subscribed to a channel", "PUBLISH channel message", "PUBLISH explorer:demo hello"),

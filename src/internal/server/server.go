@@ -164,6 +164,8 @@ type Server struct {
 	// replicaScratch is checkReplicaLimits' reused snapshot of the replicas;
 	// only the cron goroutine uses it.
 	replicaScratch []*replicaConn
+	// migrate caches MIGRATE's connections to its targets.
+	migrate migrateCache
 }
 
 // New creates a server from a configuration.
@@ -416,6 +418,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			if abortOnSaveErr {
 				s.execStopped.Store(false)
 				s.resetStopSignal()
+				s.migrate.resume()
 				return e
 			}
 			err = e
@@ -429,6 +432,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 		}
 		s.lnMu.Unlock()
 		s.replication.stop()
+		s.migrate.closeAll()
 		s.propagator.closeAOF()
 		close(s.done)
 		s.clientsMu.RLock()
@@ -449,7 +453,8 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 
 // stopExecution refuses new client commands and returns once every in-flight
 // one has finished, holding execGate for writing. Blocked clients are woken
-// to give up and running scripts are killed, so neither can stall shutdown.
+// to give up, running scripts are killed and in-flight MIGRATEs have their
+// sockets closed, so none of them can stall shutdown.
 // It first closes the stop signal, which ends AUTH pacing waits (they run
 // outside execGate) and closes those clients.
 func (s *Server) stopExecution() {
@@ -465,6 +470,7 @@ func (s *Server) stopExecution() {
 	for {
 		s.blocker.signalAll()
 		s.scripts.killAll()
+		s.migrate.interrupt()
 		select {
 		case <-locked:
 			return
@@ -567,6 +573,7 @@ func (s *Server) cron() {
 			s.warnOpenServer(now)
 			s.replication.cron()
 			s.propagator.cron()
+			s.migrate.closeIdle(now)
 			if s.cfg.MaxMemory.Load() > 0 && !s.replication.isReplica() {
 				s.performEvictions()
 			}
