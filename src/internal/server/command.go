@@ -69,6 +69,10 @@ const (
 	// goroutine: MIGRATE waits on the network there and would stall that
 	// unrelated client. It is internal and not reported by COMMAND INFO.
 	FlagNoCombine
+	// FlagAsking marks commands a cluster node accepts during slot migration
+	// (RESTORE-ASKING). It is only reported by COMMAND INFO; it has no effect
+	// on dispatch because this server never runs in cluster mode.
+	FlagAsking
 )
 
 var flagNames = map[string]Flag{
@@ -78,6 +82,7 @@ var flagNames = map[string]Flag{
 	"no_auth": FlagNoAuth, "may_replicate": FlagMayReplicate, "no_multi": FlagNoMulti,
 	"allow_busy": FlagAllowBusy, "global": FlagGlobal, "lockall": FlagLockAll, "txctl": FlagTxControl,
 	"noprop": FlagNoPropagate, "exclusive": FlagExclusive, "nocombine": FlagNoCombine,
+	"asking": FlagAsking,
 }
 
 // Handler executes a command.
