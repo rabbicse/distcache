@@ -92,10 +92,15 @@ type session struct {
 	id, csrf, user string
 	created        time.Time
 	lastSeen       time.Time
-	reused         bool   // seen on a request after the one that created it
-	passwordless   bool   // created without login because no password was set
-	exTag          string // explorer key namespace tag, random per session
-	ip             string // the browser's address when the session was created
+	reused         bool // seen on a request after the one that created it
+	passwordless   bool // created without login because no password was set
+	// cred is the server's credential value for user at login (see
+	// server.Server.Credentials); hasCred says it was recorded. The session
+	// ends when the value changes.
+	cred    uint64
+	hasCred bool
+	exTag   string // explorer key namespace tag, random per session
+	ip      string // the browser's address when the session was created
 
 	mu      sync.Mutex      // serialises console.Exec; server.Session is single-goroutine
 	console *server.Session // nil when the console has no server (tests)
@@ -373,8 +378,16 @@ func (c *Console) setCookie(w http.ResponseWriter, r *http.Request, base, value 
 // server sessions. When the cap is reached it evicts one session, preferring
 // sessions that were never reused (see evictionVictimLocked).
 func (c *Console) newSession(user string, passwordless bool, ip string) *session {
+	return c.newSessionCred(user, passwordless, ip, 0, false)
+}
+
+// newSessionCred is newSession for a login: cred is the user's credential
+// value read before the password was checked, so a change that races the
+// login ends the new session too.
+func (c *Console) newSessionCred(user string, passwordless bool, ip string, cred uint64, hasCred bool) *session {
 	now := c.now()
-	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, ip: ip, log: c.log}
+	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, ip: ip, log: c.log,
+		cred: cred, hasCred: hasCred}
 	if c.srv != nil {
 		s.newDB = func() *server.Session { return c.newHiddenSessionAs(user) }
 		s.console, s.data = c.newServerSession(user, false), c.newServerSession(user, true)
@@ -504,10 +517,22 @@ func (c *Console) expired(s *session, now time.Time) bool {
 // ended reports whether s may no longer be used: it expired, it is a
 // passwordless session and a password has been set since (spec section 5.1:
 // those sessions are ended when a password appears; turning the default
-// user off counts too), or its user was deleted or lost a channel it was
-// subscribed to, which closes a network connection of that user.
+// user off counts too), its user was deleted or lost a channel it was
+// subscribed to, which closes a network connection of that user, or its
+// user's passwords or on/off state changed since the login.
 func (c *Console) ended(s *session, now time.Time) bool {
-	return c.expired(s, now) || (s.passwordless && c.authRequired()) || s.revoked()
+	return c.expired(s, now) || (s.passwordless && c.authRequired()) || s.revoked() || c.credChanged(s)
+}
+
+// credChanged reports whether the passwords or on/off state of the user s
+// logged in as changed since, or the user is gone: a stolen session cookie
+// must not outlive a password rotation or ACL SETUSER off.
+func (c *Console) credChanged(s *session) bool {
+	if !s.hasCred || c.srv == nil {
+		return false
+	}
+	gen, ok := c.srv.Credentials(s.user)
+	return !ok || gen != s.cred
 }
 
 // authRequired reports whether logging in is needed: the server's default
@@ -772,6 +797,11 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		c.loginPage(w, r, http.StatusTooManyRequests, "Too many failed attempts; try again later")
 		return
 	}
+	var cred uint64
+	hasCred := false
+	if c.srv != nil {
+		cred, hasCred = c.srv.Credentials(user)
+	}
 	ok := c.checkPass(user, r.PostFormValue("password"))
 	c.finishAttempt(ip, ok)
 	if !ok {
@@ -783,7 +813,7 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if ck, err := c.cookie(r, sessionCookie); err == nil {
 		c.deleteSession(ck.Value)
 	}
-	s := c.newSession(user, false, ip.String())
+	s := c.newSessionCred(user, false, ip.String(), cred, hasCred)
 	c.setCookie(w, r, sessionCookie, s.id, 0)
 	c.setCookie(w, r, loginCookie, "", -1)
 	c.log.Info("web login ok", "user", auditUser, "ip", ip.String())

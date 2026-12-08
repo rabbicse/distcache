@@ -90,6 +90,48 @@ func TestAuth_LoginThroughACL(t *testing.T) {
 	}
 }
 
+// TestAuth_CredentialChangeEndsSessions checks that a console session ends
+// when its user's passwords or on/off state change, since a session cookie
+// outlives a connection: a rule change keeps it, a password change, or
+// turning the user off, ends it.
+func TestAuth_CredentialChangeEndsSessions(t *testing.T) {
+	e := newConsoleEnv(t)
+	srvDo(t, e.srv, "OK", "ACL", "SETUSER", "app", "on", ">apppw", "~app:*", "+get")
+	login := func() *http.Cookie {
+		t.Helper()
+		rec := postLoginAs(t, e.c, "app", "apppw", nil)
+		ck := findCookie(rec.Result().Cookies(), sessionCookie)
+		if rec.Code != http.StatusSeeOther || ck == nil {
+			t.Fatalf("app login: got %d", rec.Code)
+		}
+		return ck
+	}
+	alive := func(ck *http.Cookie) bool { return authedGet(e.c, "/", ck, nil).Code == http.StatusOK }
+	ck := login()
+	srvDo(t, e.srv, "OK", "ACL", "SETUSER", "app", "+set")
+	if !alive(ck) {
+		t.Fatal("a rule change ended the session")
+	}
+	srvDo(t, e.srv, "OK", "ACL", "SETUSER", "app", ">second")
+	if alive(ck) {
+		t.Fatal("the session survived a password change")
+	}
+	ck = login()
+	srvDo(t, e.srv, "OK", "ACL", "SETUSER", "app", "off")
+	if alive(ck) {
+		t.Fatal("the session survived the user turned off")
+	}
+	// The default user's own session (from newConsoleEnv) ends when
+	// CONFIG SET requirepass changes its password.
+	if !alive(e.ck) {
+		t.Fatal("default session not alive")
+	}
+	srvDo(t, e.srv, "OK", "CONFIG", "SET", "requirepass", "rotated")
+	if alive(e.ck) {
+		t.Fatal("the default session survived a requirepass change")
+	}
+}
+
 // TestAccess_DefaultUserOffNeedsLogin checks that without requirepass the
 // console gives this machine a passwordless session only while the default
 // user is on with nopass: turning it off ends that session and needs a

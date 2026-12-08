@@ -161,8 +161,11 @@ user. Its pages run as the user that signed in, with that user's
 permissions; the dashboard's own statistics sampler runs as the default
 user. So `ACL SETUSER default resetpass >new` changes the console password,
 `ACL SETUSER default off` locks the default user out of the console, and
-`ACL DELUSER` ends the deleted user's console sessions. Without ACL users
-this is the same as signing in with `requirepass`. The console offers this
+`ACL DELUSER` ends the deleted user's console sessions. A change of a
+user's passwords or of its on/off state (including `CONFIG SET requirepass`
+for the default user) also ends that user's open console sessions, since a
+session cookie outlives a connection; RESP connections keep working, as in
+Redis. Without ACL users this is the same as signing in with `requirepass`. The console offers this
 machine a session without a password only while the default user is `on`
 and `nopass`; turning it off ends those sessions.
 

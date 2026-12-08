@@ -23,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,6 +41,10 @@ import (
 type aclHandle struct {
 	name string
 	user atomic.Pointer[acl.User]
+	// cred changes, to a value unique to the server, whenever the user's
+	// passwords, nopass or on/off state change, so the web console can end
+	// sessions that logged in with the old credentials (Credentials).
+	cred atomic.Uint64
 }
 
 // aclState is the user registry and the ACL counters of a server.
@@ -71,6 +76,8 @@ type aclState struct {
 	// channel it subscribed to: nothing but the no_auth commands, until the
 	// connection closes.
 	denyAll *acl.User
+	// credSeq hands out aclHandle.cred values.
+	credSeq atomic.Uint64
 	// closing holds the connections revoked while mu is held for writing;
 	// aclUnlock closes them once mu is released.
 	closing []net.Conn
@@ -215,6 +222,7 @@ func aclDef(sp commandSpec) (acl.Def, func([][]byte) []int) {
 func (s *Server) aclPublishLocked(h *aclHandle, nu *acl.User, current *Client) {
 	prev := h.user.Load()
 	h.user.Store(nu)
+	s.bumpCredLocked(h, prev, nu)
 	if h == s.acl.def {
 		s.acl.authRequired.Store(!nu.NoPass() || !nu.Enabled())
 		s.acl.defaultNoPass.Store(nu.NoPass())
@@ -372,6 +380,31 @@ func (s *Server) CheckCredentials(name, pass string) bool {
 		return false
 	}
 	return h.user.Load().CheckPassword(pass)
+}
+
+// bumpCredLocked gives h a new credential value when nu authenticates
+// differently from prev (passwords, nopass, on/off) or h is new. The caller
+// holds s.acl.mu for writing.
+func (s *Server) bumpCredLocked(h *aclHandle, prev, nu *acl.User) {
+	if prev == nil || prev.Enabled() != nu.Enabled() || prev.NoPass() != nu.NoPass() ||
+		!slices.Equal(prev.Passwords(), nu.Passwords()) {
+		h.cred.Store(s.acl.credSeq.Add(1))
+	}
+}
+
+// Credentials returns a value that changes whenever the passwords, nopass
+// or on/off state of the user called name change, or the user is deleted
+// and created again; ok is false when there is no such user. The web
+// console records it at login and ends the session when it changes, since
+// a session cookie outlives a connection, which Redis lets keep its user.
+func (s *Server) Credentials(name string) (gen uint64, ok bool) {
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	h := s.acl.users[name]
+	if h == nil {
+		return 0, false
+	}
+	return h.cred.Load(), true
 }
 
 // NewSessionAs is NewSession authenticated as the user called name, for a
@@ -841,6 +874,7 @@ func (s *Server) aclInstallLocked(next map[string]*acl.User, current *Client) st
 	for name, h := range newUsers {
 		nu := next[name]
 		h.user.Store(nu)
+		s.bumpCredLocked(h, prevUsers[h], nu)
 		if prev := prevUsers[h]; prev != nil {
 			if list, revoked := acl.ChannelsRevoked(nu, prev); revoked {
 				allowed[h] = list
