@@ -42,6 +42,9 @@ var knownModules = []moduleInfo{
 	{Name: "ReJSON", Version: 80400, Path: "/usr/local/lib/redis/modules/rejson.so"},
 	{Name: "timeseries", Version: 80400, Path: "/usr/local/lib/redis/modules/redistimeseries.so"},
 	{Name: "search", Version: 80400, Path: "/usr/local/lib/redis/modules/redisearch.so"},
+	// Unverified: version and path not yet checked against Redis 8.4,
+	// where vector sets are built in from modules/vector-sets. The paths
+	// above are those of the official images, also still to be confirmed.
 	{Name: "vectorset", Version: 1, Path: ""},
 }
 
