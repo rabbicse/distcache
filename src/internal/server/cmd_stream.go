@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/ds"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -385,10 +386,14 @@ func cmdXAdd(c *Ctx) {
 	prop := [][]byte{[]byte("XADD"), c.Args[1], []byte(idStr)}
 	prop = append(prop, fields...)
 	c.Rewrite(prop...)
+	// XADD has no NotifyClass (see addCommand): it fires its events here,
+	// "xadd" and then "xtrim" when the trim removed entries, as Redis does.
+	c.server.notify(config.NotifyStream, "xadd", key, c.DB.Idx)
 	if trim.set {
 		trimmed := applyTrim(s, &trim) > 0
 		if trimmed {
 			c.Dirty(1)
+			c.server.notify(config.NotifyStream, "xtrim", key, c.DB.Idx)
 		}
 		// A KEEPREF trim is always sent, as before 8.2; a DELREF or ACKED
 		// one only when it removed entries (otherwise it was a no-op).

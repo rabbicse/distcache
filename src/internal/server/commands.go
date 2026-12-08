@@ -353,6 +353,11 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 			// An acknowledgement alone fires nothing, so cmdXAckDel
 			// fires "xdel" itself when it deleted entries.
 			cmd.NotifyClass = 0
+		case "xadd":
+			// cmdXAdd fires "xadd" and then, when it trimmed, "xtrim",
+			// in Redis's order; the dispatcher's single event would come
+			// after anything the handler fires.
+			cmd.NotifyClass = 0
 		}
 	}
 	name := sp.name
