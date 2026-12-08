@@ -63,6 +63,20 @@ func BenchmarkExecSet(b *testing.B) {
 	}
 }
 
+// BenchmarkExecHSet writes one field into one of 10,000 hashes, the
+// collection write path whose memory accounting runs ValueBytes.
+func BenchmarkExecHSet(b *testing.B) {
+	s, _, keys := startBenchServer(b)
+	ss := s.NewSession()
+	b.Cleanup(ss.Close)
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		if _, err := ss.Exec("HSET", "h"+keys[i%len(keys)], "f", "v"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkProcessCommandGet(b *testing.B) {
 	s, _, _ := startBenchServer(b)
 	run := s.DispatchFunc([][]byte{[]byte("GET"), []byte("key:42")})
