@@ -95,6 +95,9 @@ func cmdACL(c *Ctx) {
 		s.configSetMu.Lock()
 		s.acl.mu.Lock()
 		errs := s.aclLoadFileLocked(c.client)
+		if errs == "" {
+			s.warnNoPassUsersLocked(nil)
+		}
 		s.aclUnlock()
 		s.configSetMu.Unlock()
 		if errs != "" {
@@ -191,6 +194,7 @@ func aclSetUser(c *Ctx) {
 		return
 	}
 	s.aclSetLocked(name, nu, c.client)
+	s.warnNoPassUsersLocked([]string{name})
 	c.W.WriteOK()
 }
 

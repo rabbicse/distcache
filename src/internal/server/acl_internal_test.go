@@ -1,12 +1,17 @@
-// Internal tests for the ACL registry's locking: connections revoked under
-// acl.mu are closed after it is released.
+// Internal tests for the ACL registry: connections revoked under acl.mu are
+// closed after it is released, and nopass users on an exposed server are
+// warned about.
 package server
 
 import (
+	"bytes"
+	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/config"
 )
 
@@ -22,6 +27,46 @@ func (c *slowConn) Close() error {
 	close(c.closing)
 	<-c.release
 	return nil
+}
+
+// TestACLWarnNoPassUsers checks the warning for a named nopass user on a
+// server other hosts can reach: such a user takes any password, which the
+// startup password rule (about the default user) does not cover.
+func TestACLWarnNoPassUsers(t *testing.T) {
+	var buf bytes.Buffer
+	cfg := config.Default()
+	cfg.Bind = []string{"0.0.0.0"}
+	s := New(cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+	env := s.aclEnv()
+	add := func(name string, rules ...string) {
+		u, err := acl.NewUser(env, name).ApplyRules(env, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.acl.mu.Lock()
+		s.aclSetLocked(name, u, nil)
+		s.aclUnlock()
+	}
+	add("open", "on", "nopass", "+@all", "~*")
+	add("off", "off", "nopass")
+	add("pw", "on", ">x")
+	s.acl.mu.RLock()
+	s.warnNoPassUsersLocked(nil)
+	s.acl.mu.RUnlock()
+	out := buf.String()
+	if !strings.Contains(out, "user 'open' has nopass") || strings.Contains(out, "'off'") || strings.Contains(out, "'pw'") ||
+		strings.Contains(out, "'default'") {
+		t.Fatalf("log:\n%s", out)
+	}
+	// Bound to loopback, nothing is logged.
+	buf.Reset()
+	cfg.Bind = []string{"127.0.0.1"}
+	s.acl.mu.RLock()
+	s.warnNoPassUsersLocked(nil)
+	s.acl.mu.RUnlock()
+	if buf.Len() != 0 {
+		t.Fatalf("log on loopback:\n%s", buf.String())
+	}
 }
 
 // TestACLRevokeClosesAfterUnlock checks that closing a revoked connection

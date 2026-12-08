@@ -595,6 +595,7 @@ func (s *Server) loadACLAtStartup() error {
 	}
 	s.acl.mu.Lock()
 	defer s.aclUnlock()
+	defer s.warnNoPassUsersLocked(nil)
 	if file != "" {
 		if errs := s.aclLoadFileLocked(nil); errs != "" {
 			return errors.New("Aborting startup because of ACL errors: " + errs)
@@ -689,6 +690,34 @@ func (s *Server) aclOverlayLocked(next map[string]*acl.User) map[string]derivedU
 		derived["default"] = derivedUser{desc: def.Describe(), hash: s.secretPasswordHash()}
 	}
 	return derived
+}
+
+// warnNoPassUsersLocked logs a warning for each enabled user other than
+// default that has nopass, among names (every user when names is nil), while
+// the server is bound to an address other hosts can reach. Any password
+// authenticates as such a user, and neither the startup password rule nor
+// protected mode covers it: both look at the default user only, as Redis's
+// protected mode does. The caller holds s.acl.mu.
+func (s *Server) warnNoPassUsersLocked(names []string) {
+	if !exposedBind(s.cfg.Bind) {
+		return
+	}
+	if names == nil {
+		for n := range s.acl.users {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+	}
+	for _, n := range names {
+		h := s.acl.users[n]
+		if n == "default" || h == nil {
+			continue
+		}
+		if u := h.user.Load(); u.Enabled() && u.NoPass() {
+			s.log.Warn(fmt.Sprintf("user '%s' has nopass and the server is reachable from other hosts: "+
+				"any password authenticates as it; give it a password unless that is intended", n))
+		}
+	}
 }
 
 // redactRuleError hides the password in an error that quotes a rule

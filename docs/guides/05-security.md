@@ -339,6 +339,11 @@ These come from the security work. They are also listed in
 - A password from the environment or the command line replaces the
   passwords of its user (default, or `DISTCACHE_USERNAME`) after the aclfile
   is loaded and after `ACL LOAD`. Redis has no such sources.
+- A user other than `default` that has `nopass` takes any password, as in
+  Redis. The startup password rule (section 3) and protected mode look at the
+  default user only, so they do not cover it. DistCache logs a warning for
+  such a user when the server is bound to an address other hosts can reach:
+  at startup, on `ACL SETUSER` and on `ACL LOAD`. Redis does not warn.
 - A restricted user who sends an unknown subcommand gets `NOPERM` for the
   container command when the container is not allowed, where Redis answers
   `unknown subcommand`. The reply for allowed users is unchanged.
