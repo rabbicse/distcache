@@ -95,7 +95,7 @@ func cmdACL(c *Ctx) {
 		s.configSetMu.Lock()
 		s.acl.mu.Lock()
 		errs := s.aclLoadFileLocked(c.client)
-		s.acl.mu.Unlock()
+		s.aclUnlock()
 		s.configSetMu.Unlock()
 		if errs != "" {
 			c.Err("ERR " + errs)
@@ -175,7 +175,7 @@ func aclSetUser(c *Ctx) {
 	s.configSetMu.Lock()
 	defer s.configSetMu.Unlock()
 	s.acl.mu.Lock()
-	defer s.acl.mu.Unlock()
+	defer s.aclUnlock()
 	env := s.aclEnv()
 	base := acl.NewUser(env, name)
 	if h := s.acl.users[name]; h != nil {
@@ -205,7 +205,7 @@ func aclDelUser(c *Ctx) {
 		}
 	}
 	s.acl.mu.Lock()
-	defer s.acl.mu.Unlock()
+	defer s.aclUnlock()
 	deleted := map[*aclHandle]bool{}
 	for _, a := range c.Args[2:] {
 		if h := s.acl.users[string(a)]; h != nil {

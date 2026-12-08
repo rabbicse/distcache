@@ -20,6 +20,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,6 +71,9 @@ type aclState struct {
 	// channel it subscribed to: nothing but the no_auth commands, until the
 	// connection closes.
 	denyAll *acl.User
+	// closing holds the connections revoked while mu is held for writing;
+	// aclUnlock closes them once mu is released.
+	closing []net.Conn
 }
 
 // derivedUser records a user the server built or changed from a configured
@@ -265,7 +269,8 @@ func (s *Server) killSubscribersLocked(allowed map[*aclHandle][]string, current 
 // revokeClient deauthenticates c and closes it, as Redis's
 // deauthenticateAndCloseClient: it becomes the default user without any
 // permission, and closes after its reply when it is the connection running
-// the change, at once otherwise. The caller holds s.acl.mu for writing.
+// the change, at once otherwise: by aclUnlock, which the caller must use to
+// release s.acl.mu, held for writing.
 func (s *Server) revokeClient(c, current *Client) {
 	c.revoked.Store(true)
 	c.perms.Store(s.acl.denyAll)
@@ -275,7 +280,20 @@ func (s *Server) revokeClient(c, current *Client) {
 		return
 	}
 	if c.conn != nil {
-		_ = c.conn.Close() // best-effort: the client loop ends on the read error
+		s.acl.closing = append(s.acl.closing, c.conn)
+	}
+}
+
+// aclUnlock releases s.acl.mu held for writing, then closes the connections
+// revoked under it. A close can be slow (a TLS close_notify to a stalled
+// peer waits for its write deadline), and every new connection, AUTH and
+// RESET takes acl.mu; the revoked connections can run nothing meanwhile.
+func (s *Server) aclUnlock() {
+	closing := s.acl.closing
+	s.acl.closing = nil
+	s.acl.mu.Unlock()
+	for _, c := range closing {
+		_ = c.Close() // best-effort: the client loop ends on the read error
 	}
 }
 
@@ -542,7 +560,7 @@ func (s *Server) aclDefaultIsBuiltin(u *acl.User) bool {
 // requirepass and the generated password.
 func (s *Server) syncDefaultPassword() {
 	s.acl.mu.Lock()
-	defer s.acl.mu.Unlock()
+	defer s.aclUnlock()
 	s.syncDefaultPasswordLocked()
 }
 
@@ -576,7 +594,7 @@ func (s *Server) loadACLAtStartup() error {
 			"or requirepass-file", name)
 	}
 	s.acl.mu.Lock()
-	defer s.acl.mu.Unlock()
+	defer s.aclUnlock()
 	if file != "" {
 		if errs := s.aclLoadFileLocked(nil); errs != "" {
 			return errors.New("Aborting startup because of ACL errors: " + errs)
