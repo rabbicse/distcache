@@ -4,9 +4,63 @@
 package ds
 
 import (
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
+
+// naiveAckedTrim is the reference for an Acked TrimWithStrategy: it walks
+// every entry until stop and keeps whatever EntryReferenced reports.
+func naiveAckedTrim(s *Stream, stop func(StreamID, int) bool) []StreamID {
+	var left []StreamID
+	length := s.Len()
+	done := false
+	for _, e := range s.Entries {
+		if !done && stop(e.ID, length) {
+			done = true
+		}
+		if done || s.EntryReferenced(e.ID) {
+			left = append(left, e.ID)
+			continue
+		}
+		length--
+	}
+	return left
+}
+
+// TestStream_TrimWithStrategyAckedEarlyExit checks on random streams and
+// groups that the early exit past the smallest last-delivered ID gives the
+// same result as checking every entry.
+func TestStream_TrimWithStrategyAckedEarlyExit(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	for round := range 500 {
+		n := 1 + r.IntN(40)
+		s := streamWith(n)
+		for g := range r.IntN(4) {
+			last := StreamID{Ms: uint64(r.IntN(n + 2))}
+			var pending []StreamID
+			for id := uint64(1); id <= last.Ms && id <= uint64(n); id++ {
+				if r.IntN(3) == 0 {
+					pending = append(pending, StreamID{Ms: id})
+				}
+			}
+			groupWith(s, string(rune('a'+g)), last, pending...)
+		}
+		var stop func(StreamID, int) bool
+		if r.IntN(2) == 0 {
+			maxlen := r.IntN(n + 1)
+			stop = func(_ StreamID, length int) bool { return length <= maxlen }
+		} else {
+			minid := StreamID{Ms: uint64(r.IntN(n + 2))}
+			stop = func(id StreamID, _ int) bool { return id.Cmp(minid) >= 0 }
+		}
+		want := naiveAckedTrim(s, stop)
+		removed := s.TrimWithStrategy(Acked, stop)
+		if got := streamIDs(s); !slices.Equal(got, want) || removed != n-len(want) {
+			t.Fatalf("round %d: left %v (removed %d), want %v", round, got, removed, want)
+		}
+	}
+}
 
 // groupWith adds group name to s with the given last-delivered ID and the
 // given IDs pending for one consumer.
