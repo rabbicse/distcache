@@ -8,7 +8,10 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
 ## Assets
 
 - The data set.
-- Credentials: passwords and, later, ACL hashes and TLS keys.
+- Credentials: passwords, ACL password hashes (SHA-256, in the aclfile, the
+  config file after `CONFIG REWRITE`, `ACL LIST` and `ACL GETUSER`) and, later,
+  TLS keys. A SHA-256 hash of a weak password can be brute-forced offline, as
+  with Redis: use long random passwords (`ACL GENPASS`).
 - The data files on disk (snapshot and AOF).
 - Availability of the process.
 - The integrity of replicas and the AOF.
@@ -18,7 +21,7 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
 | Attacker | Example | What DistCache does |
 |---|---|---|
 | Anyone who can reach the RESP port | Port published on `0.0.0.0` by Docker, a flat pod network, a cloud VPC | A server reachable from other hosts needs a password, generated if you gave none, unless you set `allow-no-auth`. AUTH is paced after failures. |
-| An authenticated application client | A web app whose credentials leaked, a buggy job | Output buffer limits. `RESTORE` validates payloads. ACL users are not implemented yet, so every client has full rights. |
+| An authenticated application client | A web app whose credentials leaked, a buggy job | ACL users limit each client to the commands, keys and channels its user allows, also inside `MULTI` and scripts; denials go to `ACL LOG`. Output buffer limits. `RESTORE` validates payloads. A client of the default user, or of a user with `+@all ~* &*`, still has full rights. |
 | A stalled or slow consumer | A subscriber paused in a debugger | Output buffer limits by bytes, counted in `used_memory`. |
 | A malicious or impersonated master | `REPLICAOF attacker`, or a man in the middle on the replication link | Bounded, streamed and validated full sync. A panic on the link is recovered and the sync retried. No TLS yet. |
 | A network observer | Shared network, a compromised node, traffic mirroring | Nothing yet. Traffic is cleartext until TLS exists. Use a private network or a service mesh. |
@@ -35,7 +38,10 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
 - Denial of service by connection volume beyond `maxclients`. Use the
   network for that.
 - Side channels other than password-compare timing. The compare is constant
-  time.
+  time, and `AUTH` hashes the password for an unknown user too, so the reply
+  time does not tell which users exist.
+- A client with `ACL` rights (`@admin`): it can give itself any permission,
+  as in Redis. Keep `ACL`, `CONFIG` and `@dangerous` for administrators.
 - A Lua script that allocates without bound, or loops forever under a write
   lock. Redis behaves the same.
 - Encryption of data at rest.

@@ -46,8 +46,8 @@ Rules:
   them.
 - `requirepass-file` and `masterauth-file` can be set only at startup, not
   with `CONFIG SET`.
-- `DISTCACHE_USERNAME` set to anything but `default` is a startup error:
-  named users arrive with ACL support.
+- `DISTCACHE_USERNAME` names the user the password belongs to (section 4.6).
+  Unset or `default` means the default user.
 - A secret from the environment, a secret file or generation is never written
   to the log, to `INFO`, to an error message or by `CONFIG REWRITE`.
 
@@ -94,7 +94,112 @@ table are refused: `CONFIG SET requirepass ""` and `CONFIG SET protected-mode
 no`. The reply is `ERR <param> would let clients from other hosts connect
 without a password; set allow-no-auth yes at startup to allow it`.
 
-## 4. Output limits
+## 4. ACL users
+
+DistCache has Redis 8.4's ACL users: `ACL SETUSER`, `DELUSER`, `GETUSER`,
+`LIST`, `USERS`, `WHOAMI`, `CAT`, `LOG`, `DRYRUN`, `GENPASS`, `LOAD` and
+`SAVE`, with Redis's rules, replies and errors. Every connection starts as
+the `default` user; `AUTH <user> <password>` or `HELLO 3 AUTH <user>
+<password>` switch it.
+
+### 4.1 Rules
+
+| Rule | Meaning |
+|---|---|
+| `on`, `off` | The user can or cannot authenticate. Connections already authenticated keep working. |
+| `>pw`, `<pw` | Add or remove a password. |
+| `#<sha256>`, `!<sha256>` | Add or remove a password by its SHA-256 in lowercase hex. |
+| `nopass`, `resetpass` | Any password works; forget every password. |
+| `+cmd`, `-cmd`, `+cmd\|sub`, `+cmd\|arg` | Allow or deny a command, a subcommand (`+config\|get`) or a first argument (`+select\|0`). |
+| `+@cat`, `-@cat`, `allcommands`, `nocommands` | Allow or deny a category; `allcommands` is `+@all`. `ACL CAT` lists categories. |
+| `~pat`, `%R~pat`, `%W~pat`, `allkeys`, `resetkeys` | Key patterns: read and write, read only, write only. |
+| `&pat`, `allchannels`, `resetchannels` | Pub/Sub channel patterns. |
+| `(...)`, `clearselectors` | Add a selector: a second set of command, key and channel rules. A command runs if any selector allows it. |
+| `reset` | Back to a new user: off, no passwords, no permissions. |
+
+Rules apply all or nothing. Passwords are stored as SHA-256 hashes, as in
+Redis, and compared in constant time. `ACL LIST` and `ACL GETUSER` show the
+hashes, never the passwords. `ACL SETUSER`, `DELUSER` and `GETUSER` are
+redacted in `SLOWLOG` and hidden from `MONITOR`.
+
+A command a user may not run gets Redis's `NOPERM` reply, for example
+`-NOPERM User app has no permissions to run the 'flushall' command` or
+`-NOPERM No permissions to access a key`, and an `ACL LOG` entry. The checks
+cover commands inside `MULTI` (again at `EXEC`, in case the rules changed),
+`redis.call` inside scripts and functions (`ERR ACL failure in script: ...`),
+and the channels of `PUBLISH` and `(P|S)SUBSCRIBE`. Key patterns know which
+keys a command reads and which it writes, from Redis 8.4's key
+specifications: `%R~cache:*` allows `GET cache:1` but not `SET cache:1 v`.
+`INFO stats` counts denials in `acl_access_denied_cmd`, `_key`, `_channel`
+and `_auth`; `CONFIG RESETSTAT` keeps them, as Redis does.
+
+### 4.2 Changes to a user
+
+- `ACL SETUSER` applies to the user's open connections at once.
+- If a user loses access to a channel that one of its connections is
+  subscribed to, that connection is closed.
+- `ACL DELUSER` closes the user's connections. The connection that runs it
+  gets its reply first.
+- `ACL LOAD` closes the connections of users the file no longer has.
+
+### 4.3 The default user and requirepass
+
+`requirepass` is the default user's password, as in Redis: setting it runs
+`resetpass` and `>password` on the default user, and an empty value makes the
+default user `nopass`. `ACL SETUSER default ...` changes the same user. The
+startup rule of section 3 looks at the default user: it is "without a
+password" while it is `on` and `nopass`. For the same reason, `ACL SETUSER
+default on nopass` and `ACL LOAD` of a file that does that are refused on a
+reachable server unless `allow-no-auth yes`.
+
+The web console signs in with the `requirepass` value and runs with the
+default user's permissions.
+
+### 4.4 Users in the config file
+
+```
+user app on >app-password ~app:* &app:* +@all -@dangerous
+user metrics on >metrics-password +info +ping
+```
+
+`CONFIG REWRITE` writes every user as a `user` line, with password hashes.
+It leaves out the default user while that user is just `requirepass`, so a
+password from the environment or a secret file is not written.
+
+### 4.5 The aclfile
+
+`aclfile /etc/distcache/users.acl` keeps users in a separate file, one `user`
+line each, in the same format. A relative path is relative to `dir`. `ACL
+LOAD` replaces every user with the file's, or changes nothing if the file has
+an error. `ACL SAVE` writes the file through a temporary file and a rename,
+with mode 0600. A file without a `default` user gets the built-in default
+user with `requirepass` applied. `aclfile` and `user` lines cannot be used
+together.
+
+### 4.6 DISTCACHE_USERNAME
+
+With `DISTCACHE_USERNAME=app` and a password from `DISTCACHE_PASSWORD`,
+`DISTCACHE_PASSWORD_FILE`, `requirepass-file` or a secret mount, the server
+creates user `app` with that password and full access (`on ~* &* +@all`),
+and turns the default user off with no password. Clients then need `AUTH app
+<password>`. The server does not start if there is no password. If the
+config file or the aclfile already defines `app`, that definition wins and
+the server logs a warning. The created user is not written by `CONFIG
+REWRITE` while it is unchanged.
+
+### 4.7 Replicas
+
+A replica authenticates to its master with `AUTH <masteruser> <masterauth>`
+when `masteruser` is set, else `AUTH <masterauth>`. The master's user needs
+at least `+psync +replconf +ping`.
+
+### 4.8 Other settings
+
+- `acllog-max-len` (default 128): how many `ACL LOG` entries are kept.
+- `acl-pubsub-default` (default `resetchannels`): whether new users start
+  with access to no channel or to every channel (`allchannels`).
+
+## 5. Output limits
 
 `client-output-buffer-limit` is enforced, by bytes, as in Redis. The format
 is `class hard soft soft-seconds`. The defaults are Redis's:
@@ -128,7 +233,7 @@ client-output-buffer-limit pubsub 33554432 8388608 60
   the bytes beyond the backlog window, kept for replicas that are behind it.
 - A close is logged as a warning.
 
-## 5. AUTH pacing
+## 6. AUTH pacing
 
 A source that fails `AUTH` (or `HELLO ... AUTH`) 10 times within 60 seconds
 has each further attempt wait for a token. Tokens refill at 10 per second.
@@ -143,7 +248,7 @@ not skip it. Replies are the same as without the wait.
   survives `CONFIG RESETSTAT`, as in Redis 8.4.8.
 - The web console keeps its own login lockout.
 
-## 6. Hardening checklist
+## 7. Hardening checklist
 
 - [ ] A password is set (`requirepass-file`, a secret mount or the
       generated one), and nothing passes it on the command line.
@@ -153,6 +258,9 @@ not skip it. Replies are the same as without the wait.
       and half-open connections do not pile up. The default is 0, never.
 - [ ] `maxclients` is set for your file-descriptor limit (default 10000).
       Clients that have not sent AUTH count against it.
+- [ ] Applications authenticate as their own ACL users, with only the
+      commands, keys and channels they need (for example `-@dangerous`). The
+      default user is kept for administration.
 - [ ] `rename-command` hides commands applications do not need, for example
       `rename-command FLUSHALL ""` or `CONFIG`.
 - [ ] `enable-debug-command` and `enable-protected-configs` stay at `no`.
@@ -166,7 +274,7 @@ not skip it. Replies are the same as without the wait.
       with mutual TLS.
 - [ ] `tls-port` is not set. It is a startup error in this release.
 
-## 7. Known differences from Redis
+## 8. Known differences from Redis
 
 These come from the security work. They are also listed in
 [../redis-compatibility.md](../redis-compatibility.md).
@@ -184,8 +292,20 @@ These come from the security work. They are also listed in
   loading skips empty collections.
 - `CONFIG RESETSTAT` keeps `acl_access_denied_auth`. This matches Redis 8.4.8
   (checked).
+- `ACL SETUSER default on nopass` (and an `ACL LOAD` that leaves the default
+  user like that) is refused on a reachable server unless `allow-no-auth
+  yes`.
+- An aclfile without a `default` user keeps `requirepass` as the default
+  user's password. Redis resets the default user to `nopass`.
+- `ACL SAVE` creates the file with mode 0600. Redis uses 0644 less the umask.
+- `CONFIG REWRITE` leaves out the default user while it only carries
+  `requirepass`, and the user made from `DISTCACHE_USERNAME`. Redis writes
+  every user.
+- A restricted user who sends an unknown subcommand gets `NOPERM` for the
+  container command when the container is not allowed, where Redis answers
+  `unknown subcommand`. The reply for allowed users is unchanged.
 
-## 8. Release notes: action needed
+## 9. Release notes: action needed
 
 See [../release-notes.md](../release-notes.md), section "2.0.0". In short: if
 you ran with no password and protected mode off, clients now need the
