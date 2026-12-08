@@ -608,13 +608,15 @@ func (r *replication) startReplica(host, port string, wait bool, from chan struc
 	stop, done := make(chan struct{}), make(chan struct{})
 	r.stopCh, r.linkDone = stop, done
 	r.masterHost, r.masterPort = host, port
+	// Under r.mu, so the last REPLICAOF to take it decides the role: a
+	// promote that runs while this one waits for prev is not undone.
+	r.replicaMode.Store(true)
+	r.linkUp.Store(false)
+	r.linkState.Store("connect")
 	r.mu.Unlock()
 	if wait && prev != nil {
 		<-prev
 	}
-	r.replicaMode.Store(true)
-	r.linkUp.Store(false)
-	r.linkState.Store("connect")
 	// Disconnect our own replicas: they must resync with the new history.
 	r.closeReplicas()
 	r.server.log.Info("connecting to MASTER", "host", host, "port", port)

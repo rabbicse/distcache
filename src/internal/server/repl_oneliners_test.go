@@ -142,3 +142,37 @@ func TestReplicaofOnStaleLinkIsIgnored(t *testing.T) {
 	}
 }
 
+// TestReplicaofMultiNoOneDuringSwitch checks that a MULTI/EXEC with REPLICAOF
+// NO ONE that runs while another client's REPLICAOF host port waits for the
+// old link leaves the node a master, whichever finishes first: the switch
+// used to set replica mode after the wait, outside r.mu, and undo the
+// promotion.
+func TestReplicaofMultiNoOneDuringSwitch(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	x := testutil.MustDial(t, addr)
+	y := testutil.MustDial(t, addr)
+	replicaOf(t, x, startSwitchSource(t, switchStream(10)))
+	waitApplying(t, x) // the applier sleeps in DEBUG SLEEP 1
+	snap := emptySnapshot(t)
+	b := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		_, _ = io.Copy(io.Discard, br)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		replicaOf(t, x, b.addr) // waits for the sleeping applier
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if got := doWithin(t, 5*time.Second, y, "MULTI"); got != "+OK" {
+		t.Fatalf("MULTI: %s", got)
+	}
+	doWithin(t, 5*time.Second, y, "REPLICAOF", "NO", "ONE")
+	doWithin(t, 5*time.Second, y, "EXEC")
+	<-done
+	time.Sleep(200 * time.Millisecond)
+	if got := infoStr(t, y, "replication", "role"); got != "master" {
+		t.Fatalf("role %s, want master (the switch undid the promotion)", got)
+	}
+}
