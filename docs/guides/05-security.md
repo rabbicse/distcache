@@ -161,8 +161,8 @@ not skip it. Replies are the same as without the wait.
       `BGSAVE` and the automatic save, a replica's full sync) and the
       clients queued behind them wait too, as with Redis, where one
       `MIGRATE` blocks the whole server. A cached `MIGRATE` connection keeps
-      its `AUTH` for up to 10 s and is reused by any client's `MIGRATE` to the
-      same target. The target must be a DistCache server: a Redis target
+      its `AUTH` until it has been idle for 10 s (each reuse restarts that
+      window) and is reused by any client's `MIGRATE` to the same target. The target must be a DistCache server: a Redis target
       rejects the payload with a checksum error and the keys stay here.
 - [ ] `enable-debug-command` and `enable-protected-configs` stay at `no`.
 - [ ] Kubernetes: the shipped NetworkPolicy admits only pods labelled
