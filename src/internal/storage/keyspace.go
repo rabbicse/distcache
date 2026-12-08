@@ -38,7 +38,7 @@ const EntryOverhead = 72
 
 // Entry is a key's value plus metadata.
 type Entry struct {
-	Value    any   // []byte | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream
+	Value    any   // []byte | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream | ModuleValue
 	ExpireAt int64 // absolute unix ms, 0 = persistent
 	Mem      int64 // accounted memory
 	lru      atomic.Uint32
@@ -61,6 +61,9 @@ func TypeName(v any) string {
 	case *ds.Stream:
 		return TypeStream
 	}
+	if m, ok := v.(ModuleValue); ok {
+		return m.ModuleType().Name
+	}
 	return TypeNone
 }
 
@@ -79,6 +82,8 @@ func ValueBytes(v any) int64 {
 		return x.Bytes()
 	case *ds.Stream:
 		return x.Bytes()
+	case ModuleValue:
+		return x.MemUsage()
 	}
 	return 0
 }
@@ -98,6 +103,8 @@ func CloneValue(v any) any {
 		return x.Clone()
 	case *ds.Stream:
 		return x.Clone()
+	case ModuleValue:
+		return x.CloneModule()
 	}
 	return v
 }

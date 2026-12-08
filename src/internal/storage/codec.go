@@ -23,6 +23,9 @@ import (
 //	record := 0xFE db:uvarint            -- select database
 //	        | [0xFD expire_ms:varint] type:u8 key:bytes value
 //	bytes  := len:uvarint data
+//
+// A module data type (module.go) has the type byte of its registered Tag,
+// and its value is one bytes field holding the type's AppendEncoded output.
 
 const (
 	snapMagic   = "DCSNAP"
@@ -136,6 +139,8 @@ func writeValue(e *Encoder, key string, v any, withKey bool) {
 		})
 	case *ds.Stream:
 		writeStream(e, x)
+	case ModuleValue:
+		e.bytes(x.AppendEncoded(nil))
 	}
 }
 
@@ -181,7 +186,7 @@ func writeStream(e *Encoder, s *ds.Stream) {
 }
 
 func typeCode(v any) byte {
-	switch v.(type) {
+	switch x := v.(type) {
 	case *ds.List:
 		return tList
 	case *ds.Set:
@@ -192,6 +197,8 @@ func typeCode(v any) byte {
 		return tHash
 	case *ds.Stream:
 		return tStream
+	case ModuleValue:
+		return x.ModuleType().Tag
 	}
 	return tString
 }
@@ -332,11 +339,20 @@ func (b *byteReader) ReadByte() (byte, error) {
 	return c, err
 }
 
-func (b *byteReader) read(n uint64) []byte {
+func (b *byteReader) read(n uint64) []byte { return b.readMax(n, 1<<32) }
+
+// maxModulePayload bounds one module value's encoded size. It is far above
+// the 4 GiB bound of other fields because a module value (a large Bloom
+// filter, say) is one field; reads still grow in readChunk steps, so a forged
+// length costs no more memory than the bytes that exist.
+const maxModulePayload = 1 << 40
+
+// readMax reads an n-byte field, failing when n exceeds limit.
+func (b *byteReader) readMax(n, limit uint64) []byte {
 	if b.err != nil {
 		return nil
 	}
-	if n > 1<<32 {
+	if n > limit {
 		b.err = errors.New("snapshot: length too large")
 		return nil
 	}
@@ -557,6 +573,9 @@ func readValue(br *byteReader, t byte) any {
 		}
 		return nil
 	}
+	if mt := ModuleTypeByTag(t); mt != nil {
+		return readModule(br, mt)
+	}
 	if br.err == nil {
 		br.err = ErrInvalidValue
 	}
@@ -625,4 +644,20 @@ func readStream(br *byteReader) *ds.Stream {
 	}
 	buildGroups(s, groups)
 	return s
+}
+
+// readModule decodes one value of the module type mt: a bytes field handed
+// to mt.Decode. It returns nil, with br.err set, on truncated input or when
+// Decode rejects the payload.
+func readModule(br *byteReader, mt *ModuleType) any {
+	p := br.readMax(br.uvarint(), maxModulePayload)
+	if br.err != nil {
+		return nil
+	}
+	v, err := mt.Decode(p)
+	if err != nil || v == nil || v.ModuleType() != mt {
+		br.err = ErrInvalidValue
+		return nil
+	}
+	return v
 }
