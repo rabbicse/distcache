@@ -37,6 +37,9 @@ func (s *Server) registerCommands() {
 		{"getex", -2, "write fast", 1, 1, 1, "string", cmdGetEx, nil},
 		{"mget", -2, "readonly fast", 1, -1, 1, "string", cmdMGet, nil},
 		{"mset", -3, "write denyoom", 1, -1, 2, "string", cmdMSet, nil},
+		{"msetex", -4, "write denyoom", 0, 0, 0, "string", cmdMSetEX, msetexKeys},
+		{"digest", 2, "readonly fast", 1, 1, 1, "string", cmdDigest, nil},
+		{"delex", -2, "write fast", 1, 1, 1, "string", cmdDelEx, nil},
 		{"msetnx", -3, "write denyoom", 1, -1, 2, "string", cmdMSetNX, nil},
 		{"strlen", 2, "readonly fast", 1, 1, 1, "string", cmdStrlen, nil},
 		{"append", 3, "write denyoom fast", 1, 1, 1, "string", cmdAppend, nil},
@@ -343,6 +346,14 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 	if cmd.Has(FlagWrite) {
 		cmd.NotifyClass = notifyClass[sp.group]
 		cmd.Event = sp.name
+		switch sp.name {
+		case "delex":
+			// DELEX notifies like DEL, in the generic class.
+			cmd.NotifyClass, cmd.Event = config.NotifyGeneric, "del"
+		case "msetex":
+			// MSETEX emits "set" then "expire" per key itself, in key order.
+			cmd.NotifyClass = 0
+		}
 	}
 	name := sp.name
 	if nn, ok := renamed[name]; ok {

@@ -3,11 +3,14 @@
 package server
 
 import (
+	"bytes"
 	"math"
 	"strconv"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/storage"
+	"github.com/rabbicse/distcache/src/internal/xxh3"
 )
 
 const maxStringSize = 512 * 1024 * 1024
@@ -78,12 +81,86 @@ func cmdGet(c *Ctx) {
 	c.W.WriteBulk(v)
 }
 
+// valueCond is a Redis 8.4 value condition (SET and DELEX: IFEQ, IFNE, IFDEQ,
+// IFDNE). The zero value means no condition.
+type valueCond uint8
+
+const (
+	condNone valueCond = iota
+	condIfEq
+	condIfNe
+	condIfDeq
+	condIfDne
+)
+
+// digestHexLen is the length of a DIGEST reply and of an IFDEQ/IFDNE argument.
+const digestHexLen = 16
+
+// errDigestLen is the reply for an IFDEQ/IFDNE digest of the wrong length.
+var errDigestLen = "ERR must be exactly " + strconv.Itoa(digestHexLen) + " hexadecimal characters"
+
+// parseValueCond maps an upper or lower case option name to its condition.
+func parseValueCond(opt string) valueCond {
+	switch opt {
+	case "ifeq":
+		return condIfEq
+	case "ifne":
+		return condIfNe
+	case "ifdeq":
+		return condIfDeq
+	case "ifdne":
+		return condIfDne
+	}
+	return condNone
+}
+
+// wantsMatch reports whether the condition holds when the compared values are
+// equal (IFEQ, IFDEQ) rather than different (IFNE, IFDNE).
+func (k valueCond) wantsMatch() bool { return k == condIfEq || k == condIfDeq }
+
+// isDigest reports whether the condition compares digests.
+func (k valueCond) isDigest() bool { return k == condIfDeq || k == condIfDne }
+
+// digestHex returns the DIGEST of a string value: the XXH3 64-bit hash as 16
+// lowercase, zero-padded hexadecimal characters.
+func digestHex(v []byte) [digestHexLen]byte {
+	var out [digestHexLen]byte
+	h := xxh3.Sum64(v)
+	const hexdigits = "0123456789abcdef"
+	for i := digestHexLen - 1; i >= 0; i-- {
+		out[i] = hexdigits[h&0xf]
+		h >>= 4
+	}
+	return out
+}
+
+// condHolds evaluates cond against the stored string cur and the operand arg.
+// ok=false means a digest operand of the wrong length (an error was written).
+// Digest operands compare case-insensitively, as in Redis.
+func (c *Ctx) condHolds(k valueCond, cur, arg []byte) (holds, ok bool) {
+	var equal bool
+	if k.isDigest() {
+		if len(arg) != digestHexLen {
+			c.Err(errDigestLen)
+			return false, false
+		}
+		d := digestHex(cur)
+		equal = bytes.EqualFold(d[:], arg)
+	} else {
+		equal = bytes.Equal(cur, arg)
+	}
+	return equal == k.wantsMatch(), true
+}
+
 func cmdSet(c *Ctx) {
 	key := c.Arg(1)
 	val := c.Args[2]
 	var nx, xx, get bool
+	var cond valueCond
+	var condArg []byte
 	var exp expireOpts
 	var expUnit string
+	var expRaw []byte
 	for i := 3; i < len(c.Args); i++ {
 		opt := strings.ToLower(c.Arg(i))
 		switch {
@@ -95,22 +172,36 @@ func cmdSet(c *Ctx) {
 			get = true
 		case opt == "keepttl" && !exp.set:
 			exp.keepTTL = true
-		case (opt == "ex" || opt == "px" || opt == "exat" || opt == "pxat") && !exp.set && !exp.keepTTL && i+1 < len(c.Args):
+		case isExpireOpt(opt) && !exp.keepTTL && (expUnit == "" || expUnit == opt) && i+1 < len(c.Args):
+			// Like Redis, a repeated option of the same unit is accepted (the
+			// last value wins); a different unit or KEEPTTL is a syntax error.
+			// The value is validated after every option is parsed.
 			exp.set = true
 			expUnit = opt
-			at, ok := c.parseExpireArg(opt, c.Args[i+1], "set")
-			if !ok {
-				return
-			}
-			exp.at = at
+			expRaw = c.Args[i+1]
+			i++
+		case i+1 < len(c.Args) && !nx && !xx && parseValueCond(opt) != condNone && (cond == condNone || cond == parseValueCond(opt)):
+			// IFEQ, IFNE, IFDEQ and IFDNE exclude NX, XX and each other (a
+			// repeat of the same one is fine and the last operand wins). As in
+			// Redis, NX/XX given before them are rejected here, but NX/XX given
+			// after them are accepted (and then never succeed).
+			cond = parseValueCond(opt)
+			condArg = c.Args[i+1]
 			i++
 		default:
 			c.SyntaxErr()
 			return
 		}
 	}
-	_ = expUnit
-	// Only GET cares what the key holds; a plain SET replaces any type.
+	if exp.set {
+		at, ok := c.parseExpireArg(expUnit, expRaw, "set")
+		if !ok {
+			return
+		}
+		exp.at = at
+	}
+	// Only GET and the value conditions care what the key holds; a plain SET
+	// replaces any type.
 	var old []byte
 	e := c.Lookup(key)
 	if get && e != nil {
@@ -121,7 +212,20 @@ func cmdSet(c *Ctx) {
 		}
 		old = b
 	}
-	if (nx && e != nil) || (xx && e == nil) {
+	abort := (nx && e != nil) || ((xx || cond == condIfEq || cond == condIfDeq) && e == nil)
+	if !abort && cond != condNone && e != nil {
+		cur, isStr := e.Value.([]byte)
+		if !isStr {
+			c.WrongType()
+			return
+		}
+		holds, ok := c.condHolds(cond, cur, condArg)
+		if !ok {
+			return
+		}
+		abort = !holds
+	}
+	if abort {
 		if get {
 			if e == nil {
 				c.W.WriteNull()
@@ -702,4 +806,174 @@ func cmdLCS(c *Ctx) {
 		return
 	}
 	c.W.WriteBulk(result)
+}
+
+// isExpireOpt reports whether the lower-case option names an expiry unit.
+func isExpireOpt(opt string) bool {
+	return opt == "ex" || opt == "px" || opt == "exat" || opt == "pxat"
+}
+
+// cmdDigest implements DIGEST key: the XXH3 64-bit hash of a string value as
+// 16 lowercase hex characters, or nil when the key does not exist.
+func cmdDigest(c *Ctx) {
+	v, e, ok := c.getStr(c.Arg(1))
+	if !ok {
+		return
+	}
+	if e == nil {
+		c.W.WriteNull()
+		return
+	}
+	d := digestHex(v)
+	c.W.WriteBulk(d[:])
+}
+
+// cmdDelEx implements DELEX key [IFEQ v | IFNE v | IFDEQ d | IFDNE d]. Without
+// a condition it deletes any type; with one the key must hold a string
+// ("Key should be of string type if conditions are specified" otherwise).
+// Replies 1 when deleted, 0 when the key is missing or the condition fails.
+// Checks run in Redis's order: argument count, missing key, key type, then the
+// condition name. It propagates as DEL and notifies "del".
+func cmdDelEx(c *Ctx) {
+	key := c.Arg(1)
+	if len(c.Args) != 2 && len(c.Args) != 4 {
+		c.WrongArgs()
+		return
+	}
+	e := c.Lookup(key)
+	if len(c.Args) == 2 && e != nil {
+		c.DB.Delete(key)
+		c.Dirty(1)
+		c.RewriteStrings("DEL", key)
+		c.W.WriteInt(1)
+		return
+	}
+	if e == nil {
+		c.W.WriteInt(0)
+		return
+	}
+	cur, isStr := e.Value.([]byte)
+	if !isStr {
+		c.Err("ERR Key should be of string type if conditions are specified")
+		return
+	}
+	cond := parseValueCond(strings.ToLower(c.Arg(2)))
+	if cond == condNone {
+		c.Err("ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE")
+		return
+	}
+	holds, ok := c.condHolds(cond, cur, c.Args[3])
+	if !ok {
+		return
+	}
+	if !holds {
+		c.W.WriteInt(0)
+		return
+	}
+	c.DB.Delete(key)
+	c.Dirty(1)
+	c.RewriteStrings("DEL", key)
+	c.W.WriteInt(1)
+}
+
+// msetexKeys is the KeysFunc of MSETEX numkeys key value ...: the keys sit at
+// every second position from 2. An invalid numkeys locks nothing; the handler
+// rejects it before touching data.
+func msetexKeys(args [][]byte) ([]int, bool) {
+	if len(args) < 2 {
+		return nil, false
+	}
+	n, ok := parseInt(args[1])
+	if !ok || n < 1 || n > math.MaxInt32 {
+		return nil, false
+	}
+	var pos []int
+	for j := 0; j < int(n) && 2+2*j < len(args); j++ {
+		pos = append(pos, 2+2*j)
+	}
+	return pos, false
+}
+
+// cmdMSetEX implements MSETEX numkeys key value [key value ...] [NX | XX]
+// [EX s | PX ms | EXAT ts | PXAT ts | KEEPTTL]. NX/XX are all-or-nothing over
+// every key; the reply is 1 when the keys were set and 0 otherwise. Relative
+// expiries propagate as PXAT. For each key in turn it notifies "expire" (when
+// an expiry is applied) and then "set", the order Redis uses; the command
+// table's automatic notification is off for MSETEX.
+func cmdMSetEX(c *Ctx) {
+	n, ok := parseInt(c.Args[1])
+	if !ok || n < 1 || n > math.MaxInt32 {
+		c.Err("ERR invalid numkeys value")
+		return
+	}
+	if n*2+2 > int64(len(c.Args)) {
+		c.Err("ERR wrong number of key-value pairs")
+		return
+	}
+	var nx, xx bool
+	var exp expireOpts
+	var expUnit string
+	var expRaw []byte
+	expPos := -1
+	for i := int(n)*2 + 2; i < len(c.Args); i++ {
+		opt := strings.ToLower(c.Arg(i))
+		switch {
+		case opt == "nx" && !xx:
+			nx = true
+		case opt == "xx" && !nx:
+			xx = true
+		case opt == "keepttl" && !exp.set:
+			exp.keepTTL = true
+		case isExpireOpt(opt) && !exp.keepTTL && (expUnit == "" || expUnit == opt) && i+1 < len(c.Args):
+			// A repeat of the same unit is accepted, the last value wins.
+			exp.set = true
+			expUnit = opt
+			expRaw = c.Args[i+1]
+			expPos = -1
+			if opt == "ex" || opt == "px" {
+				expPos = i
+			}
+			i++
+		default:
+			c.SyntaxErr()
+			return
+		}
+	}
+	// As in Redis the expiry is validated only after every option parsed.
+	if exp.set {
+		at, ok := c.parseExpireArg(expUnit, expRaw, "msetex")
+		if !ok {
+			return
+		}
+		exp.at = at
+	}
+	if nx || xx {
+		for i := 2; i < int(n)*2+2; i += 2 {
+			exists := c.Lookup(c.Arg(i)) != nil
+			if (nx && exists) || (xx && !exists) {
+				c.W.WriteInt(0)
+				return
+			}
+		}
+	}
+	// An expiry in the past is stored like any other (Redis does the same);
+	// the keys are expired by the next lookup or the active expiry cycle.
+	for i := 2; i < int(n)*2+2; i += 2 {
+		key := c.Arg(i)
+		ne := c.DB.SetValue(key, c.Args[i+1], exp.keepTTL)
+		if exp.set {
+			c.DB.SetExpire(key, ne, exp.at)
+			c.server.notify(config.NotifyGeneric, "expire", key, c.DB.Idx)
+		}
+		c.server.notify(config.NotifyString, "set", key, c.DB.Idx)
+	}
+	c.Dirty(n)
+	if expPos >= 0 {
+		out := make([][]byte, len(c.Args))
+		copy(out, c.Args)
+		out[expPos] = []byte("PXAT")
+		out[expPos+1] = formatInt(exp.at)
+		c.Rewrite(out...)
+	}
+	c.W.WriteInt(1)
 }
