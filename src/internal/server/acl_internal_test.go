@@ -100,3 +100,22 @@ func TestACLRevokeClosesAfterUnlock(t *testing.T) {
 		t.Fatal("the connection was not revoked")
 	}
 }
+
+// TestRedactRuleError checks that startup and ACL LOAD errors quote a rule
+// only when it cannot hold a secret.
+func TestRedactRuleError(t *testing.T) {
+	for in, want := range map[string]string{
+		"f:1: Error in applying operation '#topsecret': bad":                            "f:1: Error in applying operation '(redacted)': bad",
+		"Error in applying operation '!topsecret': bad":                                 "Error in applying operation '(redacted)': bad",
+		"Error loading ACL rule '(~x >topsecret)' for the user":                         "Error loading ACL rule '(redacted)' for the user",
+		"Error in ACL SETUSER modifier '>topsecret': x":                                 "Error in ACL SETUSER modifier '(redacted)': x",
+		"selector starting at '(>topsecret'.":                                           "selector starting at '(redacted)'.",
+		"Error in applying operation '+nosuch': Unknown command":                        "Error in applying operation '+nosuch': Unknown command",
+		"rule '<x' and operation '<y'":                                                  "rule '(redacted)' and operation '(redacted)'",
+		"Error loading ACL rule '(~x >topsecret)' for the user named 'a': Syntax error": "Error loading ACL rule '(redacted)' for the user named 'a': Syntax error",
+	} {
+		if got := redactRuleError(in); got != want {
+			t.Errorf("redactRuleError(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

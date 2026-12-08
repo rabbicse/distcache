@@ -315,6 +315,31 @@ func TestErrorMessage(t *testing.T) {
 	}
 }
 
+// TestSafeRule checks that only rules that cannot hold a secret are echoed:
+// flag words and command, category, key and channel rules.
+func TestSafeRule(t *testing.T) {
+	for _, r := range []string{"on", "OFF", "nopass", "resetpass", "allkeys", "clearselectors", "+get", "-@all",
+		"+config|get", "~app:*", "%R~x", "%RW~x", "&news.*"} {
+		if got := SafeRule(r); got != r {
+			t.Errorf("SafeRule(%q) = %q", r, got)
+		}
+	}
+	for _, r := range []string{">pw", "<pw", "#abc", "!abc", "(~x >pw)", "(~x", "topsecret", ""} {
+		if got := SafeRule(r); got != "(redacted)" {
+			t.Errorf("SafeRule(%q) = %q, want (redacted)", r, got)
+		}
+	}
+	env := testEnv(t)
+	_, err := FromConfig(env, "a", []string{"on", "(+nosuch >topsecret)"})
+	if err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "Error loading ACL rule '(redacted)' for the user named 'a'") {
+		t.Fatalf("FromConfig error: %v", err)
+	}
+	_, err = FromConfig(env, "a", []string{"on", "(>topsecret"})
+	if err == nil || strings.Contains(err.Error(), "topsecret") {
+		t.Fatalf("FromConfig unmatched: %v", err)
+	}
+}
+
 func TestParseUsers(t *testing.T) {
 	env := testEnv(t)
 	users, err := ParseUsers(env, "users.acl", "user alice on >pw ~* +get\n\nuser default on nopass ~* &* +@all\n")

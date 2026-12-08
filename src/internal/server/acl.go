@@ -720,18 +720,42 @@ func (s *Server) warnNoPassUsersLocked(names []string) {
 	}
 }
 
-// redactRuleError hides the password in an error that quotes a rule
-// starting with '>' or '<' (only possible for a rule that failed to apply).
+// redactRuleError rewrites a startup or ACL LOAD error so that each rule
+// it quotes is shown only when it cannot hold a secret (acl.SafeRule): a
+// password, a hash, a selector or an unknown word becomes "(redacted)".
 func redactRuleError(msg string) string {
-	for _, mark := range []string{"rule '>", "rule '<", "modifier '>", "modifier '<", "operation '>", "operation '<"} {
-		if i := strings.Index(msg, mark); i >= 0 {
-			start := i + len(mark) - 1
-			if end := strings.Index(msg[start:], "'"); end >= 0 {
-				msg = msg[:start] + "(redacted)" + msg[start+end:]
+	for _, mark := range []string{"rule '", "modifier '", "operation '", "starting at '"} {
+		for from := 0; ; {
+			i := strings.Index(msg[from:], mark)
+			if i < 0 {
+				break
 			}
+			start := from + i + len(mark)
+			end := quoteEnd(msg[start:])
+			if end < 0 {
+				break
+			}
+			safe := acl.SafeRule(msg[start : start+end])
+			msg = msg[:start] + safe + msg[start+end:]
+			from = start + len(safe) + 1
 		}
 	}
 	return msg
+}
+
+// quoteEnd returns the index in s of the quote that closes a quoted rule: the
+// first one followed by a space, a colon, a period or the end of s, since a
+// rule (a selector) may itself contain quotes and spaces. -1 when none.
+func quoteEnd(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\'' {
+			continue
+		}
+		if i+1 == len(s) || s[i+1] == ' ' || s[i+1] == ':' || s[i+1] == '.' {
+			return i
+		}
+	}
+	return -1
 }
 
 // aclSetLocked makes u the user called name, creating its handle when new.

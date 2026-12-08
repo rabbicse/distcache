@@ -40,8 +40,9 @@ func (c *Config) registerACLParams() {
 // declared only once, and its rules are checked here, as Redis's
 // ACLAppendUserForLoading does; command names are not known yet, so a rule
 // naming an unknown command is left for the server to report when it loads
-// the users. The error names the rule at fault (Redis prints an argument
-// picked by the merged-rule index instead), with a password redacted.
+// the users. The error names the rule at fault only when it cannot hold a
+// secret (acl.SafeRule); Redis prints an argument picked by the merged-rule
+// index instead.
 func (c *Config) addUserDirective(args []string) error {
 	if len(args) < 2 {
 		return errors.New("wrong number of arguments")
@@ -55,10 +56,7 @@ func (c *Config) addUserDirective(args []string) error {
 		}
 	}
 	if rule, err := acl.ValidateRules(acl.Env{Table: acl.NewTable()}, args[2:]); err != nil {
-		if strings.HasPrefix(rule, ">") || strings.HasPrefix(rule, "<") {
-			rule = "(redacted)"
-		}
-		return errors.New("Error in user declaration '" + rule + "': " + err.Error())
+		return errors.New("Error in user declaration '" + acl.SafeRule(rule) + "': " + acl.RedactRule(err.Error(), rule))
 	}
 	c.users = append(c.users, append([]string(nil), args[1:]...))
 	return nil

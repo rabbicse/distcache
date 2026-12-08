@@ -109,6 +109,37 @@ func FileContents(users []*User) string {
 	return b.String()
 }
 
+// safeFlagWords are the rule words that never carry a secret.
+var safeFlagWords = map[string]bool{
+	"on": true, "off": true, "nopass": true, "resetpass": true, "reset": true, "allkeys": true, "resetkeys": true,
+	"allchannels": true, "resetchannels": true, "allcommands": true, "nocommands": true, "clearselectors": true,
+	"sanitize-payload": true, "skip-sanitize-payload": true,
+}
+
+// SafeRule returns rule when it cannot hold a secret, so an error may quote
+// it: a flag word, or a command or category (+ -), key (~ %) or channel (&)
+// rule. Anything else, a password (> <), a hash (# !), a selector, which may
+// hold either, or an unknown word (perhaps a password missing its >), gives
+// "(redacted)".
+func SafeRule(rule string) string {
+	if safeFlagWords[strings.ToLower(rule)] {
+		return rule
+	}
+	if rule != "" && strings.ContainsRune("+-~%&", rune(rule[0])) {
+		return rule
+	}
+	return "(redacted)"
+}
+
+// RedactRule replaces rule in msg by SafeRule(rule), for an error that
+// quotes the rule it is about.
+func RedactRule(msg, rule string) string {
+	if s := SafeRule(rule); s != rule && rule != "" {
+		return strings.ReplaceAll(msg, rule, s)
+	}
+	return msg
+}
+
 // ValidateRules checks the rules of a "user" config directive the way
 // Redis does while reading the config (ACLAppendUserForLoading): unknown
 // command names are let through, any other error is returned together with
@@ -132,12 +163,12 @@ func ValidateRules(env Env, rules []string) (string, error) {
 func FromConfig(env Env, name string, rules []string) (*User, error) {
 	merged, bad := MergeSelectorArgs(rules)
 	if bad >= 0 {
-		return nil, errors.New("Unmatched parenthesis in acl selector starting at '" + rules[bad] + "'.")
+		return nil, errors.New("Unmatched parenthesis in acl selector starting at '" + SafeRule(rules[bad]) + "'.")
 	}
 	u := NewUser(env, name).Clone()
 	for _, r := range merged {
 		if err := u.apply(env, r); err != nil {
-			return nil, fmt.Errorf("Error loading ACL rule '%s' for the user named '%s': %v", r, name, err)
+			return nil, fmt.Errorf("Error loading ACL rule '%s' for the user named '%s': %s", SafeRule(r), name, RedactRule(err.Error(), r))
 		}
 	}
 	u.freeze()

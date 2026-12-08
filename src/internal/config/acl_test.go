@@ -45,17 +45,23 @@ func TestACLParams(t *testing.T) {
 
 // TestUserDirectiveValidated checks that a user line's rules are checked
 // while the config is read, as Redis's ACLAppendUserForLoading does: a bad
-// rule is an error naming it (a password redacted), an unknown command is
-// left for startup.
+// rule is an error naming it only when it cannot hold a secret (a flag word,
+// a command, category, key or channel rule), an unknown command is left for
+// startup.
 func TestUserDirectiveValidated(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"--user", "a", "on", "badrule"}, "Error in user declaration 'badrule': Syntax error"},
+		{[]string{"--user", "a", "on", "topsecret"}, "Error in user declaration '(redacted)': Syntax error"},
+		{[]string{"--user", "a", "on", "#topsecret2"}, "Error in user declaration '(redacted)': "},
+		{[]string{"--user", "a", "on", "!topsecret2"}, "Error in user declaration '(redacted)': "},
+		{[]string{"--user", "a", "on", "(~x >topsecret)"}, "Error in user declaration '(redacted)': "},
+		{[]string{"--user", "a", "on", "(~x", ">topsecret)"}, "Error in user declaration '(redacted)': "},
+		{[]string{"--user", "a", "on", "(>topsecret"}, "Error in user declaration '(redacted)': Unmatched parenthesis"},
 		{[]string{"--user", "a", ">secret", "%Q~x"}, "Error in user declaration '%Q~x': "},
 		{[]string{"--user", "a", "on", "<secret"}, "Error in user declaration '(redacted)': "},
-		{[]string{"--user", "a", "on", "(~x", "+get"}, "Error in user declaration '(~x': Unmatched parenthesis"},
+		{[]string{"--user", "a", "on", "(~x", "+get"}, "Error in user declaration '(redacted)': Unmatched parenthesis"},
 	} {
 		err := Default().ParseArgs(tc.args)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
