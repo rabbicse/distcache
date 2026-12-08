@@ -204,12 +204,14 @@ func (s *Server) registerCommands() {
 		{"xrange", -4, "readonly", 1, 1, 1, "stream", cmdXRange, nil},
 		{"xrevrange", -4, "readonly", 1, 1, 1, "stream", cmdXRevRange, nil},
 		{"xdel", -3, "write fast", 1, 1, 1, "stream", cmdXDel, nil},
+		{"xdelex", -5, "write fast", 1, 1, 1, "stream", cmdXDelEx, nil},
 		{"xtrim", -4, "write", 1, 1, 1, "stream", cmdXTrim, nil},
 		{"xsetid", -3, "write denyoom fast", 1, 1, 1, "stream", cmdXSetID, nil},
 		{"xread", -4, "readonly blocking", 0, 0, 0, "stream", cmdXRead, xreadKeys},
 		{"xreadgroup", -7, "write blocking", 0, 0, 0, "stream", cmdXReadGroup, xreadKeys},
 		{"xgroup", -2, "write denyoom", 2, 2, 1, "stream", cmdXGroup, nil},
 		{"xack", -4, "write fast", 1, 1, 1, "stream", cmdXAck, nil},
+		{"xackdel", -6, "write fast", 1, 1, 1, "stream", cmdXAckDel, nil},
 		{"xpending", -3, "readonly", 1, 1, 1, "stream", cmdXPending, nil},
 		{"xclaim", -6, "write fast", 1, 1, 1, "stream", cmdXClaim, nil},
 		{"xautoclaim", -6, "write fast", 1, 1, 1, "stream", cmdXAutoClaim, nil},
@@ -352,6 +354,18 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 			cmd.NotifyClass, cmd.Event = config.NotifyGeneric, "del"
 		case "msetex":
 			// MSETEX emits "set" then "expire" per key itself, in key order.
+			cmd.NotifyClass = 0
+		case "xdelex":
+			// Redis fires "xdel" for XDELEX, once it deleted something.
+			cmd.Event = "xdel"
+		case "xackdel":
+			// An acknowledgement alone fires nothing, so cmdXAckDel
+			// fires "xdel" itself when it deleted entries.
+			cmd.NotifyClass = 0
+		case "xadd":
+			// cmdXAdd fires "xadd" and then, when it trimmed, "xtrim",
+			// in Redis's order; the dispatcher's single event would come
+			// after anything the handler fires.
 			cmd.NotifyClass = 0
 		}
 	}

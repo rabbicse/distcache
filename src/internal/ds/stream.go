@@ -202,7 +202,9 @@ func (s *Stream) Delete(id StreamID) bool {
 	return true
 }
 
-// TrimHead removes the first n entries.
+// TrimHead removes the first n entries (a KEEPREF trim). Like Redis's
+// streamTrim, and unlike Delete, it leaves MaxDeletedID unchanged: trimming
+// leaves no tombstone that consumer-group lag has to account for.
 func (s *Stream) TrimHead(n int) {
 	if n <= 0 {
 		return
@@ -213,13 +215,137 @@ func (s *Stream) TrimHead(n int) {
 	for i := 0; i < n; i++ {
 		s.bytes -= entryBytes(&s.Entries[i])
 	}
-	last := s.Entries[n-1].ID
 	rest := make([]StreamEntry, len(s.Entries)-n)
 	copy(rest, s.Entries[n:])
 	s.Entries = rest
-	if last.Cmp(s.MaxDeletedID) > 0 {
-		s.MaxDeletedID = last
+}
+
+// DeleteStrategy says how deleting or trimming stream entries treats the
+// consumer groups that still reference them (the KEEPREF, DELREF and ACKED
+// options of XADD, XTRIM, XDELEX and XACKDEL, Redis 8.2).
+type DeleteStrategy uint8
+
+const (
+	// KeepRef deletes entries and leaves pending-list references to them
+	// in place. It is the default and the behaviour before Redis 8.2.
+	KeepRef DeleteStrategy = iota
+	// DelRef deletes entries and removes them from every group's pending
+	// list.
+	DelRef
+	// Acked deletes only entries no consumer group still references (see
+	// EntryReferenced).
+	Acked
+)
+
+// String returns the option token for d, as Redis spells it.
+func (d DeleteStrategy) String() string {
+	switch d {
+	case DelRef:
+		return "DELREF"
+	case Acked:
+		return "ACKED"
 	}
+	return "KEEPREF"
+}
+
+// EntryReferenced reports whether a consumer group still references id:
+// some group has not been delivered it yet (its last-delivered ID is below
+// id) or it is pending in some group's PEL. It mirrors Redis's
+// streamEntryIsReferenced(), and costs one comparison and one map lookup per
+// group.
+func (s *Stream) EntryReferenced(id StreamID) bool {
+	for _, g := range s.Groups {
+		if g.LastID.Cmp(id) < 0 {
+			return true
+		}
+		if _, ok := g.PEL[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// minGroupLastID returns the smallest last-delivered ID over all consumer
+// groups; ok is false when there are none.
+func (s *Stream) minGroupLastID() (lowest StreamID, ok bool) {
+	for _, g := range s.Groups {
+		if !ok || g.LastID.Cmp(lowest) < 0 {
+			lowest, ok = g.LastID, true
+		}
+	}
+	return lowest, ok
+}
+
+// pendingInAnyGroup reports whether id is in some consumer group's PEL.
+func (s *Stream) pendingInAnyGroup(id StreamID) bool {
+	for _, g := range s.Groups {
+		if _, ok := g.PEL[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// DropReferences removes id from the pending list of every consumer group
+// (and of the consumer owning it), as Redis's streamCleanupEntryCGroupRefs()
+// does for DELREF.
+func (s *Stream) DropReferences(id StreamID) {
+	for _, g := range s.Groups {
+		g.RemovePending(id)
+	}
+}
+
+// TrimWithStrategy trims the stream from the head the way Redis's streamTrim()
+// does for an exact trim with the DelRef or Acked strategy: it walks entries
+// oldest first until stop reports true for an entry's ID and the current
+// length, deleting each one it passes. With Acked an entry a consumer group
+// still references (EntryReferenced) is kept and the walk goes on, so the
+// trim can leave holes; with DelRef each deleted entry is also removed from
+// every pending list. It returns the number of entries deleted. Like Redis's
+// trimming, and unlike Delete, it leaves MaxDeletedID unchanged.
+//
+// With Acked the walk ends at the first entry past the smallest
+// last-delivered ID of all groups: that entry and every later one has not
+// been delivered to some group yet, so all would be kept. That makes an
+// ACKED trim cost O(deletable prefix × groups), not O(stream length).
+//
+// Known difference from Redis: Redis trims listpack nodes, and with Acked
+// and MAXLEN it stops after the node in which the length limit falls even
+// when referenced entries kept the stream longer than maxlen. DistCache has
+// no real nodes, so it keeps walking until the length is reached or the
+// walk ends; the two differ only when that boundary node holds referenced
+// entries.
+func (s *Stream) TrimWithStrategy(d DeleteStrategy, stop func(id StreamID, length int) bool) int {
+	n := len(s.Entries)
+	minLast, hasGroups := s.minGroupLastID()
+	kept, removed, i := 0, 0, 0
+	for ; i < n; i++ {
+		e := &s.Entries[i]
+		if stop(e.ID, n-removed) {
+			break
+		}
+		if d == Acked && hasGroups && e.ID.Cmp(minLast) > 0 {
+			break
+		}
+		if d == Acked && s.pendingInAnyGroup(e.ID) {
+			s.Entries[kept] = *e
+			kept++
+			continue
+		}
+		if d == DelRef {
+			s.DropReferences(e.ID)
+		}
+		s.bytes -= entryBytes(e)
+		removed++
+	}
+	if removed == 0 {
+		return 0
+	}
+	rest := make([]StreamEntry, n-removed)
+	copy(rest, s.Entries[:kept])
+	copy(rest[kept:], s.Entries[i:])
+	s.Entries = rest
+	return removed
 }
 
 // RangeHasTombstones mirrors streamRangeHasTombstones().

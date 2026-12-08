@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/ds"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -87,76 +88,176 @@ func writeEntry(w *resp.Writer, e *ds.StreamEntry) {
 	w.WriteBulks(e.Fields)
 }
 
+// trimSpec holds the parsed XADD/XTRIM trimming options (Redis's
+// streamAddTrimArgs).
 type trimSpec struct {
-	set       bool
-	minid     bool
-	approx    bool
-	maxlen    int64
-	minID     ds.StreamID
-	limit     int64
-	limitSet  bool
-	nextIndex int
+	set    bool // MAXLEN or MINID was given
+	minid  bool // the strategy is MINID (else MAXLEN)
+	approx bool // the threshold was preceded by ~
+	maxlen int64
+	minID  ds.StreamID
+	// limit caps how many entries an approximate trim removes; 0 means no
+	// cap. It is always 0 for an exact trim.
+	limit int64
+	// del is the KEEPREF / DELREF / ACKED choice (KeepRef by default).
+	del ds.DeleteStrategy
 }
 
-// parseTrim parses MAXLEN|MINID [=|~] threshold [LIMIT n] at position i.
-// Repeating the same strategy replaces it, as in Redis; mixing MAXLEN and
-// MINID is rejected with Redis's error text.
-func (c *Ctx) parseTrim(i int, t *trimSpec) (int, bool) {
-	minid := c.Is(i, "minid")
-	if t.set && t.minid != minid {
-		c.Err("ERR syntax error, MAXLEN and MINID options at the same time are not compatible")
-		return 0, false
-	}
-	*t = trimSpec{set: true, minid: minid}
-	i++
-	if i < len(c.Args) && (c.Arg(i) == "~" || c.Arg(i) == "=") {
-		t.approx = c.Arg(i) == "~"
-		i++
-	}
-	if i >= len(c.Args) {
-		c.SyntaxErr()
-		return 0, false
-	}
-	if t.minid {
-		id, ok := c.parseID(c.Args[i], 0)
-		if !ok {
-			return 0, false
-		}
-		t.minID = id
-	} else {
-		n, ok := c.Int(i)
-		if !ok {
-			return 0, false
-		}
-		if n < 0 {
-			c.Err("ERR The MAXLEN argument must be >= 0.")
-			return 0, false
-		}
-		t.maxlen = n
-	}
-	i++
-	if i+1 < len(c.Args) && c.Is(i, "limit") {
-		n, ok := c.Int(i + 1)
-		if !ok {
-			return 0, false
-		}
-		if n < 0 {
-			c.Err("ERR The LIMIT argument must be >= 0.")
-			return 0, false
-		}
-		t.limit = n
-		t.limitSet = true
-		i += 2
-	}
-	if t.limitSet && !t.approx {
-		c.Err("ERR syntax error, LIMIT cannot be used without the special ~ option")
-		return 0, false
-	}
-	return i, true
+// xaddOptions are the XADD-only options parsed along with the trim options.
+type xaddOptions struct {
+	noMkStream bool
+	// idPos is the index of the ID argument, len(Args) when it is missing.
+	idPos int
+	// id and seqAuto are the parsed ID when it is not "*" (seqAuto: the
+	// <ms>-* form).
+	id      ds.StreamID
+	seqAuto bool
 }
 
-// applyTrim trims s and returns removed entries count.
+// approxTrimLimit is the LIMIT Redis applies to a ~ trim that does not give
+// one: 100 radix-tree nodes (100 * stream-node-max-entries).
+const approxTrimLimit = 100 * streamNodeEntries
+
+// parseAddOrTrim parses the options of XADD (xadd true) or XTRIM starting at
+// argument 2, the way Redis's streamParseAddOrTrimArgsOrReply does: options
+// come in any order; MAXLEN or MINID [=|~] threshold may be given once;
+// LIMIT n anywhere; one of KEEPREF, DELREF or ACKED once (a repeat is not an
+// option, so XADD reads it as the ID); and for XADD, NOMKSTREAM. XADD stops
+// at the first other argument, which is the ID. On error it replies and
+// returns false.
+func (c *Ctx) parseAddOrTrim(xadd bool) (t trimSpec, xo xaddOptions, ok bool) {
+	delSet, limitGiven := false, false
+	i := 2
+loop:
+	for ; i < len(c.Args); i++ {
+		more := len(c.Args) - 1 - i
+		opt := c.Args[i]
+		switch {
+		case xadd && len(opt) == 1 && opt[0] == '*':
+			break loop
+		case xadd && len(opt) > 0 && opt[0] >= '0' && opt[0] <= '9':
+			// Fast path for an explicit ID: no option starts with a digit.
+			if !c.parseXAddID(opt, &xo) {
+				return t, xo, false
+			}
+			break loop
+		case more > 0 && (c.Is(i, "maxlen") || c.Is(i, "minid")):
+			if t.set {
+				c.Err("ERR syntax error, MAXLEN and MINID options at the same time are not compatible")
+				return t, xo, false
+			}
+			t.set, t.minid, t.approx = true, c.Is(i, "minid"), false
+			if next := string(c.Args[i+1]); more >= 2 && (next == "~" || next == "=") {
+				t.approx = next == "~"
+				i++
+			}
+			if t.minid {
+				id, ok := c.parseID(c.Args[i+1], 0)
+				if !ok {
+					return t, xo, false
+				}
+				t.minID = id
+			} else {
+				n, ok := c.Int(i + 1)
+				if !ok {
+					return t, xo, false
+				}
+				if n < 0 {
+					c.Err("ERR The MAXLEN argument must be >= 0.")
+					return t, xo, false
+				}
+				t.maxlen = n
+			}
+			i++
+		case more > 0 && c.Is(i, "limit"):
+			n, ok := c.Int(i + 1)
+			if !ok {
+				return t, xo, false
+			}
+			if n < 0 {
+				c.Err("ERR The LIMIT argument must be >= 0.")
+				return t, xo, false
+			}
+			t.limit, limitGiven = n, true
+			i++
+		case !delSet && c.Is(i, "keepref"):
+			t.del, delSet = ds.KeepRef, true
+		case !delSet && c.Is(i, "delref"):
+			t.del, delSet = ds.DelRef, true
+		case !delSet && c.Is(i, "acked"):
+			t.del, delSet = ds.Acked, true
+		case xadd && c.Is(i, "nomkstream"):
+			xo.noMkStream = true
+		case xadd:
+			if !c.parseXAddID(opt, &xo) {
+				return t, xo, false
+			}
+			break loop
+		default:
+			c.SyntaxErr()
+			return t, xo, false
+		}
+	}
+	xo.idPos = i
+	if t.limit != 0 && !t.set {
+		c.Err("ERR syntax error, LIMIT cannot be used without specifying a trimming strategy")
+		return t, xo, false
+	}
+	if !xadd && !t.set {
+		c.Err("ERR syntax error, XTRIM must be called with a trimming strategy")
+		return t, xo, false
+	}
+	switch {
+	case !limitGiven && !t.approx:
+		t.limit = 0
+	case c.isMaster || c.server.loading.Load():
+		// Redis never caps the work of a trim from its master or the AOF
+		// (mustObeyClient); what they send is exact anyway (propagateTrim).
+		t.limit = 0
+	case limitGiven:
+		if !t.approx {
+			c.Err("ERR syntax error, LIMIT cannot be used without the special ~ option")
+			return t, xo, false
+		}
+	default:
+		t.limit = approxTrimLimit
+	}
+	return t, xo, true
+}
+
+// parseXAddID parses the XADD ID argument b (not "*") into xo, replying with
+// Redis's error when it is invalid.
+func (c *Ctx) parseXAddID(b []byte, xo *xaddOptions) bool {
+	id, _, seqAuto, ok := ds.ParseStreamID(string(b), 0)
+	if !ok {
+		c.Err(errInvalidStreamID)
+		return false
+	}
+	xo.id, xo.seqAuto = id, seqAuto
+	return true
+}
+
+// applyTrim trims s as t says and returns the number of entries removed.
+//
+// With KEEPREF an approximate (~) trim removes only whole radix-tree nodes,
+// emulated as runs of streamNodeEntries entries, up to the LIMIT. Redis's
+// streamTrim never removes a node whole under DELREF or ACKED and stops at
+// the first node it cannot remove whole when trimming approximately, so with
+// those a ~ trim removes nothing. An exact DELREF or ACKED trim walks the
+// entries from the head (ds.Stream.TrimWithStrategy).
 func applyTrim(s *ds.Stream, t *trimSpec) int64 {
+	if t.del != ds.KeepRef {
+		if t.approx {
+			return 0
+		}
+		var stop func(id ds.StreamID, length int) bool
+		if t.minid {
+			stop = func(id ds.StreamID, _ int) bool { return id.Cmp(t.minID) >= 0 }
+		} else {
+			stop = func(_ ds.StreamID, length int) bool { return int64(length) <= t.maxlen }
+		}
+		return int64(s.TrimWithStrategy(t.del, stop))
+	}
 	var remove int
 	if t.minid {
 		remove = s.Seek(t.minID)
@@ -169,12 +270,8 @@ func applyTrim(s *ds.Stream, t *trimSpec) int64 {
 	if t.approx {
 		// Emulate radix-tree node granularity: only whole nodes go away.
 		remove = remove / streamNodeEntries * streamNodeEntries
-		limit := t.limit
-		if !t.limitSet {
-			limit = 100 * streamNodeEntries
-		}
-		if limit > 0 && int64(remove) > limit {
-			remove = int(limit) / streamNodeEntries * streamNodeEntries
+		if t.limit > 0 && int64(remove) > t.limit {
+			remove = int(t.limit) / streamNodeEntries * streamNodeEntries
 		}
 	}
 	if remove <= 0 {
@@ -184,27 +281,34 @@ func applyTrim(s *ds.Stream, t *trimSpec) int64 {
 	return int64(remove)
 }
 
+// propagateTrim queues the exact XTRIM that replays a trim of key on a
+// replica or from the AOF. A KEEPREF trim removes a prefix, so it is sent as
+// MINID = <new first ID> (MAXLEN = 0 once the stream is empty), which is
+// deterministic whatever the approximation was. DELREF and ACKED trims are
+// always exact (see applyTrim) and depend on consumer-group state the
+// replica shares, so they are sent as the same exact trim with the strategy,
+// as Redis does.
+func (c *Ctx) propagateTrim(key string, s *ds.Stream, t *trimSpec) {
+	switch {
+	case t.del == ds.KeepRef && s.Len() > 0:
+		c.RewriteStrings("XTRIM", key, "MINID", "=", s.FirstID().String())
+	case t.del == ds.KeepRef:
+		c.RewriteStrings("XTRIM", key, "MAXLEN", "=", "0")
+	case t.minid:
+		c.RewriteStrings("XTRIM", key, "MINID", "=", t.minID.String(), t.del.String())
+	default:
+		c.RewriteStrings("XTRIM", key, "MAXLEN", "=", strconv.FormatInt(t.maxlen, 10), t.del.String())
+	}
+}
+
 func cmdXAdd(c *Ctx) {
 	key := c.Arg(1)
-	i := 2
-	nomk := false
-	var trim trimSpec
-	for i < len(c.Args) {
-		switch {
-		case c.Is(i, "nomkstream"):
-			nomk = true
-			i++
-			continue
-		case c.Is(i, "maxlen") || c.Is(i, "minid"):
-			ni, ok := c.parseTrim(i, &trim)
-			if !ok {
-				return
-			}
-			i = ni
-			continue
-		}
-		break
+	trim, xo, ok := c.parseAddOrTrim(true)
+	if !ok {
+		return
 	}
+	nomk := xo.noMkStream
+	i := xo.idPos
 	if i >= len(c.Args) {
 		c.WrongArgs()
 		return
@@ -219,14 +323,7 @@ func cmdXAdd(c *Ctx) {
 	auto := idArg == "*"
 	var seqAuto bool
 	if !auto {
-		var ok bool
-		var seqGiven bool
-		id, seqGiven, seqAuto, ok = ds.ParseStreamID(idArg, 0)
-		_ = seqGiven
-		if !ok {
-			c.Err(errInvalidStreamID)
-			return
-		}
+		id, seqAuto = xo.id, xo.seqAuto
 		if !seqAuto && id.IsZero() {
 			c.Err("ERR The ID specified in XADD must be greater than 0-0")
 			return
@@ -289,14 +386,19 @@ func cmdXAdd(c *Ctx) {
 	prop := [][]byte{[]byte("XADD"), c.Args[1], []byte(idStr)}
 	prop = append(prop, fields...)
 	c.Rewrite(prop...)
+	// XADD has no NotifyClass (see addCommand): it fires its events here,
+	// "xadd" and then "xtrim" when the trim removed entries, as Redis does.
+	c.server.notify(config.NotifyStream, "xadd", key, c.DB.Idx)
 	if trim.set {
-		if applyTrim(s, &trim) > 0 {
+		trimmed := applyTrim(s, &trim) > 0
+		if trimmed {
 			c.Dirty(1)
+			c.server.notify(config.NotifyStream, "xtrim", key, c.DB.Idx)
 		}
-		if s.Len() > 0 {
-			c.RewriteStrings("XTRIM", key, "MINID", "=", s.FirstID().String())
-		} else {
-			c.RewriteStrings("XTRIM", key, "MAXLEN", "=", "0")
+		// A KEEPREF trim is always sent, as before 8.2; a DELREF or ACKED
+		// one only when it removed entries (otherwise it was a no-op).
+		if trimmed || trim.del == ds.KeepRef {
+			c.propagateTrim(key, s, &trim)
 		}
 	}
 	c.W.WriteBulkString(idStr)
@@ -425,21 +527,8 @@ func cmdXDel(c *Ctx) {
 }
 
 func cmdXTrim(c *Ctx) {
-	if !c.Is(2, "maxlen") && !c.Is(2, "minid") {
-		c.SyntaxErr()
-		return
-	}
-	var t trimSpec
-	i := 2
-	for i < len(c.Args) && (c.Is(i, "maxlen") || c.Is(i, "minid")) {
-		ni, ok := c.parseTrim(i, &t)
-		if !ok {
-			return
-		}
-		i = ni
-	}
-	if i != len(c.Args) {
-		c.SyntaxErr()
+	t, _, ok := c.parseAddOrTrim(false)
+	if !ok {
 		return
 	}
 	s, ok := c.getStream(c.Arg(1))
@@ -453,11 +542,7 @@ func cmdXTrim(c *Ctx) {
 	n := applyTrim(s, &t)
 	if n > 0 {
 		c.Dirty(n)
-		if s.Len() > 0 {
-			c.RewriteStrings("XTRIM", c.Arg(1), "MINID", "=", s.FirstID().String())
-		} else {
-			c.RewriteStrings("XTRIM", c.Arg(1), "MAXLEN", "=", "0")
-		}
+		c.propagateTrim(c.Arg(1), s, &t)
 	}
 	c.W.WriteInt(n)
 }
