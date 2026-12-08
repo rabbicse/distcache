@@ -10,6 +10,7 @@
   {{else if eq .Viewer "zset"}}{{template "viewer-zset" .Zset}}
   {{else if eq .Viewer "stream"}}{{template "viewer-stream" .Stream}}
   {{else if eq .Viewer "hll"}}{{template "viewer-hll" .HLL}}
+  {{else if eq .Viewer "module"}}{{template "viewer-module" .Module}}
   {{else}}<div class="viewer viewer-soon" data-viewer="{{.Viewer}}"><p class="muted">The {{.Viewer}} viewer coming soon; use the console to inspect this key.</p></div>{{end}}
 </section>{{end}}
 
@@ -141,6 +142,13 @@
   {{if .Groups}}<table class="key-table"><thead><tr><th scope="col">Group</th><th scope="col">Consumers</th><th scope="col">Pending</th><th scope="col">Last delivered ID</th><th scope="col">Lag</th></tr></thead><tbody>
   {{range .Groups}}<tr><td class="data">{{.Name}}</td><td>{{.Consumers}}</td><td class="group-pending">{{.Pending}}</td><td class="mono">{{.LastID}}</td><td>{{.Lag}}</td></tr>
   {{end}}</tbody></table>{{else}}<p class="muted">No consumer groups.</p>{{end}}</section>
+</div>{{end}}
+
+{{define "viewer-module"}}<div class="viewer" data-viewer="module">
+  {{if .Props}}<table class="key-table"><caption class="muted">{{.Display}}: <span class="mono">{{.Command}}</span></caption><thead><tr><th scope="col">Property</th><th scope="col">Value</th></tr></thead><tbody>
+  {{range .Props}}<tr><td class="data mono">{{.Field}}</td><td class="data mono">{{.Value}}</td></tr>
+  {{end}}</tbody></table>
+  {{else}}<p class="muted">{{.Display}}: use the console to inspect this key.</p>{{end}}
 </div>{{end}}
 
 {{define "viewer-hll"}}<div class="viewer" data-viewer="hll">

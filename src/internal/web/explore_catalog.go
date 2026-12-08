@@ -63,7 +63,8 @@ type opEntry struct {
 	Examples []opExample
 }
 
-// opFamily is a catalogue family; Key equals the server command group name.
+// opFamily is a catalogue family; Key equals the server command group name,
+// or for a module command its module ACL category (such as "bloom").
 type opFamily struct{ Key, Title string }
 
 // opFamilies lists the families in display order.
@@ -77,6 +78,18 @@ var opFamilies = []opFamily{
 	{"stream", "Streams"},
 	{"geo", "Geo"},
 	{"hyperloglog", "HyperLogLog"},
+	// Module data types, keyed by their module ACL category. Families
+	// without entries are hidden, so a type's family is listed here before
+	// its catalogue file exists.
+	{"bloom", "Bloom filters"},
+	{"cuckoo", "Cuckoo filters"},
+	{"cms", "Count-min sketches"},
+	{"topk", "Top-K"},
+	{"tdigest", "t-digest"},
+	{"json", "JSON"},
+	{"timeseries", "Time series"},
+	{"vectorset", "Vector sets"},
+	{"search", "Search"},
 	{"keyspace", "Keys"},
 	{"transaction", "Transactions"},
 	{"scripting", "Scripting"},

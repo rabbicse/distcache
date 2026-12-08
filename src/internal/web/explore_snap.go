@@ -75,7 +75,8 @@ type keySnap struct {
 	TTL int64
 	// Str is a string value (empty for HyperLogLog, which uses Count).
 	Str []byte
-	// Fields is a hash sorted by field.
+	// Fields is a hash sorted by field, or the info command properties of
+	// a module type in reply order.
 	Fields []snapPair
 	// FieldTTL maps hash fields that have a time to live to its remaining
 	// milliseconds; fields without one are absent.
@@ -160,6 +161,10 @@ func snapshotKey(db *server.Session, key, view string) (keySnap, error) {
 		err = snapZset(db, &s, view)
 	case "stream":
 		err = snapStream(db, &s)
+	default:
+		if mt := moduleType(s.Type); mt != nil {
+			s.Fields, err = moduleProps(func(args ...string) (resp.Value, error) { return snapExec(db, args...) }, mt, key)
+		}
 	}
 	return s, err
 }
@@ -501,6 +506,10 @@ func diffSnap(before, after keySnap) keyDiff {
 		}
 	case "stream":
 		sum = d.diffStream(before, after)
+	default:
+		if moduleType(after.Type) != nil {
+			sum = d.diffHash(before, after)
+		}
 	}
 	switch {
 	case d.Summary == "" || sum == "":

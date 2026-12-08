@@ -12,6 +12,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -265,7 +266,11 @@ func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
 	if !v.Null {
 		h.Memory = humanBytes(v.Int)
 	}
-	if cmd := countCommand[h.Type]; cmd != "" {
+	cmd := countCommand[h.Type]
+	if mt := moduleType(h.Type); cmd == "" && mt != nil {
+		cmd = mt.CountCommand
+	}
+	if cmd != "" {
 		if v, err = s.doOK(cmd, key); err != nil {
 			return h, false, err
 		}
@@ -439,6 +444,7 @@ type keyView struct {
 	Zset   *zsetView
 	Stream *streamView
 	HLL    *hllView
+	Module *moduleView
 }
 
 // TTLState is "expiring" when the key has an expiry and "persistent" when not;
@@ -551,7 +557,8 @@ func (c *Console) buildKeyView(s dbReader, q keyQuery) (*keyView, int, string) {
 
 // fillViewer loads the type-specific part of the key page. A new viewer adds
 // a case here and a template under key.html. A string holding a HyperLogLog
-// switches kv.Viewer to "hll".
+// switches kv.Viewer to "hll"; a registered module type uses the generic
+// "module" viewer.
 func fillViewer(s dbReader, kv *keyView, q keyQuery) error {
 	var err error
 	switch kv.Header.Type {
@@ -576,6 +583,12 @@ func fillViewer(s dbReader, kv *keyView, q keyQuery) error {
 		kv.Zset, err = loadZset(s, kv.Header, q)
 	case "stream":
 		kv.Stream, err = loadStream(s, kv.Header, q)
+	default:
+		if mt := moduleType(kv.Header.Type); mt != nil {
+			kv.Viewer = "module"
+			kv.Module = &moduleView{Display: cmp.Or(mt.Display, mt.Name), Command: mt.InfoCommand}
+			kv.Module.Props, err = moduleProps(s.doOK, mt, kv.Header.Key)
+		}
 	}
 	return err
 }
