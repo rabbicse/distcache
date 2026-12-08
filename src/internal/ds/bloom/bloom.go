@@ -39,10 +39,16 @@ const (
 	tightening = 0.5
 )
 
-// MaxBytes bounds the bit array memory a filter may allocate, per link and in
-// total for a filter loaded from a SCANDUMP header. RedisBloom fails such an
-// allocation with "Insufficient memory"; a Go program that cannot allocate
-// dies instead, so the bound turns an absurd request into that error.
+// MaxBytes bounds the total bit array memory of one filter, the sum over all
+// its links, everywhere a filter is built: New (BF.RESERVE and auto-create),
+// Add when the chain grows a link, and FromHeader/Decode (BF.LOADCHUNK,
+// RESTORE, snapshot and replica loading). Because the same total is checked
+// on every side, any filter Add can grow loads again. RedisBloom has no such
+// bound; its allocations use TryCalloc and fail with "Insufficient memory to
+// create filter" (BF.RESERVE), "problem inserting into filter" (a new link)
+// or "received bad data" (loading). A Go program that cannot allocate dies
+// instead, so the bound turns an absurd request into those same errors.
+// Tests lower it to exercise the limit.
 var MaxBytes uint64 = 1 << 34
 
 // Errors returned by New and Add.
@@ -50,7 +56,8 @@ var (
 	// ErrInvalid reports parameters bloom_init refuses (zero capacity, an
 	// error rate outside (0, 1), a size too large to represent).
 	ErrInvalid = errors.New("bloom: invalid parameters")
-	// ErrNoMemory reports a link larger than MaxBytes.
+	// ErrNoMemory reports a link that would take the filter's bit arrays
+	// past MaxBytes.
 	ErrNoMemory = errors.New("bloom: insufficient memory")
 	// ErrFull reports an add to a full non-scaling filter.
 	ErrFull = errors.New("bloom: non scaling filter is full")
@@ -83,6 +90,17 @@ type Filter struct {
 	growth  uint32
 }
 
+// maxBPE is the largest bits-per-entry any link can have: the one of the
+// smallest positive error rate (about 1549.45). Smaller error rates are 0,
+// which bloom_init refuses.
+var maxBPE = calcBPE(math.SmallestNonzeroFloat64)
+
+// bpeLimit is the largest bits-per-entry a loaded header may declare: maxBPE
+// rounded up, so a value another libm computed a few ulps higher still
+// loads. It bounds a lookup to ceil(ln2*1550) = 1075 bit probes per link,
+// whatever a crafted BF.LOADCHUNK or RESTORE payload says.
+const bpeLimit = 1550
+
 // calcBPE returns the bits per entry for error rate e.
 func calcBPE(e float64) float64 {
 	bpe := -(math.Log(e) / ln2Squared)
@@ -93,13 +111,15 @@ func calcBPE(e float64) float64 {
 }
 
 // newLink is bloom_init: it sizes and allocates one link for entries items
-// at error rate errRate.
-func newLink(entries uint64, errRate float64, options uint32) (link, error) {
+// at error rate errRate, in a filter whose other links already hold used
+// bytes. It returns ErrNoMemory when the filter's total would exceed
+// MaxBytes, where RedisBloom's TryCalloc would fail.
+func newLink(entries uint64, errRate float64, options uint32, used uint64) (link, error) {
 	l, err := sizeLink(entries, errRate, options)
 	if err != nil {
 		return link{}, err
 	}
-	if l.bytes > MaxBytes {
+	if used > MaxBytes || l.bytes > MaxBytes-used {
 		return link{}, ErrNoMemory
 	}
 	l.bf = make([]byte, l.bytes)
@@ -203,7 +223,7 @@ func New(capacity uint64, errRate float64, options, growth uint32) (*Filter, err
 	if options&OptNoScaling != 0 {
 		t = 1
 	}
-	l, err := newLink(capacity, errRate*t, options)
+	l, err := newLink(capacity, errRate*t, options, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +256,7 @@ func (f *Filter) Add(item []byte) (bool, error) {
 		if f.options&OptNoScaling != 0 {
 			return false, ErrFull
 		}
-		l, err := newLink(cur.entries*uint64(f.growth), cur.errRate*tightening, f.options)
+		l, err := newLink(cur.entries*uint64(f.growth), cur.errRate*tightening, f.options, f.bitBytes())
 		if err != nil {
 			return false, err
 		}
@@ -296,6 +316,15 @@ func (f *Filter) MemUsage() int64 {
 	n := int64(chainStructSize)
 	for i := range f.links {
 		n += linkStructSize + int64(f.links[i].bytes)
+	}
+	return n
+}
+
+// bitBytes returns the total size of the filter's bit arrays.
+func (f *Filter) bitBytes() uint64 {
+	var n uint64
+	for i := range f.links {
+		n += f.links[i].bytes
 	}
 	return n
 }

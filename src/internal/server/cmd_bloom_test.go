@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
+	"github.com/rabbicse/distcache/src/internal/ds/bloom"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
@@ -304,6 +305,80 @@ func TestBloom_DumpRestoreReloadDigest(t *testing.T) {
 	}
 	if got := c.DoS("DEBUG", "OBJECT", "bf"); !strings.Contains(got, "encoding:raw") {
 		t.Fatalf("DEBUG OBJECT: %s", got)
+	}
+}
+
+// TestBloom_FilterAtMaxBytesReloads lowers bloom.MaxBytes and grows a filter
+// until BF.ADD fails to add a link, then checks the filter still survives
+// every load path: DEBUG RELOAD (snapshot), DUMP/RESTORE and
+// SCANDUMP/LOADCHUNK. The cap is a total on both sides, so whatever Add
+// builds loads again.
+func TestBloom_FilterAtMaxBytesReloads(t *testing.T) {
+	old := bloom.MaxBytes
+	// 100 items at 1% with growth 2: links of 144, 312 and 696 bytes fit,
+	// a fourth of 1536 does not (it would under a per-link cap).
+	bloom.MaxBytes = 144 + 312 + 696 + 1000
+	t.Cleanup(func() { bloom.MaxBytes = old })
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	testutil.RunScript(t, c, []testutil.Step{
+		testutil.S("+OK", "BF.RESERVE", "bf", "0.01", "100"),
+	})
+	full := false
+	for i := 0; i < 100000 && !full; i++ {
+		switch got := c.DoS("BF.ADD", "bf", strconv.Itoa(i)); got {
+		case ":0", ":1":
+		case "-ERR problem inserting into filter":
+			full = true
+		default:
+			t.Fatalf("BF.ADD %d: %s", i, got)
+		}
+	}
+	if !full {
+		t.Fatal("the filter never reached MaxBytes")
+	}
+	debug := c.DoS("BF.DEBUG", "bf")
+	if !strings.Contains(debug, "bytes:696") || strings.Contains(debug, "bytes:1536") {
+		t.Fatalf("BF.DEBUG: %s", debug)
+	}
+	digest := c.DoS("DEBUG", "DIGEST")
+	if got := c.DoS("DEBUG", "DIGEST"); got != digest {
+		t.Fatalf("DEBUG DIGEST is not stable: %s vs %s", got, digest)
+	}
+	if got := c.DoS("DEBUG", "RELOAD"); got != "+OK" {
+		t.Fatalf("DEBUG RELOAD: %s", got)
+	}
+	if got := c.DoS("BF.DEBUG", "bf"); got != debug {
+		t.Fatalf("after reload: %s", got)
+	}
+	if got := c.DoS("DEBUG", "DIGEST"); got != digest {
+		t.Fatalf("digest changed across reload: %s vs %s", got, digest)
+	}
+	v, err := c.Do("DUMP", "bf")
+	if err != nil || v.Type != '$' || v.Null {
+		t.Fatalf("DUMP: %v %v", v, err)
+	}
+	if got := c.DoS("RESTORE", "restored", "0", string(v.Str)); got != "+OK" {
+		t.Fatalf("RESTORE: %s", got)
+	}
+	iter := "0"
+	for {
+		r, err := c.Do("BF.SCANDUMP", "bf", iter)
+		if err != nil || len(r.Elems) != 2 {
+			t.Fatalf("BF.SCANDUMP: %v %v", r, err)
+		}
+		if r.Elems[0].Int == 0 {
+			break
+		}
+		iter = strconv.FormatInt(r.Elems[0].Int, 10)
+		if got := c.DoS("BF.LOADCHUNK", "chunked", iter, string(r.Elems[1].Str)); got != "+OK" {
+			t.Fatalf("BF.LOADCHUNK %s: %s", iter, got)
+		}
+	}
+	for _, k := range []string{"restored", "chunked"} {
+		if got := c.DoS("BF.DEBUG", k); got != debug {
+			t.Fatalf("%s: %s", k, got)
+		}
 	}
 }
 

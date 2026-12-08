@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -338,13 +339,127 @@ func TestHash32Filters(t *testing.T) {
 	}
 }
 
+// TestMurmurKnownValues checks the hash pairs against RedisBloom's own
+// MurmurHash2.c (v8.4.0, deps/murmur2), compiled and run on the inputs below:
+// bloom_calc_hash64 (two chained MurmurHash64A_Bloom rounds, the first with
+// seed 0xc6a4a7935bd1e995) and bloom_calc_hash (two chained MurmurHash2
+// rounds, the first with seed 0x9747b28c). The lengths cover the 8-byte
+// block loop and the tail lengths.
 func TestMurmurKnownValues(t *testing.T) {
-	// Reference values of MurmurHash64A (seed 0) and MurmurHash2 (seed 0)
-	// from the canonical SMHasher implementation.
-	if got := murmurHash64A(nil, 0); got != 0 {
-		t.Errorf("MurmurHash64A(\"\", 0) = %#x", got)
+	for _, v := range []struct {
+		in       string
+		a64, b64 uint64
+		a32, b32 uint32
+	}{
+		{"a", 0x4292cee227b9150a, 0x7e9b527031f50c11, 0xa2d0b27c, 0x2e36e8b4},
+		{"abcdefg", 0x9fa0b24601c1e9a9, 0x593e9b0945664832, 0xeb595499, 0x3219f5ed},
+		{"abcdefgh", 0xd435df7a565a8af1, 0xbf3d673c0b1029cf, 0xc70d55dd, 0xd8fd56f3},
+		{"hello world!!", 0x8ffee585a197184f, 0x69ce7340d3dd9996, 0x0b2090e6, 0xc4db5756},
+		{"The quick brown fox jumps over the lazy dog", 0xc7a616a28f4a74d6, 0xfab0774384f74e2a, 0x1d84d036, 0x40703714},
+	} {
+		if h := hash64([]byte(v.in)); h.a != v.a64 || h.b != v.b64 {
+			t.Errorf("hash64(%q) = %#x, %#x; want %#x, %#x", v.in, h.a, h.b, v.a64, v.b64)
+		}
+		if h := hash32([]byte(v.in)); h.a != uint64(v.a32) || h.b != uint64(v.b32) {
+			t.Errorf("hash32(%q) = %#x, %#x; want %#x, %#x", v.in, h.a, h.b, v.a32, v.b32)
+		}
 	}
-	if got := murmurHash2(nil, 0); got != 0 {
-		t.Errorf("MurmurHash2(\"\", 0) = %#x", got)
+}
+
+// TestMaxBytesIsATotalOnBothSides checks the MaxBytes bound applies to the
+// total of a filter's bit arrays both when Add grows the chain and when a
+// header or snapshot is loaded, so any filter Add can build loads again.
+func TestMaxBytesIsATotalOnBothSides(t *testing.T) {
+	old := MaxBytes
+	defer func() { MaxBytes = old }()
+	base := mustNew(t, 100, 0.01, cmdOpts, 2)
+	addN(t, base, 400) // three links
+	var sizes []uint64
+	for _, l := range base.Links() {
+		sizes = append(sizes, l.Bytes)
+	}
+	if len(sizes) != 3 {
+		t.Fatalf("setup: %d links", len(sizes))
+	}
+	// Each link alone fits, but not a fourth on top of the three.
+	MaxBytes = sizes[0] + sizes[1] + sizes[2] + sizes[2]
+	f := mustNew(t, 100, 0.01, cmdOpts, 2)
+	var err error
+	for i := 0; err == nil && i < 100000; i++ {
+		_, err = f.Add([]byte(strconv.Itoa(i)))
+	}
+	if !errors.Is(err, ErrNoMemory) {
+		t.Fatalf("growing past MaxBytes: err = %v", err)
+	}
+	if f.NumFilters() != 3 {
+		t.Fatalf("filters = %d, want 3", f.NumFilters())
+	}
+	if _, err := Decode(f.AppendEncoded(nil)); err != nil {
+		t.Fatalf("a filter Add built does not decode: %v", err)
+	}
+	if _, err := FromHeader(f.AppendHeader(nil)); err != nil {
+		t.Fatalf("its SCANDUMP header does not load: %v", err)
+	}
+	// A filter at exactly the cap still loads; one byte less does not.
+	total := sizes[0] + sizes[1] + sizes[2]
+	MaxBytes = total
+	if _, err := Decode(f.AppendEncoded(nil)); err != nil {
+		t.Fatalf("filter at the cap: %v", err)
+	}
+	MaxBytes = total - 1
+	if _, err := Decode(f.AppendEncoded(nil)); !errors.Is(err, ErrBadData) {
+		t.Fatalf("filter over the cap: err = %v", err)
+	}
+}
+
+// TestBitsPerEntryBound checks the header validator accepts the largest
+// bits-per-entry any error rate can produce (the smallest positive double)
+// and rejects anything beyond it, which would make each lookup probe an
+// unbounded number of bits.
+func TestBitsPerEntryBound(t *testing.T) {
+	f := mustNew(t, 1, math.SmallestNonzeroFloat64, cmdOpts|OptNoScaling, 2)
+	if l := f.links[0]; l.bpe != maxBPE || l.bpe < 1549 || l.bpe > bpeLimit || l.hashes != 1075 {
+		t.Fatalf("smallest error rate: bpe %v hashes %d (maxBPE %v)", l.bpe, l.hashes, maxBPE)
+	}
+	if _, err := Decode(f.AppendEncoded(nil)); err != nil {
+		t.Fatalf("filter at the smallest error rate does not load: %v", err)
+	}
+	hdr := mustNew(t, 100, 0.01, cmdOpts, 2).AppendHeader(nil)
+	limit := slices.Clone(hdr)
+	binary.LittleEndian.PutUint64(limit[headerSize+32:], math.Float64bits(bpeLimit))
+	binary.LittleEndian.PutUint32(limit[headerSize+40:], uint32(math.Ceil(ln2*bpeLimit)))
+	if _, err := FromHeader(limit); err != nil {
+		t.Fatalf("bpe at the limit rejected: %v", err)
+	}
+	for _, bpe := range []float64{math.Nextafter(bpeLimit, 2000), 1600, 3e8, 2e9} {
+		b := slices.Clone(hdr)
+		binary.LittleEndian.PutUint64(b[headerSize+32:], math.Float64bits(bpe))
+		binary.LittleEndian.PutUint32(b[headerSize+40:], uint32(math.Ceil(ln2*bpe)))
+		if _, err := FromHeader(b); !errors.Is(err, ErrBadData) {
+			t.Errorf("bpe %v accepted: err = %v", bpe, err)
+		}
+	}
+	for _, bpe := range []float64{0, -1} {
+		b := slices.Clone(hdr)
+		binary.LittleEndian.PutUint64(b[headerSize+32:], math.Float64bits(bpe))
+		binary.LittleEndian.PutUint32(b[headerSize+40:], 0)
+		if _, err := FromHeader(b); !errors.Is(err, ErrBadData) {
+			t.Errorf("bpe %v with 0 hashes accepted: err = %v", bpe, err)
+		}
+	}
+}
+
+// TestEncodingIsDeterministic checks AppendEncoded returns the same bytes
+// for the same value every time, and for a clone, so DEBUG DIGEST is stable.
+func TestEncodingIsDeterministic(t *testing.T) {
+	f := mustNew(t, 50, 0.001, cmdOpts, 4)
+	addN(t, f, 500)
+	a, b := f.AppendEncoded(nil), f.AppendEncoded(nil)
+	if !bytes.Equal(a, b) || !bytes.Equal(a, f.Clone().AppendEncoded(nil)) {
+		t.Fatal("encoding differs between calls")
+	}
+	g, err := Decode(a)
+	if err != nil || !bytes.Equal(g.AppendEncoded(nil), a) {
+		t.Fatalf("decoded value encodes differently: %v", err)
 	}
 }

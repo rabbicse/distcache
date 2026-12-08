@@ -119,13 +119,17 @@ func FromHeader(p []byte) (*Filter, error) {
 }
 
 // valid is bloom_validate_integrity, plus the checks C leaves to undefined
-// behaviour: a finite, positive bits-per-entry and n2 below 64.
+// behaviour (n2 below 64) and a resource bound RedisBloom lacks: the
+// bits-per-entry must be positive and at most bpeLimit, the most any error
+// rate produces, so a crafted header cannot make each lookup probe millions
+// of bits while the shard lock is held. Positive bits-per-entry also means
+// at least one hash.
 func (l *link) valid() bool {
 	if !(l.errRate > 0 && l.errRate < 1) || l.n2 >= 64 || (l.n2 != 0 && l.bits < 1<<l.n2) ||
 		l.bits == 0 || l.bits != l.bytes*8 {
 		return false
 	}
-	if math.IsNaN(l.bpe) || math.IsInf(l.bpe, 0) || l.bpe < 0 || l.bpe > math.MaxInt32 {
+	if !(l.bpe > 0 && l.bpe <= bpeLimit) { // also rejects NaN
 		return false
 	}
 	return l.hashes == uint32(math.Ceil(ln2*l.bpe))
