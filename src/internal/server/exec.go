@@ -29,6 +29,10 @@ var ErrNoPush = errors.New("exec: no push before timeout")
 // dropped because its unread push frames exceeded the push limit (see
 // SetPushLimit), the in-process equivalent of Redis disconnecting a slow
 // subscriber. The session is dead; Close it.
+// ErrSessionRevoked is returned by ReadPush once the session lost its user
+// (see Session.Revoked): a network connection would have been closed.
+var ErrSessionRevoked = errors.New("exec: session revoked: its user was deleted or lost a subscribed channel")
+
 var ErrSessionOverflow = errors.New("exec: session dropped: unread pushes exceeded its buffer limit")
 
 // defaultPushLimit is how many bytes of unread push frames (pub/sub messages,
@@ -234,11 +238,18 @@ func (ss *Session) SetPushLimit(n int) { ss.buf.setPushLimit(n) }
 // a pub/sub message), waiting up to timeout for one to arrive. It returns
 // ErrNoPush when none arrives in time, and ErrSessionOverflow once the
 // session was dropped for letting too many pushes pile up unread.
+// It returns ErrSessionRevoked once the session lost its user.
 func (ss *Session) ReadPush(timeout time.Duration) (resp.Value, error) {
+	if ss.c.revoked.Load() {
+		return resp.Value{}, ErrSessionRevoked
+	}
 	deadline := time.Now().Add(timeout)
 	for ss.r.Buffered() == 0 && ss.buf.len() == 0 {
 		if ss.buf.overflowed() {
 			return resp.Value{}, ErrSessionOverflow
+		}
+		if ss.c.revoked.Load() {
+			return resp.Value{}, ErrSessionRevoked
 		}
 		if time.Now().After(deadline) {
 			return resp.Value{}, ErrNoPush

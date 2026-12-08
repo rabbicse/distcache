@@ -390,6 +390,12 @@ func (c *Console) pumpPubSub(w http.ResponseWriter, r *http.Request, rc *http.Re
 				c.streamWrite(w, rc, f)
 			}
 			return
+		case errors.Is(err, server.ErrSessionRevoked):
+			// The user lost a channel of this stream: the server ended the
+			// subscription as it closes such a connection. The page may
+			// reconnect, which subscribes again under the current rules.
+			c.log.Info("web pubsub stream ended: subscription revoked by ACL", "user", s.user)
+			return
 		case err != nil:
 			c.log.Warn("web pubsub read", "err", err)
 			return

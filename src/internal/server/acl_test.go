@@ -7,6 +7,7 @@ package server_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
+	"github.com/rabbicse/distcache/src/internal/server"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
@@ -322,6 +324,27 @@ func TestACLChannelRevocationKillsSubscribers(t *testing.T) {
 	mustDo(t, admin, ":1", "PUBLISH", "news.a", "hello")
 	if got, err := sub.Read(); err != nil || testutil.Render(got, false) != `*["message", "news.a", "hello"]` {
 		t.Fatalf("news.a subscriber: %v %s", err, testutil.Render(got, false))
+	}
+}
+
+// TestACLRevokedSession checks that an in-process session revoked by a
+// channel revocation reports it: Revoked, and ReadPush fails with
+// ErrSessionRevoked, as a network connection would be closed.
+func TestACLRevokedSession(t *testing.T) {
+	srv, _ := testutil.StartServer(t, nil)
+	ss := srv.NewSession()
+	defer ss.Close()
+	if v, err := ss.Exec("SUBSCRIBE", "news"); err != nil || v.Type == '-' {
+		t.Fatalf("SUBSCRIBE: %v %s", err, v.Str)
+	}
+	if v, err := srv.Exec("ACL", "SETUSER", "default", "resetchannels"); err != nil || string(v.Str) != "OK" {
+		t.Fatalf("ACL SETUSER: %v %s", err, v.Str)
+	}
+	if !ss.Revoked() {
+		t.Fatal("the subscribed session is not revoked")
+	}
+	if _, err := ss.ReadPush(50 * time.Millisecond); !errors.Is(err, server.ErrSessionRevoked) {
+		t.Fatalf("ReadPush = %v, want ErrSessionRevoked", err)
 	}
 }
 
