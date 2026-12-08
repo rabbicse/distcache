@@ -14,7 +14,8 @@
 // command and makes the next sync a full resync. The master-switch tests
 // check that REPLICAOF (another master or NO ONE) stops the old applier
 // before the new link's PSYNC and before +OK, so nothing is applied twice or
-// after the promotion.
+// after the promotion. A sub-replica that attaches after the reader decided
+// not to forward a batch still receives that batch's bytes.
 // BenchmarkApplySet measures the loop's cost per applied SET, and
 // BenchmarkApplySetWorkers the same with 1, 2 and 4 workers.
 
@@ -1318,6 +1319,62 @@ func TestApply_PromoteStopsOldApplier(t *testing.T) {
 			}
 			if grew := infoInt(t, r, "replication", "master_repl_offset") - off; grew > 100 {
 				t.Errorf("master_repl_offset grew by %d after +OK, want only the local SET", grew)
+			}
+		})
+	}
+}
+
+// TestApply_ConsumerAfterReaderDecisionGetsBatch holds the replica's reader
+// right after it decided not to forward a batch (no consumer yet), attaches
+// a sub-replica meanwhile, then lets the batch through. The applier must
+// re-encode the batch (replBatch.encode), so the sub-replica receives
+// exactly the master's bytes from its full-sync offset on.
+func TestApply_ConsumerAfterReaderDecisionGetsBatch(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run("workers="+strconv.Itoa(workers), func(t *testing.T) {
+			_, rAddr := testutil.StartServer(t, nil)
+			r := testutil.MustDial(t, rAddr)
+			setApplyWorkers(t, r, workers)
+			var stream []byte
+			for i := range 200 {
+				stream = resp.AppendCommandStrings(stream, "SET", "k"+strconv.Itoa(i), "v")
+				stream = resp.AppendCommandStrings(stream, "INCR", "c")
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			var fired atomic.Bool
+			server.SetReaderBatchHook(func(forward bool) {
+				if !forward && fired.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			})
+			t.Cleanup(func() { server.SetReaderBatchHook(nil) })
+			snap := emptySnapshot(t)
+			fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+				hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+				_, _ = conn.Write(append([]byte(hdr), snap...))
+				time.Sleep(200 * time.Millisecond) // let the replica load the snapshot
+				_, _ = conn.Write(stream)
+				_, _ = io.Copy(io.Discard, br)
+			})
+			replicaOf(t, r, fm.addr)
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the reader never started a batch without forwarding")
+			}
+			sub := recordStream(t, rAddr) // the first consumer
+			if sub.Start != 0 {
+				close(release)
+				t.Fatalf("sub-replica starts at %d, want 0 (nothing applied yet)", sub.Start)
+			}
+			close(release)
+			got := sub.ReadTo(t, int64(len(stream)))
+			if !bytes.Equal(got, stream) {
+				t.Fatalf("sub-replica stream (%d bytes) differs from the master's (%d bytes)", len(got), len(stream))
+			}
+			if got := r.DoS("GET", "c"); got != `"200"` {
+				t.Fatalf("GET c on the replica: %s, want 200", got)
 			}
 		})
 	}

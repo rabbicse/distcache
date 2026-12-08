@@ -196,6 +196,9 @@ func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 				}
 				b.start = mark
 				b.forward = p.everActive.Load()
+				if h := readerBatchHook.Load(); h != nil {
+					(*h)(b.forward)
+				}
 				r.lastIO.Store(time.Now().Unix())
 			}
 			getack := false
@@ -392,6 +395,11 @@ func (a *replApplier) publish() {
 	a.r.applyMu.Unlock()
 	a.pl.applying.Add(1)
 }
+
+// readerBatchHook, when set, runs on the replica's stream reader right after
+// it has decided whether a new batch is forwarded, with that decision. Tests
+// use it to start a stream consumer between that decision and the applier.
+var readerBatchHook atomic.Pointer[func(forward bool)]
 
 // applyWorkerHook, when set, runs on a parallel-apply worker before each
 // command it applies, with the command's arguments. Tests use it to make a

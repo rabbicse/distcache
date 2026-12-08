@@ -66,3 +66,15 @@ func SetApplyWorkerHook(h func(args [][]byte)) {
 	}
 	applyWorkerHook.Store(&h)
 }
+
+// SetReaderBatchHook makes every replica's stream reader run h when it
+// starts a batch, right after deciding whether the batch is forwarded; nil
+// removes it. Set it before the link starts reading and clear it after the
+// link has ended.
+func SetReaderBatchHook(h func(forward bool)) {
+	if h == nil {
+		readerBatchHook.Store(nil)
+		return
+	}
+	readerBatchHook.Store(&h)
+}
