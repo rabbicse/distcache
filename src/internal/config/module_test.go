@@ -107,6 +107,38 @@ func TestModuleParamDuplicatePanics(t *testing.T) {
 	}
 }
 
+// TestModuleParamCoreNameCollisionPanics checks a module parameter cannot
+// take the name of a core parameter, an ignored redis.conf directive or a
+// legacy alias, which would silently replace it in the CONFIG table. Every
+// registration function is checked, and a rejected name leaves the registry
+// unchanged.
+func TestModuleParamCoreNameCollisionPanics(t *testing.T) {
+	before := len(moduleDefs)
+	for _, name := range []string{"maxmemory", "port", "daemonize", "slaveof", "web-port", "rename-command"} {
+		for kind, register := range map[string]func(){
+			"int":    func() { RegisterModuleInt(ModuleIntParam{Name: name}) },
+			"float":  func() { RegisterModuleFloat(ModuleFloatParam{Name: name, Max: 1}) },
+			"string": func() { RegisterModuleString(ModuleStringParam{Name: name}) },
+		} {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Errorf("RegisterModule %s %q did not panic", kind, name)
+					}
+				}()
+				register()
+			}()
+		}
+	}
+	if len(moduleDefs) != before {
+		t.Fatalf("rejected names were registered: %d -> %d", before, len(moduleDefs))
+	}
+	c := Default()
+	if got := c.Get("port"); len(got) != 1 || got[0][1] != "6379" {
+		t.Fatalf("port = %q after the attempts", got)
+	}
+}
+
 func TestModuleParamFromConfigFile(t *testing.T) {
 	c := Default()
 	if err := c.applyDirective(strings.Fields("zz-test-size 300")); err != nil {

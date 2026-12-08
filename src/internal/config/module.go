@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -116,10 +117,29 @@ func RegisterModuleString(p ModuleStringParam) ModuleString {
 	return ModuleString{nModS - 1}
 }
 
-// checkModuleName panics when name is empty, not lower case or taken.
+// coreParamNames returns the names in the core CONFIG table (parameters,
+// legacy aliases and ignored redis.conf directives), built once from a
+// throwaway Config. Registration only creates closures, so a zero Config is
+// enough.
+var coreParamNames = sync.OnceValue(func() map[string]bool {
+	c := &Config{}
+	c.registerParams()
+	names := make(map[string]bool, len(c.params))
+	for n := range c.params {
+		names[n] = true
+	}
+	return names
+})
+
+// checkModuleName panics when name is empty, not lower case, or already a
+// core or module parameter: Config.add would otherwise silently replace the
+// earlier parameter.
 func checkModuleName(name string) {
 	if name == "" || name != strings.ToLower(name) {
 		panic("config: module parameter names must be non-empty and lower case: " + name)
+	}
+	if coreParamNames()[name] {
+		panic("config: module parameter name is a core parameter: " + name)
 	}
 	for _, d := range moduleDefs {
 		if d.name() == name {
