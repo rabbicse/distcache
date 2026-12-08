@@ -77,7 +77,10 @@ type Client struct {
 	unblockCh       chan int
 	replyMode       int
 	// ackTarget is the propagator ack target of this client's latest pushed
-	// write (see propagator.ackGate); 0 before any.
+	// write (see propagator.ackGate); 0 before any. Replies wait for it, so
+	// a write is acknowledged only once its AOF bytes (and those of every
+	// write pushed before it) are in the kernel; a read reply does not wait
+	// for the AOF bytes of other clients' writes it returns.
 	ackTarget       atomic.Int64
 	noEvict         bool
 	noTouch         bool

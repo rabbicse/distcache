@@ -692,6 +692,18 @@ func (p *propagator) flushAOFLocked() {
 // before sending replies. Only everysec and no ever have bytes buffered;
 // always writes inline.
 //
+// The guarantee is about acknowledgements, not visibility. A write's reply
+// waits for its AOF bytes, so every write a client was told succeeded is in
+// the kernel and survives a process-only crash (kill -9, OOM kill). But the
+// write is visible in the dataset as soon as its shard lock is released, so
+// another client can read the value a few microseconds before its AOF bytes
+// reach the kernel; if the process dies in that window the value is lost
+// although someone saw it. Redis does not allow this: it writes the AOF
+// before any reply, reads included. Causality between writes holds: a write
+// that depends on a value it read was pushed after that value's unit, so its
+// target covers it and its reply waits for both. A power loss with everysec
+// can still lose about the last second, as in Redis.
+//
 // target is the client's ack target: pushedBytes as read right after its
 // latest push (propagate's result). While the AOF is open and fedBytes is
 // below target, the client's own unit may still be on the pending stack, not
