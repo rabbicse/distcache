@@ -384,6 +384,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				hasLocks = false
 				break
 			}
+			// Redis re-runs a woken command through processCommand, so the
+			// user's permissions, changed or revoked while it waited, are
+			// checked again. The default user has no perms: no extra work.
+			if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
+				ctx.errored = true
+				hasLocks = false
+				break
+			}
 			if lockAll {
 				s.keyspace.LockAll(lockWrite)
 			} else {

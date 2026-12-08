@@ -349,6 +349,7 @@ func TestACLFileLoadSave(t *testing.T) {
 	})
 	admin := testutil.MustDial(t, addr)
 	mustDo(t, admin, `*["alice", "bob", "default"]`, "ACL", "USERS")
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "~pub:*")
 	bob := asUser(t, addr, "bob", "pw")
 	alice := asUser(t, addr, "alice", "pw")
 	mustDo(t, admin, "+OK", "ACL", "SETUSER", "carol", "on", ">pw")
@@ -537,4 +538,53 @@ func TestACLSortPatterns(t *testing.T) {
 	mustDo(t, all, `*["TOPSECRET", (nil)]`, "SORT_RO", "pub:list", "GET", "secret:*")
 	// The denial is a plain error, not an ACL LOG entry, as in Redis.
 	mustDo(t, admin, "*[]", "ACL", "LOG")
+}
+
+// TestACLBlockedRecheck checks that a blocked command is checked again when
+// it wakes, as Redis re-runs it through processCommand (blocked.c): a
+// client whose key permission was revoked while it waited gets NOPERM and
+// pops nothing; the element stays for the next waiter.
+func TestACLBlockedRecheck(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	admin := testutil.MustDial(t, addr)
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "on", ">pw", "~pub:*", "+blpop")
+	eve := asUser(t, addr, "eve", "pw")
+	if err := eve.Send("BLPOP", "pub:q", "0"); err != nil {
+		t.Fatal(err)
+	}
+	waitBlockedClients(t, admin, "1")
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "resetkeys", "~other:*")
+	mustDo(t, admin, ":1", "LPUSH", "pub:q", "secretpayload")
+	got, err := eve.Read()
+	if err != nil || testutil.Render(got, false) != "-NOPERM No permissions to access a key" {
+		t.Fatalf("BLPOP after the revocation: %v %s", err, testutil.Render(got, false))
+	}
+	mustDo(t, admin, ":1", "LLEN", "pub:q")
+	log := admin.DoS("ACL", "LOG", "1")
+	for _, want := range []string{`"reason", "key"`, `"object", "pub:q"`, `"context", "toplevel"`} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("ACL LOG lacks %s:\n%s", want, log)
+		}
+	}
+
+	// The element goes to the next waiter that may read it.
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "bob", "on", ">pw", "~pub:*", "+blpop")
+	bob := asUser(t, addr, "bob", "pw")
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "~pub:*")
+	if err := eve.Send("BLPOP", "pub:q2", "0"); err != nil {
+		t.Fatal(err)
+	}
+	waitBlockedClients(t, admin, "1")
+	if err := bob.Send("BLPOP", "pub:q2", "0"); err != nil {
+		t.Fatal(err)
+	}
+	waitBlockedClients(t, admin, "2")
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "eve", "resetkeys")
+	mustDo(t, admin, ":1", "LPUSH", "pub:q2", "v")
+	if got, err := eve.Read(); err != nil || testutil.Render(got, false) != "-NOPERM No permissions to access a key" {
+		t.Fatalf("eve: %v %s", err, testutil.Render(got, false))
+	}
+	if got, err := bob.Read(); err != nil || testutil.Render(got, false) != `*["pub:q2", "v"]` {
+		t.Fatalf("bob: %v %s", err, testutil.Render(got, false))
+	}
 }
