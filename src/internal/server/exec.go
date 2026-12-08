@@ -25,14 +25,14 @@ var ErrWouldBlock = errors.New("exec: blocking command with zero timeout")
 // ErrNoPush is returned by ReadPush when no frame arrived before its timeout.
 var ErrNoPush = errors.New("exec: no push before timeout")
 
-// ErrSessionOverflow is returned by ReadPush and Exec once the session was
-// dropped because its unread push frames exceeded the push limit (see
-// SetPushLimit), the in-process equivalent of Redis disconnecting a slow
-// subscriber. The session is dead; Close it.
 // ErrSessionRevoked is returned by ReadPush once the session lost its user
 // (see Session.Revoked): a network connection would have been closed.
 var ErrSessionRevoked = errors.New("exec: session revoked: its user was deleted or lost a subscribed channel")
 
+// ErrSessionOverflow is returned by ReadPush and Exec once the session was
+// dropped because its unread push frames exceeded the push limit (see
+// SetPushLimit), the in-process equivalent of Redis disconnecting a slow
+// subscriber. The session is dead; Close it.
 var ErrSessionOverflow = errors.New("exec: session dropped: unread pushes exceeded its buffer limit")
 
 // defaultPushLimit is how many bytes of unread push frames (pub/sub messages,
