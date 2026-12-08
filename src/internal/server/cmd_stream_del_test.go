@@ -156,8 +156,8 @@ func TestStreamCommands_TrimStrategies(t *testing.T) {
 		testutil.S(":2", "XTRIM", "t", "DELREF", "MINID", "4-0"),
 		testutil.S("*[:0, (nil), (nil), (nil-array)]", "XPENDING", "t", "g"),
 		testutil.S(`*[*["4-0", *["f", "4"]], *["5-0", *["f", "5"]]]`, "XRANGE", "t", "-", "+"),
-		// Trimming never raises max-deleted-entry-id in Redis; only the
-		// KEEPREF trim above went through the pre-8.2 path.
+		// Trimming never raises max-deleted-entry-id in Redis, whatever the
+		// strategy (TestStreamCommands_TrimKeepsMaxDeletedID covers KEEPREF).
 		testutil.S(`"0-0"`, "EVAL", "local r = redis.call('XINFO', 'STREAM', KEYS[1]) for i = 1, #r, 2 do if r[i] == 'max-deleted-entry-id' then return r[i+1] end end", "1", "t"),
 		// The new entry is undelivered too, so ACKED keeps everything.
 		testutil.S(`"6-0"`, "XADD", "t", "ACKED", "MAXLEN", "0", "6-0", "f", "6"),
@@ -260,6 +260,71 @@ func TestStreamCommands_RefStrategiesNotify(t *testing.T) {
 	if got, want := sessionPush(t, sub), event("xtrim"); got != want {
 		t.Fatalf("XTRIM: got %s want %s", got, want)
 	}
+	sessionNoPush(t, sub)
+	// XADD fires "xadd", then "xtrim" when its trim removed entries, on
+	// every strategy path (xaddCommand).
+	for _, tc := range []struct {
+		cmd     []string
+		trimmed bool
+	}{
+		{[]string{"XADD", "n", "10-0", "f", "v"}, false},
+		{[]string{"XADD", "n", "MAXLEN", "0", "11-0", "f", "v"}, true},
+		{[]string{"XADD", "n", "DELREF", "MAXLEN", "0", "12-0", "f", "v"}, true},
+		// g2 has not read 13-0, so ACKED keeps it.
+		{[]string{"XADD", "n", "ACKED", "MAXLEN", "0", "13-0", "f", "v"}, false},
+		{[]string{"XADD", "n", "MAXLEN", "~", "0", "14-0", "f", "v"}, false},
+		{[]string{"XADD", "n", "KEEPREF", "MINID", "15-0", "15-0", "f", "v"}, true},
+	} {
+		id := tc.cmd[len(tc.cmd)-3]
+		expectReply(t, w, `"`+id+`"`, tc.cmd...)
+		if got, want := sessionPush(t, sub), event("xadd"); got != want {
+			t.Fatalf("%v: got %s want %s", tc.cmd, got, want)
+		}
+		if tc.trimmed {
+			if got, want := sessionPush(t, sub), event("xtrim"); got != want {
+				t.Fatalf("%v: got %s want %s", tc.cmd, got, want)
+			}
+		}
+		sessionNoPush(t, sub)
+	}
+}
+
+// TestStreamCommands_TrimKeepsMaxDeletedID checks that no trim raises
+// max-deleted-entry-id (Redis's streamTrim never sets it), so a KEEPREF and
+// a DELREF trim of the same stream agree, and that a group's lag after a
+// trim is still entries-added minus entries-read, as Redis reports it.
+func TestStreamCommands_TrimKeepsMaxDeletedID(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	const maxDeleted = "local r = redis.call('XINFO', 'STREAM', KEYS[1]) for i = 1, #r, 2 do if r[i] == 'max-deleted-entry-id' then return r[i+1] end end"
+	const lag = "local g = redis.call('XINFO', 'GROUPS', KEYS[1])[1] for i = 1, #g, 2 do if g[i] == 'lag' then return g[i+1] end end"
+	steps := []testutil.Step{}
+	for _, k := range []string{"k", "d"} {
+		steps = append(steps,
+			testutil.S(`"1-0"`, "XADD", k, "1-0", "f", "1"),
+			testutil.S(`"2-0"`, "XADD", k, "2-0", "f", "2"))
+	}
+	steps = append(steps,
+		testutil.S(":2", "XTRIM", "k", "MAXLEN", "0"),
+		testutil.S(":2", "XTRIM", "d", "MAXLEN", "0", "DELREF"),
+		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "k"),
+		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "d"),
+		// XADD's own trim leaves it alone too.
+		testutil.S(`"3-0"`, "XADD", "k", "MAXLEN", "0", "3-0", "f", "3"),
+		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "k"),
+		// Lag: 5 added, 2 read, 3 trimmed away by KEEPREF. Redis keeps the
+		// counter valid (no tombstone) and reports 5 - 2 = 3.
+		testutil.S(`"1-0"`, "XADD", "l", "1-0", "f", "1"),
+		testutil.S(`"2-0"`, "XADD", "l", "2-0", "f", "2"),
+		testutil.S(`"3-0"`, "XADD", "l", "3-0", "f", "3"),
+		testutil.S(`"4-0"`, "XADD", "l", "4-0", "f", "4"),
+		testutil.S(`"5-0"`, "XADD", "l", "5-0", "f", "5"),
+		testutil.S("+OK", "XGROUP", "CREATE", "l", "g", "0"),
+		testutil.S(`*[*["l", *[*["1-0", *["f", "1"]], *["2-0", *["f", "2"]]]]]`, "XREADGROUP", "GROUP", "g", "c", "COUNT", "2", "STREAMS", "l", ">"),
+		testutil.S(":3", "XTRIM", "l", "MAXLEN", "2"),
+		testutil.S(":3", "EVAL", lag, "1", "l"),
+		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "l"),
+	)
+	testutil.RunScript(t, testutil.MustDial(t, addr), steps)
 }
 
 // streamRefWorkload runs the strategy commands whose propagation
@@ -289,6 +354,10 @@ var streamRefWorkload = []testutil.Step{
 	testutil.S("*[:-1]", "XACKDEL", "p", "g", "IDS", "1", "4-0"),
 	testutil.S(`*[:1, "6-0", "6-0", *[*["c", "1"]]]`, "XPENDING", "p", "g"),
 	testutil.S(`*[*["5-0", *["f", "5"]], *["6-0", *["f", "6"]]]`, "XRANGE", "p", "-", "+"),
+	// A KEEPREF trim (of 5-0) leaves max-deleted-entry-id at the 4-0
+	// XACKDEL deleted.
+	testutil.S(":1", "XTRIM", "p", "MAXLEN", "1"),
+	testutil.S(`"4-0"`, "EVAL", "local r = redis.call('XINFO', 'STREAM', KEYS[1]) for i = 1, #r, 2 do if r[i] == 'max-deleted-entry-id' then return r[i+1] end end", "1", "p"),
 }
 
 // frameArgs decodes one recorded "*N" multibulk frame into its arguments
@@ -336,6 +405,7 @@ func TestStreamCommands_RefStrategiesPropagation(t *testing.T) {
 		"XADD p 6-0 f 6",
 		"XDELEX p DELREF IDS 1 3-0",
 		"XACKDEL p g ACKED IDS 2 4-0 5-0",
+		"XTRIM p MINID = 6-0",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("propagated:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -386,5 +456,12 @@ func TestStreamCommands_RefStrategiesAOFReload(t *testing.T) {
 	c2 := start()
 	if after := c2.DoS("XINFO", "STREAM", "p", "FULL"); after != before {
 		t.Fatalf("after AOF reload:\n%s\nwant:\n%s", after, before)
+	}
+	// And through a snapshot: DEBUG RELOAD saves and loads one.
+	if got := c2.DoS("DEBUG", "RELOAD"); got != "+OK" {
+		t.Fatalf("DEBUG RELOAD: %s", got)
+	}
+	if after := c2.DoS("XINFO", "STREAM", "p", "FULL"); after != before {
+		t.Fatalf("after snapshot reload:\n%s\nwant:\n%s", after, before)
 	}
 }
