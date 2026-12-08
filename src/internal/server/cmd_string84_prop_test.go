@@ -147,10 +147,16 @@ func TestStrings84_Notifications(t *testing.T) {
 			t.Fatalf("got %s want %s", got, want)
 		}
 	}
-	push(`*["message", "__keyevent@0__:set", "a"]`)
 	push(`*["message", "__keyevent@0__:expire", "a"]`)
-	push(`*["message", "__keyevent@0__:set", "b"]`)
+	push(`*["message", "__keyevent@0__:set", "a"]`)
 	push(`*["message", "__keyevent@0__:expire", "b"]`)
+	push(`*["message", "__keyevent@0__:set", "b"]`)
+	// An expiry in the past is stored like any other: expire and set are
+	// emitted, and the key is gone on the next lookup.
+	expectReply(t, w, ":1", "MSETEX", "1", "p", "v", "PXAT", "1")
+	push(`*["message", "__keyevent@0__:expire", "p"]`)
+	push(`*["message", "__keyevent@0__:set", "p"]`)
+	expectReply(t, w, "(nil)", "GET", "p")
 	// A failed NX writes and notifies nothing.
 	expectReply(t, w, ":0", "MSETEX", "1", "a", "x", "NX")
 	sessionNoPush(t, sub)

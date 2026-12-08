@@ -15,6 +15,11 @@ import (
 // hexDigest is what DIGEST must reply for value v.
 func hexDigest(v string) string { return fmt.Sprintf("%016x", xxh3.Sum64([]byte(v))) }
 
+const (
+	errNotStrCond = "-ERR Key should be of string type if conditions are specified"
+	errBadCond    = "-ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE"
+)
+
 const errDigestLen = "-ERR must be exactly 16 hexadecimal characters"
 
 // helloDigest is the digest the Redis documentation shows for "Hello".
@@ -90,16 +95,22 @@ func TestStrings84_DelEx(t *testing.T) {
 		testutil.S(":0", "DELEX", "k", "IFDEQ", "zzzzzzzzzzzzzzzz"),
 		// Syntax and arity.
 		testutil.S(arityErr("delex"), "DELEX"),
-		testutil.S(errSyntax, "DELEX", "k", "IFEQ"),
-		testutil.S(errSyntax, "DELEX", "k", "FOO", "x"),
-		testutil.S(errSyntax, "DELEX", "k", "IFEQ", "a", "IFNE", "b"),
-		testutil.S(errSyntax, "DELEX", "k", "IFEQ", "a", "b"),
-		// Wrong type: only with a condition; unconditional DELEX deletes any type.
+		testutil.S(arityErr("delex"), "DELEX", "k", "IFEQ"),
+		testutil.S(arityErr("delex"), "DELEX", "k", "IFEQ", "a", "IFNE", "b"),
+		testutil.S(arityErr("delex"), "DELEX", "k", "IFEQ", "a", "b"),
+		// Order: a missing key is 0 before the condition name is looked at; an
+		// existing string with an unknown condition is an error.
+		testutil.S(":0", "DELEX", "nokey", "FOO", "x"),
+		testutil.S(errBadCond, "DELEX", "k", "FOO", "x"),
+		testutil.S(`"Hello"`, "GET", "k"),
+		// Non-string with a condition: Redis's own error, checked before the
+		// condition name; only unconditional DELEX deletes any type.
 		testutil.S(":1", "LPUSH", "l", "x"),
-		testutil.S(wrongType, "DELEX", "l", "IFEQ", "x"),
-		testutil.S(wrongType, "DELEX", "l", "IFNE", "x"),
-		testutil.S(wrongType, "DELEX", "l", "IFDEQ", helloDigest),
-		testutil.S(wrongType, "DELEX", "l", "IFDNE", helloDigest),
+		testutil.S(errNotStrCond, "DELEX", "l", "IFEQ", "x"),
+		testutil.S(errNotStrCond, "DELEX", "l", "IFNE", "x"),
+		testutil.S(errNotStrCond, "DELEX", "l", "IFDEQ", helloDigest),
+		testutil.S(errNotStrCond, "DELEX", "l", "IFDNE", helloDigest),
+		testutil.S(errNotStrCond, "DELEX", "l", "FOO", "x"),
 		testutil.S(":1", "DELEX", "l"),
 		testutil.S(":0", "EXISTS", "l"),
 		// A key with a TTL is deleted like any other.
@@ -153,7 +164,10 @@ func TestStrings84_SetConditions(t *testing.T) {
 		testutil.S(errSyntax, "SET", "k", "x", "NX", "IFEQ", "v4"),
 		testutil.S(errSyntax, "SET", "k", "x", "XX", "IFNE", "v4"),
 		testutil.S(errSyntax, "SET", "k", "x", "IFEQ", "v4", "IFNE", "v4"),
-		testutil.S(errSyntax, "SET", "k", "x", "IFEQ", "v4", "IFEQ", "v4"),
+		// A repeat of the same option is accepted and the last operand wins.
+		testutil.S("(nil)", "SET", "k", "x", "IFEQ", "nope", "IFEQ", "nope2"),
+		testutil.S("+OK", "SET", "k", "v4", "IFEQ", "nope", "IFEQ", "v4"),
+		testutil.S("+OK", "SET", "k", "v4", "IFDNE", hexDigest("v4")+"", "IFDNE", hexDigest("zz")),
 		testutil.S(errSyntax, "SET", "k", "x", "IFEQ"),
 		testutil.S(errSyntax, "SET", "k", "x", "IFDEQ"),
 		// IFEQ ... NX parses (Redis does not cross-check in that direction) but
@@ -254,6 +268,16 @@ func TestStrings84_MSetEX(t *testing.T) {
 		testutil.S("-ERR invalid expire time in 'msetex' command", "MSETEX", "1", "a", "b", "EX", "0"),
 		testutil.S("-ERR invalid expire time in 'msetex' command", "MSETEX", "1", "a", "b", "PX", "-5"),
 		testutil.S(errNotInt, "MSETEX", "1", "a", "b", "EX", "abc"),
+		// All options are parsed before the expiry value is checked.
+		testutil.S(errSyntax, "MSETEX", "1", "a", "b", "EX", "abc", "BOGUS"),
+		testutil.S(errSyntax, "MSETEX", "1", "a", "b", "EX", "0", "BOGUS"),
+		testutil.S(errSyntax, "SET", "a", "b", "EX", "abc", "BOGUS"),
+		// A repeat of the same expiry unit is accepted; the last value wins.
+		testutil.S(":1", "MSETEX", "1", "r", "v", "EX", "10", "EX", "100"),
+		testutil.S(":100", "TTL", "r"),
+		testutil.S("+OK", "SET", "r", "v", "EX", "10", "EX", "200"),
+		testutil.S(":200", "TTL", "r"),
+		testutil.S(errSyntax, "SET", "r", "v", "EX", "10", "PX", "200"),
 		testutil.S(`"x"`, "GET", "a"),
 		// An expiry already in the past leaves the keys absent.
 		testutil.S(":1", "MSETEX", "2", "p1", "v", "p2", "v", "EXAT", "1"),

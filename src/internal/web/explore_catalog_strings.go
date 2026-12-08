@@ -38,7 +38,7 @@ func init() {
 		demoEntry("SET", str, "Store a string value, optionally only if the key is new or exists, with an expiry", "SET key value [NX | XX | IFEQ value | IFNE value | IFDEQ digest | IFDNE digest] [GET] [EX seconds | PX ms | EXAT ts | PXAT ts | KEEPTTL]",
 			demoExample("NX leaves an existing key alone", false, strs("$lock"), strs("SET $lock held"), "SET $lock other NX"),
 			demoExample("IFEQ replaces a value only when it matches", true, strs("$v"), strs("SET $v old"), "SET $v new IFEQ old"),
-			demoExample("EX stores a value that expires", true, strs("$session"), nil, "SET $session token EX 60")),
+			demoExample("GET returns the old value while replacing it", true, strs("$v"), strs("SET $v old"), "SET $v new GET")),
 		demoEntry("SETNX", str, "Set a key only when it does not exist", "SETNX key value",
 			demoExample("Create a key that is new", true, strs("$k"), nil, "SETNX $k first"),
 			demoExample("An existing key is left alone", false, strs("$k"), strs("SET $k first"), "SETNX $k second")),

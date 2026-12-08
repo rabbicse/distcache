@@ -160,6 +160,7 @@ func cmdSet(c *Ctx) {
 	var condArg []byte
 	var exp expireOpts
 	var expUnit string
+	var expRaw []byte
 	for i := 3; i < len(c.Args); i++ {
 		opt := strings.ToLower(c.Arg(i))
 		switch {
@@ -171,17 +172,17 @@ func cmdSet(c *Ctx) {
 			get = true
 		case opt == "keepttl" && !exp.set:
 			exp.keepTTL = true
-		case (opt == "ex" || opt == "px" || opt == "exat" || opt == "pxat") && !exp.set && !exp.keepTTL && i+1 < len(c.Args):
+		case isExpireOpt(opt) && !exp.keepTTL && (expUnit == "" || expUnit == opt) && i+1 < len(c.Args):
+			// Like Redis, a repeated option of the same unit is accepted (the
+			// last value wins); a different unit or KEEPTTL is a syntax error.
+			// The value is validated after every option is parsed.
 			exp.set = true
 			expUnit = opt
-			at, ok := c.parseExpireArg(opt, c.Args[i+1], "set")
-			if !ok {
-				return
-			}
-			exp.at = at
+			expRaw = c.Args[i+1]
 			i++
-		case i+1 < len(c.Args) && cond == condNone && !nx && !xx && parseValueCond(opt) != condNone:
-			// IFEQ, IFNE, IFDEQ and IFDNE exclude NX, XX and each other. As in
+		case i+1 < len(c.Args) && !nx && !xx && parseValueCond(opt) != condNone && (cond == condNone || cond == parseValueCond(opt)):
+			// IFEQ, IFNE, IFDEQ and IFDNE exclude NX, XX and each other (a
+			// repeat of the same one is fine and the last operand wins). As in
 			// Redis, NX/XX given before them are rejected here, but NX/XX given
 			// after them are accepted (and then never succeed).
 			cond = parseValueCond(opt)
@@ -192,7 +193,13 @@ func cmdSet(c *Ctx) {
 			return
 		}
 	}
-	_ = expUnit
+	if exp.set {
+		at, ok := c.parseExpireArg(expUnit, expRaw, "set")
+		if !ok {
+			return
+		}
+		exp.at = at
+	}
 	// Only GET and the value conditions care what the key holds; a plain SET
 	// replaces any type.
 	var old []byte
@@ -801,6 +808,11 @@ func cmdLCS(c *Ctx) {
 	c.W.WriteBulk(result)
 }
 
+// isExpireOpt reports whether the lower-case option names an expiry unit.
+func isExpireOpt(opt string) bool {
+	return opt == "ex" || opt == "px" || opt == "exat" || opt == "pxat"
+}
+
 // cmdDigest implements DIGEST key: the XXH3 64-bit hash of a string value as
 // 16 lowercase hex characters, or nil when the key does not exist.
 func cmdDigest(c *Ctx) {
@@ -818,44 +830,45 @@ func cmdDigest(c *Ctx) {
 
 // cmdDelEx implements DELEX key [IFEQ v | IFNE v | IFDEQ d | IFDNE d]. Without
 // a condition it deletes any type; with one the key must hold a string
-// (WRONGTYPE otherwise). Replies 1 when deleted, 0 when the key is missing or
-// the condition fails. It propagates as DEL and notifies "del".
+// ("Key should be of string type if conditions are specified" otherwise).
+// Replies 1 when deleted, 0 when the key is missing or the condition fails.
+// Checks run in Redis's order: argument count, missing key, key type, then the
+// condition name. It propagates as DEL and notifies "del".
 func cmdDelEx(c *Ctx) {
 	key := c.Arg(1)
-	cond := condNone
-	var arg []byte
-	switch len(c.Args) {
-	case 2:
-	case 4:
-		cond = parseValueCond(strings.ToLower(c.Arg(2)))
-		if cond == condNone {
-			c.SyntaxErr()
-			return
-		}
-		arg = c.Args[3]
-	default:
-		c.SyntaxErr()
+	if len(c.Args) != 2 && len(c.Args) != 4 {
+		c.WrongArgs()
 		return
 	}
 	e := c.Lookup(key)
+	if len(c.Args) == 2 && e != nil {
+		c.DB.Delete(key)
+		c.Dirty(1)
+		c.RewriteStrings("DEL", key)
+		c.W.WriteInt(1)
+		return
+	}
 	if e == nil {
 		c.W.WriteInt(0)
 		return
 	}
-	if cond != condNone {
-		cur, isStr := e.Value.([]byte)
-		if !isStr {
-			c.WrongType()
-			return
-		}
-		holds, ok := c.condHolds(cond, cur, arg)
-		if !ok {
-			return
-		}
-		if !holds {
-			c.W.WriteInt(0)
-			return
-		}
+	cur, isStr := e.Value.([]byte)
+	if !isStr {
+		c.Err("ERR Key should be of string type if conditions are specified")
+		return
+	}
+	cond := parseValueCond(strings.ToLower(c.Arg(2)))
+	if cond == condNone {
+		c.Err("ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE")
+		return
+	}
+	holds, ok := c.condHolds(cond, cur, c.Args[3])
+	if !ok {
+		return
+	}
+	if !holds {
+		c.W.WriteInt(0)
+		return
 	}
 	c.DB.Delete(key)
 	c.Dirty(1)
@@ -884,9 +897,9 @@ func msetexKeys(args [][]byte) ([]int, bool) {
 // cmdMSetEX implements MSETEX numkeys key value [key value ...] [NX | XX]
 // [EX s | PX ms | EXAT ts | PXAT ts | KEEPTTL]. NX/XX are all-or-nothing over
 // every key; the reply is 1 when the keys were set and 0 otherwise. Relative
-// expiries propagate as PXAT. It notifies "set" and, when an expiry is
-// applied, "expire" for each key in turn (the command table's automatic
-// notification is off for MSETEX).
+// expiries propagate as PXAT. For each key in turn it notifies "expire" (when
+// an expiry is applied) and then "set", the order Redis uses; the command
+// table's automatic notification is off for MSETEX.
 func cmdMSetEX(c *Ctx) {
 	n, ok := parseInt(c.Args[1])
 	if !ok || n < 1 || n > math.MaxInt32 {
@@ -899,6 +912,8 @@ func cmdMSetEX(c *Ctx) {
 	}
 	var nx, xx bool
 	var exp expireOpts
+	var expUnit string
+	var expRaw []byte
 	expPos := -1
 	for i := int(n)*2 + 2; i < len(c.Args); i++ {
 		opt := strings.ToLower(c.Arg(i))
@@ -909,13 +924,12 @@ func cmdMSetEX(c *Ctx) {
 			xx = true
 		case opt == "keepttl" && !exp.set:
 			exp.keepTTL = true
-		case (opt == "ex" || opt == "px" || opt == "exat" || opt == "pxat") && !exp.set && !exp.keepTTL && i+1 < len(c.Args):
-			at, ok := c.parseExpireArg(opt, c.Args[i+1], "msetex")
-			if !ok {
-				return
-			}
+		case isExpireOpt(opt) && !exp.keepTTL && (expUnit == "" || expUnit == opt) && i+1 < len(c.Args):
+			// A repeat of the same unit is accepted, the last value wins.
 			exp.set = true
-			exp.at = at
+			expUnit = opt
+			expRaw = c.Args[i+1]
+			expPos = -1
 			if opt == "ex" || opt == "px" {
 				expPos = i
 			}
@@ -924,6 +938,14 @@ func cmdMSetEX(c *Ctx) {
 			c.SyntaxErr()
 			return
 		}
+	}
+	// As in Redis the expiry is validated only after every option parsed.
+	if exp.set {
+		at, ok := c.parseExpireArg(expUnit, expRaw, "msetex")
+		if !ok {
+			return
+		}
+		exp.at = at
 	}
 	if nx || xx {
 		for i := 2; i < int(n)*2+2; i += 2 {
@@ -934,24 +956,16 @@ func cmdMSetEX(c *Ctx) {
 			}
 		}
 	}
-	if exp.set && exp.at <= c.DB.Now && !c.isMaster {
-		// Already expired: the keys end up absent. Propagate plain DELs.
-		for i := 2; i < int(n)*2+2; i += 2 {
-			c.DB.Delete(c.Arg(i))
-			c.RewriteStrings("DEL", c.Arg(i))
-		}
-		c.Dirty(n)
-		c.W.WriteInt(1)
-		return
-	}
+	// An expiry in the past is stored like any other (Redis does the same);
+	// the keys are expired by the next lookup or the active expiry cycle.
 	for i := 2; i < int(n)*2+2; i += 2 {
 		key := c.Arg(i)
 		ne := c.DB.SetValue(key, c.Args[i+1], exp.keepTTL)
-		c.server.notify(config.NotifyString, "set", key, c.DB.Idx)
 		if exp.set {
 			c.DB.SetExpire(key, ne, exp.at)
 			c.server.notify(config.NotifyGeneric, "expire", key, c.DB.Idx)
 		}
+		c.server.notify(config.NotifyString, "set", key, c.DB.Idx)
 	}
 	c.Dirty(n)
 	if expPos >= 0 {

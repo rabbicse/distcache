@@ -80,3 +80,45 @@ func BenchmarkSum64(b *testing.B) {
 		})
 	}
 }
+
+// sanityVectors are the XXH3_64bits (seed 0) values of the official xxhsum
+// sanity check: the input is sanityBuffer, at lengths that reach every code
+// path including block boundaries and the overlapping last stripe.
+var sanityVectors = []struct {
+	n    int
+	want uint64
+}{
+	{0, 0x2d06800538d394c2},
+	{1, 0xc44bdff4074eecdb},
+	{6, 0x27b56a84cd2d7325},
+	{12, 0xa713daf0dfbb77e7},
+	{24, 0xa3fe70bf9d3510eb},
+	{48, 0x397da259ecba1f11},
+	{80, 0xbcdefbbb2c47c90a},
+	{195, 0xcd94217ee362ec3a},
+	{403, 0xcdeb804d65c6dea4},
+	{512, 0x617e49599013cb6b},
+	{2048, 0xdd59e2c3a5f038e0},
+	{2240, 0x6e73a90539cf2948},
+	{2367, 0xcb37aeb9e5d361ed},
+}
+
+// sanityBuffer is the xxhsum sanity buffer: byteGen starts at PRIME32 and each
+// byte is its top 8 bits, then byteGen is multiplied by PRIME64.
+func sanityBuffer(n int) []byte {
+	b := make([]byte, n)
+	gen := uint64(2654435761)
+	for i := range b {
+		b[i] = byte(gen >> 56)
+		gen *= 11400714785074694797
+	}
+	return b
+}
+
+func TestSum64SanityVectors(t *testing.T) {
+	for _, v := range sanityVectors {
+		if got := Sum64(sanityBuffer(v.n)); got != v.want {
+			t.Errorf("sanity len %d: got %016x want %016x", v.n, got, v.want)
+		}
+	}
+}
