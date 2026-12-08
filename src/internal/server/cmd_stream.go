@@ -107,6 +107,10 @@ type xaddOptions struct {
 	noMkStream bool
 	// idPos is the index of the ID argument, len(Args) when it is missing.
 	idPos int
+	// id and seqAuto are the parsed ID when it is not "*" (seqAuto: the
+	// <ms>-* form).
+	id      ds.StreamID
+	seqAuto bool
 }
 
 // approxTrimLimit is the LIMIT Redis applies to a ~ trim that does not give
@@ -129,6 +133,12 @@ loop:
 		opt := c.Args[i]
 		switch {
 		case xadd && len(opt) == 1 && opt[0] == '*':
+			break loop
+		case xadd && len(opt) > 0 && opt[0] >= '0' && opt[0] <= '9':
+			// Fast path for an explicit ID: no option starts with a digit.
+			if !c.parseXAddID(opt, &xo) {
+				return t, xo, false
+			}
 			break loop
 		case more > 0 && (c.Is(i, "maxlen") || c.Is(i, "minid")):
 			if t.set {
@@ -178,8 +188,7 @@ loop:
 		case xadd && c.Is(i, "nomkstream"):
 			xo.noMkStream = true
 		case xadd:
-			if _, _, _, ok := ds.ParseStreamID(string(opt), 0); !ok {
-				c.Err(errInvalidStreamID)
+			if !c.parseXAddID(opt, &xo) {
 				return t, xo, false
 			}
 			break loop
@@ -198,6 +207,8 @@ loop:
 		return t, xo, false
 	}
 	switch {
+	case !limitGiven && !t.approx:
+		t.limit = 0
 	case c.isMaster || c.server.loading.Load():
 		// Redis never caps the work of a trim from its master or the AOF
 		// (mustObeyClient); what they send is exact anyway (propagateTrim).
@@ -207,12 +218,22 @@ loop:
 			c.Err("ERR syntax error, LIMIT cannot be used without the special ~ option")
 			return t, xo, false
 		}
-	case t.approx:
-		t.limit = approxTrimLimit
 	default:
-		t.limit = 0
+		t.limit = approxTrimLimit
 	}
 	return t, xo, true
+}
+
+// parseXAddID parses the XADD ID argument b (not "*") into xo, replying with
+// Redis's error when it is invalid.
+func (c *Ctx) parseXAddID(b []byte, xo *xaddOptions) bool {
+	id, _, seqAuto, ok := ds.ParseStreamID(string(b), 0)
+	if !ok {
+		c.Err(errInvalidStreamID)
+		return false
+	}
+	xo.id, xo.seqAuto = id, seqAuto
+	return true
 }
 
 // applyTrim trims s as t says and returns the number of entries removed.
@@ -301,14 +322,7 @@ func cmdXAdd(c *Ctx) {
 	auto := idArg == "*"
 	var seqAuto bool
 	if !auto {
-		var ok bool
-		var seqGiven bool
-		id, seqGiven, seqAuto, ok = ds.ParseStreamID(idArg, 0)
-		_ = seqGiven
-		if !ok {
-			c.Err(errInvalidStreamID)
-			return
-		}
+		id, seqAuto = xo.id, xo.seqAuto
 		if !seqAuto && id.IsZero() {
 			c.Err("ERR The ID specified in XADD must be greater than 0-0")
 			return
