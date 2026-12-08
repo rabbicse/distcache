@@ -90,6 +90,36 @@ means the transaction was aborted because the watched key changed.
 | | `PUBLISH news hello` → `(integer) 1` |
 | prints `message news hello` | |
 
+### Client-side caching (two clients)
+
+`CLIENT TRACKING` works as in Redis 8.4. A RESP3 client gets an `invalidate`
+push when a key it read changes; a RESP2 client names another connection,
+subscribed to `__redis__:invalidate`, with `REDIRECT <id>`.
+
+| Client A (`distcache-cli -3`) | Client B |
+|---|---|
+| `CLIENT TRACKING ON` → `OK` | |
+| `GET user:1` | |
+| | `SET user:1 alice` → `OK` |
+| prints `invalidate` with `user:1` | |
+
+`BCAST` with `PREFIX p` sends every change to keys starting with `p` without
+a read first; `OPTIN`/`OPTOUT` with `CLIENT CACHING YES|NO` choose which reads
+are remembered; `NOLOOP` skips the client's own writes. `FLUSHALL` and
+`FLUSHDB` send a null ("everything"). `CLIENT TRACKINGINFO` shows the mode;
+INFO reports `tracking_clients` and `tracking_total_keys`/`_items`/`_prefixes`.
+The table holds at most `tracking-table-max-keys` keys (default 1000000, 0
+for no limit); past it, random keys are dropped and invalidated.
+
+Commands run in parallel in DistCache, but the order Redis gives is kept: an
+invalidation never arrives before a reply that carried the old value, and
+the invalidation of a client's own write comes right after that write's
+reply (after the whole `EXEC` or script). Two differences remain: a `BCAST`
+message covers the keys of one command, not of one event-loop pass, and a
+multi-key write such as `DEL a b` or `LMPOP` may also invalidate keys it
+listed but did not change (store commands such as `SUNIONSTORE`, `COPY` and
+`SORT ... STORE` invalidate only their destination, as in Redis).
+
 ## 7. Lua scripting
 
 ```text
@@ -167,8 +197,7 @@ meet by hand:
 - Commands from Redis's bundled modules (`JSON.*`, `FT.*`, `TS.*`, `BF.*`,
   vector sets) and a few new core ones (`MSETEX`, `DELEX`, `DIGEST`) reply
   "unknown command".
-- `ACL SETUSER` and `CLIENT TRACKING ON` reply with an error: there is one
-  user, `default`, and no client-side caching.
+- `ACL SETUSER` replies with an error: there is one user, `default`.
 - `DEBUG` is refused unless you start the server with
   `--enable-debug-command yes` (the same default as Redis).
 - `DUMP` payloads and the snapshot file are DistCache's own format.
