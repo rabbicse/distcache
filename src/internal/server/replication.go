@@ -503,9 +503,12 @@ func cmdReplicaOf(c *Ctx) {
 	// that arrives on the master link itself: that link's applier is the
 	// one running it, so waiting for the link would wait for itself.
 	wait := !c.inMulti && !c.isMaster
+	// A REPLICAOF from the master link acts only while that link is the
+	// current one (promote and startReplica check under r.mu).
+	from := c.client.linkStop
 	if c.Is(1, "no") && c.Is(2, "one") {
 		if s.replication.isReplica() {
-			s.replication.promote(wait)
+			s.replication.promote(wait, from)
 		}
 		c.W.WriteOK()
 		return
@@ -514,7 +517,7 @@ func cmdReplicaOf(c *Ctx) {
 		c.Err("ERR Invalid master port")
 		return
 	}
-	s.replication.startReplica(c.Arg(1), c.Arg(2), wait)
+	s.replication.startReplica(c.Arg(1), c.Arg(2), wait, from)
 	c.W.WriteSimple("OK")
 }
 
@@ -532,8 +535,16 @@ func cmdReplicaOf(c *Ctx) {
 // only makes a sibling's PSYNC fall back to a full resync sooner. If another
 // REPLICAOF started a new link meanwhile, that one wins and promote does
 // nothing more.
-func (r *replication) promote(wait bool) {
+//
+// from is the stop channel of the link a REPLICAOF arrived on, or nil for a
+// command from a user. If it is no longer the current link's (r.stopCh), the
+// master that sent it was already replaced, and promote does nothing.
+func (r *replication) promote(wait bool, from chan struct{}) {
 	r.mu.Lock()
+	if from != nil && r.stopCh != from {
+		r.mu.Unlock()
+		return
+	}
 	if r.stopCh != nil {
 		close(r.stopCh)
 		r.stopCh = nil
@@ -579,8 +590,14 @@ func (p *propagator) offsetValue() int64 {
 // old applier applied and nothing is applied twice. With wait, startReplica
 // itself also waits for the old link (at most the batch its applier is on)
 // before it returns.
-func (r *replication) startReplica(host, port string, wait bool) {
+//
+// from is as in promote: a REPLICAOF from a replaced master link is ignored.
+func (r *replication) startReplica(host, port string, wait bool, from chan struct{}) {
 	r.mu.Lock()
+	if from != nil && r.stopCh != from {
+		r.mu.Unlock()
+		return
+	}
 	if r.stopCh != nil {
 		close(r.stopCh)
 	}
@@ -1070,6 +1087,7 @@ func (r *replication) newMasterClient(conn net.Conn) *Client {
 // linkTimeout without input from the master.
 func (r *replication) streamFromMaster(conn net.Conn, br *resp.Reader, lr *linkReader, stop chan struct{}) error {
 	mc := r.newMasterClient(conn)
+	mc.linkStop = stop
 	pl := newReplPipeline()
 	timeout := r.linkTimeout()
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))

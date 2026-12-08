@@ -62,7 +62,10 @@ type Client struct {
 	pushCh chan []byte
 	dead   bool
 
-	isMaster  bool
+	isMaster bool
+	// linkStop, on a master client, is its link's stop channel: REPLICAOF
+	// from that master acts only while it is still the current link's.
+	linkStop  chan struct{}
 	isReplica bool
 	isMonitor bool
 	// monitorHidden keeps this client's commands out of MONITOR (set for

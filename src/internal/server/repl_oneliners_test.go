@@ -101,3 +101,44 @@ func TestConcurrentReplicaofNoOnePromotesOnce(t *testing.T) {
 	}
 }
 
+// TestReplicaofOnStaleLinkIsIgnored checks that a REPLICAOF NO ONE the old
+// master sends while the user's REPLICAOF host port is waiting for that link
+// does not act on the link that replaced it: the replica must follow the new
+// master.
+func TestReplicaofOnStaleLinkIsIgnored(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	snap := emptySnapshot(t)
+	a := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		time.Sleep(200 * time.Millisecond)
+		msg := resp.AppendCommandStrings(nil, "SET", "d", "1")
+		_, _ = conn.Write(msg)
+		time.Sleep(100 * time.Millisecond)
+		msg = resp.AppendCommandStrings(nil, "DEBUG", "SLEEP", "1")
+		msg = resp.AppendCommandStrings(msg, "REPLICAOF", "NO", "ONE")
+		_, _ = conn.Write(msg)
+		_, _ = io.Copy(io.Discard, br)
+	})
+	b := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		_, _ = io.Copy(io.Discard, br)
+	})
+	replicaOf(t, c, a.addr)
+	waitApplying(t, c) // the applier is in DEBUG SLEEP, REPLICAOF NO ONE behind it
+	bHost, bPort, _ := net.SplitHostPort(b.addr)
+	if got := doWithin(t, 10*time.Second, c, "REPLICAOF", bHost, bPort); got != "+OK" {
+		t.Fatalf("REPLICAOF B: got %s", got)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for infoStr(t, c, "replication", "master_link_status") != "up" {
+		if time.Now().After(deadline) {
+			t.Fatalf("role %s, link status %s: the replica does not follow B",
+				infoStr(t, c, "replication", "role"), infoStr(t, c, "replication", "master_link_status"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
