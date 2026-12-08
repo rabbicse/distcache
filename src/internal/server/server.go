@@ -164,6 +164,8 @@ type Server struct {
 	// replicaScratch is checkReplicaLimits' reused snapshot of the replicas;
 	// only the cron goroutine uses it.
 	replicaScratch []*replicaConn
+	// migrate caches MIGRATE's connections to its targets.
+	migrate migrateCache
 }
 
 // New creates a server from a configuration.
@@ -427,6 +429,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 		}
 		s.lnMu.Unlock()
 		s.replication.stop()
+		s.migrate.closeAll()
 		s.propagator.closeAOF()
 		close(s.done)
 		s.clientsMu.RLock()
@@ -565,6 +568,7 @@ func (s *Server) cron() {
 			s.warnOpenServer(now)
 			s.replication.cron()
 			s.propagator.cron()
+			s.migrate.closeIdle(now)
 			if s.cfg.MaxMemory.Load() > 0 && !s.replication.isReplica() {
 				s.performEvictions()
 			}

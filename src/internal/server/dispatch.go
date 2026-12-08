@@ -650,6 +650,8 @@ func redactArgs(cmd *Command, args [][]byte) [][]byte {
 			}
 		}
 		return args
+	case "migrate":
+		return redactMigrate(args)
 	case "config":
 		if len(args) < 4 || !strings.EqualFold(string(args[1]), "set") {
 			return args
