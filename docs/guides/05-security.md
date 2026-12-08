@@ -154,7 +154,8 @@ not skip it. Replies are the same as without the wait.
 - [ ] `maxclients` is set for your file-descriptor limit (default 10000).
       Clients that have not sent AUTH count against it.
 - [ ] `rename-command` hides commands applications do not need, for example
-      `rename-command FLUSHALL ""` or `CONFIG`.
+      `rename-command FLUSHALL ""` or `CONFIG`. `rename-command MIGRATE ""`
+      stops clients from making the server connect to other hosts.
 - [ ] `enable-debug-command` and `enable-protected-configs` stay at `no`.
 - [ ] Kubernetes: the shipped NetworkPolicy admits only pods labelled
       `distcache-client: "true"` and the replicas. Your network plugin must
