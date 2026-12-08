@@ -291,7 +291,7 @@ func (s *Server) Start() error {
 	if ro := s.cfg.ReplicaOf; ro != "" {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {
-			s.replication.startReplica(host, port)
+			s.replication.startReplica(host, port, true)
 		}
 	}
 	close(s.ready)

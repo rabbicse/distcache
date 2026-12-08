@@ -11,7 +11,10 @@
 // order holds, frequent SELECT barriers mixed with MOVE and COPY ... DB
 // leave every database equal, a GETACK reports only applied commands, and a
 // worker panic ends the link with the offset before the first unapplied
-// command and makes the next sync a full resync.
+// command and makes the next sync a full resync. The master-switch tests
+// check that REPLICAOF (another master or NO ONE) stops the old applier
+// before the new link's PSYNC and before +OK, so nothing is applied twice or
+// after the promotion.
 // BenchmarkApplySet measures the loop's cost per applied SET, and
 // BenchmarkApplySetWorkers the same with 1, 2 and 4 workers.
 
@@ -1151,4 +1154,171 @@ func TestParallelApply_SelectMoveCopy(t *testing.T) {
 	}
 	waitOffsetsEqual(t, m, r)
 	sameKeyspaceIn(t, m, r, 0, 1, 2, 3)
+}
+
+// switchStream returns the stream a fake master sends in the master-switch
+// tests: SET d 1, DEBUG SLEEP 1 and incrs INCR c, so the replica's applier
+// is busy in DEBUG SLEEP while the reader has parsed many INCRs behind it.
+func switchStream(incrs int) []byte {
+	stream := resp.AppendCommandStrings(nil, "SET", "d", "1")
+	stream = resp.AppendCommandStrings(stream, "DEBUG", "SLEEP", "1")
+	for range incrs {
+		stream = resp.AppendCommandStrings(stream, "INCR", "c")
+	}
+	return stream
+}
+
+// switchSetLen is the length of the SET d 1 that starts switchStream.
+var switchSetLen = len(resp.AppendCommandStrings(nil, "SET", "d", "1"))
+
+// startSwitchSource starts fake master A, which full-syncs the replica at
+// offset 0, sends the SET d 1 that starts stream, and 100 ms later the rest
+// in one write, so the SET is a batch of its own and is published before
+// the DEBUG SLEEP starts. It returns A's address.
+func startSwitchSource(t *testing.T, stream []byte) string {
+	t.Helper()
+	snap := emptySnapshot(t)
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+		_, _ = conn.Write(append([]byte(hdr), snap...))
+		time.Sleep(200 * time.Millisecond) // let the replica load the snapshot
+		_, _ = conn.Write(stream[:switchSetLen])
+		time.Sleep(100 * time.Millisecond)
+		_, _ = conn.Write(stream[switchSetLen:])
+		_, _ = io.Copy(io.Discard, br) // until the replica drops the link
+	})
+	return fm.addr
+}
+
+// waitApplying waits until the replica has applied SET d 1 and then 300 ms
+// more, so its applier is in the DEBUG SLEEP 1 that A sends 100 ms after
+// the SET.
+func waitApplying(t *testing.T, r *testutil.Client) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for r.DoS("GET", "d") != `"1"` {
+		if time.Now().After(deadline) {
+			t.Fatal("the replica never applied SET d 1")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+}
+
+// TestApply_MasterSwitchStopsOldApplier switches a replica from master A to
+// master B while its applier sleeps in A's DEBUG SLEEP 1 with 40,000 INCRs
+// of A parsed behind it. B has the same history and answers the PSYNC with
+// +CONTINUE, sending A's stream from the requested offset. The old applier
+// must stop before B's PSYNC reads the offset, so every INCR is applied
+// exactly once, the offset ends at the stream's length, and no ACK on B's
+// link reports an offset outside B's history.
+func TestApply_MasterSwitchStopsOldApplier(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run("workers="+strconv.Itoa(workers), func(t *testing.T) {
+			const incrs = 40000
+			stream := switchStream(incrs)
+			_, rAddr := testutil.StartServer(t, nil)
+			r := testutil.MustDial(t, rAddr)
+			setApplyWorkers(t, r, workers)
+			aAddr := startSwitchSource(t, stream)
+
+			var (
+				fmB  atomic.Pointer[fakeMasterServer]
+				mu   sync.Mutex
+				acks []int64
+			)
+			b := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+				ps := fmB.Load().psyncs()
+				f := strings.Fields(ps[len(ps)-1])
+				off, err := strconv.ParseInt(f[1], 10, 64)
+				if len(f) != 2 || f[0] != fakeReplID || err != nil || off < 1 || off-1 > int64(len(stream)) {
+					_, _ = conn.Write([]byte("-ERR unexpected PSYNC\r\n"))
+					return
+				}
+				_, _ = conn.Write(append([]byte("+CONTINUE\r\n"), stream[off-1:]...))
+				rr := resp.NewReader(br, 4096)
+				for {
+					args, err := rr.ReadCommand()
+					if err != nil {
+						return
+					}
+					if len(args) == 3 && strings.EqualFold(string(args[1]), "ACK") {
+						n, _ := strconv.ParseInt(string(args[2]), 10, 64)
+						mu.Lock()
+						acks = append(acks, n)
+						mu.Unlock()
+					}
+				}
+			})
+			fmB.Store(b)
+
+			replicaOf(t, r, aAddr)
+			waitApplying(t, r)
+			replicaOf(t, r, b.addr)
+
+			deadline := time.Now().Add(20 * time.Second)
+			for infoInt(t, r, "replication", "master_repl_offset") < int64(len(stream)) {
+				if time.Now().After(deadline) {
+					t.Fatalf("offset never reached %d; PSYNCs to B %v", len(stream), b.psyncs())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond) // anything still applying lands
+			if off := infoInt(t, r, "replication", "master_repl_offset"); off != int64(len(stream)) {
+				t.Errorf("master_repl_offset: %d, want %d (PSYNCs to B %v)", off, len(stream), b.psyncs())
+			}
+			if got := r.DoS("GET", "c"); got != `"`+strconv.Itoa(incrs)+`"` {
+				t.Errorf("GET c: %s, want %d (an INCR applied twice or lost; PSYNCs to B %v)", got, incrs, b.psyncs())
+			}
+			ps := b.psyncs()
+			if len(ps) != 1 {
+				t.Fatalf("PSYNCs to B: %v, want one", ps)
+			}
+			psyncOff, _ := strconv.ParseInt(strings.Fields(ps[0])[1], 10, 64)
+			waitFor(t, "an ACK on B's link", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(acks) > 0
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			for _, a := range acks {
+				if a < psyncOff-1 || a > int64(len(stream)) {
+					t.Errorf("ACK %d on B's link, outside [%d, %d]", a, psyncOff-1, len(stream))
+				}
+			}
+		})
+	}
+}
+
+// TestApply_PromoteStopsOldApplier promotes a replica (REPLICAOF NO ONE)
+// while its applier sleeps in its master's DEBUG SLEEP 1 with 40,000 INCRs
+// parsed behind it. Once +OK is returned nothing from the old master may be
+// applied: a local SET c right after it must not be overwritten, and the
+// offset grows only by local writes.
+func TestApply_PromoteStopsOldApplier(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run("workers="+strconv.Itoa(workers), func(t *testing.T) {
+			stream := switchStream(40000)
+			_, rAddr := testutil.StartServer(t, nil)
+			r := testutil.MustDial(t, rAddr)
+			setApplyWorkers(t, r, workers)
+			replicaOf(t, r, startSwitchSource(t, stream))
+			waitApplying(t, r)
+			if got := r.DoS("REPLICAOF", "NO", "ONE"); got != "+OK" {
+				t.Fatalf("REPLICAOF NO ONE: %s", got)
+			}
+			off := infoInt(t, r, "replication", "master_repl_offset")
+			if got := r.DoS("SET", "c", "1000000"); got != "+OK" {
+				t.Fatalf("SET c after promotion: %s", got)
+			}
+			time.Sleep(1500 * time.Millisecond) // past the old master's DEBUG SLEEP
+			if got := r.DoS("GET", "c"); got != `"1000000"` {
+				t.Errorf("GET c after promotion: %s, want \"1000000\" (old-master INCRs applied after +OK)", got)
+			}
+			if grew := infoInt(t, r, "replication", "master_repl_offset") - off; grew > 100 {
+				t.Errorf("master_repl_offset grew by %d after +OK, want only the local SET", grew)
+			}
+		})
+	}
 }

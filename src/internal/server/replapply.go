@@ -250,6 +250,11 @@ type replApplier struct {
 	r  *replication
 	mc *Client
 	pl *replPipeline
+	// stop is the link's stop channel, closed by REPLICAOF (a new master
+	// or NO ONE) and at shutdown. The applier checks it before each batch
+	// and, with workers, after each drain, and stops there: what it has not
+	// applied it does not publish.
+	stop <-chan struct{}
 	// workers are the parallel-apply workers started so far, at most the
 	// largest replica-apply-workers seen on this link; a batch uses the
 	// first N. They are started on first use and stopped by stopWorkers.
@@ -269,14 +274,28 @@ type replApplier struct {
 	selectDB int
 }
 
+// errLinkStopped is what run returns when the link's stop channel closed.
+var errLinkStopped = errors.New("replication link stopped")
+
 // run applies batches until the reader's last batch, whose error it returns
-// (io.EOF as "master closed the connection"). A batch without commands is
-// neither applied nor published.
+// (io.EOF as "master closed the connection"), or until stop is closed, when
+// it returns errLinkStopped without applying another batch. A batch without
+// commands is neither applied nor published.
 func (a *replApplier) run() error {
 	for {
-		b := <-a.pl.full
-		if len(b.cmds) > 0 {
-			a.apply(b)
+		var b *replBatch
+		select {
+		case b = <-a.pl.full:
+		case <-a.stop:
+			return errLinkStopped
+		}
+		// Both may have been ready: a closed stop wins, so a batch taken
+		// after it is neither applied nor published.
+		if a.stopped() {
+			return errLinkStopped
+		}
+		if len(b.cmds) > 0 && a.apply(b) {
+			return errLinkStopped
 		}
 		if err := b.err; err != nil {
 			if errors.Is(err, io.EOF) {
@@ -289,6 +308,17 @@ func (a *replApplier) run() error {
 	}
 }
 
+// stopped reports whether the link's stop channel is closed, without
+// waiting.
+func (a *replApplier) stopped() bool {
+	select {
+	case <-a.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // apply applies b under r.applyMu, so a snapshot cut on this node (see
 // beginSnapshotCut) falls between batches, then publishes it and, when b
 // ends with a GETACK, answers it. replica-apply-workers is read once per
@@ -297,8 +327,10 @@ func (a *replApplier) run() error {
 // forwarded but not executed. If a consumer started since the reader
 // decided not to forward b, b is re-encoded here: a consumer starts only
 // inside a snapshot cut, which waits for applyMu, so the decision made under
-// applyMu is the one feedApplied relies on.
-func (a *replApplier) apply(b *replBatch) {
+// applyMu is the one feedApplied relies on. It reports true when stop closed
+// while the workers applied b: b is then published only up to the last
+// drain, and its GETACK is not answered.
+func (a *replApplier) apply(b *replBatch) bool {
 	r := a.r
 	s := r.server
 	a.pl.applying.Add(1)
@@ -311,12 +343,12 @@ func (a *replApplier) apply(b *replBatch) {
 	}
 	a.b = b
 	if n := s.cfg.ReplicaApplyWorkers.Load(); n > 1 {
-		a.applyParallel(b, int(n))
+		stopped := a.applyParallel(b, int(n))
 		a.publish()
-		if b.getack {
-			r.sendAck()
+		if b.getack && !stopped {
+			r.sendAck(a.mc.conn)
 		}
-		return
+		return stopped
 	}
 	mc := a.mc
 	for i := range b.cmds {
@@ -339,8 +371,9 @@ func (a *replApplier) apply(b *replBatch) {
 	a.publish()
 	if b.getack {
 		// GETACK accounts for its own bytes before replying.
-		r.sendAck()
+		r.sendAck(mc.conn)
 	}
+	return false
 }
 
 // publish ends the current batch at its last handled command: it counts and
@@ -440,8 +473,10 @@ func (a *replApplier) replRoute(args [][]byte, n int) int {
 // at a barrier the pending lists run (drain) and the barrier then runs on
 // the applier's client, as in the single-goroutine loop. The batch's end
 // drains too, so the workers are idle when apply publishes. The marks
-// (done, rawDone) only move past a command once it has been applied.
-func (a *replApplier) applyParallel(b *replBatch, n int) {
+// (done, rawDone) only move past a command once it has been applied. After
+// a drain at a barrier it checks stop: if it is closed it returns true with
+// the marks at the drain, and the rest of b is not applied.
+func (a *replApplier) applyParallel(b *replBatch, n int) bool {
 	a.startWorkers(n)
 	s := a.r.server
 	mc := a.mc
@@ -457,6 +492,9 @@ func (a *replApplier) applyParallel(b *replBatch, n int) {
 			if pending {
 				a.drain(b, i, n)
 				pending = false
+				if a.stopped() {
+					return true
+				}
 			}
 			switch {
 			case bytes.EqualFold(args[0], bReplconf), bytes.EqualFold(args[0], bPing):
@@ -477,6 +515,7 @@ func (a *replApplier) applyParallel(b *replBatch, n int) {
 	if pending {
 		a.drain(b, len(b.cmds), n)
 	}
+	return false
 }
 
 // drain runs the pending lists of the first n workers on b, each worker's
