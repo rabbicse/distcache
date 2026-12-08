@@ -303,11 +303,16 @@ func cmdUnsubscribe(c *Ctx)  { c.unsubscribe(kindChannel) }
 func cmdPUnsubscribe(c *Ctx) { c.unsubscribe(kindPattern) }
 func cmdSUnsubscribe(c *Ctx) { c.unsubscribe(kindShard) }
 
+// cmdPublish is PUBLISH channel message: it delivers message to the
+// channel's and matching patterns' subscribers, replies with how many
+// received it, and propagates the command so replicas deliver it too.
 func cmdPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], false))
 	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
+// cmdSPublish is SPUBLISH shardchannel message: like PUBLISH, for the
+// shard channel's subscribers only.
 func cmdSPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], true))
 	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))

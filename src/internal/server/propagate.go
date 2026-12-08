@@ -394,9 +394,10 @@ var (
 // propagate encodes and distributes commands. wrap forces MULTI/EXEC. It is
 // called while the writer holds its shard locks.
 //
-// With appendfsync always it feeds the unit inline under ioMu and mu (lock
-// drains every unit pushed before it, so order holds across a policy switch)
-// and returns 0. Otherwise it pushes the unit onto the pending stack without
+// With an open AOF and appendfsync always it feeds the unit inline under
+// ioMu and mu (lock drains every unit pushed before it, so order holds
+// across a policy switch or the AOF opening) and returns 0. Without an AOF
+// the policy has nothing to fsync, so replicas alone never take that path. Otherwise it pushes the unit onto the pending stack without
 // taking mu, tries to drain, and returns pushedBytes as read after the push:
 // the writer's ack target (see ackGate).
 func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) int64 {
@@ -406,7 +407,7 @@ func (p *propagator) propagate(cmds []propagatedCommand, wrap bool) int64 {
 	wrap = wrap || len(cmds) > 1
 	u := getEncodeBuf()
 	u.buf = encodeUnit(u.buf[:selectRoom], cmds, wrap)
-	if p.appendFsync() == "always" {
+	if p.aofOn.Load() && p.appendFsync() == "always" {
 		p.feedInline(u, cmds)
 		return 0
 	}
@@ -598,10 +599,14 @@ func (p *propagator) feedLocked(buf []byte, inline bool) {
 
 // ---- AOF ----
 
+// aofPath returns the AOF's path: appendfilename in the data directory.
 func (p *propagator) aofPath() string {
 	return filepath.Join(p.server.cfg.Dir, p.server.cfg.AppendFilename)
 }
 
+// openAOF opens (creating if needed) the AOF for appending, unless it is
+// already open: it records the file's size, turns propagation on, and starts
+// the AOF writer and the drain goroutine. It takes the propagator lock.
 func (p *propagator) openAOF() error {
 	p.lock()
 	defer p.unlock()
@@ -797,6 +802,9 @@ func (p *propagator) aofWriter() {
 	}
 }
 
+// cron is the propagator's periodic hook. It does nothing: the AOF writer
+// goroutine does the everysec fsync, and the drain goroutine feeds pending
+// units.
 func (p *propagator) cron() {}
 
 // closeAOF flushes, fsyncs and closes the AOF (CONFIG SET appendonly no and

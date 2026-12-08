@@ -184,3 +184,36 @@ func TestPropagate_BackpressureBoundsPending(t *testing.T) {
 		t.Fatalf("units left after the writer finished: fed=%d pushed=%d", p.fedBytes.Load(), p.pushedBytes.Load())
 	}
 }
+
+// TestPropagator_AlwaysWithoutAOFPushes checks that appendfsync always with
+// no AOF open (only a replication stream) does not take the inline path,
+// which waits for ioMu and mu on every write: with mu held, a write must
+// still return, its unit left pending, and the next lock drains it.
+func TestPropagator_AlwaysWithoutAOFPushes(t *testing.T) {
+	s := New(config.Default(), nil)
+	t.Cleanup(func() { _ = s.Shutdown(false) })
+	p := s.propagator
+	p.setAppendFsync("always")
+	p.mu.Lock()
+	p.everActive.Store(true)
+	p.stream.reset(p.offset)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.propagate(setCmds("k"), false)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		p.mu.Unlock()
+		<-done
+		t.Fatal("a write with appendfsync always and no AOF waited for the propagator mutex")
+	}
+	p.mu.Unlock()
+	p.lock()
+	fed, pushed := p.fedBytes.Load(), p.pushedBytes.Load()
+	p.unlock()
+	if pushed == 0 || fed != pushed {
+		t.Fatalf("after lock: fed=%d pushed=%d, want the pushed unit drained", fed, pushed)
+	}
+}
