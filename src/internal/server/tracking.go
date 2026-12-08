@@ -542,11 +542,15 @@ func (s *Server) trackSend(target *Client, body []byte) {
 	if redir != 0 {
 		dest = s.clientByID(redir)
 		if dest == nil {
-			// Only while tracking is on: disabling clears the flag, as in
-			// Redis, and must not be undone by a late writer.
+			// Only while tracking is on with this redirect: disabling
+			// clears the flag, as in Redis, and must not be undone by a
+			// late writer. (An OFF then ON with the same redirect between
+			// the checks and the CAS can still see the flag set; the
+			// effect is the R flag until the next change.)
 			for {
 				f := tt.flags.Load()
-				if f&trackOn == 0 || tt.flags.CompareAndSwap(f, f|trackBrokenRedir) {
+				if f&trackOn == 0 || tt.redirect.Load() != redir ||
+					tt.flags.CompareAndSwap(f, f|trackBrokenRedir) {
 					break
 				}
 			}
