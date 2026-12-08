@@ -123,6 +123,10 @@ type Client struct {
 	// or first receives an invalidation; nil for every other client. A
 	// script's internal client shares its caller's. See tracking.go.
 	trk atomic.Pointer[clientTracking]
+	// boundary is signalled when a Flush ends a reply that an auto-flush
+	// split, and when the client is closed: the push goroutine waits on it
+	// in lockWriteAtBoundary.
+	boundary chan struct{}
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -141,6 +145,8 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.reader = resp.NewReader(c.in, clientReadBuffer)
 	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
 	c.writer.Mu = &c.writeMu
+	c.boundary = make(chan struct{}, 1)
+	c.writer.OnBoundary = c.signalBoundary
 	c.writer.Meter = c
 	c.writer.AckGate = s.propagator.ackGate
 	c.reader.MaxBulkLen = s.cfg.ProtoMaxBulkLen.Load()
@@ -238,7 +244,10 @@ func (c *Client) inPubSub() bool { return c.subCount.Load() > 0 }
 // the flush failed and the connection must close; a flush over the output
 // limit closes the client for it first.
 func (s *Server) flushBatch(c *Client, tracked bool) bool {
-	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 {
+	// A reply an auto-flush split is finished now: send its tail even with
+	// more input buffered, so the push goroutine is not held back until the
+	// client sends more (the owner may read its writer's MidReply).
+	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 && !c.writer.MidReply() {
 		return true
 	}
 	if err := c.flushAs(tracked); err != nil {
@@ -373,6 +382,7 @@ func (s *Server) closeClient(c *Client) {
 // is cleared after closing. The caller holds pushMu.
 func (c *Client) closePushLocked() {
 	c.dead = true
+	c.signalBoundary() // a push goroutine waiting for a boundary sees dead
 	if c.pushCh != nil {
 		close(c.pushCh)
 		c.pushCh = nil
@@ -482,7 +492,17 @@ func (c *Client) lockWriteAtBoundary() error {
 		if dead {
 			return errPushClosed
 		}
-		time.Sleep(100 * time.Microsecond)
+		<-c.boundary
+	}
+}
+
+// signalBoundary wakes the push goroutine if it waits in
+// lockWriteAtBoundary; a signal sent while nobody waits is kept for the
+// next wait, which then re-checks. It never blocks.
+func (c *Client) signalBoundary() {
+	select {
+	case c.boundary <- struct{}{}:
+	default:
 	}
 }
 

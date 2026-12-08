@@ -55,6 +55,12 @@ type Writer struct {
 	// Mu; see MidReply.
 	mid bool
 
+	// OnBoundary, when non-nil, is called holding Mu when a Flush ends a
+	// stretch that began with an auto-flush (MidReply turns false), so an
+	// out-of-band writer waiting for a reply boundary can go on. It must
+	// not block. Set it before the writer is used.
+	OnBoundary func()
+
 	// nflush counts writes to Out. It is atomic because Flush may run while
 	// another goroutine holds Mu and reads Flushes.
 	nflush atomic.Uint64
@@ -164,14 +170,20 @@ func (w *Writer) flushOpen(mid bool) error {
 		w.Mu.Lock()
 		defer w.Mu.Unlock()
 	}
+	was := w.mid
 	w.mid = mid
-	return w.FlushLocked()
+	err := w.FlushLocked()
+	if was && !mid && w.OnBoundary != nil {
+		w.OnBoundary()
+	}
+	return err
 }
 
 // MidReply reports whether the last write to Out was an auto-flush that
 // may have ended inside a reply, with no Flush since. An out-of-band writer
 // that shares Mu must not write then, or its frame could land inside the
-// reply. The caller holds Mu.
+// reply. The caller holds Mu or is the goroutine that owns the Writer
+// (the only one that flushes).
 func (w *Writer) MidReply() bool { return w.mid }
 
 // SetLockedSection marks that the owning goroutine holds Mu. While set,

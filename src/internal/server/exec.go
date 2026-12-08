@@ -145,6 +145,8 @@ func (s *Server) NewSession() *Session {
 	}
 	c.writer = resp.NewWriter(ss.buf, 2)
 	c.writer.Mu = &c.writeMu
+	c.boundary = make(chan struct{}, 1)
+	c.writer.OnBoundary = c.signalBoundary
 	c.writer.AckGate = ss.s.propagator.ackGate
 	c.name.Store("")
 	c.libName.Store("")

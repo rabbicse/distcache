@@ -977,3 +977,38 @@ func TestPushAfterChunkedReply(t *testing.T) {
 	}
 	r.expect(`>["message", "ch", "hi"]`)
 }
+
+// A reply an auto-flush split, followed by part of the next command in the
+// same read: the reply's tail is sent at once, and a push queued while the
+// partial command waits for its rest is delivered (the push goroutine waits
+// on a signal from the flush that ends the reply, not on more input).
+func TestPushWhilePartialCommandBuffered(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	r := dialTrack(t, addr, true)
+	w := dialTrack(t, addr, false)
+	const n = 2000 // 2000 x 250 B: several auto-flushes
+	elem := strings.Repeat("x", 250)
+	args := []string{"RPUSH", "big"}
+	for i := 0; i < n; i++ {
+		args = append(args, elem)
+	}
+	w.do(":"+strconv.Itoa(n), args...)
+	r.do(`>["subscribe", "ch", :1]`, "SUBSCRIBE", "ch")
+	batch := resp.AppendCommandStrings(nil, "LRANGE", "big", "0", "-1")
+	batch = append(batch, "*1\r\n$4\r\nPI"...) // half a PING
+	if _, err := r.Conn.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	v, err := r.Read()
+	if err != nil || v.Type != '*' || len(v.Elems) != n {
+		t.Fatalf("LRANGE reply: %v type %c, %d elements", err, v.Type, len(v.Elems))
+	}
+	w.do(":1", "PUBLISH", "ch", "hi")
+	r.expect(`>["message", "ch", "hi"]`)
+	if _, err := r.Conn.Write([]byte("NG\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	r.expect("+PONG")
+	_ = r.Conn.SetReadDeadline(time.Time{})
+}
