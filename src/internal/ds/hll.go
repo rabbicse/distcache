@@ -4,7 +4,10 @@ package ds
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
+	"math/rand/v2"
+	"strconv"
 )
 
 // HyperLogLog compatible with Redis: same hash (MurmurHash64A, seed
@@ -549,4 +552,98 @@ func promoteSet(b []byte, index int, count uint8) ([]byte, int) {
 		return b, -1
 	}
 	return d, denseSet(d[hllHdrSize:], index, count)
+}
+
+// HLLSparseDecode renders the opcodes of a sparse HLL string like PFDEBUG
+// DECODE: "z:N" for a ZERO run, "Z:N" for an XZERO run and "v:V,L" for a VAL
+// run, separated by single spaces. ok is false if b is not sparse. Like
+// Redis, it does not validate that the runs add up to 16384 registers.
+func HLLSparseDecode(b []byte) (string, bool) {
+	if len(b) < hllHdrSize || b[4] != hllSparse {
+		return "", false
+	}
+	var sb []byte
+	for p := hllHdrSize; p < len(b); {
+		op := b[p]
+		switch {
+		case isZeroOp(op):
+			sb = append(sb, "z:"...)
+			sb = strconv.AppendInt(sb, int64(zeroLen(op)), 10)
+			p++
+		case isXZeroOp(op):
+			sb = append(sb, "Z:"...)
+			sb = strconv.AppendInt(sb, int64(xzeroLen(b, p)), 10)
+			p += 2
+		default:
+			sb = append(sb, "v:"...)
+			sb = strconv.AppendInt(sb, int64(valValue(op)), 10)
+			sb = append(sb, ',')
+			sb = strconv.AppendInt(sb, int64(valLen(op)), 10)
+			p++
+		}
+		sb = append(sb, ' ')
+	}
+	if n := len(sb); n > 0 {
+		sb = sb[:n-1] // trim the trailing space
+	}
+	return string(sb), true
+}
+
+// HLLSelfTest is PFSELFTEST (hllSelfTest in hyperloglog.c). It checks dense
+// register access with random registers, then adds up to 10 million distinct
+// elements to a dense and a sparse HLL, comparing both counts and the error
+// against the expected relative error at every power of ten. It returns ""
+// on success or the TESTFAILED message. sparseMax is hll-sparse-max-bytes.
+func HLLSelfTest(sparseMax int) string {
+	rng := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+	dense := NewHLLString()
+	var want [hllRegisters]uint8
+	for range 1000 {
+		clear(dense[hllHdrSize:])
+		for i := range hllRegisters {
+			want[i] = uint8(rng.UintN(hllRegMax + 1))
+			denseSet(dense[hllHdrSize:], i, want[i])
+		}
+		for i := range hllRegisters {
+			if got := denseRegister(dense[hllHdrSize:], i); got != want[i] {
+				return fmt.Sprintf("TESTFAILED Register %d should be %d but is %d", i, want[i], got)
+			}
+		}
+	}
+
+	clear(dense[hllHdrSize:])
+	sparse := NewHLLSparse()
+	relerr := 1.04 / math.Sqrt(float64(hllRegisters))
+	seed := rng.Uint64()
+	checkpoint := int64(1)
+	var ele [8]byte
+	for j := int64(0); j < 10000000; j++ {
+		binary.LittleEndian.PutUint64(ele[:], uint64(j)^seed)
+		dense, _ = HLLAdd(dense, ele[:], sparseMax)
+		sparse, _ = HLLAdd(sparse, ele[:], sparseMax)
+		if j+1 != checkpoint {
+			continue
+		}
+		if j < int64(sparseMax/2) && sparse[4] != hllSparse {
+			return "TESTFAILED sparse encoding not used"
+		}
+		hd, _ := DecodeHLL(dense)
+		hs, ok := DecodeHLL(sparse)
+		if !ok || hd.Count() != hs.Count() {
+			return "TESTFAILED dense/sparse disagree"
+		}
+		abserr := checkpoint - int64(hd.Count())
+		if abserr < 0 {
+			abserr = -abserr
+		}
+		maxerr := int64(math.Ceil(relerr * 6 * float64(checkpoint)))
+		if j == 10 {
+			maxerr = 1
+		}
+		if abserr > maxerr {
+			return fmt.Sprintf("TESTFAILED Too big error. card:%d abserr:%d", hd.Count(), abserr)
+		}
+		checkpoint *= 10
+	}
+	return ""
 }

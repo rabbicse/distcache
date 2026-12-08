@@ -215,6 +215,8 @@ func (s *Server) registerCommands() {
 		{"pfadd", -2, "write denyoom fast", 1, 1, 1, "hyperloglog", cmdPFAdd, nil},
 		{"pfcount", -2, "readonly may_replicate exclusive", 1, -1, 1, "hyperloglog", cmdPFCount, nil},
 		{"pfmerge", -2, "write denyoom", 1, -1, 1, "hyperloglog", cmdPFMerge, nil},
+		{"pfdebug", 3, "write denyoom admin", 2, 2, 1, "hyperloglog", cmdPFDebug, nil},
+		{"pfselftest", 1, "admin", 0, 0, 0, "hyperloglog", cmdPFSelfTest, nil},
 		// geo
 		{"geoadd", -5, "write denyoom", 1, 1, 1, "geo", cmdGeoAdd, nil},
 		{"geopos", -2, "readonly", 1, 1, 1, "geo", cmdGeoPos, nil},
@@ -288,6 +290,9 @@ func (s *Server) registerCommands() {
 		{"cluster", -2, "", 0, 0, 0, "server", cmdCluster, nil},
 		{"readonly", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
 		{"readwrite", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
+		{"asking", 1, "fast", 0, 0, 0, "connection", cmdCluster, nil},
+		{"restore-asking", -4, "write denyoom", 1, 1, 1, "keyspace", cmdRestore, nil},
+		{"trimslots", -5, "write", 0, 0, 0, "server", cmdTrimSlots, nil},
 	}
 	notifyClass := map[string]int64{
 		"string": config.NotifyString, "bitmap": config.NotifyString, "keyspace": config.NotifyGeneric,

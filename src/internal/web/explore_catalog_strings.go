@@ -117,5 +117,10 @@ func init() {
 			demoExample("Count distinct visitors", false, strs("$visitors"), strs("PFADD $visitors alice bob carol alice"), "PFCOUNT $visitors")),
 		demoEntry("PFMERGE", hll, "Merge HyperLogLogs into a destination", "PFMERGE destkey [sourcekey [sourcekey ...]]",
 			demoExample("Union of two days", true, strs("$day1", "$day2", "$both"), strs("PFADD $day1 alice bob", "PFADD $day2 bob carol"), "PFMERGE $both $day1 $day2")),
+		demoEntry("PFDEBUG", hll, "Inspect or convert the internal encoding of a HyperLogLog: GETREG, DECODE, ENCODING, TODENSE", "PFDEBUG ENCODING | DECODE | GETREG | TODENSE key",
+			demoExample("A new HyperLogLog is sparse", false, strs("$visitors"), strs("PFADD $visitors alice bob"), "PFDEBUG ENCODING $visitors"),
+			demoExample("TODENSE converts a sparse HyperLogLog", false, strs("$visitors"), strs("PFADD $visitors alice bob"), "PFDEBUG TODENSE $visitors")),
+		demoEntry("PFSELFTEST", hll, "Run the built-in HyperLogLog self test (takes a few seconds)", "PFSELFTEST",
+			demoExample("Run the self test", false, nil, nil, "PFSELFTEST")),
 	)
 }

@@ -46,6 +46,8 @@ func init() {
 		opCard("WAIT", "server", con, "Block until writes reach a number of replicas", "WAIT numreplicas timeout", "WAIT 1 100"),
 		opCard("WAITAOF", "server", con, "Block until writes are synced to the append-only file here and on replicas", "WAITAOF numlocal numreplicas timeout", "WAITAOF 1 0 100"),
 
+		opCard("TRIMSLOTS", "server", con, "Delete the keys of hash slots this node no longer owns; fails without cluster support", "TRIMSLOTS RANGES numranges start end [start end ...]", "TRIMSLOTS RANGES 1 0 10"),
+
 		// Cluster.
 		opCard("CLUSTER", "cluster", ref, "Inspect cluster state, slots and nodes", "CLUSTER INFO | MYID | SLOTS | SHARDS | NODES | KEYSLOT key | COUNTKEYSINSLOT slot",
 			"CLUSTER INFO", "CLUSTER KEYSLOT user:1", "CLUSTER NODES"),
@@ -62,6 +64,7 @@ func init() {
 		opCard("RESET", "connection", con, "Reset the connection to its initial state", "RESET", "RESET"),
 		opCard("READONLY", "connection", con, "Allow reads from a replica node in cluster mode", "READONLY", "READONLY"),
 		opCard("READWRITE", "connection", con, "Undo READONLY on this connection", "READWRITE", "READWRITE"),
+		opCard("ASKING", "connection", con, "Flag the connection for a cluster slot migration redirect; fails without cluster support", "ASKING", "ASKING"),
 
 		// Keyspace commands that change server state.
 		opCard("MOVE", "keyspace", con, "Move a key to another database", "MOVE key db", "MOVE mykey 1"),
