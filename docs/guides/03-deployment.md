@@ -43,7 +43,7 @@ arguments win. `deploy/distcache.conf` documents each setting.
 | `requirepass`, `requirepass-file` | unset | The password, or the file that holds it (see [the security guide](05-security.md)). Without one, protected mode serves only clients on the same machine, and a server that is reachable from other hosts with protected mode off generates one. |
 | `protected-mode` | `yes` | Leave it on unless the network itself is the access control (a container port, a private subnet). |
 | `dir` | `.` | Where `dump.dcs` and `appendonly.aof` live. Put it on a persistent disk. |
-| `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. `everysec` and `no` lose nothing when only the process dies (`kill -9`, OOM killer); on a power loss `everysec` can lose about the last second and `no` whatever the OS had not flushed. `always` loses nothing and is slower. Turning `appendonly` on over an existing `dump.dcs` keeps its data: the first start writes the AOF from it. |
+| `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. With `everysec` and `no`, every write a client was told succeeded survives a crash of the process alone (`kill -9`, OOM killer). One difference from Redis: another client can read a new value a few microseconds before its AOF bytes reach the kernel, and if the process dies in that window the value is lost even though someone saw it (Redis writes the AOF before any reply). A write that depends on a value it read is acknowledged only after both are written. On a power loss `everysec` can lose about the last second and `no` whatever the OS had not flushed. `always` loses nothing and is slower. Turning `appendonly` on over an existing `dump.dcs` keeps its data: the first start writes the AOF from it. |
 | `save` | `3600 1 300 100 60 10000` | Automatic snapshots. They are also what a server without the AOF restarts from. |
 | `maxmemory`, `maxmemory-policy` | `0`, `noeviction` | Cap the data set, for example `4gb`. Leave room for client buffers and Go's own overhead: about 60% of the machine or container limit is a safe start. |
 | `shards` | `256` | Number of keyspace shards. Fixed at startup; the default suits up to a few dozen cores. |
@@ -271,7 +271,9 @@ readers of the replica:
   a flag key set after the data it guards.
 - If applying a command panics on a worker, the replica drops the link and
   does a full resync, since some later commands may already have been
-  applied.
+  applied. If the node is promoted (`REPLICAOF NO ONE`) after such a panic
+  and before that full resync, it keeps the commands applied past its offset,
+  and its own replicas may diverge from it: let it resync first.
 
 The base includes a NetworkPolicy: only pods labelled
 `distcache-client: "true"` and the replica pods may reach port 6379. Label
