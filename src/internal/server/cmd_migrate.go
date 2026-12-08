@@ -4,6 +4,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"math"
 	"net"
@@ -55,16 +56,25 @@ type migrateCache struct {
 	conns  map[string]*migrateConn   // idle, by name
 	inUse  map[*migrateConn]struct{} // checked out by a running MIGRATE
 	closed bool
+	// stopping is set while shutdown waits for running commands: get hands
+	// out no connection, so a MIGRATE that gets its shard lock only after
+	// interrupt does not dial. An aborted shutdown clears it (resume).
+	stopping bool
 	// n mirrors len(conns) so the cron skips the mutex when nothing is cached.
 	n atomic.Int32
+	// dial replaces the TCP dialer in tests; nil dials with net.Dialer.
+	// mu guards it.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // get returns a connection to name, a cached one if there is one, else a new
-// one dialed to host:port within timeout. The caller must hand it back with
-// put or drop.
-func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*migrateConn, error) {
+// one dialed to host:port within timeout. Closing stop (the server's stop
+// signal) cancels the dial, so shutdown never waits for a connect to an
+// unresponsive address. The caller must hand the connection back with put
+// or drop.
+func (mc *migrateCache) get(stop <-chan struct{}, name, host, port string, timeout time.Duration) (*migrateConn, error) {
 	mc.mu.Lock()
-	if mc.closed {
+	if mc.closed || mc.stopping {
 		mc.mu.Unlock()
 		return nil, errMigrateStopped
 	}
@@ -76,8 +86,21 @@ func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*mi
 		c.lastUse = time.Now()
 		return c, nil
 	}
+	dial := mc.dial
 	mc.mu.Unlock()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout)
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: timeout}).DialContext
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, port))
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +110,7 @@ func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*mi
 	c := &migrateConn{name: name, conn: conn, r: bufio.NewReader(conn), lastDB: -1, lastUse: time.Now()}
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
-	if mc.closed {
+	if mc.closed || mc.stopping {
 		_ = conn.Close() // best-effort: shutting down
 		return nil, errMigrateStopped
 	}
@@ -156,14 +179,23 @@ func (mc *migrateCache) closeIdle(now time.Time) {
 }
 
 // interrupt closes the sockets of every in-flight MIGRATE, so each one fails
-// at once with an IOERR instead of waiting out its timeout. Shutdown calls it
-// while it waits for running commands; the commands drop the connections.
+// at once with an IOERR instead of waiting out its timeout, and makes get
+// refuse new connections until resume. Shutdown calls it while it waits for
+// running commands; the commands drop the connections.
 func (mc *migrateCache) interrupt() {
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
+	mc.stopping = true
 	for c := range mc.inUse {
 		_ = c.conn.Close() // best-effort: shutting down
 	}
+}
+
+// resume lets get hand out connections again after an aborted shutdown.
+func (mc *migrateCache) resume() {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	mc.stopping = false
 }
 
 // closeAll closes every connection, idle or in use, and refuses new ones;
@@ -307,8 +339,9 @@ type migrateKey struct {
 }
 
 // migrateRestores builds the RESTORE pipeline for keys, dropping from keys
-// those that expired since the lookup. Each value is encoded once, straight
-// into the pipeline buffer.
+// those that expired since the lookup. Each value is encoded once by
+// storage.EncodeValue into a temporary payload, which is then appended to the
+// pipeline buffer.
 func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []byte) {
 	nargs := 4
 	if replace {
@@ -451,7 +484,7 @@ func cmdMigrate(c *Ctx) {
 		var err error
 		// Connect first, as Redis does, so nothing is serialized for a
 		// target that cannot be reached.
-		conn, err = cache.get(name, host, migratePort(port), timeout)
+		conn, err = cache.get(c.server.stopSignal(), name, host, migratePort(port), timeout)
 		if err != nil {
 			c.Err("IOERR error or timeout connecting to the client")
 			return

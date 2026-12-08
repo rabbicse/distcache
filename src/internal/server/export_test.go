@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"io"
+	"net"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
@@ -43,6 +45,14 @@ func (s *Server) MigrateCached() int { return s.migrate.cachedCount() }
 // MigrateCloseIdle runs the cron's idle sweep of the MIGRATE connection cache
 // as if the time were now.
 func (s *Server) MigrateCloseIdle(now time.Time) { s.migrate.closeIdle(now) }
+
+// SetMigrateDial replaces the dialer MIGRATE uses for new target
+// connections. Call it before any MIGRATE runs.
+func (s *Server) SetMigrateDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	s.migrate.mu.Lock()
+	defer s.migrate.mu.Unlock()
+	s.migrate.dial = dial
+}
 
 // RedactArgs exposes redactArgs for its benchmark.
 func RedactArgs(cmd *Command, args [][]byte) [][]byte { return redactArgs(cmd, args) }

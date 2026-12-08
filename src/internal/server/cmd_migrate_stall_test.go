@@ -6,12 +6,15 @@
 package server_test
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,5 +343,88 @@ func TestMigrate_KeyspaceStats(t *testing.T) {
 		if !strings.Contains(info, want) {
 			t.Errorf("INFO stats lacks %q", strings.TrimSpace(want))
 		}
+	}
+}
+
+// blackholeAddr is a TEST-NET-1 address (RFC 5737); the dial stub below
+// stands in for a SYN that is never answered.
+const blackholeAddr = "192.0.2.1"
+
+// blackholeDial returns a dialer for MIGRATE that, for blackholeAddr, blocks
+// until its context is cancelled or wait passes, as a connect to a
+// blackholed address blocks until the timeout. Other addresses dial
+// normally. calls counts the blackhole dials.
+func blackholeDial(wait time.Duration, calls *atomic.Int32) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, _, _ := net.SplitHostPort(addr); host != blackholeAddr {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		calls.Add(1)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+			return nil, errors.New("connect timed out")
+		}
+	}
+}
+
+// TestMigrate_ShutdownCancelsDial shuts down while a MIGRATE is connecting
+// to a blackholed address with a long timeout: the dial is cancelled and
+// shutdown does not wait out the timeout.
+func TestMigrate_ShutdownCancelsDial(t *testing.T) {
+	srv, s, _, _, _ := migratePair(t, nil)
+	var calls atomic.Int32
+	srv.SetMigrateDial(blackholeDial(10*time.Second, &calls))
+	s.DoS("SET", "k", "v")
+	mig := asyncDo(t, s.Conn.RemoteAddr().String(), "MIGRATE", blackholeAddr, "6379", "k", "0", "10000")
+	waitFor(t, "MIGRATE to start dialing", func() bool { return calls.Load() == 1 })
+	start := time.Now()
+	if err := srv.Shutdown(false); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("Shutdown took %v with a MIGRATE dialing a blackholed address", took)
+	}
+	select {
+	case <-mig:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the MIGRATE client was not released")
+	}
+}
+
+// TestMigrate_ShutdownNoNewDial shuts down while one MIGRATE waits on a
+// silent target and a second one, on the same key, waits for the shard lock:
+// once the first is interrupted, the second must not dial at all.
+func TestMigrate_ShutdownNoNewDial(t *testing.T) {
+	srv, s, _, _, _ := migratePair(t, nil)
+	var calls atomic.Int32
+	srv.SetMigrateDial(blackholeDial(10*time.Second, &calls))
+	host, port, accepted := silentTarget(t)
+	addr := s.Conn.RemoteAddr().String()
+	s.DoS("SET", "k", "v")
+	first := asyncDo(t, addr, "MIGRATE", host, port, "k", "0", "10000")
+	waitFor(t, "first MIGRATE to connect", func() bool { return accepted() == 1 })
+	second := asyncDo(t, addr, "MIGRATE", blackholeAddr, "6379", "k", "0", "10000")
+	waitFor(t, "second MIGRATE to queue", func() bool {
+		return strings.Count(s.DoS("CLIENT", "LIST"), "cmd=migrate ") == 2
+	})
+	time.Sleep(50 * time.Millisecond) // let it reach the shard lock
+	start := time.Now()
+	if err := srv.Shutdown(false); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("Shutdown took %v", took)
+	}
+	for _, ch := range []<-chan timedReply{first, second} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a MIGRATE client was not released")
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("the queued MIGRATE dialed %d time(s) during shutdown", n)
 	}
 }

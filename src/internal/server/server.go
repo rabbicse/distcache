@@ -416,6 +416,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			if abortOnSaveErr {
 				s.execStopped.Store(false)
 				s.resetStopSignal()
+				s.migrate.resume()
 				return e
 			}
 			err = e
