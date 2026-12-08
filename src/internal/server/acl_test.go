@@ -354,6 +354,34 @@ func TestACLChannelRevocationKillsSubscribers(t *testing.T) {
 	}
 }
 
+// TestACLLogMaxLenTrimsOnNextEntry checks that lowering acllog-max-len
+// keeps the entries until the next one is added, as Redis trims only in
+// addACLLogEntry.
+func TestACLLogMaxLenTrimsOnNextEntry(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	admin := testutil.MustDial(t, addr)
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "u", "on", ">pw", "+get", "~a")
+	u := asUser(t, addr, "u", "pw")
+	for _, k := range []string{"b", "c", "d"} {
+		mustDo(t, u, "-NOPERM No permissions to access a key", "GET", k)
+	}
+	count := func() int {
+		v, err := admin.Do("ACL", "LOG")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(v.Elems)
+	}
+	mustDo(t, admin, "+OK", "CONFIG", "SET", "acllog-max-len", "1")
+	if n := count(); n != 3 {
+		t.Fatalf("ACL LOG after lowering the limit: %d entries, want 3", n)
+	}
+	mustDo(t, u, "-NOPERM No permissions to access a key", "GET", "e")
+	if n := count(); n != 1 {
+		t.Fatalf("ACL LOG after the next denial: %d entries, want 1", n)
+	}
+}
+
 // TestACLRevokedSession checks that an in-process session revoked by a
 // channel revocation reports it: Revoked, and ReadPush fails with
 // ErrSessionRevoked, as a network connection would be closed.

@@ -937,7 +937,7 @@ func (s *Server) aclApplyConfig(name string) {
 	switch name {
 	case "requirepass":
 		s.syncDefaultPassword()
-	case "acllog-max-len":
-		s.acl.log.Trim(int(min(s.cfg.ACLLogMaxLen.Load(), int64(^uint(0)>>1))))
+		// acllog-max-len needs nothing: like Redis, the log is trimmed to the
+		// new length when the next entry is added.
 	}
 }
