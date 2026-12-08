@@ -222,6 +222,97 @@ func (s *Stream) TrimHead(n int) {
 	}
 }
 
+// DeleteStrategy says how deleting or trimming stream entries treats the
+// consumer groups that still reference them (the KEEPREF, DELREF and ACKED
+// options of XADD, XTRIM, XDELEX and XACKDEL, Redis 8.2).
+type DeleteStrategy uint8
+
+const (
+	// KeepRef deletes entries and leaves pending-list references to them
+	// in place. It is the default and the behaviour before Redis 8.2.
+	KeepRef DeleteStrategy = iota
+	// DelRef deletes entries and removes them from every group's pending
+	// list.
+	DelRef
+	// Acked deletes only entries no consumer group still references (see
+	// EntryReferenced).
+	Acked
+)
+
+// String returns the option token for d, as Redis spells it.
+func (d DeleteStrategy) String() string {
+	switch d {
+	case DelRef:
+		return "DELREF"
+	case Acked:
+		return "ACKED"
+	}
+	return "KEEPREF"
+}
+
+// EntryReferenced reports whether a consumer group still references id:
+// some group has not been delivered it yet (its last-delivered ID is below
+// id) or it is pending in some group's PEL. It mirrors Redis's
+// streamEntryIsReferenced(), and costs one comparison and one map lookup per
+// group.
+func (s *Stream) EntryReferenced(id StreamID) bool {
+	for _, g := range s.Groups {
+		if g.LastID.Cmp(id) < 0 {
+			return true
+		}
+		if _, ok := g.PEL[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// DropReferences removes id from the pending list of every consumer group
+// (and of the consumer owning it), as Redis's streamCleanupEntryCGroupRefs()
+// does for DELREF.
+func (s *Stream) DropReferences(id StreamID) {
+	for _, g := range s.Groups {
+		g.RemovePending(id)
+	}
+}
+
+// TrimWithStrategy trims the stream from the head the way Redis's streamTrim()
+// does for an exact trim with the DelRef or Acked strategy: it walks entries
+// oldest first until stop reports true for an entry's ID and the current
+// length, deleting each one it passes. With Acked an entry a consumer group
+// still references (EntryReferenced) is kept and the walk goes on, so the
+// trim can leave holes; with DelRef each deleted entry is also removed from
+// every pending list. It returns the number of entries deleted. Like Redis's
+// trimming, and unlike Delete, it leaves MaxDeletedID unchanged.
+func (s *Stream) TrimWithStrategy(d DeleteStrategy, stop func(id StreamID, length int) bool) int {
+	n := len(s.Entries)
+	kept, removed, i := 0, 0, 0
+	for ; i < n; i++ {
+		e := &s.Entries[i]
+		if stop(e.ID, n-removed) {
+			break
+		}
+		if d == Acked && s.EntryReferenced(e.ID) {
+			s.Entries[kept] = *e
+			kept++
+			continue
+		}
+		if d == DelRef {
+			s.DropReferences(e.ID)
+		}
+		s.bytes -= entryBytes(e)
+		removed++
+	}
+	if removed == 0 {
+		return 0
+	}
+	rest := make([]StreamEntry, n-removed)
+	copy(rest, s.Entries[:kept])
+	copy(rest[kept:], s.Entries[i:])
+	s.Entries = rest
+	return removed
+}
+
 // RangeHasTombstones mirrors streamRangeHasTombstones().
 func (s *Stream) RangeHasTombstones(start, end *StreamID) bool {
 	if len(s.Entries) == 0 || s.MaxDeletedID.IsZero() {
