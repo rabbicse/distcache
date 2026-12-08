@@ -379,6 +379,21 @@ func aclCheck(u *acl.User, cmd *Command, args [][]byte) (acl.Result, int, *acl.C
 	return r, idx, ac
 }
 
+// hasFullReadAccess reports whether the client running c may read every key
+// through a selector that allows the command itself
+// (ACLUserCheckCmdWithUnrestrictedKeyAccess with CMD_KEY_ACCESS). A client
+// without perms (the default user, the master link, AOF loading) may.
+func (c *Ctx) hasFullReadAccess() bool {
+	if c.client == nil {
+		return true
+	}
+	u := c.client.perms.Load()
+	if u == nil {
+		return true
+	}
+	return u.CheckUnrestrictedKeys(aclCommandOf(c.Cmd, c.Args), c.Args, acl.PermRead)
+}
+
 // aclLogDenial counts a command denial and adds it to the ACL log
 // (addACLLogEntry): the object is the command's full name, or the key or
 // channel at fault.

@@ -265,6 +265,33 @@ func TestCheckSelectors(t *testing.T) {
 	}
 }
 
+func TestCheckUnrestrictedKeys(t *testing.T) {
+	env := testEnv(t)
+	sort := env.Table.Lookup("sort")
+	args := argv("sort", "l")
+	for _, tc := range []struct {
+		rules []string
+		want  bool
+	}{
+		{[]string{"on", "+sort", "~pub:*"}, false},
+		{[]string{"on", "+sort", "~*"}, true},
+		{[]string{"on", "+sort", "allkeys"}, true},
+		{[]string{"on", "+sort", "%R~*"}, true},
+		{[]string{"on", "+sort", "%W~*"}, false},
+		// The selector with every key must also allow the command.
+		{[]string{"on", "+sort", "~pub:*", "(~* +get)"}, false},
+		{[]string{"on", "+get", "~pub:*", "(~* +sort)"}, true},
+	} {
+		u := user(t, env, "u", tc.rules...)
+		if got := u.CheckUnrestrictedKeys(sort, args, PermRead); got != tc.want {
+			t.Errorf("%q: %v, want %v", tc.rules, got, tc.want)
+		}
+	}
+	if !NewDefaultUser(env).CheckUnrestrictedKeys(sort, args, PermRead) {
+		t.Error("the default user lacks unrestricted keys")
+	}
+}
+
 func TestErrorMessage(t *testing.T) {
 	env := testEnv(t)
 	get := env.Table.Lookup("get")

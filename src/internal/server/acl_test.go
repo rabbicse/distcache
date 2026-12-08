@@ -496,3 +496,45 @@ func TestACLMonitorAndSlowlogRedaction(t *testing.T) {
 		t.Fatalf("SLOWLOG = %s", got)
 	}
 }
+
+// TestACLSortPatterns checks that SORT and SORT_RO refuse BY and GET
+// patterns to a user without read access to every key (sort.c), at top
+// level, in MULTI and from a script, since the patterns name keys the key
+// spec does not.
+func TestACLSortPatterns(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	admin := testutil.MustDial(t, addr)
+	testutil.RunScript(t, admin, []testutil.Step{
+		testutil.S(":2", "RPUSH", "pub:list", "1", "2"),
+		testutil.S("+OK", "SET", "secret:1", "TOPSECRET"),
+		testutil.S("+OK", "SET", "w_1", "2"),
+		testutil.S("+OK", "ACL", "SETUSER", "eve", "on", ">pw", "~pub:*", "+sort", "+sort_ro", "+get",
+			"+multi", "+exec", "+eval"),
+		testutil.S("+OK", "ACL", "SETUSER", "all", "on", ">pw", "%R~*", "~pub:*", "+sort", "+sort_ro"),
+	})
+	const byErr = "-ERR BY option of SORT denied due to insufficient ACL permissions."
+	const getErr = "-ERR GET option of SORT denied due to insufficient ACL permissions."
+	eve := asUser(t, addr, "eve", "pw")
+	testutil.RunScript(t, eve, []testutil.Step{
+		testutil.S(getErr, "SORT", "pub:list", "BY", "nosort", "GET", "secret:*"),
+		testutil.S(getErr, "SORT_RO", "pub:list", "GET", "secret:*"),
+		testutil.S(getErr, "SORT_RO", "pub:list", "GET", "#"),
+		testutil.S(byErr, "SORT", "pub:list", "BY", "w_*"),
+		testutil.S(byErr, "SORT_RO", "pub:list", "BY", "w_*", "GET", "secret:*"),
+		// A constant BY pattern does not look up keys.
+		testutil.S(`*["1", "2"]`, "SORT", "pub:list", "BY", "nosort"),
+		testutil.S(`*["1", "2"]`, "SORT_RO", "pub:list"),
+		testutil.S("+OK", "MULTI"),
+		testutil.S("+QUEUED", "SORT_RO", "pub:list", "GET", "secret:*"),
+		testutil.S("*["+getErr+"]", "EXEC"),
+	})
+	got := eve.DoS("EVAL", "return redis.call('sort_ro', KEYS[1], 'GET', 'secret:*')", "1", "pub:list")
+	if !strings.Contains(got, "GET option of SORT denied due to insufficient ACL permissions.") {
+		t.Fatalf("EVAL SORT_RO GET = %s", got)
+	}
+	// Read access to every key through %R~* allows the patterns.
+	all := asUser(t, addr, "all", "pw")
+	mustDo(t, all, `*["TOPSECRET", (nil)]`, "SORT_RO", "pub:list", "GET", "secret:*")
+	// The denial is a plain error, not an ACL LOG entry, as in Redis.
+	mustDo(t, admin, "*[]", "ACL", "LOG")
+}

@@ -154,3 +154,52 @@ func ErrorMessage(r Result, user string, cmd *Command, arg string, verbose bool)
 	}
 	return ""
 }
+
+// CheckUnrestrictedKeys reports whether u may run cmd with args and, through
+// the same selector, has perm access to every key in the keyspace
+// (ACLUserCheckCmdWithUnrestrictedKeyAccess). SORT asks it before it
+// follows BY and GET patterns, whose keys the command's key spec does not
+// name.
+func (u *User) CheckUnrestrictedKeys(cmd *Command, args [][]byte, perm uint8) bool {
+	if u.open {
+		return true
+	}
+	var keyBuf [4]KeyRef
+	var keys []KeyRef
+	keysDone := false
+	for _, s := range u.selectors {
+		if !s.unrestrictedKeys(perm) {
+			continue
+		}
+		r, _ := s.checkCommand(cmd, args)
+		if r == OK && s.flags&selAllKeys == 0 && cmd.hasKeys {
+			if !keysDone {
+				keys = cmd.Keys(args, keyBuf[:0])
+				keysDone = true
+			}
+			r, _ = s.checkKeys(args, keys)
+		}
+		if r == OK {
+			r, _ = s.checkChannels(cmd, args)
+		}
+		if r == OK {
+			return true
+		}
+	}
+	return false
+}
+
+// unrestrictedKeys reports whether the selector grants perm on every key:
+// allkeys, or a "*" pattern with that access
+// (ACLSelectorHasUnrestrictedKeyAccess).
+func (s *Selector) unrestrictedKeys(perm uint8) bool {
+	if s.flags&selAllKeys != 0 {
+		return true
+	}
+	for _, p := range s.patterns {
+		if p.Perm&perm == perm && p.Pattern == "*" {
+			return true
+		}
+	}
+	return false
+}
