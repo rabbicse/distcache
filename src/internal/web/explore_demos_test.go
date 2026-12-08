@@ -11,7 +11,7 @@ import (
 
 // kindConsoleAllowed names the keyspace entries that are handed to the
 // Console instead of running as demos.
-var kindConsoleAllowed = map[string]bool{"MOVE": true, "SWAPDB": true, "FLUSHDB": true, "FLUSHALL": true}
+var kindConsoleAllowed = map[string]bool{"MOVE": true, "SWAPDB": true, "FLUSHDB": true, "FLUSHALL": true, "MIGRATE": true}
 
 // scriptingCards names the scripting administration entries that are
 // reference cards instead of demos.
