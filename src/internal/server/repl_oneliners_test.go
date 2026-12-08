@@ -5,8 +5,10 @@ package server_test
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"testing"
@@ -15,6 +17,15 @@ import (
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
+
+// wedged reports a wedged server and exits the test binary: the server's
+// shutdown would wait on the wedged link too, so a t.Fatal would hang the
+// package until its timeout instead of failing.
+func wedged(t *testing.T, format string, args ...any) {
+	t.Helper()
+	fmt.Fprintf(os.Stderr, "FAIL %s: "+format+"\n", append([]any{t.Name()}, args...)...)
+	os.Exit(1)
+}
 
 // doWithin runs c.DoS(args...) and fails if it does not return within d.
 func doWithin(t *testing.T, d time.Duration, c *testutil.Client, args ...string) string {
@@ -25,7 +36,7 @@ func doWithin(t *testing.T, d time.Duration, c *testutil.Client, args ...string)
 	case got := <-ch:
 		return got
 	case <-time.After(d):
-		t.Fatalf("%v did not return within %v (deadlock)", args, d)
+		wedged(t, "%v did not return within %v (deadlock)", args, d)
 		return ""
 	}
 }
@@ -44,7 +55,14 @@ func TestReplicaofOnMasterLinkDoesNotWedge(t *testing.T) {
 		_, _ = io.Copy(io.Discard, br)
 	})
 	replicaOf(t, c, fm.addr)
-	time.Sleep(500 * time.Millisecond) // let the master's REPLICAOF arrive
+	// The master's REPLICAOF NO ONE must run on the replica (role master).
+	deadline := time.Now().Add(5 * time.Second)
+	for infoStr(t, c, "replication", "role") != "master" {
+		if time.Now().After(deadline) {
+			wedged(t, "the master's REPLICAOF NO ONE never promoted the replica")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := doWithin(t, 3*time.Second, c, "PING"); got != "+PONG" {
 		t.Fatalf("PING: got %s", got)
 	}
@@ -82,3 +100,4 @@ func TestConcurrentReplicaofNoOnePromotesOnce(t *testing.T) {
 		t.Fatalf("master_replid2 %s, want the former master's %s (promoted twice)", got, id)
 	}
 }
+
