@@ -1,0 +1,716 @@
+// ACL users on the server (Redis 8.4 acl.c): the user registry, the
+// permissions each connection carries, the check on the command path, the
+// ACL log, and loading users from the configuration and the aclfile.
+//
+// A connection holds two atomic pointers: userRef, the user it is
+// authenticated as, and perms, that user's rules, or nil when the user may run
+// everything (allcommands, allkeys and allchannels in its root selector). The
+// command path loads perms and only calls into the acl package when it is not
+// nil, so the default user costs one load and one predictable branch per
+// command. ACL SETUSER, DELUSER and LOAD publish new users and update the
+// perms of every affected connection while holding aclState.mu for writing;
+// AUTH, HELLO AUTH and RESET read the registry under the read lock, so a
+// connection never keeps permissions older than the last change.
+//
+// Lock order: configSetMu, then aclState.mu, then clientsMu or the pub/sub
+// hub's lock. Nothing that holds a shard lock takes aclState.mu.
+
+package server
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/resp"
+)
+
+// aclHandle is one entry of the user registry. Connections point at the
+// handle, so ACL SETUSER can replace the user it holds while the connections
+// stay attached to the same name.
+type aclHandle struct {
+	name string
+	user atomic.Pointer[acl.User]
+}
+
+// aclState is the user registry and the ACL counters of a server.
+type aclState struct {
+	// mu guards users, def's replacement and derived, and serialises every
+	// change of a connection's perms with the change of its user.
+	mu    sync.RWMutex
+	table *acl.Table
+	users map[string]*aclHandle
+	def   *aclHandle
+	// derived holds, by user name, the ACL LIST form of the users the
+	// server built from a configured password (requirepass for default,
+	// DISTCACHE_USERNAME). CONFIG REWRITE leaves such a user out while it is
+	// unchanged, so a secret from the environment, a secret file or
+	// generation never lands in the config file.
+	derived map[string]string
+	log     acl.Log
+	// authRequired is set while the default user is off or has a password,
+	// so a new connection must authenticate (Redis's authRequired).
+	authRequired atomic.Bool
+	// defaultNoPass is the default user's nopass flag, which protected
+	// mode and the one-argument AUTH look at.
+	defaultNoPass atomic.Bool
+	// Denials by reason (acl_access_denied_*). Like Redis they survive
+	// CONFIG RESETSTAT. Failed AUTH is Server.aclDeniedAuth.
+	deniedCmd, deniedKey, deniedChannel atomic.Int64
+	// denyAll is the perms of a connection whose user was deleted or lost a
+	// channel it subscribed to: nothing but the no_auth commands, until the
+	// connection closes.
+	denyAll *acl.User
+}
+
+// errACLOpen refuses a change that would let other hosts connect as the
+// default user without a password (DistCache's startup rule, which Redis
+// does not have).
+const errACLOpen = "ERR this change would let clients from other hosts connect as the default user without a " +
+	"password; set allow-no-auth yes at startup, enable protected mode or bind to loopback to allow it"
+
+// aclEnv returns what user rules are applied against.
+func (s *Server) aclEnv() acl.Env {
+	return acl.Env{Table: s.acl.table, AllChannels: s.cfg.ACLPubsubAllChannels.Load()}
+}
+
+// permsOf returns what a connection authenticated as u stores in perms: nil
+// for a user no check can deny, else u.
+func permsOf(u *acl.User) *acl.User {
+	if u.Unrestricted() {
+		return nil
+	}
+	return u
+}
+
+// buildACL builds the ACL command table from the command specs, every one
+// under its original name (a renamed command keeps its ACL identity, and
+// one renamed away is still known to ACL rules and ACL CAT), and creates the
+// default user. Commands Redis 8.4 does not have get categories and key
+// specs derived from their flags and key positions.
+func (s *Server) buildACL(specs []commandSpec) {
+	sorted := append([]commandSpec(nil), specs...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].name < sorted[j].name })
+	t := acl.NewTable()
+	byName := map[string]*acl.Command{}
+	for _, sp := range sorted {
+		if byName[sp.name] != nil {
+			continue
+		}
+		def, fallback := aclDef(sp)
+		byName[sp.name] = t.Add(sp.name, def, fallback)
+	}
+	for _, cmd := range s.commands {
+		cmd.acl = byName[cmd.Name]
+	}
+	st := &aclState{table: t, users: map[string]*aclHandle{}, derived: map[string]string{}}
+	s.acl = st
+	env := s.aclEnv()
+	st.denyAll = acl.NewUser(env, "default")
+	st.def = &aclHandle{name: "default"}
+	st.users["default"] = st.def
+	s.aclPublishLocked(st.def, acl.NewDefaultUser(env), nil)
+	if s.cfg.Username() == "" {
+		s.syncDefaultPasswordLocked()
+	} else {
+		s.disableDefaultUserLocked()
+	}
+}
+
+// aclDef describes a command Redis 8.4 does not have: implicit categories
+// from its flags (Redis's setImplicitACLCategories) plus its group when that
+// names a category, and a range key spec from its key positions, or the
+// KeysFunc for movable keys. Writes need write access to their keys, other
+// commands read access.
+func aclDef(sp commandSpec) (acl.Def, func([][]byte) []int) {
+	f := parseFlags(sp.flags)
+	cats := acl.CategoryByName(sp.group)
+	if f&FlagWrite != 0 {
+		cats |= acl.CatWrite
+	}
+	if f&FlagReadonly != 0 && sp.group != "scripting" {
+		cats |= acl.CatRead
+	}
+	if f&FlagAdmin != 0 {
+		cats |= acl.CatAdmin | acl.CatDangerous
+	}
+	if f&FlagPubSub != 0 {
+		cats |= acl.CatPubSub
+	}
+	if f&FlagFast != 0 {
+		cats |= acl.CatFast
+	} else {
+		cats |= acl.CatSlow
+	}
+	if f&FlagBlocking != 0 {
+		cats |= acl.CatBlocking
+	}
+	def := acl.Def{Arity: sp.arity, Categories: cats, NoAuth: f&FlagNoAuth != 0}
+	keyFlags := acl.KeyRO | acl.KeyAccess
+	if f&FlagWrite != 0 {
+		keyFlags = acl.KeyRW | acl.KeyAccess | acl.KeyUpdate
+	}
+	tmp := &Command{First: sp.first, Last: sp.last, Step: sp.step, Keys: sp.keys}
+	fallback := func(args [][]byte) []int {
+		pos, _ := tmp.KeyPositions(args)
+		return pos
+	}
+	switch {
+	case sp.keys != nil:
+		def.MovableKeys = true
+		def.FallbackFlags = keyFlags
+	case sp.first > 0:
+		last := sp.last
+		if last >= 0 {
+			last -= sp.first
+		}
+		def.KeySpecs = []acl.KeySpec{{Flags: keyFlags, BeginIndex: sp.first, Find: acl.FindRange,
+			LastKey: last, KeyStep: sp.step}}
+	}
+	return def, fallback
+}
+
+// aclPublishLocked makes nu the user of h and brings every connection
+// authenticated as h up to date. When nu lost channels that h's user had, the
+// subscribers that are no longer allowed are disconnected, as Redis's
+// ACLKillPubsubClientsIfNeeded does. current is the connection running the
+// change (it is closed after its reply), or nil. The caller holds s.acl.mu
+// for writing.
+func (s *Server) aclPublishLocked(h *aclHandle, nu *acl.User, current *Client) {
+	prev := h.user.Load()
+	h.user.Store(nu)
+	if h == s.acl.def {
+		s.acl.authRequired.Store(!nu.NoPass() || !nu.Enabled())
+		s.acl.defaultNoPass.Store(nu.NoPass())
+	}
+	p := permsOf(nu)
+	s.forEachClient(func(c *Client) {
+		if c.userRef.Load() == h && !c.revoked.Load() {
+			c.perms.Store(p)
+		}
+	})
+	if prev == nil {
+		return
+	}
+	if allowed, revoked := acl.ChannelsRevoked(nu, prev); revoked {
+		s.killSubscribersLocked(map[*aclHandle][]string{h: allowed}, current)
+	}
+}
+
+// forEachClient calls fn for every network connection and in-process
+// session.
+func (s *Server) forEachClient(fn func(c *Client)) {
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	for _, c := range s.clients {
+		fn(c)
+	}
+	for c := range s.sessions {
+		fn(c)
+	}
+}
+
+// killSubscribersLocked disconnects the subscribers authenticated as a
+// handle in allowed whose channels or patterns are not all permitted by that
+// handle's channel list (ACLShouldKillPubsubClient). The caller holds
+// s.acl.mu for writing.
+func (s *Server) killSubscribersLocked(allowed map[*aclHandle][]string, current *Client) {
+	victims := map[*Client]bool{}
+	h := s.pubsub
+	h.mu.RLock()
+	scan := func(m map[string]map[*Client]struct{}, isPattern bool) {
+		for name, set := range m {
+			for c := range set {
+				list, ok := allowed[c.userRef.Load()]
+				if ok && !victims[c] && !acl.ChannelAllowedByList(list, name, isPattern) {
+					victims[c] = true
+				}
+			}
+		}
+	}
+	scan(h.channels, false)
+	scan(h.patterns, true)
+	scan(h.shard, false)
+	h.mu.RUnlock()
+	for c := range victims {
+		s.revokeClient(c, current)
+	}
+}
+
+// revokeClient deauthenticates c and closes it, as Redis's
+// deauthenticateAndCloseClient: it becomes the default user without any
+// permission, and closes after its reply when it is the connection running
+// the change, at once otherwise. The caller holds s.acl.mu for writing.
+func (s *Server) revokeClient(c, current *Client) {
+	c.revoked.Store(true)
+	c.perms.Store(s.acl.denyAll)
+	c.userRef.Store(s.acl.def)
+	if c == current {
+		c.closeAfterReply = true
+		return
+	}
+	if c.conn != nil {
+		_ = c.conn.Close() // best-effort: the client loop ends on the read error
+	}
+}
+
+// attachDefault makes c a connection of the default user: authenticated
+// unless the default user requires a password. It holds the read lock
+// so a concurrent change of the default user cannot be missed; register,
+// when not nil, adds c to the client list inside the same critical section.
+func (s *Server) attachDefault(c *Client, register func()) {
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	c.userRef.Store(s.acl.def)
+	c.perms.Store(permsOf(s.acl.def.user.Load()))
+	if register != nil {
+		register()
+	}
+}
+
+// resetAuth is RESET's clientSetDefaultAuth: the default user, authenticated
+// only when it needs no password. A revoked connection stays revoked.
+func (s *Server) resetAuth(c *Client) {
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	c.authed = !s.acl.authRequired.Load()
+	if c.revoked.Load() {
+		return
+	}
+	c.userRef.Store(s.acl.def)
+	c.perms.Store(permsOf(s.acl.def.user.Load()))
+}
+
+// authenticate checks name and pass and, when they match an enabled user,
+// makes c a connection of that user (checkPasswordBasedAuth). The hash is
+// computed for unknown users too, so the reply time does not tell which
+// users exist.
+func (s *Server) authenticate(c *Client, name, pass string) bool {
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	h := s.acl.users[name]
+	if h == nil || c.revoked.Load() {
+		_ = acl.HashPassword(pass)
+		return false
+	}
+	u := h.user.Load()
+	if !u.CheckPassword(pass) {
+		return false
+	}
+	c.userRef.Store(h)
+	c.perms.Store(permsOf(u))
+	c.authed = true
+	return true
+}
+
+// authDenied records a failed AUTH or HELLO AUTH: the AUTH throttle, the
+// acl_access_denied_auth counter and an ACL LOG entry whose object is the
+// command name as the client sent it.
+func (s *Server) authDenied(c *Ctx, user string) {
+	s.authFailed(c.client, user)
+	ctxKind := acl.CtxToplevel
+	if c.inMulti {
+		ctxKind = acl.CtxMulti
+	}
+	s.aclLog(c.client, acl.DeniedAuth, ctxKind, string(c.Args[0]), user)
+}
+
+// userName returns the name of the user c is authenticated as.
+func (c *Client) userName() string {
+	if h := c.userRef.Load(); h != nil {
+		return h.name
+	}
+	return "default"
+}
+
+// aclDenied runs the permission check of processCommand for a connection
+// with restricted perms u. On a denial it logs it, answers NOPERM, flags an
+// open transaction and returns true. A command refused inside MULTI for
+// no_multi is left to that check, which Redis runs first.
+func (s *Server) aclDenied(c *Client, u *acl.User, cmd *Command, args [][]byte, w *resp.Writer) bool {
+	if c.multi != nil && cmd.Has(FlagNoMulti) && !cmd.Has(FlagTxControl) {
+		return false
+	}
+	ac := aclCommandOf(cmd, args)
+	r, idx := u.Check(ac, args)
+	if r == acl.OK {
+		return false
+	}
+	ctxKind := acl.CtxToplevel
+	if c.multi != nil {
+		ctxKind = acl.CtxMulti
+	}
+	s.aclLogDenial(c, r, ctxKind, ac, args, idx, u.Name())
+	s.stats.errorReplies.Add(1)
+	cmd.Rejected.Add(1)
+	w.WriteError("NOPERM " + acl.ErrorMessage(r, u.Name(), ac, string(args[idx]), false))
+	if c.multi != nil {
+		c.multi.dirty = true
+	}
+	return true
+}
+
+// aclCommandOf returns the ACL view of what args invoke: the subcommand of a
+// container command, or the command itself. An unknown subcommand is checked
+// as its container command (Redis rejects it before the ACL check; here the
+// handler does, so the stricter container rule applies first).
+func aclCommandOf(cmd *Command, args [][]byte) *acl.Command {
+	if r := cmd.acl.Resolve(args); r != nil {
+		return r
+	}
+	return cmd.acl
+}
+
+// aclCheck reports the denial of cmd for perms u (nil allows everything),
+// with the argument index at fault.
+func aclCheck(u *acl.User, cmd *Command, args [][]byte) (acl.Result, int, *acl.Command) {
+	if u == nil {
+		return acl.OK, 0, nil
+	}
+	ac := aclCommandOf(cmd, args)
+	r, idx := u.Check(ac, args)
+	return r, idx, ac
+}
+
+// aclLogDenial counts a command denial and adds it to the ACL log
+// (addACLLogEntry): the object is the command's full name, or the key or
+// channel at fault.
+func (s *Server) aclLogDenial(c *Client, r acl.Result, ctxKind int, ac *acl.Command, args [][]byte, idx int, user string) {
+	object := ac.FullName
+	switch r {
+	case acl.DeniedKey:
+		s.acl.deniedKey.Add(1)
+		object = string(args[idx])
+	case acl.DeniedChannel:
+		s.acl.deniedChannel.Add(1)
+		object = string(args[idx])
+	default:
+		s.acl.deniedCmd.Add(1)
+	}
+	s.aclLog(c, r, ctxKind, object, user)
+}
+
+// aclLog adds an entry to the ACL log, with the client's CLIENT LIST line.
+func (s *Server) aclLog(c *Client, r acl.Result, ctxKind int, object, user string) {
+	limit := s.cfg.ACLLogMaxLen.Load()
+	info := ""
+	if limit > 0 && c != nil {
+		info = c.info()
+	}
+	s.acl.log.Add(r, ctxKind, object, user, info, time.Now().UnixMilli(), int(min(limit, int64(^uint(0)>>1))))
+}
+
+// syncDefaultPasswordLocked applies requirepass to the default user, as
+// Redis's ACLUpdateDefaultUserPassword: resetpass, then the password, or
+// nopass when there is none. The caller holds s.acl.mu for writing (or runs
+// before the server is shared).
+func (s *Server) syncDefaultPasswordLocked() {
+	rules := []string{"resetpass", "nopass"}
+	if pw := s.cfg.RequirePass(); pw != "" {
+		rules = []string{"resetpass", ">" + pw}
+	}
+	nu, err := s.acl.def.user.Load().ApplyRules(s.aclEnv(), rules)
+	if err != nil {
+		return // resetpass, nopass and >pw never fail
+	}
+	s.aclPublishLocked(s.acl.def, nu, nil)
+	if s.aclDefaultIsBuiltin(nu) {
+		s.acl.derived["default"] = nu.Describe()
+	}
+}
+
+// aclDefaultIsBuiltin reports whether u is the built-in default user with
+// at most a password changed: then CONFIG REWRITE can leave it out, since
+// requirepass recreates it.
+func (s *Server) aclDefaultIsBuiltin(u *acl.User) bool {
+	b := acl.NewDefaultUser(s.aclEnv())
+	nb, err := b.ApplyRules(s.aclEnv(), []string{"resetpass"})
+	if err != nil {
+		return false
+	}
+	nu, err := u.ApplyRules(s.aclEnv(), []string{"resetpass"})
+	return err == nil && nu.Describe() == nb.Describe()
+}
+
+// syncDefaultPassword is syncDefaultPasswordLocked for CONFIG SET
+// requirepass and the generated password.
+func (s *Server) syncDefaultPassword() {
+	s.acl.mu.Lock()
+	defer s.acl.mu.Unlock()
+	s.syncDefaultPasswordLocked()
+}
+
+// disableDefaultUserLocked turns the default user off without a password,
+// keeping its permissions for in-process sessions (the web console), when
+// DISTCACHE_USERNAME gives the configured password to a named user.
+func (s *Server) disableDefaultUserLocked() {
+	nu, err := s.acl.def.user.Load().ApplyRules(s.aclEnv(), []string{"off", "resetpass"})
+	if err != nil {
+		return
+	}
+	s.aclPublishLocked(s.acl.def, nu, nil)
+	s.acl.derived["default"] = nu.Describe()
+}
+
+// loadACLAtStartup loads the "user" directives and the aclfile
+// (ACLLoadUsersAtStartup), then the user DISTCACHE_USERNAME names. Start
+// calls it before prepareAuth, so the startup password rule sees the final
+// default user.
+func (s *Server) loadACLAtStartup() error {
+	directives := s.cfg.UserDirectives()
+	file := s.cfg.ACLFile()
+	if file != "" && len(directives) > 0 {
+		return errors.New("Configuring Redis with users defined in redis.conf and at the same setting an ACL file " +
+			"path is invalid. This setup is very likely to lead to configuration errors and security holes, please " +
+			"define either an ACL file or declare users directly in your redis.conf, but not both.")
+	}
+	s.acl.mu.Lock()
+	defer s.acl.mu.Unlock()
+	env := s.aclEnv()
+	for _, d := range directives {
+		name, rules := d[0], d[1:]
+		if acl.HasSpaces(name) {
+			return errors.New("Spaces not allowed in ACL usernames")
+		}
+		u, err := acl.FromConfig(env, name, rules)
+		if err != nil {
+			return errors.New(redactRuleError(err.Error()))
+		}
+		if !u.Enabled() {
+			s.log.Info(fmt.Sprintf("The user '%s' is disabled (there is no 'on' modifier in the user description). "+
+				"Make sure this is not a configuration error.", name))
+		}
+		s.aclSetLocked(name, u, nil)
+		delete(s.acl.derived, name)
+	}
+	if file != "" {
+		if errs := s.aclLoadFileLocked(nil); errs != "" {
+			return errors.New("Aborting startup because of ACL errors: " + errs)
+		}
+	}
+	if name := s.cfg.Username(); name != "" {
+		pw := s.cfg.RequirePass()
+		if pw == "" {
+			return fmt.Errorf("DISTCACHE_USERNAME=%s needs a password: set DISTCACHE_PASSWORD, DISTCACHE_PASSWORD_FILE "+
+				"or requirepass-file", name)
+		}
+		if s.acl.users[name] == nil {
+			u, err := acl.NewUser(env, name).ApplyRules(env, []string{"on", ">" + pw, "~*", "&*", "+@all"})
+			if err != nil {
+				return err
+			}
+			s.aclSetLocked(name, u, nil)
+			s.acl.derived[name] = u.Describe()
+		} else {
+			s.log.Warn(fmt.Sprintf("DISTCACHE_USERNAME names user '%s', which the configuration defines; "+
+				"the configured password is not given to it", name))
+		}
+	}
+	return nil
+}
+
+// redactRuleError hides the password in an error that quotes a rule
+// starting with '>' or '<' (only possible for a rule that failed to apply).
+func redactRuleError(msg string) string {
+	for _, mark := range []string{"rule '>", "rule '<", "modifier '>", "modifier '<", "operation '>", "operation '<"} {
+		if i := strings.Index(msg, mark); i >= 0 {
+			start := i + len(mark) - 1
+			if end := strings.Index(msg[start:], "'"); end >= 0 {
+				msg = msg[:start] + "(redacted)" + msg[start+end:]
+			}
+		}
+	}
+	return msg
+}
+
+// aclSetLocked makes u the user called name, creating its handle when new.
+// The caller holds s.acl.mu for writing.
+func (s *Server) aclSetLocked(name string, u *acl.User, current *Client) {
+	h := s.acl.users[name]
+	if h == nil {
+		h = &aclHandle{name: name}
+		s.acl.users[name] = h
+	}
+	s.aclPublishLocked(h, u, current)
+}
+
+// aclFilePath returns the aclfile path, relative to dir when not absolute.
+func (s *Server) aclFilePath() string {
+	f := s.cfg.ACLFile()
+	if f == "" || filepath.IsAbs(f) {
+		return f
+	}
+	return filepath.Join(s.cfg.Dir, f)
+}
+
+// aclLoadFileLocked replaces every user with the aclfile's, all or nothing
+// (ACLLoadFromFile). The default user keeps its identity; when the file has
+// none it becomes the built-in default with requirepass applied (Redis
+// drops requirepass here; DistCache keeps the configured password). The
+// connections of users that still exist move to the new definitions, and
+// lose their connection if a channel they subscribe to is no longer allowed;
+// the connections of removed users are closed. It returns Redis's error text,
+// or "". The caller holds s.acl.mu for writing.
+func (s *Server) aclLoadFileLocked(current *Client) string {
+	env := s.aclEnv()
+	users, err := acl.LoadFile(env, s.aclFilePath(), s.cfg.ACLFile())
+	if err != nil {
+		return redactRuleError(err.Error())
+	}
+	var def *acl.User
+	next := map[string]*acl.User{}
+	for _, u := range users {
+		next[u.Name()] = u
+		if u.Name() == "default" {
+			def = u
+		}
+	}
+	derivedDefault := false
+	if def == nil {
+		def = acl.NewDefaultUser(env)
+		if pw := s.cfg.RequirePass(); pw != "" {
+			def, _ = def.ApplyRules(env, []string{"resetpass", ">" + pw})
+		}
+		next["default"] = def
+		derivedDefault = true
+	}
+	if current != nil && s.wouldOpen(func(v *authView) { v.hasPassword = !(def.Enabled() && def.NoPass()) }) {
+		return strings.TrimPrefix(errACLOpen, "ERR ")
+	}
+	old := s.acl.users
+	prevUsers := map[*aclHandle]*acl.User{}
+	newUsers := map[string]*aclHandle{"default": s.acl.def}
+	for name := range next {
+		if name == "default" {
+			continue
+		}
+		if h := old[name]; h != nil {
+			newUsers[name] = h
+		} else {
+			newUsers[name] = &aclHandle{name: name}
+		}
+	}
+	for _, h := range newUsers {
+		prevUsers[h] = h.user.Load()
+	}
+	s.acl.users = newUsers
+	clear(s.acl.derived)
+	if derivedDefault && s.cfg.Username() == "" {
+		s.acl.derived["default"] = def.Describe()
+	}
+	allowed := map[*aclHandle][]string{}
+	for name, h := range newUsers {
+		nu := next[name]
+		h.user.Store(nu)
+		if prev := prevUsers[h]; prev != nil {
+			if list, revoked := acl.ChannelsRevoked(nu, prev); revoked {
+				allowed[h] = list
+			}
+		}
+	}
+	d := s.acl.def.user.Load()
+	s.acl.authRequired.Store(!d.NoPass() || !d.Enabled())
+	s.acl.defaultNoPass.Store(d.NoPass())
+	var removed []*Client
+	s.forEachClient(func(c *Client) {
+		h := c.userRef.Load()
+		if h == nil || c.revoked.Load() {
+			return
+		}
+		if newUsers[h.name] != h {
+			removed = append(removed, c)
+			return
+		}
+		c.perms.Store(permsOf(h.user.Load()))
+	})
+	for _, c := range removed {
+		s.revokeClient(c, current)
+	}
+	if len(allowed) > 0 {
+		s.killSubscribersLocked(allowed, current)
+	}
+	return ""
+}
+
+// aclUsersLocked returns every user, sorted by name. The caller holds
+// s.acl.mu.
+func (s *Server) aclUsersLocked() []*acl.User {
+	names := make([]string, 0, len(s.acl.users))
+	for n := range s.acl.users {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]*acl.User, len(names))
+	for i, n := range names {
+		out[i] = s.acl.users[n].user.Load()
+	}
+	return out
+}
+
+// aclSaveFile writes every user to the aclfile (ACLSaveToFile): a temp file
+// in the same directory, synced, then renamed over the old one, so a crash
+// leaves either file complete. The mode is 0600, since the file holds
+// password hashes (Redis uses 0644 less the umask).
+func (s *Server) aclSaveFile() error {
+	s.acl.mu.RLock()
+	data := acl.FileContents(s.aclUsersLocked())
+	s.acl.mu.RUnlock()
+	path := s.aclFilePath()
+	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, secretFileMode)
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString(data)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp) // best-effort: cleanup after failure
+		return werr
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// aclRewriteUsers gives CONFIG REWRITE the "user" lines: every user except
+// those the server derived from a configured password and that are
+// unchanged; none (and the file's user lines dropped) when an aclfile holds
+// the users, as Redis's rewriteConfigUserOption.
+func (s *Server) aclRewriteUsers() ([]string, bool) {
+	if s.cfg.ACLFile() != "" {
+		return nil, false
+	}
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	var lines []string
+	for _, u := range s.aclUsersLocked() {
+		if d, ok := s.acl.derived[u.Name()]; ok && d == u.Describe() {
+			continue
+		}
+		lines = append(lines, "user "+u.Name()+" "+u.Describe())
+	}
+	return lines, true
+}
+
+// aclApplyConfig handles CONFIG SET of the ACL-related parameters.
+func (s *Server) aclApplyConfig(name string) {
+	switch name {
+	case "requirepass":
+		s.syncDefaultPassword()
+	case "acllog-max-len":
+		s.acl.log.Trim(int(min(s.cfg.ACLLogMaxLen.Load(), int64(^uint(0)>>1))))
+	}
+}

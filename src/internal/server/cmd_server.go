@@ -3,8 +3,6 @@
 package server
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -69,22 +67,8 @@ func cmdReset(c *Ctx) {
 	cl.replyMode = replyOn
 	cl.noEvict = false
 	cl.noTouch = false
-	cl.authed = !c.server.cfg.RequirePassSet.Load()
+	c.server.resetAuth(cl)
 	c.W.WriteSimple("RESET")
-}
-
-func (s *Server) checkPassword(user, pass string) bool {
-	if user != "default" {
-		return false
-	}
-	rp := s.cfg.RequirePass()
-	if rp == "" {
-		return true
-	}
-	// Compare digests in constant time, so the reply time reveals neither how
-	// much of the password matched nor its length.
-	want, got := sha256.Sum256([]byte(rp)), sha256.Sum256([]byte(pass))
-	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
 }
 
 // cmdAuth is AUTH [username] password. A wrong password is counted in INFO
@@ -98,17 +82,15 @@ func cmdAuth(c *Ctx) {
 	if len(c.Args) == 3 {
 		user, pass = c.Arg(1), c.Arg(2)
 	}
-	if len(c.Args) == 2 && !c.server.cfg.RequirePassSet.Load() {
+	if len(c.Args) == 2 && c.server.acl.defaultNoPass.Load() {
 		c.Err("ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?")
 		return
 	}
-	if !c.server.checkPassword(user, pass) {
-		c.server.authFailed(c.client, user)
+	if !c.server.authenticate(c.client, user, pass) {
+		c.server.authDenied(c, user)
 		c.Err("WRONGPASS invalid username-password pair or user is disabled.")
 		return
 	}
-	c.client.authed = true
-	c.client.user = user
 	c.W.WriteOK()
 }
 
@@ -137,13 +119,11 @@ func cmdHello(c *Ctx) {
 		left := len(c.Args) - i - 1
 		switch {
 		case c.Is(i, "auth") && left >= 2:
-			if !c.server.checkPassword(c.Arg(i+1), c.Arg(i+2)) {
-				c.server.authFailed(cl, c.Arg(i+1))
+			if !c.server.authenticate(cl, c.Arg(i+1), c.Arg(i+2)) {
+				c.server.authDenied(c, c.Arg(i+1))
 				c.Err("WRONGPASS invalid username-password pair or user is disabled.")
 				return
 			}
-			cl.authed = true
-			cl.user = c.Arg(i + 1)
 			i += 2
 		case c.Is(i, "setname") && left >= 1:
 			if !validClientName(c.Args[i+1]) {
@@ -158,7 +138,7 @@ func cmdHello(c *Ctx) {
 			return
 		}
 	}
-	if !cl.authed {
+	if !cl.authed && c.server.acl.authRequired.Load() {
 		c.Err("NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time")
 		return
 	}
@@ -473,7 +453,8 @@ func clientKill(c *Ctx) {
 		return
 	}
 	var id int64
-	var addr, laddr, typ, user string
+	var addr, laddr, typ string
+	var user *aclHandle
 	var maxAge int64
 	skipme := true
 	for i := 2; i < len(c.Args); i += 2 {
@@ -501,7 +482,10 @@ func clientKill(c *Ctx) {
 				return
 			}
 		case "user":
-			user = v
+			if user = s.aclHandle(v); user == nil {
+				c.Err("ERR No such user '" + v + "'")
+				return
+			}
 		case "skipme":
 			switch strings.ToLower(v) {
 			case "yes":
@@ -527,7 +511,7 @@ func clientKill(c *Ctx) {
 	var killed int64
 	for _, o := range s.sortedClients() {
 		if id != 0 && o.id != id || addr != "" && o.addr != addr || laddr != "" && o.laddr != laddr ||
-			typ != "" && clientType(o) != typ || user != "" && o.user != user {
+			typ != "" && clientType(o) != typ || user != nil && o.userRef.Load() != user {
 			continue
 		}
 		if maxAge > 0 && time.Since(o.created) < time.Duration(maxAge)*time.Second {
@@ -632,8 +616,10 @@ func (s *Server) applyConfigChange(name string) {
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 	case "lfu-decay-time":
 		s.keyspace.LFUDecayTime.Store(s.cfg.LFUDecayTime.Load())
-	case "requirepass":
-		// Existing connections stay authenticated, like Redis.
+	case "requirepass", "acllog-max-len":
+		// requirepass becomes the default user's password; connections
+		// that are authenticated stay so, like Redis.
+		s.aclApplyConfig(name)
 	}
 }
 
@@ -863,66 +849,6 @@ func cmdModule(c *Ctx) {
 		c.writeHelp("MODULE", []string{"LIST", "    Return a list of loaded modules."})
 	default:
 		c.Err("ERR DistCache does not support modules")
-	}
-}
-
-func cmdACL(c *Ctx) {
-	switch strings.ToLower(c.Arg(1)) {
-	case "whoami":
-		c.W.WriteBulkString(c.client.user)
-	case "users":
-		c.W.WriteStrings([]string{"default"})
-	case "list":
-		pass := "nopass"
-		if c.server.cfg.RequirePassSet.Load() {
-			pass = "#<redacted>"
-		}
-		c.W.WriteStrings([]string{"user default on " + pass + " sanitize-payload ~* &* +@all"})
-	case "cat":
-		cats := []string{"keyspace", "read", "write", "set", "sortedset", "list", "hash", "string", "bitmap",
-			"hyperloglog", "geo", "stream", "pubsub", "admin", "fast", "slow", "blocking", "dangerous",
-			"connection", "transaction", "scripting"}
-		if len(c.Args) == 3 {
-			cat := strings.ToLower(c.Arg(2))
-			var names []string
-			for _, cmd := range c.server.commands {
-				if cmd.Group == cat || (cat == "write" && cmd.Has(FlagWrite)) || (cat == "read" && cmd.Has(FlagReadonly)) ||
-					(cat == "fast" && cmd.Has(FlagFast)) || (cat == "admin" && cmd.Has(FlagAdmin)) || (cat == "blocking" && cmd.Has(FlagBlocking)) {
-					names = append(names, cmd.Name)
-				}
-			}
-			sort.Strings(names)
-			c.W.WriteStrings(names)
-			return
-		}
-		c.W.WriteStrings(cats)
-	case "log":
-		// The log is always empty; RESET clears nothing but replies +OK.
-		if len(c.Args) == 3 && strings.EqualFold(c.Arg(2), "reset") {
-			c.W.WriteOK()
-			return
-		}
-		c.W.WriteArrayLen(0)
-	case "getuser":
-		if len(c.Args) != 3 || c.Arg(2) != "default" {
-			c.W.WriteNull()
-			return
-		}
-		c.W.WriteMapLen(4)
-		c.W.WriteBulkString("flags")
-		c.W.WriteStrings([]string{"on", "sanitize-payload"})
-		c.W.WriteBulkString("passwords")
-		c.W.WriteArrayLen(0)
-		c.W.WriteBulkString("commands")
-		c.W.WriteBulkString("+@all")
-		c.W.WriteBulkString("keys")
-		c.W.WriteBulkString("~*")
-	case "help":
-		c.writeHelp("ACL", []string{"CAT [<category>]", "GETUSER <username>", "LIST", "LOG", "USERS", "WHOAMI"})
-	case "setuser", "deluser", "dryrun", "genpass", "load", "save":
-		c.Err("ERR DistCache supports the 'default' user only (requirepass); ACL " + strings.ToUpper(c.Arg(1)) + " is not available")
-	default:
-		c.UnknownSub()
 	}
 }
 
@@ -1260,6 +1186,9 @@ func cmdInfo(c *Ctx) {
 			"total_writes_processed", s.stats.totalWritesProc.Load(),
 			"client_output_buffer_limit_disconnections", s.obufDisconnections.Load(),
 			"acl_access_denied_auth", s.aclDeniedAuth.Load(),
+			"acl_access_denied_cmd", s.acl.deniedCmd.Load(),
+			"acl_access_denied_key", s.acl.deniedKey.Load(),
+			"acl_access_denied_channel", s.acl.deniedChannel.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 		)
 	}

@@ -32,6 +32,22 @@ func (s *Server) DispatchFunc(argv [][]byte) func() {
 	}
 }
 
+// DispatchFuncAs is DispatchFunc for a client authenticated as user, for
+// measuring the permission check of a restricted user.
+func (s *Server) DispatchFuncAs(user, pass string, argv [][]byte) func() {
+	ss := s.NewSession()
+	if !s.authenticate(ss.c, user, pass) {
+		panic("DispatchFuncAs: AUTH " + user + " failed")
+	}
+	c := ss.c
+	c.writer = resp.NewWriter(io.Discard, 2)
+	c.writer.Mu = &c.writeMu
+	return func() {
+		s.processCommand(c, argv)
+		c.writer.Reset()
+	}
+}
+
 // UnexpectedErrors returns how many handler or client-loop panics the server
 // has recovered from.
 func (s *Server) UnexpectedErrors() int64 { return s.stats.unexpectedErrors.Load() }

@@ -31,7 +31,7 @@ func TestProtectedModeDenies(t *testing.T) {
 			if err := cfg.Set("requirepass", tc.pass, true); err != nil {
 				t.Fatal(err)
 			}
-			if got := protectedModeDenies(cfg, tc.addr); got != tc.want {
+			if got := protectedModeDenies(cfg, tc.pass == "", tc.addr); got != tc.want {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})

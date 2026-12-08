@@ -72,6 +72,36 @@ func BenchmarkProcessCommandGet(b *testing.B) {
 	}
 }
 
+// BenchmarkProcessCommandGetACLAllowed dispatches GET for a restricted user
+// that may run it (+get ~key:*): the full ACL check, command bitmap and key
+// pattern, on top of BenchmarkProcessCommandGet.
+func BenchmarkProcessCommandGetACLAllowed(b *testing.B) {
+	s, _, _ := startBenchServer(b)
+	if v, err := s.Exec("ACL", "SETUSER", "bench", "on", ">pw", "+get", "~key:*"); err != nil || v.Type == '-' {
+		b.Fatalf("ACL SETUSER: %v %q", err, v.Str)
+	}
+	run := s.DispatchFuncAs("bench", "pw", [][]byte{[]byte("GET"), []byte("key:42")})
+	b.ReportAllocs()
+	for b.Loop() {
+		run()
+	}
+}
+
+// BenchmarkProcessCommandGetACLDenied dispatches a GET the user's key
+// patterns refuse: the check, the ACL LOG entry (merged into one) and the
+// NOPERM reply.
+func BenchmarkProcessCommandGetACLDenied(b *testing.B) {
+	s, _, _ := startBenchServer(b)
+	if v, err := s.Exec("ACL", "SETUSER", "bench", "on", ">pw", "+get", "~other:*"); err != nil || v.Type == '-' {
+		b.Fatalf("ACL SETUSER: %v %q", err, v.Str)
+	}
+	run := s.DispatchFuncAs("bench", "pw", [][]byte{[]byte("GET"), []byte("key:42")})
+	b.ReportAllocs()
+	for b.Loop() {
+		run()
+	}
+}
+
 // parallelExec runs cmd(i) on one Session per goroutine.
 func parallelExec(b *testing.B, s *server.Server, cmd func(i int) []string) {
 	b.Helper()

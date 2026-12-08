@@ -2,6 +2,22 @@
 
 package server
 
+import "github.com/rabbicse/distcache/src/internal/acl"
+
+// execDenialReason is the reason EXEC gives for a queued command the user
+// may no longer run.
+func execDenialReason(r acl.Result) string {
+	switch r {
+	case acl.DeniedCmd:
+		return "no permission to execute the command or subcommand"
+	case acl.DeniedKey:
+		return "no permission to touch the specified keys"
+	case acl.DeniedChannel:
+		return "no permission to access one of the channels used as arguments"
+	}
+	return "no permission"
+}
+
 type queuedCmd struct {
 	cmd  *Command
 	args [][]byte
@@ -111,6 +127,14 @@ func cmdExec(c *Ctx) {
 	unit := &executionUnit{db: -1, writeLocked: write, allLocks: lockAll}
 	c.W.WriteArrayLen(len(m.cmds))
 	for _, q := range m.cmds {
+		// Permissions are checked again: ACL rules may have changed since
+		// the command was queued.
+		if r, idx, ac := aclCheck(cl.perms.Load(), q.cmd, q.args); r != acl.OK {
+			s.aclLogDenial(cl, r, acl.CtxMulti, ac, q.args, idx, cl.userName())
+			c.W.WriteError("NOPERM ACLs rules changed between the moment the transaction was accumulated and the " +
+				"EXEC call. This command is no longer allowed for the following reason: " + execDenialReason(r))
+			continue
+		}
 		if q.cmd.Has(FlagWrite) && s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() && !cl.isMaster {
 			c.W.WriteError(errReadonly)
 			continue

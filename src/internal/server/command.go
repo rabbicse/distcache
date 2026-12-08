@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
@@ -106,6 +107,9 @@ type Command struct {
 	// Notification metadata.
 	NotifyClass int64
 	Event       string
+	// acl is the command's ACL view (categories, key and channel specs,
+	// subcommands), under its original name; set by buildACL.
+	acl *acl.Command
 }
 
 // Has reports whether f is set.

@@ -139,7 +139,6 @@ func (s *Server) NewSession() *Session {
 		id:        s.nextID.Add(1),
 		proto:     2,
 		authed:    true,
-		user:      "default",
 		created:   time.Now(),
 		unblockCh: make(chan int, 1),
 	}
@@ -152,6 +151,11 @@ func (s *Server) NewSession() *Session {
 	c.setLastCmd("NULL")
 	c.lastInteraction.Store(time.Now().Unix())
 	c.multiLen.Store(-1)
+	s.attachDefault(c, func() {
+		s.clientsMu.Lock()
+		s.sessions[c] = struct{}{}
+		s.clientsMu.Unlock()
+	})
 	ss.c = c
 	ss.r = resp.NewReader(ss.buf, 4096)
 	ss.r.MaxBulkLen = resp.Unlimited
@@ -271,6 +275,7 @@ func (ss *Session) Close() {
 	c.pushMu.Unlock()
 	s.clientsMu.Lock()
 	delete(s.pushSessions, c)
+	delete(s.sessions, c)
 	s.clientsMu.Unlock()
 }
 

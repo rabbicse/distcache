@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/config"
 )
 
@@ -307,6 +308,8 @@ func (s *Server) registerCommands() {
 	s.commands["xinfo"].Subs = []string{"stream", "groups", "consumers", "help"}
 	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "help"}
 	s.commands["function"].Subs = []string{"load", "list", "delete", "flush", "dump", "restore", "stats", "kill", "help"}
+	s.commands["acl"].Subs = []string{"cat", "deluser", "dryrun", "genpass", "getuser", "help", "list", "load", "log", "save", "setuser", "users", "whoami"}
+	s.buildACL(specs)
 }
 
 // lockKeysFor returns the LockKeys of commands that read a key named only
@@ -343,6 +346,14 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 	if cmd.Has(FlagWrite) {
 		cmd.NotifyClass = notifyClass[sp.group]
 		cmd.Event = sp.name
+	}
+	if s.acl != nil {
+		// A command added after startup (tests only): give it an ACL view.
+		// Users created earlier allow it only through allcommands.
+		if cmd.acl = s.acl.table.Lookup(sp.name); cmd.acl == nil {
+			def, fallback := aclDef(sp)
+			cmd.acl = s.acl.table.Add(sp.name, def, fallback)
+		}
 	}
 	name := sp.name
 	if nn, ok := renamed[name]; ok {
@@ -387,24 +398,8 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	w.WriteInt(int64(cmd.First))
 	w.WriteInt(int64(cmd.Last))
 	w.WriteInt(int64(cmd.Step))
-	cats := []string{"@" + cmd.Group}
-	if cmd.Has(FlagWrite) {
-		cats = append(cats, "@write")
-	}
-	if cmd.Has(FlagReadonly) {
-		cats = append(cats, "@read")
-	}
-	if cmd.Has(FlagFast) {
-		cats = append(cats, "@fast")
-	} else {
-		cats = append(cats, "@slow")
-	}
-	if cmd.Has(FlagBlocking) {
-		cats = append(cats, "@blocking")
-	}
-	if cmd.Has(FlagAdmin) {
-		cats = append(cats, "@admin", "@dangerous")
-	}
+	// ACL categories, as ACL rules see them, in Redis's order.
+	cats := acl.CategoryNames(cmd.acl.Categories)
 	w.WriteSetLen(len(cats))
 	for _, cat := range cats {
 		w.WriteSimple(cat)
@@ -413,14 +408,21 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	w.WriteArrayLen(0) // key specs
 	w.WriteArrayLen(len(cmd.Subs))
 	for _, sub := range cmd.Subs {
+		arity, subCats := -2, []string(nil)
+		if ac := cmd.acl.Subs[sub]; ac != nil {
+			arity, subCats = ac.Arity, acl.CategoryNames(ac.Categories)
+		}
 		w.WriteArrayLen(10)
 		w.WriteBulkString(cmd.Name + "|" + sub)
-		w.WriteInt(-2)
+		w.WriteInt(int64(arity))
 		w.WriteSetLen(0)
 		w.WriteInt(0)
 		w.WriteInt(0)
 		w.WriteInt(0)
-		w.WriteSetLen(0)
+		w.WriteSetLen(len(subCats))
+		for _, cat := range subCats {
+			w.WriteSimple(cat)
+		}
 		w.WriteSetLen(0)
 		w.WriteArrayLen(0)
 		w.WriteArrayLen(0)

@@ -742,7 +742,7 @@ func (s *Server) loadAOF(path string) error {
 	}
 	// The loader replays the server's own log, so it counts as authenticated;
 	// otherwise requirepass would make every replayed command fail with NOAUTH.
-	fake := &Client{s: s, isMaster: true, proto: 2, authed: true, user: "default"}
+	fake := &Client{s: s, isMaster: true, proto: 2, authed: true}
 	fake.writer = resp.NewWriter(nil, 2)
 	fake.name.Store("aof-loader")
 	fake.setLastCmd("")
