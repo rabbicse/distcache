@@ -148,6 +148,10 @@ type Config struct {
 	ClientQueryBufLimit atomic.Int64
 	// AuthThrottle is auth-throttle: pace AUTH after repeated failures.
 	AuthThrottle atomic.Bool
+	// TrackingTableMaxKeys is tracking-table-max-keys: the most keys the
+	// client-side caching table remembers before it evicts some, sending
+	// their invalidations; 0 means no limit.
+	TrackingTableMaxKeys atomic.Int64
 
 	params map[string]*param
 	order  []string
@@ -305,6 +309,7 @@ func Default() *Config {
 	c.ProtoMaxBulkLen.Store(resp.DefaultMaxBulkLen)
 	c.LFULogFactor.Store(10)
 	c.LFUDecayTime.Store(1)
+	c.TrackingTableMaxKeys.Store(1000000)
 	c.ActiveExpire.Store(true)
 	c.ProtectedMode.Store(true)
 	c.HashMaxEntries.Store(128)
@@ -434,7 +439,7 @@ var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threa
 	"stream-node-max-entries", "activerehashing", "dynamic-hz", "aof-rewrite-incremental-fsync",
 	"rdb-save-incremental-fsync", "jemalloc-bg-thread", "activedefrag", "crash-log-enabled",
 	"crash-memcheck-enabled", "syslog-enabled", "syslog-ident", "syslog-facility", "enable-module-command", "locale-collate", "appenddirname",
-	"cluster-enabled", "acllog-max-len", "tracking-table-max-keys", "active-expire-effort",
+	"cluster-enabled", "acllog-max-len", "active-expire-effort",
 	"close-on-oom", "propagation-error-behavior", "lua-replicate-commands",
 	"client-query-buffer-limit-ignored", "replica-announced", "maxmemory-clients", "maxmemory-eviction-tenacity"}
 
@@ -594,6 +599,7 @@ func (c *Config) registerParams() {
 	c.intParam("busy-reply-threshold", &c.BusyReplyThreshold, 0, 1<<62)
 	c.intParam("lfu-log-factor", &c.LFULogFactor, 0, 1<<31)
 	c.intParam("lfu-decay-time", &c.LFUDecayTime, 0, 1<<31)
+	c.intParam("tracking-table-max-keys", &c.TrackingTableMaxKeys, 0, math.MaxInt64)
 	c.memParam("repl-backlog-size", &c.ReplBacklogSize)
 	c.intParam("repl-backlog-ttl", &c.ReplBacklogTTL, 0, 1<<31)
 	c.boolParam("repl-disable-tcp-nodelay", &c.ReplDisableTCPNoDelay)
