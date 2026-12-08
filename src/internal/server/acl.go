@@ -90,6 +90,13 @@ type derivedUser struct {
 	// is written without; empty when the password is not secret to the
 	// files (requirepass from the config file).
 	hash string
+	// owned marks a user the server recreates at every load from a secret it
+	// must not write (an environment, argument, secret file or generated
+	// password, or the DISTCACHE_USERNAME setup): ACL SAVE leaves it out
+	// while unchanged. A default user that only carries a requirepass from
+	// the config file or CONFIG SET is not owned, so ACL SAVE writes it, as
+	// Redis writes every user.
+	owned bool
 }
 
 // errACLOpen refuses a change that would let other hosts connect as the
@@ -521,7 +528,8 @@ func (s *Server) syncDefaultPasswordLocked() {
 	}
 	s.aclPublishLocked(s.acl.def, nu, nil)
 	if s.aclDefaultIsBuiltin(nu) {
-		s.acl.derived["default"] = derivedUser{desc: nu.Describe(), hash: s.secretPasswordHash()}
+		h := s.secretPasswordHash()
+		s.acl.derived["default"] = derivedUser{desc: nu.Describe(), hash: h, owned: h != ""}
 	} else {
 		delete(s.acl.derived, "default")
 	}
@@ -573,7 +581,7 @@ func (s *Server) disableDefaultUserLocked() {
 		return
 	}
 	s.aclPublishLocked(s.acl.def, nu, nil)
-	s.acl.derived["default"] = derivedUser{desc: nu.Describe()}
+	s.acl.derived["default"] = derivedUser{desc: nu.Describe(), owned: true}
 }
 
 // loadACLAtStartup loads the "user" directives or the aclfile
@@ -663,14 +671,14 @@ func (s *Server) aclOverlayLocked(next map[string]*acl.User) map[string]derivedU
 			u, err := acl.NewUser(env, name).ApplyRules(env, []string{"on", ">" + pw, "~*", "&*", "+@all"})
 			if err == nil {
 				next[name] = u
-				derived[name] = derivedUser{desc: u.Describe(), hash: hash}
+				derived[name] = derivedUser{desc: u.Describe(), hash: hash, owned: true}
 			}
 		}
 		if next["default"] == nil {
 			def, err := acl.NewDefaultUser(env).ApplyRules(env, []string{"off", "resetpass"})
 			if err == nil {
 				next["default"] = def
-				derived["default"] = derivedUser{desc: def.Describe()}
+				derived["default"] = derivedUser{desc: def.Describe(), owned: true}
 			}
 		}
 		return derived
@@ -687,7 +695,8 @@ func (s *Server) aclOverlayLocked(next map[string]*acl.User) map[string]derivedU
 			def = withPassword(def)
 		}
 		next["default"] = def
-		derived["default"] = derivedUser{desc: def.Describe(), hash: s.secretPasswordHash()}
+		h := s.secretPasswordHash()
+		derived["default"] = derivedUser{desc: def.Describe(), hash: h, owned: h != ""}
 	}
 	return derived
 }
@@ -862,18 +871,23 @@ func (s *Server) aclInstallLocked(next map[string]*acl.User, current *Client) st
 	return ""
 }
 
-// aclPersistLocked returns the form of u that CONFIG REWRITE and ACL SAVE
-// write, or nil to leave it out: u itself, unless the server built or
-// changed it from a configured password. Such a user is written as its
-// definition from the file while ACL SETUSER has not changed it (nothing
-// when the server created it), and without the configured password once it
-// was changed. The caller holds s.acl.mu.
-func (s *Server) aclPersistLocked(u *acl.User) *acl.User {
+// aclPersistLocked returns the form of u that ACL SAVE (save) or CONFIG
+// REWRITE writes, or nil to leave it out: u itself, unless the server built
+// or changed it from a configured password. While ACL SETUSER has not
+// changed such a user, it is written as its definition from the file; when
+// the server built it, REWRITE leaves it out (requirepass or the
+// environment recreates it) and SAVE leaves it out only when it is owned.
+// Once changed, it is written without the configured password. The caller
+// holds s.acl.mu.
+func (s *Server) aclPersistLocked(u *acl.User, save bool) *acl.User {
 	d, ok := s.acl.derived[u.Name()]
 	if !ok {
 		return u
 	}
 	if d.desc == u.Describe() {
+		if d.saved == nil && save && !d.owned {
+			return u
+		}
 		return d.saved
 	}
 	if d.hash != "" {
@@ -909,7 +923,7 @@ func (s *Server) aclSaveFile() error {
 	s.acl.mu.RLock()
 	var users []*acl.User
 	for _, u := range s.aclUsersLocked() {
-		if p := s.aclPersistLocked(u); p != nil {
+		if p := s.aclPersistLocked(u, true); p != nil {
 			users = append(users, p)
 		}
 	}
@@ -949,7 +963,7 @@ func (s *Server) aclRewriteUsers() ([]string, bool) {
 	defer s.acl.mu.RUnlock()
 	var lines []string
 	for _, u := range s.aclUsersLocked() {
-		if p := s.aclPersistLocked(u); p != nil {
+		if p := s.aclPersistLocked(u, false); p != nil {
 			lines = append(lines, "user "+p.Name()+" "+p.Describe())
 		}
 	}

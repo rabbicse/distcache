@@ -198,11 +198,20 @@ when the file defines that user. A password from the
 config file does not: as in Redis, a `default` user in the aclfile wins over
 `requirepass`.
 
-`ACL SAVE` writes only what came from the file or from `ACL SETUSER`. A user
-the server created from a configured password is left out; a file's user
-whose password the environment replaced is written as the file had it; once
-`ACL SETUSER` changes such a user, it is written without the configured
-password. `CONFIG REWRITE` follows the same rule for `user` lines.
+`ACL SAVE` never writes a password from the environment, the command line,
+a secret file or generation. A user the server created from such a password
+is left out; a file's user whose password the environment replaced is
+written as the file had it; once `ACL SETUSER` changes such a user, it is
+written without the configured password. After `ACL SETUSER` on a user
+whose password came from the environment, `ACL SAVE` keeps neither the
+environment's password nor the file's original passwords, only those
+`ACL SETUSER` gave it. A password from the config file or from `CONFIG SET
+requirepass` is written, as Redis writes every user: after `CONFIG SET
+requirepass new` and `ACL SAVE`, the default user has the new password at
+the next start (unless the environment sets one, which takes precedence
+again). `CONFIG REWRITE` follows the same rules for `user` lines, except
+that it leaves out a default user that only carries `requirepass`, since
+the `requirepass` line recreates it.
 
 ### 4.6 DISTCACHE_USERNAME
 
@@ -332,10 +341,11 @@ These come from the security work. They are also listed in
 - An aclfile without a `default` user keeps `requirepass` as the default
   user's password. Redis resets the default user to `nopass`.
 - `ACL SAVE` creates the file with mode 0600. Redis uses 0644 less the umask.
-- `CONFIG REWRITE` and `ACL SAVE` leave out the default user while it only
-  carries `requirepass`, and the user made from `DISTCACHE_USERNAME`; they
-  never write a password from the environment or the command line. Redis
-  writes every user as it is.
+- `CONFIG REWRITE` leaves out the default user while it only carries
+  `requirepass`. `CONFIG REWRITE` and `ACL SAVE` leave out the user made from
+  `DISTCACHE_USERNAME` and never write a password from the environment, the
+  command line, a secret file or generation. Redis writes every user as it
+  is.
 - A password from the environment or the command line replaces the
   passwords of its user (default, or `DISTCACHE_USERNAME`) after the aclfile
   is loaded and after `ACL LOAD`. Redis has no such sources.

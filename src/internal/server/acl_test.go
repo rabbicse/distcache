@@ -602,6 +602,47 @@ func TestACLEnvironmentPasswordBeatsACLFile(t *testing.T) {
 	}
 }
 
+// TestACLRuntimePasswordSaved checks that ACL SAVE writes a default user
+// whose password CONFIG SET requirepass changed, as Redis writes every
+// user: after a restart the new password works and the old one fails.
+// With DISTCACHE_PASSWORD set, the runtime password is saved too, but the
+// environment's password takes precedence again at the restart.
+func TestACLRuntimePasswordSaved(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "users.acl")
+	if err := os.WriteFile(file, []byte("user default on >old ~* &* +@all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := envServer(t, file, nil)
+	c := asUser(t, addr, "default", "old")
+	mustDo(t, c, "+OK", "CONFIG", "SET", "requirepass", "new")
+	mustDo(t, c, "+OK", "ACL", "SAVE")
+	if saved := readFile(t, file); !strings.Contains(saved, "user default on sanitize-payload #"+sha("new")) {
+		t.Fatalf("ACL SAVE after CONFIG SET requirepass:\n%s", saved)
+	}
+	addr = envServer(t, file, nil)
+	c = testutil.MustDial(t, addr)
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "old")
+	mustDo(t, c, "+OK", "AUTH", "new")
+
+	// Over a password from the environment.
+	env := map[string]string{"DISTCACHE_PASSWORD": "envpw"}
+	addr = envServer(t, file, env)
+	c = asUser(t, addr, "default", "envpw")
+	mustDo(t, c, "+OK", "CONFIG", "SET", "requirepass", "rt")
+	mustDo(t, c, "+OK", "ACL", "SAVE")
+	saved := readFile(t, file)
+	if strings.Contains(saved, sha("envpw")) || !strings.Contains(saved, "#"+sha("rt")) {
+		t.Fatalf("ACL SAVE of a runtime password over the environment's:\n%s", saved)
+	}
+	addr = envServer(t, file, env)
+	c = testutil.MustDial(t, addr)
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "rt")
+	mustDo(t, c, "+OK", "AUTH", "envpw")
+	addr = envServer(t, file, nil)
+	c = testutil.MustDial(t, addr)
+	mustDo(t, c, "+OK", "AUTH", "rt")
+}
+
 // TestACLEnvironmentRequirePassBeatsACLFile checks that DISTCACHE_PASSWORD
 // replaces the password of the aclfile's default user, keeping its rules,
 // and that ACL SAVE writes the file's own password, not the environment's.
