@@ -49,7 +49,10 @@ Rules:
 - `DISTCACHE_USERNAME` names the user the password belongs to (section 4.6).
   Unset or `default` means the default user.
 - A secret from the environment, a secret file or generation is never written
-  to the log, to `INFO`, to an error message or by `CONFIG REWRITE`.
+  to the log, to `INFO`, to an error message, by `CONFIG REWRITE` or by `ACL
+  SAVE`.
+- A password from the environment or the command line takes precedence over
+  the aclfile and the config file's `user` lines (section 4.5).
 
 **Secret files.** The file must be a regular file. It must be mode 0600 or
 0400 and owned by the server's user or by root. A file under `/run/secrets`
@@ -184,6 +187,23 @@ with mode 0600. A file without a `default` user gets the built-in default
 user with `requirepass` applied. `aclfile` and `user` lines cannot be used
 together.
 
+A password from the environment or the command line (`DISTCACHE_PASSWORD`,
+`DISTCACHE_PASSWORD_FILE`, `--requirepass`, `--requirepass-file`) takes
+precedence over the aclfile and the `user` lines, following section 2's
+order. After the users are loaded at startup, and again after every `ACL
+LOAD`, it replaces the passwords of the user it belongs to (the default
+user, or the `DISTCACHE_USERNAME` user), which keeps the rules the file
+gives it. So changing `DISTCACHE_PASSWORD` and restarting takes effect even
+when the file defines that user. A password from the
+config file does not: as in Redis, a `default` user in the aclfile wins over
+`requirepass`.
+
+`ACL SAVE` writes only what came from the file or from `ACL SETUSER`. A user
+the server created from a configured password is left out; a file's user
+whose password the environment replaced is written as the file had it; once
+`ACL SETUSER` changes such a user, it is written without the configured
+password. `CONFIG REWRITE` follows the same rule for `user` lines.
+
 ### 4.6 DISTCACHE_USERNAME
 
 With `DISTCACHE_USERNAME=app` and a password from `DISTCACHE_PASSWORD`,
@@ -191,9 +211,15 @@ With `DISTCACHE_USERNAME=app` and a password from `DISTCACHE_PASSWORD`,
 creates user `app` with that password and full access (`on ~* &* +@all`),
 and turns the default user off with no password. Clients then need `AUTH app
 <password>`. The server does not start if there is no password. If the
-config file or the aclfile already defines `app`, that definition wins and
-the server logs a warning. The created user is not written by `CONFIG
-REWRITE` while it is unchanged.
+config file or the aclfile already defines `app`, that definition keeps its
+rules and gets the configured password instead of its own (section 4.5). A
+file without a `default` user gets one that is off. `ACL LOAD` keeps `app`
+and its connections even when the file does not list it. Neither `CONFIG
+REWRITE` nor `ACL SAVE` writes the configured password.
+
+With `DISTCACHE_USERNAME`, the password from `requirepass-file` in the
+config file is treated like the environment's: it is `app`'s password,
+whatever the file says.
 
 ### 4.7 Replicas
 
@@ -306,9 +332,13 @@ These come from the security work. They are also listed in
 - An aclfile without a `default` user keeps `requirepass` as the default
   user's password. Redis resets the default user to `nopass`.
 - `ACL SAVE` creates the file with mode 0600. Redis uses 0644 less the umask.
-- `CONFIG REWRITE` leaves out the default user while it only carries
-  `requirepass`, and the user made from `DISTCACHE_USERNAME`. Redis writes
-  every user.
+- `CONFIG REWRITE` and `ACL SAVE` leave out the default user while it only
+  carries `requirepass`, and the user made from `DISTCACHE_USERNAME`; they
+  never write a password from the environment or the command line. Redis
+  writes every user as it is.
+- A password from the environment or the command line replaces the
+  passwords of its user (default, or `DISTCACHE_USERNAME`) after the aclfile
+  is loaded and after `ACL LOAD`. Redis has no such sources.
 - A restricted user who sends an unknown subcommand gets `NOPERM` for the
   container command when the container is not allowed, where Redis answers
   `unknown subcommand`. The reply for allowed users is unchanged.

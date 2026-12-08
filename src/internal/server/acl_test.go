@@ -439,6 +439,116 @@ func TestACLConfigRewriteUsers(t *testing.T) {
 	}
 }
 
+// envServer starts a server whose environment is env, with aclfile file.
+func envServer(t *testing.T, file string, env map[string]string) string {
+	t.Helper()
+	_, addr := testutil.StartServer(t, func(c *config.Config) {
+		if err := c.ParseArgsEnv([]string{"--aclfile", file}, func(k string) (string, bool) { v, ok := env[k]; return v, ok }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return addr
+}
+
+// readFile returns the content of path, failing the test on an error.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestACLEnvironmentPasswordBeatsACLFile checks the precedence of the
+// environment over the aclfile for DISTCACHE_USERNAME: ACL SAVE does not
+// write the environment's password, a restart with a changed
+// DISTCACHE_PASSWORD takes the new one, ACL LOAD keeps the user, a user the
+// file defines gets the environment's password over its own, and the
+// default user stays off.
+func TestACLEnvironmentPasswordBeatsACLFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "users.acl")
+	if err := os.WriteFile(file, []byte("user worker on >wpw +get ~jobs:*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := envServer(t, file, map[string]string{"DISTCACHE_USERNAME": "app", "DISTCACHE_PASSWORD": "old"})
+	admin := asUser(t, addr, "app", "old")
+	mustDo(t, admin, `*["app", "default", "worker"]`, "ACL", "USERS")
+	mustDo(t, admin, "+OK", "ACL", "SETUSER", "extra", "on", ">epw")
+	mustDo(t, admin, "+OK", "ACL", "SAVE")
+	saved := readFile(t, file)
+	if strings.Contains(saved, sha("old")) || strings.Contains(saved, "user app ") || !strings.Contains(saved, "user extra on") {
+		t.Fatalf("ACL SAVE wrote the environment's user or password:\n%s", saved)
+	}
+	// ACL LOAD keeps the user DISTCACHE_USERNAME created, and its
+	// connections, and the default user stays off.
+	mustDo(t, admin, "+OK", "ACL", "LOAD")
+	mustDo(t, admin, `*["app", "default", "extra", "worker"]`, "ACL", "USERS")
+	mustDo(t, admin, `"app"`, "ACL", "WHOAMI")
+	if got := admin.DoS("ACL", "GETUSER", "default"); !strings.Contains(got, `"off"`) {
+		t.Fatalf("default after ACL LOAD: %s", got)
+	}
+
+	// A restart with a new password: the new one works, the old one fails.
+	addr = envServer(t, file, map[string]string{"DISTCACHE_USERNAME": "app", "DISTCACHE_PASSWORD": "new"})
+	c := testutil.MustDial(t, addr)
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "app", "old")
+	mustDo(t, c, "+OK", "AUTH", "app", "new")
+	mustDo(t, c, "+OK", "AUTH", "extra", "epw")
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "default", "")
+
+	// A user the file defines keeps its rules and gets the environment's
+	// password instead of its own; ACL SAVE writes the file's version.
+	if err := os.WriteFile(file, []byte("user app on >filepw ~app:* +get\nuser root on >rootpw ~* &* +@all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr = envServer(t, file, map[string]string{"DISTCACHE_USERNAME": "app", "DISTCACHE_PASSWORD": "new"})
+	c = testutil.MustDial(t, addr)
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "app", "filepw")
+	mustDo(t, c, "+OK", "AUTH", "app", "new")
+	mustDo(t, c, "-NOPERM No permissions to access a key", "GET", "other")
+	root := asUser(t, addr, "root", "rootpw")
+	mustDo(t, root, "+OK", "ACL", "SAVE")
+	if saved := readFile(t, file); strings.Contains(saved, sha("new")) ||
+		!strings.Contains(saved, "user app on sanitize-payload #"+sha("filepw")+" ~app:* resetchannels -@all +get\n") {
+		t.Fatalf("ACL SAVE of the unchanged file user:\n%s", saved)
+	}
+	// Once changed with ACL SETUSER, the user is written as it is, less the
+	// environment's password.
+	mustDo(t, root, "+OK", "ACL", "SETUSER", "app", "+set")
+	mustDo(t, root, "+OK", "ACL", "SAVE")
+	if saved := readFile(t, file); strings.Contains(saved, sha("new")) ||
+		!strings.Contains(saved, "user app on sanitize-payload ~app:* resetchannels -@all +get +set\n") {
+		t.Fatalf("ACL SAVE of the changed file user:\n%s", saved)
+	}
+}
+
+// TestACLEnvironmentRequirePassBeatsACLFile checks that DISTCACHE_PASSWORD
+// replaces the password of the aclfile's default user, keeping its rules,
+// and that ACL SAVE writes the file's own password, not the environment's.
+func TestACLEnvironmentRequirePassBeatsACLFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "users.acl")
+	if err := os.WriteFile(file, []byte("user default on >filepw ~* &* +@all -flushall\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := envServer(t, file, map[string]string{"DISTCACHE_PASSWORD": "envpw"})
+	c := testutil.MustDial(t, addr)
+	mustDo(t, c, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "filepw")
+	mustDo(t, c, "+OK", "AUTH", "envpw")
+	mustDo(t, c, "-NOPERM User default has no permissions to run the 'flushall' command", "FLUSHALL")
+	mustDo(t, c, "+OK", "ACL", "SAVE")
+	saved := readFile(t, file)
+	if strings.Contains(saved, sha("envpw")) || !strings.Contains(saved, "#"+sha("filepw")) {
+		t.Fatalf("ACL SAVE:\n%s", saved)
+	}
+	// ACL LOAD applies the environment's password again.
+	mustDo(t, c, "+OK", "ACL", "LOAD")
+	c2 := testutil.MustDial(t, addr)
+	mustDo(t, c2, "-WRONGPASS invalid username-password pair or user is disabled.", "AUTH", "filepw")
+	mustDo(t, c2, "+OK", "AUTH", "envpw")
+}
+
 func TestACLUsernameFromEnvironment(t *testing.T) {
 	_, addr := testutil.StartServer(t, func(c *config.Config) {
 		env := map[string]string{"DISTCACHE_USERNAME": "app", "DISTCACHE_PASSWORD": "pw"}

@@ -12,6 +12,11 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
   config file after `CONFIG REWRITE`, `ACL LIST` and `ACL GETUSER`) and, later,
   TLS keys. A SHA-256 hash of a weak password can be brute-forced offline, as
   with Redis: use long random passwords (`ACL GENPASS`).
+  A password from the environment, the command line, a secret file or
+  generation is never written to the config file or the aclfile (`CONFIG
+  REWRITE`, `ACL SAVE`). One from the environment or the command line takes
+  precedence over the aclfile at startup and at every `ACL LOAD`, so rotating
+  it and restarting cannot leave an old password in force.
 - The data files on disk (snapshot and AOF).
 - Availability of the process.
 - The integrity of replicas and the AOF.

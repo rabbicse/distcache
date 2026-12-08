@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
@@ -48,12 +49,13 @@ type aclState struct {
 	table *acl.Table
 	users map[string]*aclHandle
 	def   *aclHandle
-	// derived holds, by user name, the ACL LIST form of the users the
-	// server built from a configured password (requirepass for default,
-	// DISTCACHE_USERNAME). CONFIG REWRITE leaves such a user out while it is
-	// unchanged, so a secret from the environment, a secret file or
-	// generation never lands in the config file.
-	derived map[string]string
+	// derived holds, by user name, the users the server built or changed
+	// from a configured password (requirepass for default,
+	// DISTCACHE_USERNAME). CONFIG REWRITE and ACL SAVE write what the
+	// record says instead (see aclPersistLocked), so a secret from the
+	// environment, the command line, a secret file or generation never lands
+	// in the config file or the aclfile.
+	derived map[string]derivedUser
 	log     acl.Log
 	// authRequired is set while the default user is off or has a password,
 	// so a new connection must authenticate (Redis's authRequired).
@@ -68,6 +70,22 @@ type aclState struct {
 	// channel it subscribed to: nothing but the no_auth commands, until the
 	// connection closes.
 	denyAll *acl.User
+}
+
+// derivedUser records a user the server built or changed from a configured
+// password.
+type derivedUser struct {
+	// desc is the user's ACL LIST form as built; a different form means ACL
+	// SETUSER changed it since.
+	desc string
+	// saved is what CONFIG REWRITE and ACL SAVE write while the user is
+	// unchanged: its definition from the aclfile or a user line, or nil to
+	// leave it out.
+	saved *acl.User
+	// hash is the SHA-256 of the configured password, which a changed user
+	// is written without; empty when the password is not secret to the
+	// files (requirepass from the config file).
+	hash string
 }
 
 // errACLOpen refuses a change that would let other hosts connect as the
@@ -110,7 +128,7 @@ func (s *Server) buildACL(specs []commandSpec) {
 	for _, cmd := range s.commands {
 		cmd.acl = byName[cmd.Name]
 	}
-	st := &aclState{table: t, users: map[string]*aclHandle{}, derived: map[string]string{}}
+	st := &aclState{table: t, users: map[string]*aclHandle{}, derived: map[string]derivedUser{}}
 	s.acl = st
 	env := s.aclEnv()
 	st.denyAll = acl.NewUser(env, "default")
@@ -485,8 +503,26 @@ func (s *Server) syncDefaultPasswordLocked() {
 	}
 	s.aclPublishLocked(s.acl.def, nu, nil)
 	if s.aclDefaultIsBuiltin(nu) {
-		s.acl.derived["default"] = nu.Describe()
+		s.acl.derived["default"] = derivedUser{desc: nu.Describe(), hash: s.secretPasswordHash()}
+	} else {
+		delete(s.acl.derived, "default")
 	}
+}
+
+// secretPasswordHash returns the SHA-256 of requirepass when the files must
+// not hold it: it came from the environment, the command line, a secret
+// file or generation (CONFIG SET and the config file are already in the
+// files' trust). Empty otherwise.
+func (s *Server) secretPasswordHash() string {
+	pw := s.cfg.RequirePass()
+	switch s.cfg.RequirePassSource() {
+	case config.SourceConfigFile, config.SourceRuntime, config.SourceDefault:
+		return ""
+	}
+	if pw == "" {
+		return ""
+	}
+	return acl.HashPassword(pw)
 }
 
 // aclDefaultIsBuiltin reports whether u is the built-in default user with
@@ -519,13 +555,14 @@ func (s *Server) disableDefaultUserLocked() {
 		return
 	}
 	s.aclPublishLocked(s.acl.def, nu, nil)
-	s.acl.derived["default"] = nu.Describe()
+	s.acl.derived["default"] = derivedUser{desc: nu.Describe()}
 }
 
-// loadACLAtStartup loads the "user" directives and the aclfile
-// (ACLLoadUsersAtStartup), then the user DISTCACHE_USERNAME names. Start
-// calls it before prepareAuth, so the startup password rule sees the final
-// default user.
+// loadACLAtStartup loads the "user" directives or the aclfile
+// (ACLLoadUsersAtStartup), then applies the credentials of the environment
+// and the command line over them (see aclOverlayLocked). Start calls it
+// before prepareAuth, so the startup password rule sees the final default
+// user.
 func (s *Server) loadACLAtStartup() error {
 	directives := s.cfg.UserDirectives()
 	file := s.cfg.ACLFile()
@@ -534,9 +571,20 @@ func (s *Server) loadACLAtStartup() error {
 			"path is invalid. This setup is very likely to lead to configuration errors and security holes, please " +
 			"define either an ACL file or declare users directly in your redis.conf, but not both.")
 	}
+	if name := s.cfg.Username(); name != "" && s.cfg.RequirePass() == "" {
+		return fmt.Errorf("DISTCACHE_USERNAME=%s needs a password: set DISTCACHE_PASSWORD, DISTCACHE_PASSWORD_FILE "+
+			"or requirepass-file", name)
+	}
 	s.acl.mu.Lock()
 	defer s.acl.mu.Unlock()
+	if file != "" {
+		if errs := s.aclLoadFileLocked(nil); errs != "" {
+			return errors.New("Aborting startup because of ACL errors: " + errs)
+		}
+		return nil
+	}
 	env := s.aclEnv()
+	next := map[string]*acl.User{}
 	for _, d := range directives {
 		name, rules := d[0], d[1:]
 		if acl.HasSpaces(name) {
@@ -550,33 +598,79 @@ func (s *Server) loadACLAtStartup() error {
 			s.log.Info(fmt.Sprintf("The user '%s' is disabled (there is no 'on' modifier in the user description). "+
 				"Make sure this is not a configuration error.", name))
 		}
-		s.aclSetLocked(name, u, nil)
-		delete(s.acl.derived, name)
+		next[name] = u
 	}
-	if file != "" {
-		if errs := s.aclLoadFileLocked(nil); errs != "" {
-			return errors.New("Aborting startup because of ACL errors: " + errs)
-		}
+	if len(next) == 0 && s.cfg.Username() == "" {
+		return nil // the default user New built from requirepass stays
 	}
-	if name := s.cfg.Username(); name != "" {
-		pw := s.cfg.RequirePass()
-		if pw == "" {
-			return fmt.Errorf("DISTCACHE_USERNAME=%s needs a password: set DISTCACHE_PASSWORD, DISTCACHE_PASSWORD_FILE "+
-				"or requirepass-file", name)
-		}
-		if s.acl.users[name] == nil {
-			u, err := acl.NewUser(env, name).ApplyRules(env, []string{"on", ">" + pw, "~*", "&*", "+@all"})
-			if err != nil {
-				return err
-			}
-			s.aclSetLocked(name, u, nil)
-			s.acl.derived[name] = u.Describe()
-		} else {
-			s.log.Warn(fmt.Sprintf("DISTCACHE_USERNAME names user '%s', which the configuration defines; "+
-				"the configured password is not given to it", name))
-		}
-	}
+	s.aclInstallLocked(next, nil)
 	return nil
+}
+
+// aclOverlayLocked applies the credentials of the environment and the
+// command line over next, the users of the aclfile or of the config file's
+// user lines, following the precedence default < config file < environment
+// < arguments, and returns the records of the users it built or changed:
+//   - With DISTCACHE_USERNAME, the configured password replaces the
+//     passwords of that user when next defines it, which keeps its rules;
+//     otherwise the user is created with full access. A next without a
+//     default user gets one that is off.
+//   - Otherwise a requirepass from the environment or the command line
+//     replaces the passwords of next's default user. A next without a default
+//     user gets the built-in one with requirepass, wherever it came from.
+//
+// A configured password never reaches ACL SAVE or CONFIG REWRITE through
+// these users (see aclPersistLocked). The caller holds s.acl.mu for writing.
+func (s *Server) aclOverlayLocked(next map[string]*acl.User) map[string]derivedUser {
+	env := s.aclEnv()
+	derived := map[string]derivedUser{}
+	pw := s.cfg.RequirePass()
+	withPassword := func(u *acl.User) *acl.User {
+		nu, err := u.ApplyRules(env, []string{"resetpass", ">" + pw})
+		if err != nil {
+			return u // resetpass and >pw never fail
+		}
+		return nu
+	}
+	if name := s.cfg.Username(); name != "" && pw != "" {
+		hash := acl.HashPassword(pw)
+		if fu := next[name]; fu != nil {
+			nu := withPassword(fu)
+			next[name] = nu
+			derived[name] = derivedUser{desc: nu.Describe(), saved: fu, hash: hash}
+			s.log.Info(fmt.Sprintf("DISTCACHE_USERNAME names user '%s', which the configuration defines; "+
+				"the configured password replaces its passwords", name))
+		} else {
+			u, err := acl.NewUser(env, name).ApplyRules(env, []string{"on", ">" + pw, "~*", "&*", "+@all"})
+			if err == nil {
+				next[name] = u
+				derived[name] = derivedUser{desc: u.Describe(), hash: hash}
+			}
+		}
+		if next["default"] == nil {
+			def, err := acl.NewDefaultUser(env).ApplyRules(env, []string{"off", "resetpass"})
+			if err == nil {
+				next["default"] = def
+				derived["default"] = derivedUser{desc: def.Describe()}
+			}
+		}
+		return derived
+	}
+	fd := next["default"]
+	switch {
+	case fd != nil && s.cfg.RequirePassOverridesUsers():
+		nu := withPassword(fd)
+		next["default"] = nu
+		derived["default"] = derivedUser{desc: nu.Describe(), saved: fd, hash: acl.HashPassword(pw)}
+	case fd == nil:
+		def := acl.NewDefaultUser(env)
+		if pw != "" {
+			def = withPassword(def)
+		}
+		next["default"] = def
+		derived["default"] = derivedUser{desc: def.Describe(), hash: s.secretPasswordHash()}
+	}
+	return derived
 }
 
 // redactRuleError hides the password in an error that quotes a rule
@@ -614,36 +708,34 @@ func (s *Server) aclFilePath() string {
 }
 
 // aclLoadFileLocked replaces every user with the aclfile's, all or nothing
-// (ACLLoadFromFile). The default user keeps its identity; when the file has
-// none it becomes the built-in default with requirepass applied (Redis
-// drops requirepass here; DistCache keeps the configured password). The
-// connections of users that still exist move to the new definitions, and
-// lose their connection if a channel they subscribe to is no longer allowed;
-// the connections of removed users are closed. It returns Redis's error text,
-// or "". The caller holds s.acl.mu for writing.
+// (ACLLoadFromFile), then applies the credentials of the environment and
+// the command line over them (aclOverlayLocked): a file without a default
+// user gets the built-in default with requirepass (Redis drops requirepass
+// here; DistCache keeps the configured password), and the user
+// DISTCACHE_USERNAME names stays. It returns Redis's error text, or "". The
+// caller holds s.acl.mu for writing.
 func (s *Server) aclLoadFileLocked(current *Client) string {
-	env := s.aclEnv()
-	users, err := acl.LoadFile(env, s.aclFilePath(), s.cfg.ACLFile())
+	users, err := acl.LoadFile(s.aclEnv(), s.aclFilePath(), s.cfg.ACLFile())
 	if err != nil {
 		return redactRuleError(err.Error())
 	}
-	var def *acl.User
 	next := map[string]*acl.User{}
 	for _, u := range users {
 		next[u.Name()] = u
-		if u.Name() == "default" {
-			def = u
-		}
 	}
-	derivedDefault := false
-	if def == nil {
-		def = acl.NewDefaultUser(env)
-		if pw := s.cfg.RequirePass(); pw != "" {
-			def, _ = def.ApplyRules(env, []string{"resetpass", ">" + pw})
-		}
-		next["default"] = def
-		derivedDefault = true
-	}
+	return s.aclInstallLocked(next, current)
+}
+
+// aclInstallLocked makes next, after aclOverlayLocked, the set of users. The
+// default user keeps its identity. The connections of users that still
+// exist move to the new definitions, and lose their connection if a channel
+// they subscribe to is no longer allowed; the connections of removed users
+// are closed. When current is not nil (ACL LOAD) a default user that would
+// open a reachable server is refused with errACLOpen's text. The caller
+// holds s.acl.mu for writing.
+func (s *Server) aclInstallLocked(next map[string]*acl.User, current *Client) string {
+	derived := s.aclOverlayLocked(next)
+	def := next["default"]
 	if current != nil && s.wouldOpen(func(v *authView) { v.hasPassword = !(def.Enabled() && def.NoPass()) }) {
 		return strings.TrimPrefix(errACLOpen, "ERR ")
 	}
@@ -664,10 +756,7 @@ func (s *Server) aclLoadFileLocked(current *Client) string {
 		prevUsers[h] = h.user.Load()
 	}
 	s.acl.users = newUsers
-	clear(s.acl.derived)
-	if derivedDefault && s.cfg.Username() == "" {
-		s.acl.derived["default"] = def.Describe()
-	}
+	s.acl.derived = derived
 	allowed := map[*aclHandle][]string{}
 	for name, h := range newUsers {
 		nu := next[name]
@@ -702,6 +791,28 @@ func (s *Server) aclLoadFileLocked(current *Client) string {
 	return ""
 }
 
+// aclPersistLocked returns the form of u that CONFIG REWRITE and ACL SAVE
+// write, or nil to leave it out: u itself, unless the server built or
+// changed it from a configured password. Such a user is written as its
+// definition from the file while ACL SETUSER has not changed it (nothing
+// when the server created it), and without the configured password once it
+// was changed. The caller holds s.acl.mu.
+func (s *Server) aclPersistLocked(u *acl.User) *acl.User {
+	d, ok := s.acl.derived[u.Name()]
+	if !ok {
+		return u
+	}
+	if d.desc == u.Describe() {
+		return d.saved
+	}
+	if d.hash != "" {
+		if nu, err := u.ApplyRules(s.aclEnv(), []string{"!" + d.hash}); err == nil {
+			return nu
+		}
+	}
+	return u
+}
+
 // aclUsersLocked returns every user, sorted by name. The caller holds
 // s.acl.mu.
 func (s *Server) aclUsersLocked() []*acl.User {
@@ -717,14 +828,22 @@ func (s *Server) aclUsersLocked() []*acl.User {
 	return out
 }
 
-// aclSaveFile writes every user to the aclfile (ACLSaveToFile): a temp file
+// aclSaveFile writes every user to the aclfile (ACLSaveToFile), as
+// aclPersistLocked gives it, so no configured password from the
+// environment, the command line or a secret file is written: a temp file
 // in the same directory, synced, then renamed over the old one, so a crash
 // leaves either file complete. The mode is 0600, since the file holds
 // password hashes (Redis uses 0644 less the umask).
 func (s *Server) aclSaveFile() error {
 	s.acl.mu.RLock()
-	data := acl.FileContents(s.aclUsersLocked())
+	var users []*acl.User
+	for _, u := range s.aclUsersLocked() {
+		if p := s.aclPersistLocked(u); p != nil {
+			users = append(users, p)
+		}
+	}
 	s.acl.mu.RUnlock()
+	data := acl.FileContents(users)
 	path := s.aclFilePath()
 	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, secretFileMode)
@@ -748,9 +867,8 @@ func (s *Server) aclSaveFile() error {
 	return syncDir(filepath.Dir(path))
 }
 
-// aclRewriteUsers gives CONFIG REWRITE the "user" lines: every user except
-// those the server derived from a configured password and that are
-// unchanged; none (and the file's user lines dropped) when an aclfile holds
+// aclRewriteUsers gives CONFIG REWRITE the "user" lines: every user as
+// aclPersistLocked gives it; none (and the file's user lines dropped) when an aclfile holds
 // the users, as Redis's rewriteConfigUserOption.
 func (s *Server) aclRewriteUsers() ([]string, bool) {
 	if s.cfg.ACLFile() != "" {
@@ -760,10 +878,9 @@ func (s *Server) aclRewriteUsers() ([]string, bool) {
 	defer s.acl.mu.RUnlock()
 	var lines []string
 	for _, u := range s.aclUsersLocked() {
-		if d, ok := s.acl.derived[u.Name()]; ok && d == u.Describe() {
-			continue
+		if p := s.aclPersistLocked(u); p != nil {
+			lines = append(lines, "user "+p.Name()+" "+p.Describe())
 		}
-		lines = append(lines, "user "+u.Name()+" "+u.Describe())
 	}
 	return lines, true
 }
