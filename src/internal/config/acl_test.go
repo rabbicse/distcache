@@ -43,6 +43,30 @@ func TestACLParams(t *testing.T) {
 	}
 }
 
+// TestUserDirectiveValidated checks that a user line's rules are checked
+// while the config is read, as Redis's ACLAppendUserForLoading does: a bad
+// rule is an error naming it (a password redacted), an unknown command is
+// left for startup.
+func TestUserDirectiveValidated(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--user", "a", "on", "badrule"}, "Error in user declaration 'badrule': Syntax error"},
+		{[]string{"--user", "a", ">secret", "%Q~x"}, "Error in user declaration '%Q~x': "},
+		{[]string{"--user", "a", "on", "<secret"}, "Error in user declaration '(redacted)': "},
+		{[]string{"--user", "a", "on", "(~x", "+get"}, "Error in user declaration '(~x': Unmatched parenthesis"},
+	} {
+		err := Default().ParseArgs(tc.args)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%q: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	if err := Default().ParseArgs([]string{"--user", "a", "on", "+nosuchcommand", ">pw"}); err != nil {
+		t.Errorf("unknown command refused while reading: %v", err)
+	}
+}
+
 func TestRewriteUsers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "distcache.conf")
 	if err := os.WriteFile(path, []byte("user old on\nport 6379\nuser older on\n"), 0o600); err != nil {

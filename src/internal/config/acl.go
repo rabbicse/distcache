@@ -7,6 +7,8 @@ import (
 	"errors"
 	"math"
 	"strings"
+
+	"github.com/rabbicse/distcache/src/internal/acl"
 )
 
 // registerACLParams registers the ACL parameters. "user" is not a CONFIG
@@ -35,8 +37,11 @@ func (c *Config) registerACLParams() {
 }
 
 // addUserDirective records a "user <name> <rules...>" line. A user may be
-// declared only once, as in Redis; the rules are checked when the server
-// loads the users.
+// declared only once, and its rules are checked here, as Redis's
+// ACLAppendUserForLoading does; command names are not known yet, so a rule
+// naming an unknown command is left for the server to report when it loads
+// the users. The error names the rule at fault (Redis prints an argument
+// picked by the merged-rule index instead), with a password redacted.
 func (c *Config) addUserDirective(args []string) error {
 	if len(args) < 2 {
 		return errors.New("wrong number of arguments")
@@ -48,6 +53,12 @@ func (c *Config) addUserDirective(args []string) error {
 			return errors.New("Error in user declaration '" + args[1] +
 				"': Duplicate user found. A user can only be defined once in config files")
 		}
+	}
+	if rule, err := acl.ValidateRules(acl.Env{Table: acl.NewTable()}, args[2:]); err != nil {
+		if strings.HasPrefix(rule, ">") || strings.HasPrefix(rule, "<") {
+			rule = "(redacted)"
+		}
+		return errors.New("Error in user declaration '" + rule + "': " + err.Error())
 	}
 	c.users = append(c.users, append([]string(nil), args[1:]...))
 	return nil
