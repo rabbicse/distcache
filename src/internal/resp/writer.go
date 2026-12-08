@@ -50,6 +50,11 @@ type Writer struct {
 	// multi-step write; auto-flushing is suppressed so it cannot re-lock Mu.
 	locked bool
 
+	// mid is set by an auto-flush, which may split a reply, and cleared by
+	// Flush, which runs at a reply boundary. It is written and read under
+	// Mu; see MidReply.
+	mid bool
+
 	// nflush counts writes to Out. It is atomic because Flush may run while
 	// another goroutine holds Mu and reads Flushes.
 	nflush atomic.Uint64
@@ -149,17 +154,25 @@ func (w *Writer) Flush() error {
 	if w.AckGate != nil && w.Out != nil && len(w.buf) > 0 {
 		w.AckGate(true)
 	}
-	return w.flushOpen()
+	return w.flushOpen(false)
 }
 
-// flushOpen is Flush once the gate has let the bytes through.
-func (w *Writer) flushOpen() error {
+// flushOpen is Flush once the gate has let the bytes through. mid records
+// whether the write may end inside a reply (an auto-flush) or not (Flush).
+func (w *Writer) flushOpen(mid bool) error {
 	if w.Mu != nil {
 		w.Mu.Lock()
 		defer w.Mu.Unlock()
 	}
+	w.mid = mid
 	return w.FlushLocked()
 }
+
+// MidReply reports whether the last write to Out was an auto-flush that
+// may have ended inside a reply, with no Flush since. An out-of-band writer
+// that shares Mu must not write then, or its frame could land inside the
+// reply. The caller holds Mu.
+func (w *Writer) MidReply() bool { return w.mid }
 
 // SetLockedSection marks that the owning goroutine holds Mu. While set,
 // writes never auto-flush (the buffer just grows), because the flush would
@@ -194,7 +207,7 @@ func (w *Writer) FlushLocked() error {
 func (w *Writer) maybeFlush() {
 	if w.Out != nil && !w.locked && len(w.buf) >= flushThreshold &&
 		(w.AckGate == nil || w.AckGate(false)) {
-		_ = w.flushOpen()
+		_ = w.flushOpen(true)
 	}
 }
 
