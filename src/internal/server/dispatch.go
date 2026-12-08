@@ -306,7 +306,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		var idx []int
 		var shardBuf [8]int
 		hasLocks, combined := false, false
-		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 {
+		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 && !cmd.Has(FlagNoCombine) {
 			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
 		}
 		if len(idx) == 1 {

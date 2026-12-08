@@ -64,6 +64,11 @@ const (
 	// write: PFCOUNT stores the cardinality it computes in the HLL header.
 	// It is internal and not reported by COMMAND INFO.
 	FlagExclusive
+	// FlagNoCombine keeps a single-shard write off the shard combiner
+	// (storage.Keyspace.Combine), which may run it on another client's
+	// goroutine: MIGRATE waits on the network there and would stall that
+	// unrelated client. It is internal and not reported by COMMAND INFO.
+	FlagNoCombine
 )
 
 var flagNames = map[string]Flag{
@@ -72,7 +77,7 @@ var flagNames = map[string]Flag{
 	"stale": FlagStale, "skip_monitor": FlagSkipMonitor, "skip_slowlog": FlagSkipSlowlog, "fast": FlagFast,
 	"no_auth": FlagNoAuth, "may_replicate": FlagMayReplicate, "no_multi": FlagNoMulti,
 	"allow_busy": FlagAllowBusy, "global": FlagGlobal, "lockall": FlagLockAll, "txctl": FlagTxControl,
-	"noprop": FlagNoPropagate, "exclusive": FlagExclusive,
+	"noprop": FlagNoPropagate, "exclusive": FlagExclusive, "nocombine": FlagNoCombine,
 }
 
 // Handler executes a command.
