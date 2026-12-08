@@ -326,7 +326,7 @@ func (c *Console) handlePubSubStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.pubsubStreams.Add(-1)
-	db := c.newHiddenSession()
+	db := c.newHiddenSessionAs(s.user)
 	defer db.Close()
 	if c.streamPushLimit > 0 {
 		db.SetPushLimit(c.streamPushLimit)

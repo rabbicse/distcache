@@ -310,6 +310,54 @@ func (s *Server) authenticate(c *Client, name, pass string) bool {
 	return true
 }
 
+// AuthRequired reports whether a new connection must authenticate: the
+// default user is off or has a password. Without ACL users this is whether
+// requirepass is set, which is the default user's password.
+func (s *Server) AuthRequired() bool { return s.acl.authRequired.Load() }
+
+// CheckCredentials reports whether AUTH name pass would succeed: name is an
+// enabled user and pass is one of its passwords, or it has nopass
+// (ACLCheckUserCredentials). The web console logs in through it, so the
+// console accepts exactly the credentials AUTH does. Like AUTH, it hashes
+// pass for an unknown user too.
+func (s *Server) CheckCredentials(name, pass string) bool {
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	h := s.acl.users[name]
+	if h == nil {
+		_ = acl.HashPassword(pass)
+		return false
+	}
+	return h.user.Load().CheckPassword(pass)
+}
+
+// NewSessionAs is NewSession authenticated as the user called name, for a
+// console login whose credentials CheckCredentials accepted. When that user
+// no longer exists the session is revoked, as a connection of a deleted
+// user is: it may run no command (see Session.Revoked).
+func (s *Server) NewSessionAs(name string) *Session {
+	ss := s.NewSession()
+	if name == "" || name == "default" {
+		return ss
+	}
+	s.acl.mu.RLock()
+	defer s.acl.mu.RUnlock()
+	if h := s.acl.users[name]; h != nil {
+		ss.c.userRef.Store(h)
+		ss.c.perms.Store(permsOf(h.user.Load()))
+	} else {
+		ss.c.revoked.Store(true)
+		ss.c.perms.Store(s.acl.denyAll)
+	}
+	return ss
+}
+
+// Revoked reports whether the session lost its user: the user was deleted,
+// or the session was subscribed to a channel its user may no longer use. A
+// network connection is closed then; a session stays open but can run no
+// command, so its owner should close it and log out or open a new one.
+func (ss *Session) Revoked() bool { return ss.c.revoked.Load() }
+
 // authDenied records a failed AUTH or HELLO AUTH: the AUTH throttle, the
 // acl_access_denied_auth counter and an ACL LOG entry whose object is the
 // command name as the client sent it.

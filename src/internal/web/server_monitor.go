@@ -233,7 +233,7 @@ func (c *Console) handleMonitorStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "monitor unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	db = c.newHiddenSession()
+	db = c.newHiddenSessionAs(s.user)
 	if c.streamPushLimit > 0 {
 		db.SetPushLimit(c.streamPushLimit)
 	}

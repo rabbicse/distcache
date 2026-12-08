@@ -376,8 +376,8 @@ func (c *Console) newSession(user string, passwordless bool, ip string) *session
 	now := c.now()
 	s := &session{id: randomToken(), csrf: randomToken(), user: user, created: now, lastSeen: now, passwordless: passwordless, ip: ip, log: c.log}
 	if c.srv != nil {
-		s.newDB = c.newHiddenSession
-		s.console, s.data = c.newServerSession(false), c.newServerSession(true)
+		s.newDB = func() *server.Session { return c.newHiddenSessionAs(user) }
+		s.console, s.data = c.newServerSession(user, false), c.newServerSession(user, true)
 	}
 	var evicted *session
 	c.authMu.Lock()
@@ -419,8 +419,9 @@ func (c *Console) freeExploreTagLocked(evicted *session) string {
 // failure only degrades display to RESP2 shapes, so it is not fatal. A hidden
 // session stays out of MONITOR from its first command; the Console page's
 // session is the one that is not hidden, as its commands are the user's own.
-func (c *Console) newServerSession(hidden bool) *server.Session {
-	db := c.srv.NewSession()
+// It runs as user, the ACL user the browser logged in as.
+func (c *Console) newServerSession(user string, hidden bool) *server.Session {
+	db := c.srv.NewSessionAs(user)
 	db.SetMonitorHidden(hidden)
 	if _, err := db.Exec("HELLO", "3"); err != nil {
 		c.log.Warn("web session HELLO 3", "err", err)
@@ -428,10 +429,15 @@ func (c *Console) newServerSession(hidden bool) *server.Session {
 	return db
 }
 
-// newHiddenSession opens a plain server session that MONITOR never shows, for
-// samplers, streams and short-lived reads of the console itself.
-func (c *Console) newHiddenSession() *server.Session {
-	db := c.srv.NewSession()
+// newHiddenSession opens a plain server session that MONITOR never shows, as
+// the default user, for the console's own samplers.
+func (c *Console) newHiddenSession() *server.Session { return c.newHiddenSessionAs(defaultUser) }
+
+// newHiddenSessionAs opens a plain server session that MONITOR never shows,
+// as the ACL user a browser session logged in as, for that session's
+// streams and short-lived reads.
+func (c *Console) newHiddenSessionAs(user string) *server.Session {
+	db := c.srv.NewSessionAs(user)
 	db.SetMonitorHidden(true)
 	return db
 }
@@ -495,11 +501,29 @@ func (c *Console) expired(s *session, now time.Time) bool {
 	return now.Sub(s.lastSeen) > c.cfg.WebSessionTimeout || now.Sub(s.created) > absoluteSessionLifetime
 }
 
-// ended reports whether s may no longer be used: it expired, or it is a
+// ended reports whether s may no longer be used: it expired, it is a
 // passwordless session and a password has been set since (spec section 5.1:
-// those sessions are ended when a password appears).
+// those sessions are ended when a password appears; turning the default
+// user off counts too), or its user was deleted or lost a channel it was
+// subscribed to, which closes a network connection of that user.
 func (c *Console) ended(s *session, now time.Time) bool {
-	return c.expired(s, now) || (s.passwordless && c.cfg.RequirePass() != "")
+	return c.expired(s, now) || (s.passwordless && c.authRequired()) || s.revoked()
+}
+
+// authRequired reports whether logging in is needed: the server's default
+// user is off or has a password (requirepass sets it). A console without a
+// server (tests) looks at requirepass.
+func (c *Console) authRequired() bool {
+	if c.srv != nil {
+		return c.srv.AuthRequired()
+	}
+	return c.cfg.RequirePass() != ""
+}
+
+// revoked reports whether one of the session's server sessions lost its
+// user (see server.Session.Revoked).
+func (s *session) revoked() bool {
+	return (s.console != nil && s.console.Revoked()) || (s.data != nil && s.data.Revoked())
 }
 
 // sessionByID returns the live session with id, refreshing its idle timer
@@ -581,7 +605,7 @@ func (c *Console) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 		s := c.sessionFrom(r)
-		if c.cfg.RequirePass() != "" {
+		if c.authRequired() {
 			if s != nil && s.passwordless {
 				// A password was set after this session was issued.
 				c.deleteSession(s.id)
@@ -759,17 +783,22 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if ck, err := c.cookie(r, sessionCookie); err == nil {
 		c.deleteSession(ck.Value)
 	}
-	s := c.newSession(defaultUser, false, ip.String())
+	s := c.newSession(user, false, ip.String())
 	c.setCookie(w, r, sessionCookie, s.id, 0)
 	c.setCookie(w, r, loginCookie, "", -1)
 	c.log.Info("web login ok", "user", auditUser, "ip", ip.String())
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// checkPassword validates the default user's password against the current
-// requirepass. An empty requirepass never matches: without a password login
-// is not offered at all.
+// checkPassword checks a login against the server's ACL users with the same
+// checks as AUTH: an enabled user and one of its passwords (or nopass). It
+// never matches while no login is needed, since then login is not offered.
+// A console without a server (tests) accepts only the default user's
+// requirepass.
 func (c *Console) checkPassword(user, pass string) bool {
+	if c.srv != nil {
+		return c.srv.CheckCredentials(user, pass) && c.authRequired()
+	}
 	want := c.cfg.RequirePass()
 	ok := tokenEqual(pass, want)
 	return ok && want != "" && user == defaultUser

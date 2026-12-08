@@ -152,8 +152,16 @@ password" while it is `on` and `nopass`. For the same reason, `ACL SETUSER
 default on nopass` and `ACL LOAD` of a file that does that are refused on a
 reachable server unless `allow-no-auth yes`.
 
-The web console signs in with the `requirepass` value and runs with the
-default user's permissions.
+The web console signs in through the same user table, with the same checks
+as `AUTH`: a username and password, or the password alone for the default
+user. Its pages run as the user that signed in, with that user's
+permissions; the dashboard's own statistics sampler runs as the default
+user. So `ACL SETUSER default resetpass >new` changes the console password,
+`ACL SETUSER default off` locks the default user out of the console, and
+`ACL DELUSER` ends the deleted user's console sessions. Without ACL users
+this is the same as signing in with `requirepass`. The console offers this
+machine a session without a password only while the default user is `on`
+and `nopass`; turning it off ends those sessions.
 
 ### 4.4 Users in the config file
 

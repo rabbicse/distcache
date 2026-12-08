@@ -136,7 +136,7 @@ func (c *Console) handleServerStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.serverStreams.Add(-1)
-	db := c.newHiddenSession()
+	db := c.newHiddenSessionAs(s.user)
 	defer db.Close()
 	rc := http.NewResponseController(w)
 	h := w.Header()
