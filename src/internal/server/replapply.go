@@ -367,6 +367,13 @@ func (a *replApplier) apply(b *replBatch) bool {
 				}
 				s.processCommand(mc, args)
 				mc.writer.Reset()
+				if isReplicaOf(args[0]) && a.stopped() {
+					// The master's REPLICAOF ended this link: as in Redis,
+					// nothing after it is applied.
+					a.done, a.rawDone = c.end, c.rawEnd
+					a.publish()
+					return true
+				}
 			}
 		}
 		a.done, a.rawDone = c.end, c.rawEnd
@@ -375,6 +382,17 @@ func (a *replApplier) apply(b *replBatch) bool {
 	if b.getack {
 		// GETACK accounts for its own bytes before replying.
 		r.sendAck(mc.conn)
+	}
+	return false
+}
+
+// isReplicaOf reports whether name is REPLICAOF or SLAVEOF.
+func isReplicaOf(name []byte) bool {
+	switch len(name) {
+	case 9:
+		return bytes.EqualFold(name, []byte("replicaof"))
+	case 7:
+		return bytes.EqualFold(name, []byte("slaveof"))
 	}
 	return false
 }
@@ -514,6 +532,12 @@ func (a *replApplier) applyParallel(b *replBatch, n int) bool {
 				}
 				s.processCommand(mc, args)
 				mc.writer.Reset()
+				if isReplicaOf(args[0]) && a.stopped() {
+					// As in the serial loop: nothing after the master's
+					// REPLICAOF is applied. No worker has pending work here.
+					a.done, a.rawDone = c.end, c.rawEnd
+					return true
+				}
 			}
 		}
 		if !pending {

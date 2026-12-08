@@ -142,6 +142,45 @@ func TestReplicaofOnStaleLinkIsIgnored(t *testing.T) {
 	}
 }
 
+// TestReplicaofOnMasterLinkStopsBatch checks that commands the master sends
+// after a REPLICAOF NO ONE in the same batch are not applied, as in Redis,
+// where that link is dropped.
+func TestReplicaofOnMasterLinkStopsBatch(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run("workers="+strconv.Itoa(workers), func(t *testing.T) {
+			_, addr := testutil.StartServer(t, nil)
+			c := testutil.MustDial(t, addr)
+			setApplyWorkers(t, c, workers)
+			snap := emptySnapshot(t)
+			fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+				hdr := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n"
+				_, _ = conn.Write(append([]byte(hdr), snap...))
+				time.Sleep(200 * time.Millisecond)
+				msg := resp.AppendCommandStrings(nil, "SET", "before", "1")
+				msg = resp.AppendCommandStrings(msg, "REPLICAOF", "NO", "ONE")
+				msg = resp.AppendCommandStrings(msg, "SET", "after", "1")
+				_, _ = conn.Write(msg)
+				_, _ = io.Copy(io.Discard, br)
+			})
+			replicaOf(t, c, fm.addr)
+			deadline := time.Now().Add(5 * time.Second)
+			for infoStr(t, c, "replication", "role") != "master" {
+				if time.Now().After(deadline) {
+					wedged(t, "the master's REPLICAOF NO ONE never promoted the replica")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond) // anything still applying lands
+			if got := c.DoS("GET", "before"); got != `"1"` {
+				t.Errorf("GET before: %s, want \"1\"", got)
+			}
+			if got := c.DoS("GET", "after"); got != "(nil)" && got != "$-1" {
+				t.Errorf("GET after: %s, want nil (applied after the master's REPLICAOF)", got)
+			}
+		})
+	}
+}
+
 // TestReplicaofMultiNoOneDuringSwitch checks that a MULTI/EXEC with REPLICAOF
 // NO ONE that runs while another client's REPLICAOF host port waits for the
 // old link leaves the node a master, whichever finishes first: the switch
