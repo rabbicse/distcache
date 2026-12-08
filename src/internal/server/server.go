@@ -93,6 +93,7 @@ type Server struct {
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry
+	tracking    *tracker
 	propagator  *propagator
 	replication *replication
 	scripts     *scriptEngine
@@ -198,6 +199,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.pubsub = newPubsubHub()
 	s.blocker = newBlocker()
 	s.watches = newWatchRegistry()
+	s.tracking = newTracker(ks.NumShards())
 	s.slowlog = newSlowlog()
 	s.propagator = newPropagator(s)
 	s.replication = newReplication(s)

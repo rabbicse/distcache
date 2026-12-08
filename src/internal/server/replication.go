@@ -791,6 +791,7 @@ func (r *replication) loadFromMasterFile(path string) error {
 	// Runs before the shard locks are released, also when loading panics.
 	defer func() {
 		s.watches.touchDB(-1)
+		s.trackFlush(nil)
 		s.blocker.signalAll()
 	}()
 	s.keyspace.FlushAll()

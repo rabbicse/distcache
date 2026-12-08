@@ -452,7 +452,8 @@ func (s *Server) initDB(db *storage.DB, c *Client, write bool, nowMs int64) {
 }
 
 // runHandler executes the handler and its post-processing (memory
-// accounting, propagation, WATCH invalidation, wake-ups, notifications).
+// accounting, propagation, WATCH invalidation, wake-ups, notifications,
+// client-side caching).
 func (s *Server) runHandler(ctx *Ctx) {
 	cmd := ctx.Cmd
 	write := cmd.Has(FlagWrite)
@@ -467,6 +468,11 @@ func (s *Server) runHandler(ctx *Ctx) {
 	}
 	if ctx.blocked {
 		return
+	}
+	// Client-side caching: a plain field of the client, no atomic, when the
+	// client does not track (see tracking.go).
+	if cl := ctx.client; cl != nil && cl.trackOn && cmd.Has(FlagReadonly) {
+		s.trackRead(ctx)
 	}
 	if ctx.dirty > 0 {
 		for _, k := range ctx.keys {
@@ -489,6 +495,10 @@ func (s *Server) runHandler(ctx *Ctx) {
 				for _, k := range ctx.keys {
 					s.notify(cmd.NotifyClass, cmd.Event, k, ctx.DB.Idx)
 				}
+			}
+			// One atomic load while nothing is tracked.
+			if s.tracking.active.Load() != 0 {
+				s.trackWrite(ctx)
 			}
 		}
 	} else if ctx.propSet && len(ctx.prop) > 0 && !cmd.Has(FlagNoPropagate) && !ctx.isMaster {
@@ -571,11 +581,13 @@ func (s *Server) flushUnit(ctx *Ctx) {
 }
 
 // onKeyExpired is called for lazily and actively expired keys: it records
-// stats, propagates a DEL and emits the keyspace event.
+// stats, propagates a DEL, invalidates watchers and client caches and emits
+// the keyspace event.
 func (s *Server) onKeyExpired(db int, key string) {
 	s.stats.expiredKeys.Add(1)
 	s.propagator.propagate([]propagatedCommand{{db: db, args: [][]byte{[]byte("DEL"), []byte(key)}}}, false)
 	s.watches.touch(db, []string{key})
+	s.trackInvalidateKey(key)
 	s.notify(config.NotifyExpired, "expired", key, db)
 }
 

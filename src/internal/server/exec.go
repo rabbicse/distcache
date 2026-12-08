@@ -193,6 +193,9 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	}
 	ss.s.processCommand(ss.c, argv)
 	ss.s.endCommand()
+	if ss.c.trackUsed {
+		ss.s.trackAfterCommand(ss.c, argv[0])
+	}
 	if ss.c.shutdownReq {
 		ss.c.shutdownReq = false
 		if err := ss.s.shutdown(ss.c.shutdownSave, true); err != nil {
@@ -261,6 +264,7 @@ func (ss *Session) Close() {
 	s.pubsub.unsubscribeAll(c)
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)
+	s.trackDisable(c)
 	// Release an Exec blocked in waitBlocked (no socket, so no EOF signal).
 	select {
 	case c.unblockCh <- blockClosed:

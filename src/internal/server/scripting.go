@@ -623,6 +623,10 @@ func (e *scriptEngine) scriptClient(c *Ctx) *Client {
 		sc.addr = c.client.addr
 		sc.noTouch = c.client.noTouch
 		sc.monitorHidden.Store(c.client.monitorHidden.Load())
+		// Commands the script runs remember keys for, and are written by,
+		// the calling client (Redis's server.current_client).
+		sc.scriptOwner = c.client
+		sc.trackOn = c.client.trackOn
 	}
 	sc.name.Store("")
 	sc.libName.Store("")

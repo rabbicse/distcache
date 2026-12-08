@@ -108,6 +108,24 @@ type Client struct {
 	// without a socket. Like the fields above it, it comes after master's
 	// fields so their offsets are unchanged.
 	authSrc netip.Prefix
+
+	// Client-side caching (tracking.go). trackOn, trackMode, trackUsed,
+	// trackCaching and trackPrefixes belong to the client's goroutine: the
+	// command path reads trackOn and trackUsed without atomics. Writers on
+	// other goroutines use trk.
+	trackOn   bool   // CLIENT TRACKING ON: read-only commands remember their keys
+	trackUsed bool   // tracking was ever on: replies are flushed with parked invalidations
+	trackMode uint32 // the trackOn... bits
+	// trackCaching is CLIENT CACHING YES/NO, which lasts for one command.
+	trackCaching  bool
+	trackPrefixes []string // BCAST prefixes, in the order registered
+	trk           clientTracking
+	// scriptOwner is, for a script's internal client, the client running
+	// the script, whose tracking its commands use.
+	scriptOwner *Client
+	// respVer mirrors proto for writers on other goroutines (invalidations
+	// are encoded in the receiver's protocol); 0 means RESP2.
+	respVer atomic.Int32
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -200,8 +218,12 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 // flush sends buffered replies. The writer takes wmu itself (see newClient),
-// so callers must not hold wmu.
+// so callers must not hold wmu. A client that has used client-side caching
+// also writes its parked invalidations (see flushTracked).
 func (c *Client) flush() error {
+	if c.trackUsed {
+		return c.flushTracked()
+	}
 	return c.writer.Flush()
 }
 
@@ -283,6 +305,9 @@ func (s *Server) serveClient(c *Client) {
 		}
 		s.processCommand(c, args)
 		s.endCommand()
+		if c.trackUsed {
+			s.trackAfterCommand(c, args[0])
+		}
 		// A sentinel compare: no call while the writer has no error.
 		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {
 			s.closeForOutputLimit(c)
@@ -311,12 +336,14 @@ func (s *Server) serveClient(c *Client) {
 }
 
 // closeClient tears down a connection: socket, subscriptions, watches,
-// MONITOR, push queue, client table entry and, for a replica, its link.
+// MONITOR, tracking, push queue, client table entry and, for a replica, its
+// link.
 func (s *Server) closeClient(c *Client) {
 	_ = c.conn.Close() // best-effort: cleanup after failure or teardown
 	s.pubsub.unsubscribeAll(c)
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)
+	s.trackDisable(c)
 	c.pushMu.Lock()
 	c.closePushLocked()
 	c.pushMu.Unlock()
@@ -485,6 +512,7 @@ func (c *Client) flagString() string {
 	if c.blockedNow.Load() {
 		b.WriteByte('b')
 	}
+	c.trackFlagString(&b)
 	if c.casDirty.Load() {
 		b.WriteByte('d')
 	}
@@ -506,8 +534,8 @@ func (c *Client) info() string {
 	now := time.Now()
 	multi := int(c.multiLen.Load())
 	omem, oll := c.outputMemory()
-	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=-1 resp=%d lib-name=%s lib-ver=%s",
+	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=%d resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }

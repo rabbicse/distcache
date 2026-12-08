@@ -106,7 +106,21 @@ type Command struct {
 	// Notification metadata.
 	NotifyClass int64
 	Event       string
+	// noTrack keeps a read-only command's keys out of the client-side
+	// caching table: EVAL_RO, EVALSHA_RO and FCALL_RO, whose commands are
+	// remembered instead, as in Redis.
+	noTrack bool
+	// trackWrites says which of a write's keys it changes, for client-side
+	// caching invalidation: all of them, or only its destination.
+	trackWrites uint8
 }
+
+// Values of Command.trackWrites.
+const (
+	trackWritesAll   uint8 = iota // every key
+	trackWritesFirst              // the first key (SINTERSTORE dst ..., BITOP op dst ...)
+	trackWritesLast               // the last key (COPY src dst, SORT ... STORE dst)
+)
 
 // Has reports whether f is set.
 func (c *Command) Has(f Flag) bool { return c.Flags&f != 0 }

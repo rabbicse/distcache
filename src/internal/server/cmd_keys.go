@@ -729,6 +729,7 @@ func cmdFlushDB(c *Ctx) {
 	}
 	c.server.keyspace.FlushDB(c.DB.Idx)
 	c.server.watches.touchDB(c.DB.Idx)
+	c.server.trackFlush(trackOwner(c.client))
 	c.Dirty(1)
 	c.W.WriteOK()
 }
@@ -739,6 +740,7 @@ func cmdFlushAll(c *Ctx) {
 	}
 	c.server.keyspace.FlushAll()
 	c.server.watches.touchDB(-1)
+	c.server.trackFlush(trackOwner(c.client))
 	c.Dirty(1)
 	c.W.WriteOK()
 }
