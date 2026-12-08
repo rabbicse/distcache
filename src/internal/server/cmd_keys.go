@@ -261,7 +261,7 @@ func cmdScan(c *Ctx) {
 				if pattern != "" && pattern != "*" && !ds.Match(pattern, k, false) {
 					return true
 				}
-				if typ != "" && storage.TypeName(e.Value) != typ {
+				if typ != "" && !strings.EqualFold(storage.TypeName(e.Value), typ) {
 					return true
 				}
 				keys = append(keys, k)
@@ -537,6 +537,8 @@ func (s *Server) objectEncoding(v any) string {
 		return "skiplist"
 	case *ds.Stream:
 		return "stream"
+	case storage.ModuleValue:
+		return x.ModuleType().Encoding
 	}
 	return "unknown"
 }

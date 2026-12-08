@@ -64,6 +64,9 @@ const (
 	// write: PFCOUNT stores the cardinality it computes in the HLL header.
 	// It is internal and not reported by COMMAND INFO.
 	FlagExclusive
+	// FlagModule marks a command of a Redis 8 module (BF.ADD, JSON.SET ...);
+	// addModuleCommands sets it. COMMAND INFO reports it as "module".
+	FlagModule
 )
 
 var flagNames = map[string]Flag{
@@ -106,6 +109,12 @@ type Command struct {
 	// Notification metadata.
 	NotifyClass int64
 	Event       string
+	// Module is the module name of a module command ("bf"), empty for a
+	// built-in. ACL lists its explicit ACL categories without '@'; Summary,
+	// Complexity and Since are its COMMAND DOCS fields (module.go).
+	Module                     string
+	ACL                        []string
+	Summary, Complexity, Since string
 }
 
 // Has reports whether f is set.
