@@ -291,7 +291,7 @@ func (s *Server) registerCommands() {
 		{"readonly", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
 		{"readwrite", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
 		{"asking", 1, "fast", 0, 0, 0, "connection", cmdCluster, nil},
-		{"restore-asking", -4, "write denyoom", 1, 1, 1, "keyspace", cmdRestore, nil},
+		{"restore-asking", -4, "write denyoom asking", 1, 1, 1, "keyspace", cmdRestore, nil},
 		{"trimslots", -5, "write", 0, 0, 0, "server", cmdTrimSlots, nil},
 	}
 	notifyClass := map[string]int64{
@@ -367,6 +367,7 @@ var flagWire = []struct {
 	{FlagPubSub, "pubsub"}, {FlagNoScript, "noscript"}, {FlagBlocking, "blocking"}, {FlagLoading, "loading"},
 	{FlagStale, "stale"}, {FlagSkipMonitor, "skip_monitor"}, {FlagSkipSlowlog, "skip_slowlog"},
 	{FlagFast, "fast"}, {FlagNoAuth, "no_auth"}, {FlagMayReplicate, "may_replicate"}, {FlagAllowBusy, "allow_busy"},
+	{FlagAsking, "asking"},
 }
 
 func (c *Ctx) writeCommandInfo(cmd *Command) {

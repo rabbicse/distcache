@@ -5,8 +5,11 @@
 package server_test
 
 import (
+	"bufio"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/testutil"
@@ -132,8 +135,8 @@ func TestMiscStubs_PFDebugPersistsInAOF(t *testing.T) {
 	}
 }
 
-// The full run (10 million elements) is covered by ds.TestHLLSelfTest; under
-// -race it outlasts the test client's read timeout, so only arity is checked.
+// The full run is TestMiscStubs_PFSelfTestRuns, which -short skips; here only
+// arity is checked.
 func TestMiscStubs_PFSelfTestArity(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	testutil.RunScript(t, testutil.MustDial(t, addr), []testutil.Step{
@@ -169,13 +172,77 @@ func TestMiscStubs_RestoreAsking(t *testing.T) {
 		t.Fatalf("GET = %s", got)
 	}
 	testutil.RunScript(t, c, []testutil.Step{testutil.S("-BUSYKEY Target key name already exists.", "RESTORE-ASKING", "k", "0", payload)})
-	if got := c.DoS("RESTORE-ASKING", "k", "0", payload); got != "-BUSYKEY Target key name already exists." {
-		t.Fatalf("second RESTORE-ASKING = %s", got)
-	}
 	if got := c.DoS("RESTORE-ASKING", "k", "0", payload, "REPLACE"); got != "+OK" {
 		t.Fatalf("REPLACE = %s", got)
 	}
 	if got := c.DoS("RESTORE-ASKING", "k", "0"); !strings.HasPrefix(got, "-ERR wrong number of arguments") {
 		t.Fatalf("arity = %s", got)
 	}
+}
+
+// TestMiscStubs_PFSelfTestRuns runs the whole self test (10 million adds). It
+// reads the reply from a raw connection because the shared test client gives
+// up after 20 seconds, which -race can exceed.
+func TestMiscStubs_PFSelfTestRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("adds 10 million elements")
+	}
+	_, addr := testutil.StartServer(t, nil)
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
+	if _, err := conn.Write([]byte("*1\r\n$10\r\nPFSELFTEST\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || line != "+OK\r\n" {
+		t.Fatalf("PFSELFTEST = %q, %v", line, err)
+	}
+}
+
+// TestMiscStubs_PFDebugKeepsTTL checks the in-place conversions leave the
+// key's expiry alone.
+func TestMiscStubs_PFDebugKeepsTTL(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	for _, sub := range []string{"TODENSE", "GETREG"} {
+		key := "ttl-" + sub
+		c.DoS("PFADD", key, "a", "b")
+		c.DoS("EXPIRE", key, "1000")
+		if v, err := c.Do("PFDEBUG", sub, key); err != nil || v.Type == '-' {
+			t.Fatalf("%s: %v %v", sub, v, err)
+		}
+		if got := c.DoS("PFDEBUG", "ENCODING", key); got != "+dense" {
+			t.Fatalf("%s: ENCODING = %s", sub, got)
+		}
+		ttl, err := c.Do("TTL", key)
+		if err != nil || ttl.Int < 900 || ttl.Int > 1000 {
+			t.Fatalf("%s: TTL = %d (%v), want about 1000", sub, ttl.Int, err)
+		}
+	}
+}
+
+// TestMiscStubs_PFDebugGetRegPropagates checks GETREG's in-place conversion
+// reaches a replica.
+func TestMiscStubs_PFDebugGetRegPropagates(t *testing.T) {
+	_, maddr := testutil.StartServer(t, nil)
+	_, raddr := testutil.StartServer(t, nil)
+	host, port, _ := strings.Cut(maddr, ":")
+	r := testutil.MustDial(t, raddr)
+	if got := r.DoS("REPLICAOF", host, port); got != "+OK" {
+		t.Fatalf("REPLICAOF = %s", got)
+	}
+	waitFor(t, "replica link", func() bool {
+		return strings.Contains(r.DoS("INFO", "replication"), "master_link_status:up")
+	})
+	m := testutil.MustDial(t, maddr)
+	m.DoS("PFADD", "h", "a", "b")
+	if v, err := m.Do("PFDEBUG", "GETREG", "h"); err != nil || len(v.Elems) != 16384 {
+		t.Fatalf("GETREG: %v", err)
+	}
+	m.DoS("WAIT", "1", "5000")
+	waitFor(t, "replica dense", func() bool { return r.DoS("STRLEN", "h") == ":12304" })
 }

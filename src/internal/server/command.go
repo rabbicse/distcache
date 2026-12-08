@@ -64,6 +64,10 @@ const (
 	// write: PFCOUNT stores the cardinality it computes in the HLL header.
 	// It is internal and not reported by COMMAND INFO.
 	FlagExclusive
+	// FlagAsking marks commands a cluster node accepts during slot migration
+	// (RESTORE-ASKING). It is only reported by COMMAND INFO; it has no effect
+	// on dispatch because this server never runs in cluster mode.
+	FlagAsking
 )
 
 var flagNames = map[string]Flag{
@@ -72,7 +76,7 @@ var flagNames = map[string]Flag{
 	"stale": FlagStale, "skip_monitor": FlagSkipMonitor, "skip_slowlog": FlagSkipSlowlog, "fast": FlagFast,
 	"no_auth": FlagNoAuth, "may_replicate": FlagMayReplicate, "no_multi": FlagNoMulti,
 	"allow_busy": FlagAllowBusy, "global": FlagGlobal, "lockall": FlagLockAll, "txctl": FlagTxControl,
-	"noprop": FlagNoPropagate, "exclusive": FlagExclusive,
+	"noprop": FlagNoPropagate, "exclusive": FlagExclusive, "asking": FlagAsking,
 }
 
 // Handler executes a command.

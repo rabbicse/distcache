@@ -617,11 +617,11 @@ func HLLSelfTest(sparseMax int) string {
 	seed := rng.Uint64()
 	checkpoint := int64(1)
 	var ele [8]byte
-	for j := int64(0); j < 10000000; j++ {
+	for j := int64(1); j <= 10000000; j++ {
 		binary.LittleEndian.PutUint64(ele[:], uint64(j)^seed)
 		dense, _ = HLLAdd(dense, ele[:], sparseMax)
 		sparse, _ = HLLAdd(sparse, ele[:], sparseMax)
-		if j+1 != checkpoint {
+		if j != checkpoint {
 			continue
 		}
 		if j < int64(sparseMax/2) && sparse[4] != hllSparse {
