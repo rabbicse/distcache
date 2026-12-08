@@ -1,13 +1,58 @@
-// Tests for REPLICAOF edge cases around the replica link: concurrent
-// REPLICAOF NO ONE must promote only once.
+// Tests for REPLICAOF edge cases around the replica link: a REPLICAOF
+// arriving on the master link itself must not wait for its own link, and
+// concurrent REPLICAOF NO ONE must promote only once.
 package server_test
 
 import (
+	"bufio"
+	"io"
+	"net"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
+
+// doWithin runs c.DoS(args...) and fails if it does not return within d.
+func doWithin(t *testing.T, d time.Duration, c *testutil.Client, args ...string) string {
+	t.Helper()
+	ch := make(chan string, 1)
+	go func() { ch <- c.DoS(args...) }()
+	select {
+	case got := <-ch:
+		return got
+	case <-time.After(d):
+		t.Fatalf("%v did not return within %v (deadlock)", args, d)
+		return ""
+	}
+}
+
+// TestReplicaofOnMasterLinkDoesNotWedge checks that a master that sends
+// REPLICAOF NO ONE over the replication link does not deadlock the link: the
+// command used to wait for the link's own applier, which was running it.
+func TestReplicaofOnMasterLinkDoesNotWedge(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	snap := emptySnapshot(t)
+	fm := fakeMaster(t, func(conn net.Conn, br *bufio.Reader) {
+		msg := "+FULLRESYNC " + fakeReplID + " 0\r\n$" + strconv.Itoa(len(snap)) + "\r\n" + string(snap)
+		msg += string(resp.AppendCommandStrings(nil, "REPLICAOF", "NO", "ONE"))
+		_, _ = conn.Write([]byte(msg))
+		_, _ = io.Copy(io.Discard, br)
+	})
+	replicaOf(t, c, fm.addr)
+	time.Sleep(500 * time.Millisecond) // let the master's REPLICAOF arrive
+	if got := doWithin(t, 3*time.Second, c, "PING"); got != "+PONG" {
+		t.Fatalf("PING: got %s", got)
+	}
+	// Whatever the replica did with it, later commands still work in bounded time.
+	if got := doWithin(t, 5*time.Second, c, "REPLICAOF", "NO", "ONE"); got != "+OK" {
+		t.Fatalf("REPLICAOF NO ONE: got %s, want +OK", got)
+	}
+}
 
 // TestConcurrentReplicaofNoOnePromotesOnce checks that racing REPLICAOF NO
 // ONE commands promote once: replid2 stays the former master's id instead of
