@@ -30,9 +30,14 @@ const (
 	migrateLineMax = 1023
 )
 
+// errMigrateStopped is returned by migrateCache.get while the server is
+// shutting down.
+var errMigrateStopped = errors.New("server is shutting down")
+
 // migrateConn is one connection to a MIGRATE target. It is owned by at most
 // one command at a time: migrateCache.get takes it out of the cache and put
-// returns it, so concurrent MIGRATEs to the same target never share a socket.
+// or drop hands it back, so concurrent MIGRATEs to the same target never
+// share a socket.
 type migrateConn struct {
 	name    string // host:port as given, the cache key
 	conn    net.Conn
@@ -43,22 +48,30 @@ type migrateConn struct {
 
 // migrateCache keeps idle connections to MIGRATE targets for reuse, like
 // Redis's migrate_cached_sockets: at most migrateCacheItems, each closed by
-// the cron once unused for migrateCacheTTL.
+// the cron once unused for migrateCacheTTL. It also tracks the connections
+// commands are using, so shutdown can interrupt them.
 type migrateCache struct {
 	mu     sync.Mutex
-	conns  map[string]*migrateConn
+	conns  map[string]*migrateConn   // idle, by name
+	inUse  map[*migrateConn]struct{} // checked out by a running MIGRATE
 	closed bool
 	// n mirrors len(conns) so the cron skips the mutex when nothing is cached.
 	n atomic.Int32
 }
 
 // get returns a connection to name, a cached one if there is one, else a new
-// one dialed to host:port within timeout.
+// one dialed to host:port within timeout. The caller must hand it back with
+// put or drop.
 func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*migrateConn, error) {
 	mc.mu.Lock()
+	if mc.closed {
+		mc.mu.Unlock()
+		return nil, errMigrateStopped
+	}
 	if c := mc.conns[name]; c != nil {
 		delete(mc.conns, name)
 		mc.n.Store(int32(len(mc.conns)))
+		mc.checkOut(c)
 		mc.mu.Unlock()
 		c.lastUse = time.Now()
 		return c, nil
@@ -71,7 +84,23 @@ func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*mi
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true) // best-effort; Go's default already
 	}
-	return &migrateConn{name: name, conn: conn, r: bufio.NewReader(conn), lastDB: -1, lastUse: time.Now()}, nil
+	c := &migrateConn{name: name, conn: conn, r: bufio.NewReader(conn), lastDB: -1, lastUse: time.Now()}
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	if mc.closed {
+		_ = conn.Close() // best-effort: shutting down
+		return nil, errMigrateStopped
+	}
+	mc.checkOut(c)
+	return c, nil
+}
+
+// checkOut records c as in use. mc.mu must be held.
+func (mc *migrateCache) checkOut(c *migrateConn) {
+	if mc.inUse == nil {
+		mc.inUse = make(map[*migrateConn]struct{})
+	}
+	mc.inUse[c] = struct{}{}
 }
 
 // put returns c to the cache. It is closed instead when the server is
@@ -80,6 +109,7 @@ func (mc *migrateCache) get(name, host, port string, timeout time.Duration) (*mi
 func (mc *migrateCache) put(c *migrateConn) {
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
+	delete(mc.inUse, c)
 	if mc.closed || mc.conns[c.name] != nil {
 		_ = c.conn.Close() // best-effort: a spare connection
 		return
@@ -99,6 +129,15 @@ func (mc *migrateCache) put(c *migrateConn) {
 	mc.n.Store(int32(len(mc.conns)))
 }
 
+// drop closes c, a connection that failed or whose command ended abnormally,
+// instead of caching it.
+func (mc *migrateCache) drop(c *migrateConn) {
+	_ = c.conn.Close() // best-effort: broken
+	mc.mu.Lock()
+	delete(mc.inUse, c)
+	mc.mu.Unlock()
+}
+
 // closeIdle closes cached connections unused for longer than migrateCacheTTL.
 // The cron calls it once a second; with nothing cached it is one atomic load.
 func (mc *migrateCache) closeIdle(now time.Time) {
@@ -116,8 +155,19 @@ func (mc *migrateCache) closeIdle(now time.Time) {
 	mc.n.Store(int32(len(mc.conns)))
 }
 
-// closeAll closes every cached connection and stops caching new ones; it
-// runs at shutdown.
+// interrupt closes the sockets of every in-flight MIGRATE, so each one fails
+// at once with an IOERR instead of waiting out its timeout. Shutdown calls it
+// while it waits for running commands; the commands drop the connections.
+func (mc *migrateCache) interrupt() {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	for c := range mc.inUse {
+		_ = c.conn.Close() // best-effort: shutting down
+	}
+}
+
+// closeAll closes every connection, idle or in use, and refuses new ones;
+// it runs at shutdown.
 func (mc *migrateCache) closeAll() {
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
@@ -125,6 +175,9 @@ func (mc *migrateCache) closeAll() {
 	for name, c := range mc.conns {
 		_ = c.conn.Close() // best-effort: teardown
 		delete(mc.conns, name)
+	}
+	for c := range mc.inUse {
+		_ = c.conn.Close() // best-effort: teardown
 	}
 	mc.n.Store(0)
 }
@@ -194,12 +247,29 @@ func appendBulk(b, s []byte) []byte {
 	return append(b, '\r', '\n')
 }
 
-// migratePort converts the port argument the way Redis's atoi does: leading
-// digits only, anything else is 0 (and the connection then fails).
+// migratePort converts the port argument as C's atoi does, which Redis's
+// migrateGetSocket applies to it: leading white space is skipped, then an
+// optional sign and the digits that follow; anything else ends the number
+// and no digits give 0. A result that is not a valid port (0, negative or
+// above 65535) makes the connection fail, as it does in Redis.
 func migratePort(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r')) {
+		i++
+	}
+	neg := false
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		neg = s[i] == '-'
+		i++
+	}
 	n := 0
-	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9' && n <= 65535; i++ {
-		n = n*10 + int(s[i]-'0')
+	for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		if n <= math.MaxInt32 {
+			n = n*10 + int(s[i]-'0')
+		}
+	}
+	if neg {
+		n = -n
 	}
 	return strconv.Itoa(n)
 }
@@ -230,12 +300,42 @@ func migrateKeys(args [][]byte) ([]int, bool) {
 	return []int{3}, false
 }
 
-// migrateKey is one key MIGRATE sends: its argument, live entry and the
-// relative TTL in milliseconds (0 for none).
+// migrateKey is one key MIGRATE sends: its argument and live entry.
 type migrateKey struct {
 	arg []byte
 	e   *storage.Entry
-	ttl int64
+}
+
+// migrateRestores builds the RESTORE pipeline for keys, dropping from keys
+// those that expired since the lookup. Each value is encoded once, straight
+// into the pipeline buffer.
+func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []byte) {
+	nargs := 4
+	if replace {
+		nargs = 5
+	}
+	var b []byte
+	n := 0
+	for _, k := range keys {
+		var ttl int64
+		if k.e.ExpireAt != 0 {
+			if k.e.ExpireAt < now {
+				continue // expired since the lookup
+			}
+			ttl = max(k.e.ExpireAt-now, 1)
+		}
+		keys[n] = k
+		n++
+		b = appendBulkCount(b, nargs)
+		b = appendBulk(b, []byte("RESTORE"))
+		b = appendBulk(b, k.arg)
+		b = appendBulk(b, strconv.AppendInt(nil, ttl, 10))
+		b = appendBulk(b, storage.EncodeValue(k.e.Value))
+		if replace {
+			b = appendBulk(b, []byte("REPLACE"))
+		}
+	}
+	return keys[:n], b
 }
 
 // cmdMigrate implements MIGRATE host port key|"" destination-db timeout
@@ -244,13 +344,23 @@ type migrateKey struct {
 // as RESTORE commands (preceded by AUTH and, when the cached connection has
 // another database selected, SELECT) in one pipeline, and each key the target
 // acknowledges is deleted here unless COPY is given. The deletions propagate
-// as one DEL of those keys and fire "del" keyspace events.
+// as one DEL of those keys and fire "del" keyspace events. The payloads are
+// DistCache DUMP payloads, so the target must be a DistCache server; a Redis
+// target refuses them with a checksum error and the keys stay here.
 //
-// The shard locks of the migrated keys stay held for the whole exchange, so
-// nothing can change a key between being serialized and being deleted. Every
-// network step (connect, each 64 KiB write, each reply line) is bounded by
-// the timeout argument, so the locks are never held across an unbounded wait.
-// Only those shards are held, unlike Redis, which blocks the whole server.
+// Locking: the write locks of the migrated keys' shards stay held for the
+// whole exchange, so nothing can change a key between being serialized and
+// being deleted, which is what makes the move atomic. Every network step
+// (connect, each 64 KiB write, each reply line) is bounded by the timeout
+// argument, but the steps add up: the locks can be held for several times
+// the timeout. While they are held, commands on those shards wait, and so
+// does any command that needs every shard lock (EVAL, FCALL, FLUSHALL,
+// SWAPDB, BGSAVE and the automatic save, an AOF rewrite, a replica's full
+// sync): such a command locks the shards in order and stops at the held
+// one, so clients on the shards it already took wait as well. Redis blocks
+// the whole server for the exchange; this is the same worst case. MIGRATE
+// carries FlagNoCombine so the wait never runs on another client's goroutine
+// through the shard combiner.
 func cmdMigrate(c *Ctx) {
 	var copyKeys, replace bool
 	var username, password []byte
@@ -302,10 +412,19 @@ func cmdMigrate(c *Ctx) {
 	timeout := time.Duration(min(timeoutMs, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 
 	// Keys that exist now; if none does, there is nothing to do (a key may
-	// well have expired meanwhile, so this is not an error).
+	// well have expired meanwhile, so this is not an error). Hits and misses
+	// count as for Redis's lookupKeyRead.
 	keys := make([]migrateKey, 0, numKeys)
 	for j := firstKey; j < firstKey+numKeys; j++ {
-		if e := c.DB.Lookup(string(c.Args[j])); e != nil {
+		e := c.DB.Lookup(string(c.Args[j]))
+		if !c.inScript {
+			if e == nil {
+				c.server.stats.keyspaceMisses.Add(1)
+			} else {
+				c.server.stats.keyspaceHits.Add(1)
+			}
+		}
+		if e != nil {
 			keys = append(keys, migrateKey{arg: c.Args[j], e: e})
 		}
 	}
@@ -313,68 +432,59 @@ func cmdMigrate(c *Ctx) {
 		c.W.WriteSimple("NOKEY")
 		return
 	}
-	// The RESTORE pipeline does not depend on the connection, so it is
-	// built once for both attempts.
-	now := c.NowMs()
-	var restores []byte
-	nargs := 4
-	if replace {
-		nargs = 5
-	}
-	n := 0
-	for _, k := range keys {
-		if k.e.ExpireAt != 0 {
-			if k.e.ExpireAt < now {
-				continue // expired since the lookup
-			}
-			k.ttl = max(k.e.ExpireAt-now, 1)
-		}
-		keys[n] = k
-		n++
-		restores = appendBulkCount(restores, nargs)
-		restores = appendBulk(restores, []byte("RESTORE"))
-		restores = appendBulk(restores, k.arg)
-		restores = appendBulk(restores, strconv.AppendInt(nil, k.ttl, 10))
-		restores = appendBulk(restores, storage.EncodeValue(k.e.Value))
-		if replace {
-			restores = appendBulk(restores, []byte("REPLACE"))
-		}
-	}
-	keys = keys[:n]
 
 	host, port := c.Arg(1), c.Arg(2)
 	name := host + ":" + port
 	cache := &c.server.migrate
+	// conn is the connection this command holds; the deferred drop closes it
+	// if the handler leaves without handing it back (a panic).
+	var conn *migrateConn
+	defer func() {
+		if conn != nil {
+			cache.drop(conn)
+		}
+	}()
+	var restores []byte // built once, after the first successful connect
+	built := false
 	var deleted [][]byte
 	for mayRetry := true; ; {
-		conn, err := cache.get(name, host, migratePort(port), timeout)
+		var err error
+		// Connect first, as Redis does, so nothing is serialized for a
+		// target that cannot be reached.
+		conn, err = cache.get(name, host, migratePort(port), timeout)
 		if err != nil {
 			c.Err("IOERR error or timeout connecting to the client")
 			return
 		}
-		var buf []byte
+		if !built {
+			keys, restores = migrateRestores(keys, c.NowMs(), replace)
+			built = true
+		}
+		var prefix []byte
 		if password != nil {
 			if username != nil {
-				buf = appendBulkCount(buf, 3)
-				buf = appendBulk(buf, []byte("AUTH"))
-				buf = appendBulk(buf, username)
+				prefix = appendBulkCount(prefix, 3)
+				prefix = appendBulk(prefix, []byte("AUTH"))
+				prefix = appendBulk(prefix, username)
 			} else {
-				buf = appendBulkCount(buf, 2)
-				buf = appendBulk(buf, []byte("AUTH"))
+				prefix = appendBulkCount(prefix, 2)
+				prefix = appendBulk(prefix, []byte("AUTH"))
 			}
-			buf = appendBulk(buf, password)
+			prefix = appendBulk(prefix, password)
 		}
 		sel := conn.lastDB != dbid
 		if sel {
-			buf = appendBulkCount(buf, 2)
-			buf = appendBulk(buf, []byte("SELECT"))
-			buf = appendBulk(buf, strconv.AppendInt(nil, dbid, 10))
+			prefix = appendBulkCount(prefix, 2)
+			prefix = appendBulk(prefix, []byte("SELECT"))
+			prefix = appendBulk(prefix, strconv.AppendInt(nil, dbid, 10))
 		}
-		buf = append(buf, restores...)
 
 		writeErr := false
 		var authReply, selReply string
-		err = conn.write(buf, timeout)
+		err = conn.write(prefix, timeout)
+		if err == nil {
+			err = conn.write(restores, timeout)
+		}
 		if err != nil {
 			writeErr = true
 		}
@@ -384,6 +494,8 @@ func cmdMigrate(c *Ctx) {
 		if err == nil && sel {
 			selReply, err = conn.readLine(timeout)
 		}
+		// A retry is pointless once shutdown has interrupted the command.
+		mayRetry = mayRetry && !c.server.execStopped.Load()
 		if err == nil {
 			targetErr, socketErr := false, false
 			j := 0
@@ -411,8 +523,7 @@ func cmdMigrate(c *Ctx) {
 						c.Err("ERR Target instance replied with error: " + bad[1:])
 					}
 				} else if !copyKeys {
-					key := string(keys[j].arg)
-					c.DB.Delete(key)
+					c.DB.Delete(string(keys[j].arg))
 					c.Dirty(1)
 					deleted = append(deleted, keys[j].arg)
 				}
@@ -420,13 +531,15 @@ func cmdMigrate(c *Ctx) {
 			// Retry on a fresh connection only when nothing was processed:
 			// a cached connection the target closed fails on its first reply.
 			if !targetErr && socketErr && j == 0 && mayRetry && !isTimeout(err) {
-				_ = conn.conn.Close() // best-effort: broken
+				cache.drop(conn)
+				conn = nil
 				mayRetry = false
 				continue
 			}
 			c.migrated(deleted)
 			if socketErr {
-				_ = conn.conn.Close() // best-effort: broken
+				cache.drop(conn)
+				conn = nil
 				if !targetErr {
 					c.Err("IOERR error or timeout reading to target instance")
 				}
@@ -437,10 +550,12 @@ func cmdMigrate(c *Ctx) {
 				c.W.WriteOK()
 			}
 			cache.put(conn)
+			conn = nil
 			return
 		}
 		// A write error, or no AUTH/SELECT reply.
-		_ = conn.conn.Close() // best-effort: broken
+		cache.drop(conn)
+		conn = nil
 		if mayRetry && !isTimeout(err) {
 			mayRetry = false
 			continue

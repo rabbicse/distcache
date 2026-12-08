@@ -450,7 +450,8 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 
 // stopExecution refuses new client commands and returns once every in-flight
 // one has finished, holding execGate for writing. Blocked clients are woken
-// to give up and running scripts are killed, so neither can stall shutdown.
+// to give up, running scripts are killed and in-flight MIGRATEs have their
+// sockets closed, so none of them can stall shutdown.
 // It first closes the stop signal, which ends AUTH pacing waits (they run
 // outside execGate) and closes those clients.
 func (s *Server) stopExecution() {
@@ -466,6 +467,7 @@ func (s *Server) stopExecution() {
 	for {
 		s.blocker.signalAll()
 		s.scripts.killAll()
+		s.migrate.interrupt()
 		select {
 		case <-locked:
 			return
