@@ -45,7 +45,7 @@ const (
 
 func init() {
 	registerModuleCommands("bf",
-		moduleCommand{Name: "bf.reserve", Arity: -4, Flags: "write denyoom fast", First: 1, Last: 1, Step: 1,
+		moduleCommand{Name: "bf.reserve", Arity: -4, Flags: "write denyoom", First: 1, Last: 1, Step: 1,
 			Handler: cmdBFReserve, ACL: "write fast bloom", Since: "1.0.0", Complexity: "O(1)",
 			Summary: "Creates a new Bloom Filter"},
 		moduleCommand{Name: "bf.add", Arity: 3, Flags: "write denyoom", First: 1, Last: 1, Step: 1,

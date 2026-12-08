@@ -66,7 +66,10 @@ type moduleCommand struct {
 	Handler           Handler
 	// ACL is the space-separated ACL categories the module sets, without
 	// '@' ("write bloom"). Redis does not add implicit categories to module
-	// commands: no @slow unless listed.
+	// commands: no @slow unless listed. Copy Flags from the module's mode
+	// string and ACL from its ACL string separately: "fast" in the ACL
+	// string (BF.RESERVE's "write fast") is the @fast category only and
+	// does not set the fast flag.
 	ACL string
 	// Notify, when non-zero, is the keyspace event class (config.Notify*)
 	// fired for every key of a call that changed data, with the command name

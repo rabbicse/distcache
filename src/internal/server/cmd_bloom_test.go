@@ -418,12 +418,48 @@ func TestBloom_Config(t *testing.T) {
 	})
 }
 
+// TestBloom_CommandFlags checks the COMMAND INFO flags and ACL categories of
+// every BF command against RedisBloom 8.4's registration (rebloom.c,
+// RegisterCommand(ctx, name, cmd, mode, acl) with " bloom" appended to acl).
+// The mode string sets the command flags; the acl string only sets ACL
+// categories, so "fast" there (BF.RESERVE, BF.INFO, BF.CARD) is @fast, not
+// the fast flag.
+func TestBloom_CommandFlags(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	for _, w := range []struct{ name, flags, acl string }{
+		{"bf.reserve", "*[+write, +denyoom, +module]", "*[+@write, +@fast, +@bloom]"},
+		{"bf.add", "*[+write, +denyoom, +module]", "*[+@write, +@bloom]"},
+		{"bf.madd", "*[+write, +denyoom, +module]", "*[+@write, +@bloom]"},
+		{"bf.insert", "*[+write, +denyoom, +module]", "*[+@write, +@bloom]"},
+		{"bf.exists", "*[+readonly, +module, +fast]", "*[+@read, +@bloom]"},
+		{"bf.mexists", "*[+readonly, +module, +fast]", "*[+@read, +@bloom]"},
+		{"bf.info", "*[+readonly, +module, +fast]", "*[+@read, +@fast, +@bloom]"},
+		{"bf.card", "*[+readonly, +module, +fast]", "*[+@read, +@fast, +@bloom]"},
+		{"bf.debug", "*[+readonly, +module, +fast]", "*[+@read, +@bloom]"},
+		{"bf.scandump", "*[+readonly, +module, +fast]", "*[+@read, +@bloom]"},
+		{"bf.loadchunk", "*[+write, +denyoom, +module]", "*[+@write, +@bloom]"},
+	} {
+		v, err := c.Do("COMMAND", "INFO", w.name)
+		if err != nil || len(v.Elems) != 1 || len(v.Elems[0].Elems) < 7 {
+			t.Fatalf("COMMAND INFO %s: %v %v", w.name, v, err)
+		}
+		info := v.Elems[0].Elems
+		if got := testutil.Render(info[2], false); got != w.flags {
+			t.Errorf("%s flags = %s, want %s", w.name, got, w.flags)
+		}
+		if got := testutil.Render(info[6], false); got != w.acl {
+			t.Errorf("%s ACL categories = %s, want %s", w.name, got, w.acl)
+		}
+	}
+}
+
 func TestBloom_CommandIntrospection(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
 	testutil.RunScript(t, c, []testutil.Step{
 		testutil.S(`*[*["bf.add", :3, *[+write, +denyoom, +module], :1, :1, :1, *[+@write, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "bf.add"),
-		testutil.S(`*[*["bf.reserve", :-4, *[+write, +denyoom, +module, +fast], :1, :1, :1, *[+@write, +@fast, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "BF.RESERVE"),
+		testutil.S(`*[*["bf.reserve", :-4, *[+write, +denyoom, +module], :1, :1, :1, *[+@write, +@fast, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "BF.RESERVE"),
 		testutil.S(`*[*["bf.exists", :3, *[+readonly, +module, +fast], :1, :1, :1, *[+@read, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "bf.exists"),
 		testutil.S(`*[*["bf.debug", :-1, *[+readonly, +module, +fast], :1, :1, :1, *[+@read, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "bf.debug"),
 		testutil.S(`*["bf.card", *["summary", "Returns the cardinality of a Bloom filter", "since", "2.4.4", "group", "module", "complexity", "O(1)", "module", "bf"]]`, "COMMAND", "DOCS", "bf.card"),
