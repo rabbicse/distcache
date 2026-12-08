@@ -90,6 +90,15 @@ type Config struct {
 	enableProtected string
 	// enableDebug is enable-debug-command: "no", "yes" or "local".
 	enableDebug string
+	// aclFile is aclfile; masterUser is masteruser.
+	aclFile    string
+	masterUser string
+	// users are the "user" directives, each the name followed by its rules.
+	users [][]string
+	// username is DISTCACHE_USERNAME when it names a user other than default.
+	username string
+	// userRewriter gives CONFIG REWRITE the "user" lines (see SetUserRewriter).
+	userRewriter func() ([]string, bool)
 
 	// Web console settings (static, guarded by mu).
 	WebPort           int           // web-port: 0 disables the console
@@ -148,6 +157,11 @@ type Config struct {
 	ClientQueryBufLimit atomic.Int64
 	// AuthThrottle is auth-throttle: pace AUTH after repeated failures.
 	AuthThrottle atomic.Bool
+	// ACLLogMaxLen is acllog-max-len: the most entries ACL LOG keeps.
+	ACLLogMaxLen atomic.Int64
+	// ACLPubsubAllChannels is acl-pubsub-default: true for allchannels, the
+	// channel permission new users start with.
+	ACLPubsubAllChannels atomic.Bool
 
 	params map[string]*param
 	order  []string
@@ -326,6 +340,7 @@ func Default() *Config {
 	c.LuaTimeLimit = &c.BusyReplyThreshold
 	c.initCredentials()
 	c.registerParams()
+	c.registerACLParams()
 	return c
 }
 
@@ -434,7 +449,7 @@ var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threa
 	"stream-node-max-entries", "activerehashing", "dynamic-hz", "aof-rewrite-incremental-fsync",
 	"rdb-save-incremental-fsync", "jemalloc-bg-thread", "activedefrag", "crash-log-enabled",
 	"crash-memcheck-enabled", "syslog-enabled", "syslog-ident", "syslog-facility", "enable-module-command", "locale-collate", "appenddirname",
-	"cluster-enabled", "acllog-max-len", "tracking-table-max-keys", "active-expire-effort",
+	"cluster-enabled", "tracking-table-max-keys", "active-expire-effort",
 	"close-on-oom", "propagation-error-behavior", "lua-replicate-commands",
 	"client-query-buffer-limit-ignored", "replica-announced", "maxmemory-clients", "maxmemory-eviction-tenacity"}
 
@@ -867,6 +882,9 @@ func (c *Config) loadFile(path string) error {
 
 func (c *Config) applyDirective(args []string) error {
 	name := strings.ToLower(args[0])
+	if name == "user" {
+		return c.addUserDirective(args)
+	}
 	val := strings.Join(args[1:], " ")
 	if name == "rename-command" && len(args) == 3 && args[2] == "" {
 		// Joining would lose the empty new name that disables a command;
@@ -1000,6 +1018,9 @@ func (c *Config) Rewrite() error {
 		}
 	}
 	c.rewriteCredentials(lines)
+	if c.rewriteUsers(lines) {
+		names = append(names, "user")
+	}
 	old, err := os.ReadFile(c.ConfigFile)
 	if err != nil && !os.IsNotExist(err) {
 		return err

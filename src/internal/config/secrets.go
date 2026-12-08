@@ -219,12 +219,17 @@ func (c *Config) applyEnv(lookup func(string) (string, bool)) error {
 		v, _ := lookup(k)
 		return v
 	}
-	if u := get(envUsername); u != "" && u != "default" {
-		return fmt.Errorf("%s=%q is not supported in this release: named users arrive with ACL support; unset it or set it to default",
-			envUsername, u)
+	u := get(envUsername)
+	if strings.ContainsAny(u, " \t\r\n") {
+		return fmt.Errorf("%s must be a user name without spaces", envUsername)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A name other than default makes the server create that user with the
+	// configured password and full access (see Username).
+	if u != "default" {
+		c.username = u
+	}
 	if v := get(envAllowNoAuth); v != "" {
 		b, err := parseYesNo(v)
 		if err != nil {

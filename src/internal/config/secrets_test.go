@@ -349,12 +349,23 @@ func TestAuthThrottleParam(t *testing.T) {
 
 func TestUsernameEnvPartA(t *testing.T) {
 	noImplicit(t)
-	if err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "default"})); err != nil {
+	c := Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "default"})); err != nil {
 		t.Fatalf("DISTCACHE_USERNAME=default: %v", err)
 	}
-	err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "alice"}))
-	if err == nil || !strings.Contains(err.Error(), "ACL") || !strings.Contains(err.Error(), "DISTCACHE_USERNAME") {
-		t.Fatalf("err = %v, want one mentioning ACL support", err)
+	if c.Username() != "" {
+		t.Fatalf("Username() = %q, want empty for default", c.Username())
+	}
+	c = Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "alice"})); err != nil {
+		t.Fatalf("DISTCACHE_USERNAME=alice: %v", err)
+	}
+	if c.Username() != "alice" {
+		t.Fatalf("Username() = %q, want alice", c.Username())
+	}
+	err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "a b"}))
+	if err == nil || !strings.Contains(err.Error(), "DISTCACHE_USERNAME") {
+		t.Fatalf("err = %v, want one naming DISTCACHE_USERNAME", err)
 	}
 }
 
