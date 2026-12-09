@@ -191,6 +191,11 @@ func cmdXAckDel(c *Ctx) {
 		}
 		c.W.WriteInt(delResDeleted)
 	}
+	if deleted == 0 {
+		// Acknowledgements alone are counted, so the command propagates, but
+		// xackdelCommand signals the key only when it deleted an entry.
+		c.noSignal = true
+	}
 	if deleted > 0 {
 		// XACKDEL has no NotifyClass (see addCommand): the event is "xdel"
 		// and fires only for a deletion, not for an acknowledgement.

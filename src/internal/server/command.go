@@ -197,7 +197,11 @@ type Ctx struct {
 	// prop replaces the propagated commands when set.
 	prop    [][][]byte
 	propSet bool
-	keys    []string
+	// noSignal marks a change Redis counts and propagates without calling
+	// signalModifiedKey: WATCH, client-side caching, blocked clients and
+	// keyspace events are left alone (XACK, an XACKDEL that deleted nothing).
+	noSignal bool
+	keys     []string
 	// keyFirst and keyStep describe keys when it was taken straight from the
 	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then
 	// returns the string already built instead of converting again. keyStep

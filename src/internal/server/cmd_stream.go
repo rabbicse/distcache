@@ -1322,6 +1322,8 @@ func cmdXAck(c *Ctx) {
 		}
 	}
 	c.Dirty(n)
+	// xackCommand counts the acknowledgements but never signals the key.
+	c.noSignal = true
 	c.W.WriteInt(n)
 }
 

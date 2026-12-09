@@ -513,7 +513,7 @@ func (s *Server) runHandler(ctx *Ctx) {
 				ctx.unit.add(ctx.DB.Idx, ctx.Args)
 			}
 		}
-		if len(ctx.keys) > 0 {
+		if len(ctx.keys) > 0 && !ctx.noSignal {
 			s.watches.touch(ctx.DB.Idx, ctx.keys)
 			s.blocker.signal(ctx.DB.Idx, ctx.keys)
 			if cmd.NotifyClass != 0 {
