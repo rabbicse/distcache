@@ -4,7 +4,32 @@ import (
 	"bytes"
 	"testing"
 	"testing/iotest"
+
+	"github.com/rabbicse/distcache/src/internal/storage/moduletest"
 )
+
+// TestEncodingIsCanonical runs the shared encode-twice and round-trip checks
+// on empty, small, scaled-out, non-scaling and 32-bit-hash filters, and
+// checks two filters built the same way encode to the same bytes.
+func TestEncodingIsCanonical(t *testing.T) {
+	moduletest.CheckEncoding(t, mustNew(t, 10, 0.01, cmdOpts, 2))
+	small := mustNew(t, 100, 0.01, cmdOpts, 2)
+	addN(t, small, 20)
+	moduletest.CheckEncoding(t, small)
+	grown := mustNew(t, 4, 0.01, cmdOpts, 3)
+	addN(t, grown, 500)
+	moduletest.CheckEncoding(t, grown)
+	moduletest.CheckEncoding(t, mustNew(t, 50, 0.001, cmdOpts|OptNoScaling, 0))
+	moduletest.CheckEncoding(t, mustNew(t, 50, 0.001, OptNoRound, 2)) // 32-bit hashing, as old dumps
+	// The same items added in the same order give the same bytes in two
+	// separately built filters.
+	a, b := mustNew(t, 4, 0.01, cmdOpts, 2), mustNew(t, 4, 0.01, cmdOpts, 2)
+	addN(t, a, 100)
+	addN(t, b, 100)
+	if !bytes.Equal(a.AppendEncoded(nil), b.AppendEncoded(nil)) {
+		t.Fatal("two filters built the same way encode differently")
+	}
+}
 
 // TestStreamingMatchesVersion1Form builds the version 1 form the way the
 // pre-streaming encoder did (version byte, SCANDUMP header, bit arrays) and
