@@ -21,6 +21,18 @@ type undoStage struct {
 
 type undoLog struct {
 	stages []undoStage
+	// realised marks pre-session records of already-expired keys whose
+	// expiry has been carried out for real (announced and propagated), so a
+	// TTL the script later gives a re-created key is not a second one.
+	realised map[undoKey]struct{}
+}
+
+// undoKey names one record: the stage it lives in (the number of stages
+// closed so far for the current overlay), the database as numbered in that
+// stage, and the key.
+type undoKey struct {
+	stage, db int
+	key       string
 }
 
 // BeginUndo starts recording. The caller holds the snapshot barrier and every
@@ -92,19 +104,22 @@ func (ks *Keyspace) logSwap(a, b int) {
 	ks.undo.stages = append(ks.undo.stages, st)
 }
 
-// undoMadeExpiry reports whether key of database idx, found expired now, is
-// one the undo log will restore to a state that was not expired: its TTL, or
-// the key itself, comes from the session being rolled back. A key already
-// expired before the session started (or never touched by it) expires for
-// real. The caller holds the key's shard lock.
-func (ks *Keyspace) undoMadeExpiry(idx int, key string, now int64) bool {
+// undoRecord finds the record EndUndo will restore for key of database idx:
+// the oldest one, since EndUndo restores the current overlay first and then
+// each older stage over it, mapping the database back through every SWAPDB.
+// It returns the map holding the record and the record's name, or nil when
+// the session never preserved the key. The caller holds the key's shard lock.
+func (ks *Keyspace) undoRecord(idx int, key string) (map[string]*Entry, undoKey) {
+	var found map[string]*Entry
+	var name undoKey
 	if ks.undo == nil {
-		return false
+		return nil, name
 	}
-	live := func(prior *Entry) bool { return prior == nil || prior.ExpireAt == 0 || prior.ExpireAt > now }
 	si := ks.ShardOf(key)
-	if prior, ok := ks.shards[si].overlay[idx][key]; ok {
-		return live(prior)
+	if m := ks.shards[si].overlay[idx]; m != nil {
+		if _, ok := m[key]; ok {
+			found, name = m, undoKey{len(ks.undo.stages), idx, key}
+		}
 	}
 	// Before a SWAPDB the key sat in the other database of the pair.
 	d := idx
@@ -116,9 +131,37 @@ func (ks *Keyspace) undoMadeExpiry(idx int, key string, now int64) bool {
 		case st.b:
 			d = st.a
 		}
-		if prior, ok := st.overlays[si][d][key]; ok {
-			return live(prior)
+		if m := st.overlays[si][d]; m != nil {
+			if _, ok := m[key]; ok {
+				found, name = m, undoKey{i, d, key}
+			}
 		}
 	}
+	return found, name
+}
+
+// undoMadeExpiry reports whether key of database idx, found expired now, is
+// one the undo log will restore to a state that was not expired: its TTL, or
+// the key itself, comes from the session being rolled back. A key that was
+// already expired before the session started (or that the session never
+// touched) expires for real, once: the record is marked so that a TTL the
+// script later gives a re-created key is not counted as a second real expiry.
+// The caller holds the key's shard lock.
+func (ks *Keyspace) undoMadeExpiry(idx int, key string, now int64) bool {
+	m, name := ks.undoRecord(idx, key)
+	if m == nil {
+		return false
+	}
+	if _, done := ks.undo.realised[name]; done {
+		return true
+	}
+	prior := m[key]
+	if prior == nil || prior.ExpireAt == 0 || prior.ExpireAt > now {
+		return true
+	}
+	if ks.undo.realised == nil {
+		ks.undo.realised = make(map[undoKey]struct{})
+	}
+	ks.undo.realised[name] = struct{}{}
 	return false
 }
