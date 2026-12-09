@@ -797,10 +797,14 @@ func (c *Console) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		c.loginPage(w, r, http.StatusTooManyRequests, "Too many failed attempts; try again later")
 		return
 	}
+	// The credentials are read before the check, so a change in between
+	// ends the session. A user that does not exist yet records 0, which no
+	// live user's credentials equal, so a login racing the user's creation
+	// gets a session that ends at once instead of one that never does.
 	var cred uint64
-	hasCred := false
-	if c.srv != nil {
-		cred, hasCred = c.srv.Credentials(user)
+	hasCred := c.srv != nil
+	if hasCred {
+		cred, _ = c.srv.Credentials(user)
 	}
 	ok := c.checkPass(user, r.PostFormValue("password"))
 	c.finishAttempt(ip, ok)

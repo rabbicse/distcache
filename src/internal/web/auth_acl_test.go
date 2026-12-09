@@ -132,6 +132,29 @@ func TestAuth_CredentialChangeEndsSessions(t *testing.T) {
 	}
 }
 
+// TestAuth_LoginRacingUserCreation checks that a login whose user is
+// created between the credential snapshot and the password check gets no
+// lasting session: it ends at once, as for any credential change in that
+// window, so it cannot outlive a later password change either.
+func TestAuth_LoginRacingUserCreation(t *testing.T) {
+	e := newConsoleEnv(t)
+	check := e.c.checkPass
+	e.c.checkPass = func(user, pass string) bool {
+		srvDo(t, e.srv, "OK", "ACL", "SETUSER", "late", "on", ">latepw", "~*", "+get")
+		return check(user, pass)
+	}
+	rec := postLoginAs(t, e.c, "late", "latepw", nil)
+	e.c.checkPass = check
+	ck := findCookie(rec.Result().Cookies(), sessionCookie)
+	if rec.Code != http.StatusSeeOther || ck == nil {
+		t.Fatalf("late login: got %d", rec.Code)
+	}
+	srvDo(t, e.srv, "OK", "ACL", "SETUSER", "late", ">second")
+	if authedGet(e.c, "/", ck, nil).Code == http.StatusOK {
+		t.Fatal("the session survived a password change")
+	}
+}
+
 // TestAccess_DefaultUserOffNeedsLogin checks that without requirepass the
 // console gives this machine a passwordless session only while the default
 // user is on with nopass: turning it off ends that session and needs a
