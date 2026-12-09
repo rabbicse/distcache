@@ -76,8 +76,12 @@ sessions cannot push out one that is in use.
 
 Setting a password with `CONFIG SET requirepass` takes effect at once: sessions
 that were opened without a password end, and the next request shows the login
-page. Login uses the `default` user and the `requirepass` password. Failed
-logins are throttled: five failures from one address (one `/64` for IPv6) in
+page. Login checks a user name and password against the ACL users, as `AUTH`
+does; without a user name it is the `default` user, whose password is
+`requirepass`. The console's pages then run with that user's permissions,
+and a password change or `ACL DELUSER` ends its sessions (see
+[the security guide](05-security.md#4-acl-users)). Failed logins are
+throttled: five failures from one address (one `/64` for IPv6) in
 five minutes lock that address out for five minutes. Sessions end after 30
 minutes idle (`web-session-timeout`) or 12 hours in total.
 
