@@ -544,9 +544,12 @@ func (s *Server) trackSend(target *Client, body []byte) {
 		if dest == nil {
 			// Only while tracking is on with this redirect: disabling
 			// clears the flag, as in Redis, and must not be undone by a
-			// late writer. (An OFF then ON with the same redirect between
-			// the checks and the CAS can still see the flag set; the
-			// effect is the R flag until the next change.)
+			// late writer. The CAS compares values only, so any re-enable
+			// that lands between the redirect check and the CAS and leaves
+			// the same mode bits (OFF then ON, or ON REDIRECT with another
+			// client) can still get the flag (ABA); the effect is the R
+			// flag and one tracking-redir-broken push until the next
+			// change.
 			for {
 				f := tt.flags.Load()
 				if f&trackOn == 0 || tt.redirect.Load() != redir ||

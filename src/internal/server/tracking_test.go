@@ -980,8 +980,9 @@ func TestPushAfterChunkedReply(t *testing.T) {
 
 // A reply an auto-flush split, followed by part of the next command in the
 // same read: the reply's tail is sent at once, and a push queued while the
-// partial command waits for its rest is delivered (the push goroutine waits
-// on a signal from the flush that ends the reply, not on more input).
+// partial command waits for its rest is delivered. This covers flushBatch
+// writing the tail; the signal the push goroutine waits on is covered by
+// TestPushAfterChunkedReply.
 func TestPushWhilePartialCommandBuffered(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	r := dialTrack(t, addr, true)
