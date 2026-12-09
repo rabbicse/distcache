@@ -230,9 +230,19 @@ This adds a second StatefulSet with two read-only replicas and a Service
 Replication is asynchronous and DistCache has **no automatic failover**. If
 the primary pod dies, Kubernetes restarts it on the same volume and it
 reloads its own data; the replicas reconnect by themselves. Clients cannot
-write during that time. A replica is not promoted for you. If you need a
+write during that time. A replica is not promoted for you, but you can move
+the primary role on purpose with `FAILOVER` (see below). If you need a
 primary that survives the loss of a node without waiting for the restart,
 DistCache is not ready for that yet (cluster mode is planned).
+
+`FAILOVER [TO host port [FORCE]] [TIMEOUT ms]` runs a planned switch: the
+primary pauses writes, waits until the replica has acknowledged everything,
+becomes a replica of it and tells it to take over (`PSYNC ... FAILOVER`).
+`FAILOVER ABORT` cancels it; `INFO replication` shows `master_failover_state`
+(`no-failover`, `waiting-for-sync`, `failover-in-progress`). Without
+`TIMEOUT` it waits until you abort. `FORCE` (needs `TO` and `TIMEOUT`) fails
+over after the timeout even if the replica is behind, which can lose the
+writes it has not received. Point clients at the new primary yourself.
 
 #### Faster apply on replicas with more CPUs
 

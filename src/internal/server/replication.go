@@ -101,6 +101,9 @@ type replication struct {
 	ackWaiters atomic.Int32
 	ackMu      sync.Mutex
 	ackCh      chan struct{}
+
+	// fo is the state of FAILOVER (failover.go).
+	fo failover
 }
 
 // newReplication returns the replication state of s: a master with a fresh
@@ -208,7 +211,7 @@ func (r *replication) cron() {
 	r.expireBacklog(r.server.unixTime.Load())
 	p := r.server.propagator
 	p.lock()
-	if !r.isReplica() && len(p.replicas) > 0 && p.stream.on && time.Since(r.lastPingOut) >= replPingPeriod {
+	if !r.isReplica() && len(p.replicas) > 0 && p.stream.on && !r.failoverWaiting() && time.Since(r.lastPingOut) >= replPingPeriod {
 		r.lastPingOut = time.Now()
 		p.appendReplicasLocked(pingFrame)
 	}
@@ -265,6 +268,29 @@ func cmdSync(c *Ctx) {
 	}
 	replid, off := "?", int64(-1)
 	psync := strings.EqualFold(c.Cmd.Name, "psync")
+	// PSYNC replid offset FAILOVER: the master hands its role to this node,
+	// which must be a replica of the sender (same replication ID).
+	if psync && len(c.Args) > 3 && c.Is(3, "failover") {
+		r := c.server.replication
+		c.server.log.Info("Failover request received", "replid", c.Arg(1))
+		if !r.isReplica() {
+			c.Err("ERR PSYNC FAILOVER can't be sent to a master.")
+			return
+		}
+		r.mu.Lock()
+		match := strings.EqualFold(c.Arg(1), r.replID)
+		r.mu.Unlock()
+		if !match {
+			c.Err("ERR PSYNC FAILOVER replid must match my replid.")
+			return
+		}
+		r.promote(true, nil)
+		c.server.log.Info("MASTER MODE enabled (failover request)", "client", cl.addr)
+	}
+	if c.server.replication.failoverActive() {
+		c.Err("NOMASTERLINK Can't SYNC while failing over")
+		return
+	}
 	if psync {
 		replid = c.Arg(1)
 		n, ok := parseInt(c.Args[2])
@@ -503,6 +529,10 @@ func cmdReplicaOf(c *Ctx) {
 	// that arrives on the master link itself: that link's applier is the
 	// one running it, so waiting for the link would wait for itself.
 	wait := !c.inMulti && !c.isMaster
+	if s.replication.failoverActive() {
+		c.Err("ERR REPLICAOF not allowed while failing over.")
+		return
+	}
 	// A REPLICAOF from the master link acts only while that link is the
 	// current one (promote and startReplica check under r.mu).
 	from := c.client.linkStop
@@ -781,13 +811,35 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	r.mu.Unlock()
 	cachedOff := r.server.propagator.offsetValue()
 	psyncID, psyncOff := "?", "-1"
-	if (r.masterOffset.Load() > 0 || cachedOff > 0) && !r.fullSyncNeeded.Load() {
+	failover := r.failoverInProgress()
+	// A failover always offers this node's own history, like Redis, which
+	// caches itself as the master: the target must see the matching ID.
+	if failover || ((r.masterOffset.Load() > 0 || cachedOff > 0) && !r.fullSyncNeeded.Load()) {
 		psyncID = cachedID
 		psyncOff = strconv.FormatInt(cachedOff+1, 10)
 	}
-	line, err = r.sendCmd(conn, br, "PSYNC", psyncID, psyncOff)
+	if failover {
+		// Only a failed write aborts the failover; a lost reply retries.
+		if _, err := conn.Write(resp.AppendCommandStrings(nil, "PSYNC", psyncID, psyncOff, "FAILOVER")); err != nil {
+			r.abortFailover("Write error to failover target")
+			return err
+		}
+		line, err = br.ReadLine()
+	} else {
+		line, err = r.sendCmd(conn, br, "PSYNC", psyncID, psyncOff)
+	}
 	if err != nil {
 		return err
+	}
+	if failover {
+		// Redis expects +CONTINUE but accepts a full resync too; anything
+		// else means the target refused to take over.
+		if strings.HasPrefix(line, "+CONTINUE") || strings.HasPrefix(line, "+FULLRESYNC") {
+			r.clearFailoverState()
+		} else {
+			r.abortFailover("Failover target rejected psync request")
+			return errors.New("failover target rejected PSYNC: " + line)
+		}
 	}
 	r.syncing.Store(true)
 	switch {
@@ -1230,8 +1282,8 @@ func (r *replication) infoSection() string {
 		}
 		fmt.Fprintf(&b, "slave%d:ip=%s,port=%s,state=%s,offset=%d,lag=%d\r\n", i, host, rc.port, rc.state.Load(), rc.ackOffset.Load(), lag)
 	}
-	fmt.Fprintf(&b, "master_failover_state:no-failover\r\nmaster_replid:%s\r\nmaster_replid2:%s\r\nmaster_repl_offset:%d\r\nsecond_repl_offset:%d\r\n",
-		id, id2, off, second)
+	fmt.Fprintf(&b, "master_failover_state:%s\r\nmaster_replid:%s\r\nmaster_replid2:%s\r\nmaster_repl_offset:%d\r\nsecond_repl_offset:%d\r\n",
+		r.failoverStateString(), id, id2, off, second)
 	fmt.Fprintf(&b, "repl_backlog_active:%d\r\nrepl_backlog_size:%d\r\nrepl_backlog_first_byte_offset:%d\r\nrepl_backlog_histlen:%d\r\n",
 		b2i(blOn), blSize, blFirst, blHist)
 	return b.String()

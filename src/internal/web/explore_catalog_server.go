@@ -39,6 +39,7 @@ func init() {
 		opCard("MODULE", "server", con, "Manage loadable modules", "MODULE LIST | MODULE LOAD path | MODULE UNLOAD name", "MODULE LIST"),
 		opCard("ACL", "server", con, "Manage users, permissions and the access log", "ACL LIST | ACL WHOAMI | ACL SETUSER name [rule ...] | ACL DELUSER name ...", "ACL WHOAMI"),
 		opCard("REPLICAOF", "server", con, "Make this server a replica of another, or promote it with NO ONE", "REPLICAOF host port | REPLICAOF NO ONE", "REPLICAOF NO ONE"),
+		opCard("FAILOVER", "server", con, "Hand the primary role to a caught-up replica, or abort that", "FAILOVER [TO host port [FORCE]] [TIMEOUT ms] | FAILOVER ABORT", "FAILOVER ABORT"),
 		opCard("SLAVEOF", "server", con, "Older name of REPLICAOF", "SLAVEOF host port | SLAVEOF NO ONE", "SLAVEOF NO ONE"),
 		opCard("SYNC", "server", con, "Internal command a replica uses to request a full copy", "SYNC", "SYNC"),
 		opCard("PSYNC", "server", con, "Internal command a replica uses to request a partial or full copy", "PSYNC replicationid offset", "PSYNC ? -1"),

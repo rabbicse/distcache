@@ -137,7 +137,15 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		w.WriteError(rejected)
 		return
 	}
-	s.waitPause(cmd)
+	if s.waitPause(c, cmd) {
+		// A failover pause ended: this node may have become a replica.
+		if rejected := s.preExecRejection(c, cmd, args); rejected != "" {
+			s.stats.errorReplies.Add(1)
+			cmd.Rejected.Add(1)
+			w.WriteError(rejected)
+			return
+		}
+	}
 	s.feedMonitors(c, args)
 	// The context of a top-level call goes back to the client for reuse,
 	// so call returns nil here.
@@ -183,19 +191,28 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 	return ""
 }
 
-func (s *Server) waitPause(cmd *Command) {
+// waitPause holds a command back while CLIENT PAUSE or a FAILOVER pauses
+// it: writes and may-replicate commands for WRITE and failover pauses, all
+// for ALL. An EXEC counts as a write when a command it queued is. It reports
+// whether it waited for a failover, after which the caller repeats its
+// pre-execution checks. Without a pause it costs two atomic loads.
+func (s *Server) waitPause(c *Client, cmd *Command) bool {
+	waited := false
+	if s.failoverPaused.Load() && (cmd.Has(FlagWrite) || cmd.Has(FlagMayReplicate) || (cmd.Name == "exec" && execQueuesWrite(c))) {
+		waited = s.waitFailoverPause()
+	}
 	end := s.pauseEnd.Load()
 	if end == 0 {
-		return
+		return waited
 	}
 	if !s.pauseAll.Load() && !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) {
-		return
+		return waited
 	}
 	for {
 		end = s.pauseEnd.Load()
 		d := time.Until(time.UnixMilli(end))
 		if end == 0 || d <= 0 || s.execStopped.Load() { // shutdown must not wait for the pause
-			return
+			return waited
 		}
 		if d > 50*time.Millisecond {
 			d = 50 * time.Millisecond

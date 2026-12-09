@@ -117,6 +117,9 @@ type Server struct {
 	pauseMu      sync.RWMutex
 	pauseEnd     atomic.Int64
 	pauseAll     atomic.Bool
+	// failoverPaused holds back write commands while FAILOVER waits for a
+	// replica to catch up; CLIENT UNPAUSE does not lift it.
+	failoverPaused atomic.Bool
 
 	// execGate is read-held by every client command while it executes;
 	// shutdown write-locks it to wait for in-flight commands before the final
@@ -563,7 +566,7 @@ func (s *Server) cron() {
 		s.keyspace.SetTime(dataNow)
 		s.keyspace.LFULogFactor.Store(s.cfg.LFULogFactor.Load())
 		s.keyspace.LFUDecayTime.Store(s.cfg.LFUDecayTime.Load())
-		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() {
+		if s.cfg.ActiveExpire.Load() && !s.replication.isReplica() && !s.loading.Load() && !s.failoverPaused.Load() {
 			shardCursor = s.activeExpireCycle(shardCursor)
 		}
 		// tracking-table-max-keys, also after CONFIG SET lowers it.
