@@ -11,8 +11,8 @@ import (
 )
 
 // redisDangerous lists the commands and subcommands in Redis 8.4's
-// @dangerous category, extracted from src/commands.def. SENTINEL and FAILOVER
-// are left out because this server has neither.
+// @dangerous category, extracted from src/commands.def. SENTINEL is left out
+// because this server does not have it.
 var redisDangerous = []string{
 	"acl|deluser", "acl|dryrun", "acl|getuser", "acl|list", "acl|load", "acl|log", "acl|save", "acl|setuser", "acl|users",
 	"bgrewriteaof", "bgsave",
@@ -22,7 +22,7 @@ var redisDangerous = []string{
 	"cluster|meet", "cluster|migration", "cluster|replicas", "cluster|replicate", "cluster|reset",
 	"cluster|saveconfig", "cluster|set-config-epoch", "cluster|setslot", "cluster|slaves", "cluster|syncslots",
 	"config|get", "config|resetstat", "config|rewrite", "config|set",
-	"debug", "flushall", "flushdb", "info", "keys", "lastsave",
+	"debug", "failover", "flushall", "flushdb", "info", "keys", "lastsave",
 	"latency|doctor", "latency|graph", "latency|histogram", "latency|history", "latency|latest", "latency|reset",
 	"migrate", "module|list", "module|load", "module|loadex", "module|unload", "monitor",
 	"pfdebug", "pfselftest", "psync", "replconf", "replicaof", "restore", "restore-asking", "role", "save",
