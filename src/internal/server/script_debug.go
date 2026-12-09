@@ -39,6 +39,11 @@ const (
 	ldbSync       // SCRIPT DEBUG SYNC: session that keeps its changes
 )
 
+// ldbSendTimeout is the write deadline of every debugger output, as Redis's
+// connSendTimeout(5000): a client that stops reading must not hold the
+// server's locks for ever. A variable so tests can shorten it.
+var ldbSendTimeout = 5 * time.Second
+
 const (
 	ldbBreakpointsMax = 64
 	ldbMaxLenDefault  = 256
@@ -69,6 +74,7 @@ type ldbSession struct {
 	ticks   uint
 
 	ended       bool
+	dead        bool // the session was cut off: no more prompts
 	snap        []byte
 	dirtyBefore int64
 	unitBefore  int
@@ -86,7 +92,7 @@ func (d *ldbSession) start(body string, readOnly bool) {
 	body = strings.TrimRight(body, "\r\n")
 	d.src = strings.Split(body, "\n")
 	d.started = time.Now()
-	_ = d.cl.writer.Flush() // earlier pipelined replies go out before the debugger's output
+	_ = d.flush() // earlier pipelined replies go out before the debugger's output
 	mode := "synchronous"
 	if d.yes {
 		mode = "forked-equivalent (snapshot and rollback)"
@@ -170,7 +176,7 @@ func (d *ldbSession) logMax(entry string) {
 
 // sendLogs writes the pending entries to the client as a multi-bulk of
 // status replies and consumes them. Newlines become spaces.
-func (d *ldbSession) sendLogs() {
+func (d *ldbSession) sendLogs() error {
 	w := d.cl.writer
 	w.WriteArrayLen(len(d.logs))
 	for _, l := range d.logs {
@@ -182,7 +188,26 @@ func (d *ldbSession) sendLogs() {
 		}, l))
 	}
 	d.logs = d.logs[:0]
-	_ = w.Flush()
+	return d.flush()
+}
+
+// flush writes the client's buffered output under the send deadline. The
+// deadline is the whole point: this runs under every shard lock.
+func (d *ldbSession) flush() error {
+	_ = d.cl.conn.SetWriteDeadline(time.Now().Add(ldbSendTimeout))
+	err := d.cl.writer.Flush()
+	_ = d.cl.conn.SetWriteDeadline(time.Time{})
+	return err
+}
+
+// send is sendLogs for a running session: when the client cannot take the
+// output the script is stopped (uncatchably) so the locks are released, the
+// dataset rolled back in YES mode and the connection closed.
+func (d *ldbSession) send() {
+	if err := d.sendLogs(); err != nil {
+		d.dead = true
+		panic(&lua.FatalError{Msg: "ERR debugger output could not be sent: " + err.Error()})
+	}
 }
 
 // sourceLine returns line (1-based) or the out-of-range marker.
@@ -262,6 +287,9 @@ func absInt(n int) int {
 // onLine is the line hook: it decides whether the script stops at line and,
 // if so, runs the debugger prompt (Redis's luaLdbLineHook).
 func (d *ldbSession) onLine(line int) {
+	if d.dead {
+		return
+	}
 	d.currentLine = line
 	bp := d.isBreakpoint(line) || d.luabp
 	timeout := false
@@ -295,7 +323,7 @@ func (d *ldbSession) onLine(line int) {
 	d.luabp = false
 	d.log(fmt.Sprintf("* Stopped at %d, stop reason = %s", line, reason))
 	d.logSourceLine(line)
-	d.sendLogs()
+	d.send()
 	if !d.repl() && timeout {
 		d.raise("timeout during Lua debugging with client closing connection")
 	}
@@ -452,7 +480,7 @@ func (d *ldbSession) dispatch(argv []string) (resume bool) {
 		for _, l := range ldbHelp {
 			d.log(l)
 		}
-		d.sendLogs()
+		d.send()
 	case cmd == "s" || cmd == "step" || cmd == "n" || cmd == "next":
 		d.step = true
 		return true
@@ -460,28 +488,28 @@ func (d *ldbSession) dispatch(argv []string) (resume bool) {
 		return true
 	case cmd == "t" || cmd == "trace":
 		d.trace()
-		d.sendLogs()
+		d.send()
 	case cmd == "m" || cmd == "maxlen":
 		d.cmdMaxlen(argv)
-		d.sendLogs()
+		d.send()
 	case cmd == "b" || cmd == "break":
 		d.cmdBreak(argv)
-		d.sendLogs()
+		d.send()
 	case cmd == "e" || cmd == "eval":
 		d.cmdEval(argv)
-		d.sendLogs()
+		d.send()
 	case cmd == "a" || cmd == "abort":
 		d.raise("script aborted for user request")
 	case argc > 1 && (cmd == "r" || cmd == "redis"):
 		d.cmdRedis(argv)
-		d.sendLogs()
+		d.send()
 	case cmd == "p" || cmd == "print":
 		if argc == 2 {
 			d.print(argv[1])
 		} else {
 			d.printAll()
 		}
-		d.sendLogs()
+		d.send()
 	case cmd == "l" || cmd == "list":
 		around, ctx := d.currentLine, 5
 		if argc > 1 {
@@ -493,13 +521,13 @@ func (d *ldbSession) dispatch(argv []string) (resume bool) {
 			ctx = atoi(argv[2])
 		}
 		d.list(around, ctx)
-		d.sendLogs()
+		d.send()
 	case cmd == "w" || cmd == "whole":
 		d.list(1, 1000000)
-		d.sendLogs()
+		d.send()
 	default:
 		d.log("<error> Unknown Redis Lua debugger command or wrong number of arguments.")
-		d.sendLogs()
+		d.send()
 	}
 	return false
 }
