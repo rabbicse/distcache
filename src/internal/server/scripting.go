@@ -802,6 +802,10 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 			}
 			return
 		}
+		if c.inMulti {
+			c.Err("ERR EVAL cannot be debugged inside MULTI/EXEC")
+			return
+		}
 		dbg = newLdbSession(e, c)
 		dbg.start(c.Arg(1), readOnly || hasShebangNoWrites(c.Arg(1)))
 		defer dbg.end()
