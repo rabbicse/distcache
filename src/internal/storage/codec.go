@@ -715,6 +715,17 @@ type moduleReader struct {
 	left int64
 }
 
+// Len reports how many more bytes of the field are known to be present: all
+// of them for an in-memory DUMP payload, which fits was checked against, and
+// 0 for a stream, whose declared length is only a claim. Decoders use it to
+// decide whether a length they read may be allocated up front.
+func (m *moduleReader) Len() int {
+	if r := m.b.remaining(); r >= 0 {
+		return int(min(m.left, r))
+	}
+	return 0
+}
+
 func (m *moduleReader) Read(p []byte) (int, error) {
 	if m.left == 0 {
 		return 0, io.EOF

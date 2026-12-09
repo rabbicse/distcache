@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 )
 
 // SCANDUMP layout. The header is RedisBloom's packed dumpedChainHeader
@@ -225,10 +226,9 @@ func Decode(p []byte) (*Filter, error) {
 
 // DecodeFrom reads the snapshot form, exactly n bytes, from r, validating it
 // like a SCANDUMP header and requiring exactly the bit array bytes the
-// header declares. Each link's bit array is allocated only when the stream
-// reaches it and filled in place, so no second copy of the filter exists and
-// a forged header costs at most one link's allocation before the data fails
-// to arrive.
+// header declares. Each link's bit array is filled in place, so no second
+// copy of the filter exists, and a forged length costs only the data that
+// really arrives (see readLink).
 func DecodeFrom(r io.Reader, n int64) (*Filter, error) {
 	if n < 1+headerSize {
 		return nil, ErrBadData
@@ -270,10 +270,41 @@ func DecodeFrom(r io.Reader, n int64) (*Filter, error) {
 		return nil, err
 	}
 	for i := range f.links {
-		f.links[i].bf = make([]byte, f.links[i].bytes)
-		if _, err := io.ReadFull(r, f.links[i].bf); err != nil {
+		bf, err := readLink(r, f.links[i].bytes)
+		if err != nil {
 			return nil, ErrBadData
 		}
+		f.links[i].bf = bf
 	}
 	return f, nil
+}
+
+// growStep bounds how much of a bit array is allocated ahead of the data that
+// has arrived when the stream's length cannot be trusted.
+const growStep = 1 << 20
+
+// readLink reads one link's size bytes from r. When r reports (Len) that it
+// holds at least that many, as a DUMP payload in memory does, the array is
+// allocated once. Otherwise the length came from a stream, snapshot file or
+// replication link, and is only a claim: the array grows in growStep steps as
+// data arrives, so a corrupt file or hostile master declaring gigabytes costs
+// no more than the bytes it really sends (the price is Go's append growth
+// while loading a very large link).
+func readLink(r io.Reader, size uint64) ([]byte, error) {
+	if l, ok := r.(interface{ Len() int }); ok && uint64(l.Len()) >= size {
+		buf := make([]byte, size)
+		_, err := io.ReadFull(r, buf)
+		return buf, err
+	}
+	buf := make([]byte, 0, min(size, growStep))
+	for uint64(len(buf)) < size {
+		k := int(min(size-uint64(len(buf)), growStep))
+		buf = slices.Grow(buf, k)
+		old := len(buf)
+		buf = buf[:old+k]
+		if _, err := io.ReadFull(r, buf[old:]); err != nil {
+			return nil, err
+		}
+	}
+	return buf, nil
 }
