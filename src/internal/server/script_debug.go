@@ -24,8 +24,8 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"sync/atomic"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/lua"
