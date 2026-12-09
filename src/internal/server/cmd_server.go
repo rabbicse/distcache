@@ -948,7 +948,12 @@ func cmdDebug(c *Ctx) {
 		c.server.replication.changeReplID()
 		c.W.WriteOK()
 	case "digest":
-		c.W.WriteBulkString(c.server.digest())
+		d, err := c.server.digest()
+		if err != nil {
+			c.Err("ERR DEBUG DIGEST failed: " + err.Error())
+			return
+		}
+		c.W.WriteBulkString(d)
 	case "jmap", "quicklist-packed-threshold", "stringmatch-len", "listpack", "set-disable-deny-scripts",
 		"replybuffer", "dict-resizing", "pause-cron":
 		c.W.WriteOK()
@@ -977,8 +982,10 @@ func (s *Server) debugReload() error {
 	return err
 }
 
-// digest returns a dataset fingerprint independent of iteration order.
-func (s *Server) digest() string {
+// digest returns a dataset fingerprint independent of iteration order. It
+// fails when a value cannot be encoded: a partial value must not be hashed.
+func (s *Server) digest() (string, error) {
+	var encErr error
 	var acc [20]byte
 	s.keyspace.LockAll(false)
 	defer s.keyspace.UnlockAll(false)
@@ -987,7 +994,11 @@ func (s *Server) digest() string {
 		for d := 0; d < s.keyspace.NumDB; d++ {
 			s.keyspace.ForEachInShard(i, d, func(k string, e *storage.Entry) bool {
 				empty = false
-				h := entryDigest(d, k, e)
+				h, err := entryDigest(d, k, e)
+				if err != nil {
+					encErr = fmt.Errorf("key %q: %w", k, err)
+					return false
+				}
 				for j := range acc {
 					acc[j] ^= h[j]
 				}
@@ -995,10 +1006,13 @@ func (s *Server) digest() string {
 			})
 		}
 	}
-	if empty {
-		return strings.Repeat("0", 40)
+	if encErr != nil {
+		return "", encErr
 	}
-	return fmt.Sprintf("%x", acc)
+	if empty {
+		return strings.Repeat("0", 40), nil
+	}
+	return fmt.Sprintf("%x", acc), nil
 }
 
 // canonicalValue orders unordered collections for digest purposes.

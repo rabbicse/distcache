@@ -257,17 +257,26 @@ func (e *Encoder) Close() error {
 const DumpVersion = 1
 
 // EncodeValue serialises a single value for DUMP: type+value, a 2 byte
-// version and a CRC64 of everything before it. A module value is encoded
-// straight into a buffer sized for it, with no intermediate copy.
+// version and a CRC64 of everything before it. It returns nil when the value
+// cannot be encoded (a module value whose WriteEncoded fails or disagrees
+// with its EncodedSize); callers that can report that use DumpValue.
 func EncodeValue(v any) []byte {
+	p, _ := DumpValue(v)
+	return p
+}
+
+// DumpValue is EncodeValue with the error: a module value is encoded straight
+// into a buffer sized for it, with no intermediate copy, and a payload is
+// returned only if it is complete and carries its checksum.
+func DumpValue(v any) ([]byte, error) {
 	var buf bytesBuffer
 	if m, ok := v.(ModuleValue); ok {
 		buf.b = make([]byte, 0, min(EncodedSize(m), 1<<40)+32)
 	}
-	// bytesBuffer never fails; a module value that does is a bug of its
-	// type, and the short payload then fails the checksum on RESTORE.
-	_ = EncodeValueTo(&buf, v)
-	return buf.b
+	if err := EncodeValueTo(&buf, v); err != nil {
+		return nil, err
+	}
+	return buf.b, nil
 }
 
 // EncodeValueTo streams the DUMP payload of v to w, as EncodeValue returns
