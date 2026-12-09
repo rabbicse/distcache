@@ -30,7 +30,7 @@ by one, and running the comparison tests.
 | JSON, search and vectors, time series, cuckoo/top-k/t-digest/count-min, vector sets | yes | no | 143 commands |
 | Key expiry, eviction (8 `maxmemory` policies) | yes | yes | |
 | Transactions (`MULTI`, `EXEC`, `WATCH`) | yes | yes | |
-| Lua scripts (`EVAL`) and functions (`FUNCTION`, `FCALL`) | yes | yes | Own Lua 5.1 interpreter with `cjson`, `cmsgpack` and `bit`; no `struct`; `SCRIPT DEBUG` is missing |
+| Lua scripts (`EVAL`) and functions (`FUNCTION`, `FCALL`) | yes | yes | Own Lua 5.1 interpreter with `cjson`, `cmsgpack` and `bit`; no `struct`; `SCRIPT DEBUG` works but, with no fork, `YES` blocks the server like `SYNC` and rolls its changes back (see [the debugger](internals/lua-debugger.md)) |
 | Pub/Sub, pattern and sharded channels | yes | yes | |
 | Keyspace notifications | yes | yes | |
 | RESP2 and RESP3 (`HELLO`) | yes | yes | |

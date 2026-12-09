@@ -214,6 +214,7 @@ type Keyspace struct {
 
 	snapMu     sync.Mutex
 	snapActive atomic.Bool
+	undo       *undoLog // see undo.go
 	snapDone   chan struct{}
 
 	// Clock is the LRU clock in seconds, updated by the server cron.
@@ -532,7 +533,10 @@ func (db *DB) Lookup(key string) *Entry {
 	if db.IsExpired(e) {
 		if db.Write && !db.ReplicaMode {
 			db.Delete(key)
-			if db.OnExpire != nil {
+			// An expiry the undo log will take back (a TTL the rolled-back
+			// session itself set) is not a real one: it is neither announced
+			// nor propagated, and the rollback restores the key.
+			if db.OnExpire != nil && !db.KS.undoMadeExpiry(db.Idx, key, db.Now) {
 				db.OnExpire(db.Idx, key)
 			}
 		}
@@ -706,6 +710,14 @@ func (ks *Keyspace) FlushAll() {
 // SwapDB swaps two databases. Caller must hold all shard write locks and no
 // snapshot may be active.
 func (ks *Keyspace) SwapDB(a, b int) {
+	if ks.undo != nil {
+		ks.logSwap(a, b)
+	}
+	ks.swapDBs(a, b)
+}
+
+// swapDBs swaps two databases without logging.
+func (ks *Keyspace) swapDBs(a, b int) {
 	for _, sh := range ks.shards {
 		sh.dbs[a], sh.dbs[b] = sh.dbs[b], sh.dbs[a]
 	}

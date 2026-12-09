@@ -71,11 +71,17 @@ type State struct {
 	// error aborts the script with a FatalError.
 	Hook      func() error
 	HookEvery int64
+	// LineHook, when set, is called before every statement of a chunk
+	// compiled with CompileDebug; see debug.go. Chunks from Compile never
+	// call it.
+	LineHook func(line int)
 
 	// ProtectGlobals makes reads of undefined globals and writes of new
 	// globals raise errors, like Redis.
 	ProtectGlobals bool
 
+	dbg       []dbgFrame
+	inHook    bool
 	line      int
 	depth     int
 	steps     int64
@@ -127,6 +133,10 @@ func (L *State) tick() {
 
 // Compile parses and compiles a chunk into a function.
 func (L *State) Compile(src, chunk string) (cl *Closure, err error) {
+	return L.compile(src, chunk, false)
+}
+
+func (L *State) compile(src, chunk string, debug bool) (cl *Closure, err error) {
 	fb, err := parseChunk(src, chunk)
 	if err != nil {
 		return nil, err
@@ -140,7 +150,7 @@ func (L *State) Compile(src, chunk string) (cl *Closure, err error) {
 			panic(r)
 		}
 	}()
-	p := compileFunction(fb, nil, chunk)
+	p := compileFunction(fb, nil, chunk, debug)
 	return &Closure{p: p}, nil
 }
 

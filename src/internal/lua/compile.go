@@ -29,6 +29,9 @@ type fstate struct {
 	vararg   bool
 	loops    int
 	chunk    string
+	// debug compiles line hooks and frame tracking into the code (see
+	// debug.go). It is decided per compile, so ordinary chunks pay nothing.
+	debug bool
 }
 
 func (fs *fstate) openScope() { fs.scopes = append(fs.scopes, nil) }
@@ -91,14 +94,17 @@ func (fs *fstate) resolve(name string) (int, int, *localInfo) {
 	return varUp, j, li
 }
 
-func compileFunction(fb *funcBody, parent *fstate, chunk string) *proto {
-	fs := &fstate{parent: parent, vararg: fb.vararg, chunk: chunk}
+func compileFunction(fb *funcBody, parent *fstate, chunk string, debug bool) *proto {
+	fs := &fstate{parent: parent, vararg: fb.vararg, chunk: chunk, debug: debug}
 	fs.openScope()
 	for _, p := range fb.params {
 		fs.declare(p)
 	}
 	body := fs.block(fb.body, false)
 	fs.closeScope()
+	if debug {
+		body = []stmtFn{debugBody(body)}
+	}
 	return &proto{name: fb.name, nparams: len(fb.params), vararg: fb.vararg, nslots: fs.maxSlots,
 		body: body, ups: fs.ups, line: fb.line}
 }
@@ -137,6 +143,13 @@ func withLine(line int, fn stmtFn) stmtFn {
 }
 
 func (fs *fstate) stmt(s stmt) stmtFn {
+	if !fs.debug {
+		return fs.stmtInner(s)
+	}
+	return fs.debugStmt(s)
+}
+
+func (fs *fstate) stmtInner(s stmt) stmtFn {
 	switch st := s.(type) {
 	case *sLocal:
 		// Compile the expressions before declaring the names, so that in
@@ -213,6 +226,7 @@ func (fs *fstate) stmt(s stmt) stmtFn {
 		cond := fs.expr(st.cond)
 		fs.loops++
 		body := fs.block(st.body, true)
+		body = fs.loopTail(body, st.line)
 		fs.loops--
 		return withLine(st.line, func(f *frame) int {
 			for Truthy(cond(f)) {
@@ -230,6 +244,7 @@ func (fs *fstate) stmt(s stmt) stmtFn {
 		fs.loops++
 		fs.openScope()
 		body := fs.block(st.body, false)
+		body = fs.loopTail(body, st.line)
 		cond := fs.expr(st.cond)
 		fs.closeScope()
 		fs.loops--
@@ -280,6 +295,7 @@ func (fs *fstate) stmt(s stmt) stmtFn {
 		fs.loops++
 		li := fs.declare(st.v)
 		body := fs.block(st.body, true)
+		body = fs.loopTail(body, st.line)
 		fs.loops--
 		fs.closeScope()
 		slot := li.slot
@@ -321,6 +337,7 @@ func (fs *fstate) stmt(s stmt) stmtFn {
 			lis[i] = fs.declare(n)
 		}
 		body := fs.block(st.body, true)
+		body = fs.loopTail(body, st.line)
 		fs.loops--
 		fs.closeScope()
 		return withLine(st.line, func(f *frame) int {
@@ -513,7 +530,7 @@ func (fs *fstate) assigner(t expr) func(f *frame, v Value) {
 }
 
 func (fs *fstate) closure(fb *funcBody) exprFn {
-	p := compileFunction(fb, fs, fs.chunk)
+	p := compileFunction(fb, fs, fs.chunk, fs.debug)
 	ups := p.ups
 	return func(f *frame) Value {
 		cl := &Closure{p: p, up: make([]*cell, len(ups))}

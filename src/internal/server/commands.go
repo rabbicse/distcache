@@ -319,7 +319,7 @@ func (s *Server) registerCommands() {
 	s.commands["object"].Subs = []string{"encoding", "freq", "idletime", "refcount", "help"}
 	s.commands["xgroup"].Subs = []string{"create", "setid", "destroy", "createconsumer", "delconsumer", "help"}
 	s.commands["xinfo"].Subs = []string{"stream", "groups", "consumers", "help"}
-	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "help"}
+	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "debug", "help"}
 	s.commands["function"].Subs = []string{"load", "list", "delete", "flush", "dump", "restore", "stats", "kill", "help"}
 	s.commands["acl"].Subs = []string{"cat", "deluser", "dryrun", "genpass", "getuser", "help", "list", "load", "log", "save", "setuser", "users", "whoami"}
 	s.buildACL(specs)

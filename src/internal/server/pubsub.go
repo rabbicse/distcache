@@ -144,6 +144,14 @@ func (s *Server) publish(channel, msg []byte, sharded bool) int64 {
 
 // notify emits keyspace notifications (notify-keyspace-events).
 func (s *Server) notify(class int64, event, key string, db int) {
+	if s.quiet.Load() {
+		return // a write a debugging session will roll back
+	}
+	s.notifyNow(class, event, key, db)
+}
+
+// notifyNow is notify for an event of a change that really happened.
+func (s *Server) notifyNow(class int64, event, key string, db int) {
 	flags := s.cfg.NotifyFlags.Load()
 	if flags&class == 0 || flags&(config.NotifyKeyspace|config.NotifyKeyevent) == 0 {
 		return

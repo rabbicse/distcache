@@ -150,19 +150,25 @@ type Config struct {
 	SetMaxIntset   atomic.Int64
 	// HLLSparseMaxBytes is hll-sparse-max-bytes: the size past which a
 	// sparse HyperLogLog is promoted to dense.
-	HLLSparseMaxBytes   atomic.Int64
-	SetMaxEntries       atomic.Int64
-	SetMaxValue         atomic.Int64
-	ZSetMaxEntries      atomic.Int64
-	ZSetMaxValue        atomic.Int64
-	ListMaxSize         atomic.Int64
-	PubsubBufferLimit   atomic.Int64 // max queued push messages per client
-	StopWritesOnBgsave  atomic.Bool
-	LazyFreeUserDel     atomic.Bool
-	RequirePassSet      atomic.Bool
-	ProtectedMode       atomic.Bool // protected-mode: without a password, loopback peers only
-	BusyReplyThreshold  atomic.Int64
-	ClientQueryBufLimit atomic.Int64
+	HLLSparseMaxBytes  atomic.Int64
+	SetMaxEntries      atomic.Int64
+	SetMaxValue        atomic.Int64
+	ZSetMaxEntries     atomic.Int64
+	ZSetMaxValue       atomic.Int64
+	ListMaxSize        atomic.Int64
+	PubsubBufferLimit  atomic.Int64 // max queued push messages per client
+	StopWritesOnBgsave atomic.Bool
+	LazyFreeUserDel    atomic.Bool
+	RequirePassSet     atomic.Bool
+	ProtectedMode      atomic.Bool // protected-mode: without a password, loopback peers only
+	BusyReplyThreshold atomic.Int64
+	// ScriptDebugIdleTimeout is script-debug-idle-timeout: seconds a Lua
+	// debugging session may wait for its client before it is ended; 0 = never.
+	ScriptDebugIdleTimeout atomic.Int64
+	// ScriptDebugMaxSession is script-debug-max-session: seconds a Lua
+	// debugging session may last in total, however active its client; 0 = no cap.
+	ScriptDebugMaxSession atomic.Int64
+	ClientQueryBufLimit   atomic.Int64
 	// AuthThrottle is auth-throttle: pace AUTH after repeated failures.
 	AuthThrottle atomic.Bool
 	// TrackingTableMaxKeys is tracking-table-max-keys: the most keys the
@@ -349,6 +355,8 @@ func Default() *Config {
 	c.PubsubBufferLimit.Store(100000)
 	c.StopWritesOnBgsave.Store(true)
 	c.BusyReplyThreshold.Store(5000)
+	c.ScriptDebugIdleTimeout.Store(300)
+	c.ScriptDebugMaxSession.Store(3600)
 	c.ClientQueryBufLimit.Store(1 << 30)
 	c.AuthThrottle.Store(true)
 	// LuaTimeLimit points into c itself, so a Config must never be copied
@@ -624,6 +632,8 @@ func (c *Config) registerParams() {
 	c.memParam("client-query-buffer-limit", &c.ClientQueryBufLimit)
 	c.intParam("lua-time-limit", c.LuaTimeLimit, 0, 1<<62)
 	c.intParam("busy-reply-threshold", &c.BusyReplyThreshold, 0, 1<<62)
+	c.intParam("script-debug-idle-timeout", &c.ScriptDebugIdleTimeout, 0, 1<<31)
+	c.intParam("script-debug-max-session", &c.ScriptDebugMaxSession, 0, 1<<31)
 	c.intParam("lfu-log-factor", &c.LFULogFactor, 0, 1<<31)
 	c.intParam("lfu-decay-time", &c.LFUDecayTime, 0, 1<<31)
 	c.intParam("tracking-table-max-keys", &c.TrackingTableMaxKeys, 0, math.MaxInt64)

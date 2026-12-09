@@ -145,9 +145,9 @@ func (s *Server) performEvictions() evictResult {
 		if s.keyspace.EvictKey(best.db, best.key) {
 			s.stats.evictedKeys.Add(1)
 			s.propagator.propagate([]propagatedCommand{{db: best.db, args: [][]byte{[]byte("DEL"), []byte(best.key)}}}, false)
-			s.watches.touch(best.db, []string{best.key})
+			s.watches.touchNow(best.db, []string{best.key})
 			s.trackInvalidateKey(best.key)
-			s.notify(config.NotifyEvicted, "evicted", best.key, best.db)
+			s.notifyNow(config.NotifyEvicted, "evicted", best.key, best.db)
 		}
 		s.keyspace.UnlockShard(i, true)
 	}
