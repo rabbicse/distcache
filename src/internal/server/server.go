@@ -69,6 +69,11 @@ type stats struct {
 
 // Server is a DistCache instance.
 type Server struct {
+	// quiet is set while a YES-mode Lua debugging session runs: the writes
+	// the script makes are rolled back, so they must not be seen as events,
+	// WATCH touches, invalidations, statistics or propagation. Only commands
+	// the script runs read it (see script_debug.go).
+	quiet    atomic.Bool
 	cfg      *config.Config
 	keyspace *storage.Keyspace // sharded data; callers hold shard locks
 	log      *slog.Logger
@@ -210,7 +215,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.stats.lastAofRewriteOK.Store(true)
 	s.pubsub = newPubsubHub()
 	s.blocker = newBlocker()
-	s.watches = newWatchRegistry()
+	s.watches = newWatchRegistry(&s.quiet)
 	s.tracking = newTracker(ks.NumShards())
 	s.slowlog = newSlowlog()
 	s.propagator = newPropagator(s)

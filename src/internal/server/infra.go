@@ -288,10 +288,13 @@ type watchRegistry struct {
 	mu    sync.Mutex
 	m     map[watchKey]map[*Client]struct{}
 	count atomic.Int64
+	// quiet mutes touch and touchDB while a rolled-back debugging session
+	// runs; touchNow ignores it (a real expiry during the session).
+	quiet *atomic.Bool
 }
 
-func newWatchRegistry() *watchRegistry {
-	return &watchRegistry{m: map[watchKey]map[*Client]struct{}{}}
+func newWatchRegistry(quiet *atomic.Bool) *watchRegistry {
+	return &watchRegistry{m: map[watchKey]map[*Client]struct{}{}, quiet: quiet}
 }
 
 func (r *watchRegistry) watch(c *Client, db int, key string) {
@@ -336,6 +339,14 @@ func (r *watchRegistry) unwatchAll(c *Client) {
 }
 
 func (r *watchRegistry) touch(db int, keys []string) {
+	if r.count.Load() == 0 || r.quiet.Load() {
+		return
+	}
+	r.touchNow(db, keys)
+}
+
+// touchNow is touch for a change that really happened, whatever the quiet flag.
+func (r *watchRegistry) touchNow(db int, keys []string) {
 	if r.count.Load() == 0 {
 		return
 	}
@@ -350,7 +361,7 @@ func (r *watchRegistry) touch(db int, keys []string) {
 
 // touchDB invalidates every watcher of db (-1 = all dbs).
 func (r *watchRegistry) touchDB(db int) {
-	if r.count.Load() == 0 {
+	if r.count.Load() == 0 || r.quiet.Load() {
 		return
 	}
 	r.mu.Lock()

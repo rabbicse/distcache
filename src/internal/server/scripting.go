@@ -813,7 +813,12 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 			return
 		}
 		dbg = newLdbSession(e, c)
-		dbg.start(c.Arg(1), readOnly || hasShebangNoWrites(c.Arg(1)))
+		if err := dbg.start(c.Arg(1), readOnly || hasShebangNoWrites(c.Arg(1))); err != nil {
+			// As after a failed fork in Redis: refuse, and stop debugging.
+			cl.luaDebug = ldbOff
+			c.Err("ERR Can't run EVAL in debugging mode: " + err.Error())
+			return
+		}
 		defer dbg.end()
 	}
 	numkeys, ok := parseNumKeys(c, errNotInt)

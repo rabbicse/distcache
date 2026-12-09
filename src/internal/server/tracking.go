@@ -438,6 +438,9 @@ func keysBody(keys []string) []byte {
 // gets a null invalidation ("every key"), whatever its mode, and the table
 // is emptied.
 func (s *Server) trackFlush() {
+	if s.quiet.Load() {
+		return // a flush a debugging session will roll back
+	}
 	t := s.tracking
 	if t.clients.Load() > 0 {
 		t.byID.Range(func(_, v any) bool {

@@ -8,10 +8,10 @@
 // session blocks the server: nothing else runs until the debugging client
 // finishes or disconnects. Redis's YES mode forks, so the session works on a
 // private copy of the dataset and its writes vanish. There is no fork here,
-// so YES mode snapshots the keyspace before the script starts (the DCSNAP
-// encoding DEBUG RELOAD uses), drops everything the script propagates, and
-// restores the snapshot when the session ends. SYNC keeps and propagates the
-// script's changes, like Redis.
+// so YES mode runs the script with an undo log (storage.Keyspace.BeginUndo:
+// the prior state of each key the script writes), silences its side effects
+// (Server.quiet) and puts the keys back in memory when the session ends.
+// SYNC keeps and propagates the script's changes, like Redis.
 //
 // The interpreter side is State.CompileDebug: the line hook exists only in
 // the chunk compiled for the session, so ordinary scripts pay nothing.
@@ -43,6 +43,10 @@ const (
 // server's locks for ever. A variable so tests can shorten it.
 var ldbSendTimeout = 5 * time.Second
 
+// ldbBeginUndo starts a YES-mode session's undo log; a variable so tests can
+// make it fail.
+var ldbBeginUndo = func(ks *storage.Keyspace) error { return ks.BeginUndo() }
+
 const (
 	ldbBreakpointsMax = 64
 	ldbMaxLenDefault  = 256
@@ -72,11 +76,9 @@ type ldbSession struct {
 	started time.Time // last time the script was running freely
 	ticks   uint
 
-	ended       bool
-	dead        bool // the session was cut off: no more prompts
-	snap        []byte
-	dirtyBefore int64
-	unitBefore  int
+	ended bool
+	dead  bool // the session was cut off: no more prompts
+	undo  bool // YES mode with a running undo log
 }
 
 // newLdbSession prepares a session for the EVAL in c; vm is attached later.
@@ -86,38 +88,35 @@ func newLdbSession(e *scriptEngine, c *Ctx) *ldbSession {
 }
 
 // start splits the script into the lines the debugger shows and, in YES
-// mode, takes the snapshot that end restores.
-func (d *ldbSession) start(body string, readOnly bool) {
+// mode, starts the undo log that end rolls back and silences the effects of
+// the script's writes. On an error nothing has started and the dataset is
+// untouched.
+func (d *ldbSession) start(body string, readOnly bool) error {
 	body = strings.TrimRight(body, "\r\n")
 	d.src = strings.Split(body, "\n")
 	d.started = time.Now()
-	_ = d.flush() // earlier pipelined replies go out before the debugger's output
+	// Earlier pipelined replies go out before the debugger's output.
+	if err := d.flush(); err != nil {
+		return err
+	}
+	s := d.e.s
 	mode := "synchronous"
 	if d.yes {
-		mode = "forked-equivalent (snapshot and rollback)"
+		mode = "forked-equivalent (undo log and rollback)"
+		// A read-only script cannot write, so it has nothing to undo.
 		if !readOnly {
-			s := d.e.s
-			var buf bytesBuf
-			enc := storage.NewEncoder(&buf)
-			for i := 0; i < s.keyspace.NumShards(); i++ {
-				for db := 0; db < s.keyspace.NumDB; db++ {
-					s.keyspace.ForEachInShard(i, db, func(k string, e *storage.Entry) bool {
-						enc.WriteEntry(db, k, e)
-						return true
-					})
-				}
+			if err := ldbBeginUndo(s.keyspace); err != nil {
+				return err
 			}
-			if err := enc.Close(); err == nil {
-				d.snap = buf.b
-			}
-			d.dirtyBefore = s.stats.dirtySinceSave.Load()
+			d.undo = true
 		}
-		d.unitBefore = len(d.c.unit.commands)
+		s.quiet.Store(true)
 	}
-	d.e.s.log.Info("Lua debugging session started", "mode", mode)
+	s.log.Info("Lua debugging session started", "mode", mode)
+	return nil
 }
 
-// end finishes the session: it restores the dataset in YES mode, sends the
+// end finishes the session: it rolls the dataset back in YES mode, sends the
 // remaining logs and <endsession>, and closes the connection after the
 // script's final reply, as Redis does.
 func (d *ldbSession) end() {
@@ -127,12 +126,12 @@ func (d *ldbSession) end() {
 	d.ended = true
 	s := d.e.s
 	if d.yes {
-		d.c.unit.commands = d.c.unit.commands[:d.unitBefore]
-		if d.snap != nil {
-			s.keyspace.FlushAll()
-			_, _ = s.loadSnapshot(newBufioReader(d.snap))
-			s.stats.dirtySinceSave.Store(d.dirtyBefore)
+		// In memory and infallible: it restores the recorded keys, not a
+		// reloaded copy of the dataset.
+		if d.undo {
+			s.keyspace.EndUndo(true)
 		}
+		s.quiet.Store(false)
 	}
 	// Redis writes the debugger output straight to the socket and queues the
 	// EVAL reply, so <endsession> always comes first. Here the reply is

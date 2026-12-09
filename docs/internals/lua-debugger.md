@@ -65,16 +65,26 @@ Restrict who may start one: `SCRIPT DEBUG` is in `@scripting` and `@slow`; deny 
   modes run the script inside the `EVAL`, holding every shard lock for the whole session, which
   is what Redis's `SYNC` does: no other command runs until the debugger finishes, and a debugger
   waiting for a person blocks the server. Do not debug on a server others use.
-* **`YES` rolls back instead of forking.** When the session starts the keyspace is encoded in
-  memory with the DCSNAP codec (skipped for read-only scripts). The script's propagated commands
-  are dropped so neither the AOF nor replicas see them, and when the session ends the keyspace is
-  emptied and the snapshot loaded back, so the script's writes are gone, as in a forked child.
-  Cost: time and memory proportional to the dataset. What it cannot undo: keyspace notifications,
-  client-side-caching invalidations and WATCH invalidations the script's writes caused while it
-  ran, the `total_commands_processed` style counters, and the effect of keys that expired
-  during the session (those are deleted for real and propagated). `rdb_changes_since_last_save`
-  is put back.
-* **`SYNC` keeps and propagates the changes**, like Redis.
+* **`YES` rolls back instead of forking.** When the session starts the keyspace begins an undo
+  log (`Keyspace.BeginUndo`, built on the copy-on-write overlay BGSAVE uses): before each write
+  command runs, a deep copy of the key's prior state (or a note that it did not exist) is kept,
+  with its TTL and LRU/LFU data, and `FLUSH*` and `SWAPDB` are recorded too. When the session ends
+  the copies are put back in memory, so the cost is proportional to the keys the script wrote, not
+  to the dataset, and the rollback has no step that can fail halfway. Keys that were logically
+  expired but not yet deleted, and the idle time of every key, come back as they were. If the undo
+  log cannot start (a snapshot is somehow active) the `EVAL` is refused with
+  `Can't run EVAL in debugging mode: ...`, debugging is turned off for the client and nothing
+  changes. While the session runs, the script's own commands leave no trace outside it: nothing is
+  propagated to the AOF or replicas, no keyspace notification, WATCH invalidation or client-side
+  caching invalidation is sent, and no command statistics, slow log entry or
+  `rdb_changes_since_last_save` count is recorded. Not suppressed: a key that really expires
+  during the session is deleted for real and announced and propagated as usual, wake-ups of
+  clients blocked on a key (they find the rolled-back data and block again), and `LRU` touches
+  that reads make.
+* **`SYNC` keeps and propagates the changes**, like Redis, and everything above fires normally.
+* An `EVAL` queued in `MULTI` is refused while debugging is on (`EVAL cannot be debugged inside
+  MULTI/EXEC`): Redis writes debugger output straight to the socket, here it goes through the
+  reply buffer and would land inside the `EXEC` reply.
 * Hidden loop variables (`(for index)` and friends) are not listed by `print`.
 * The unit is the statement: a line holding two statements stops twice, where Lua stops once per line.
 * The debugger reads commands in the loose multi-bulk form Redis uses; it also keeps input that

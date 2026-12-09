@@ -433,15 +433,20 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	if dur == 0 {
 		dur = time.Since(start)
 	}
-	cmd.Calls.Add(1)
-	cmd.Usec.Add(dur.Microseconds())
-	s.stats.commands.Add(1)
-	if ctx.errored {
-		cmd.Failed.Add(1)
-		s.stats.errorReplies.Add(1)
+	// A command of a rolled-back debugging session leaves no statistics.
+	// inScript is false for every ordinary command, so they never read the flag.
+	quiet := inScript && s.quiet.Load()
+	if !quiet {
+		cmd.Calls.Add(1)
+		cmd.Usec.Add(dur.Microseconds())
+		s.stats.commands.Add(1)
+		if ctx.errored {
+			cmd.Failed.Add(1)
+			s.stats.errorReplies.Add(1)
+		}
 	}
 	if c != nil {
-		if !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
+		if !quiet && !cmd.Has(FlagSkipSlowlog) && !cmd.Has(FlagBlocking) {
 			s.slowlog.maybeAdd(s, c, redactArgs(cmd, args), dur)
 		}
 		if !locked {
@@ -494,7 +499,11 @@ func (s *Server) runHandler(ctx *Ctx) {
 	}
 	// Client-side caching: for a read-only command, one plain field of the
 	// client, no atomic, when the client does not track (see tracking.go).
-	if cmd.Has(FlagReadonly) {
+	// A command of a rolled-back debugging session changes the data (the
+	// script must see its own writes) but is not counted, propagated,
+	// announced or tracked. inScript is false for every ordinary command.
+	quiet := ctx.inScript && s.quiet.Load()
+	if cmd.Has(FlagReadonly) && !quiet {
 		if cl := ctx.client; cl != nil && cl.trackOn {
 			s.trackRead(ctx)
 		}
@@ -502,6 +511,9 @@ func (s *Server) runHandler(ctx *Ctx) {
 	if ctx.dirty > 0 {
 		for _, k := range ctx.keys {
 			ctx.DB.Updated(k)
+		}
+		if quiet {
+			return
 		}
 		s.stats.dirtySinceSave.Add(ctx.dirty)
 		if !cmd.Has(FlagNoPropagate) && !ctx.isMaster {
@@ -526,7 +538,7 @@ func (s *Server) runHandler(ctx *Ctx) {
 				s.trackWrite(ctx)
 			}
 		}
-	} else if ctx.propSet && len(ctx.prop) > 0 && !cmd.Has(FlagNoPropagate) && !ctx.isMaster {
+	} else if ctx.propSet && len(ctx.prop) > 0 && !cmd.Has(FlagNoPropagate) && !ctx.isMaster && !quiet {
 		for _, p := range ctx.prop {
 			ctx.unit.add(ctx.DB.Idx, p)
 		}
@@ -611,9 +623,10 @@ func (s *Server) flushUnit(ctx *Ctx) {
 func (s *Server) onKeyExpired(db int, key string) {
 	s.stats.expiredKeys.Add(1)
 	s.propagator.propagate([]propagatedCommand{{db: db, args: [][]byte{[]byte("DEL"), []byte(key)}}}, false)
-	s.watches.touch(db, []string{key})
+	// A key really expired, even inside a debugging session.
+	s.watches.touchNow(db, []string{key})
 	s.trackInvalidateKey(key)
-	s.notify(config.NotifyExpired, "expired", key, db)
+	s.notifyNow(config.NotifyExpired, "expired", key, db)
 }
 
 // ---- MONITOR ----
