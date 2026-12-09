@@ -298,7 +298,7 @@ func (s *Server) registerCommands() {
 		{"readonly", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
 		{"readwrite", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
 		{"asking", 1, "fast", 0, 0, 0, "connection", cmdCluster, nil},
-		{"restore-asking", -4, "write denyoom asking", 1, 1, 1, "keyspace", cmdRestore, nil},
+		{"restore-asking", -4, "write denyoom asking", 1, 1, 1, "server", cmdRestore, nil},
 		{"trimslots", -5, "write", 0, 0, 0, "server", cmdTrimSlots, nil},
 	}
 	notifyClass := map[string]int64{
@@ -379,6 +379,10 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 			cmd.NotifyClass = 0
 		case "migrate":
 			cmd.Event = "del" // the keys it moves away are deleted here
+		case "restore-asking":
+			// Redis's group is "server", but restoreCommand fires
+			// "restore" in the generic class, as for RESTORE.
+			cmd.NotifyClass, cmd.Event = config.NotifyGeneric, "restore"
 		}
 	}
 	switch sp.name {
@@ -414,9 +418,8 @@ var flagWire = []struct {
 }{
 	{FlagWrite, "write"}, {FlagReadonly, "readonly"}, {FlagDenyOOM, "denyoom"}, {FlagModule, "module"}, {FlagAdmin, "admin"},
 	{FlagPubSub, "pubsub"}, {FlagNoScript, "noscript"}, {FlagBlocking, "blocking"}, {FlagLoading, "loading"},
-	{FlagStale, "stale"}, {FlagSkipMonitor, "skip_monitor"}, {FlagSkipSlowlog, "skip_slowlog"},
+	{FlagStale, "stale"}, {FlagSkipMonitor, "skip_monitor"}, {FlagSkipSlowlog, "skip_slowlog"}, {FlagAsking, "asking"},
 	{FlagFast, "fast"}, {FlagNoAuth, "no_auth"}, {FlagMayReplicate, "may_replicate"}, {FlagAllowBusy, "allow_busy"},
-	{FlagAsking, "asking"},
 }
 
 func (c *Ctx) writeCommandInfo(cmd *Command) {

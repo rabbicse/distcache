@@ -69,8 +69,6 @@ func init() {
 		// TestDemos_StringsKeys fails if the format changes and this goes stale.
 		demoEntry("RESTORE", ks, "Create a key from a serialized value made by DUMP", "RESTORE key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]",
 			demoExample("Restore a dumped string", true, strs("$k"), nil, "RESTORE $k 0 \"\\x00\\x05hello\\x01\\x00\\x24\\xdb\\x0b\\xdd\\xd2\\x5f\\x60\\xce\"")),
-		demoEntry("RESTORE-ASKING", ks, "RESTORE as sent during a cluster slot migration; identical to RESTORE here", "RESTORE-ASKING key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]",
-			demoExample("Restore a dumped string", true, strs("$k"), nil, "RESTORE-ASKING $k 0 \"\\x00\\x05hello\\x01\\x00\\x24\\xdb\\x0b\\xdd\\xd2\\x5f\\x60\\xce\"")),
 		demoEntry("SORT", ks, "Sort a list, set or sorted set, optionally by external keys, with paging and storing", "SORT key [BY pattern] [LIMIT offset count] [GET pattern ...] [ASC | DESC] [ALPHA] [STORE destination]",
 			demoExample("Sort numbers", false, strs("$nums"), strs("RPUSH $nums 3 1 2"), "SORT $nums"),
 			demoExample("BY orders by another key's value, LIMIT pages", false, strs("$items"), strs("RPUSH $items a b c", "MSET $a 3 $b 1 $c 2"), "SORT $items BY $* LIMIT 0 2"),

@@ -46,6 +46,11 @@ func init() {
 		opCard("WAIT", "server", con, "Block until writes reach a number of replicas", "WAIT numreplicas timeout", "WAIT 1 100"),
 		opCard("WAITAOF", "server", con, "Block until writes are synced to the append-only file here and on replicas", "WAITAOF numlocal numreplicas timeout", "WAITAOF 1 0 100"),
 
+		// RESTORE-ASKING is in Redis's server group; the payload is the
+		// RESTORE demo's DUMP of "hello" (explore_catalog_keys.go).
+		opCard("RESTORE-ASKING", "server", con, "RESTORE as sent during a cluster slot migration; identical to RESTORE here",
+			"RESTORE-ASKING key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]",
+			"RESTORE-ASKING restored:hello 0 \"\\x00\\x05hello\\x01\\x00\\x24\\xdb\\x0b\\xdd\\xd2\\x5f\\x60\\xce\" REPLACE"),
 		opCard("TRIMSLOTS", "server", con, "Delete the keys of hash slots this node no longer owns; fails without cluster support", "TRIMSLOTS RANGES numranges start end [start end ...]", "TRIMSLOTS RANGES 1 0 10"),
 
 		// Cluster.

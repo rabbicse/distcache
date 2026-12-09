@@ -246,3 +246,28 @@ func TestMiscStubs_PFDebugGetRegPropagates(t *testing.T) {
 	m.DoS("WAIT", "1", "5000")
 	waitFor(t, "replica dense", func() bool { return r.DoS("STRLEN", "h") == ":12304" })
 }
+
+// TestMiscStubs_RestoreAskingGroupAndEvent checks that RESTORE-ASKING is in
+// Redis's "server" group and fires the "restore" event, as restoreCommand
+// does for both commands.
+func TestMiscStubs_RestoreAskingGroupAndEvent(t *testing.T) {
+	s, _ := testutil.StartServer(t, nil)
+	w, sub := s.NewSession(), s.NewSession()
+	t.Cleanup(w.Close)
+	t.Cleanup(sub.Close)
+	if got := sessionDo(t, w, "COMMAND", "DOCS", "restore-asking"); !strings.Contains(got, `"group", "server"`) {
+		t.Fatalf("COMMAND DOCS restore-asking: %s", got)
+	}
+	expectReply(t, w, "+OK", "SET", "k", "v")
+	d, err := w.Exec("DUMP", "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectReply(t, w, ":1", "DEL", "k")
+	expectReply(t, w, "+OK", "CONFIG", "SET", "notify-keyspace-events", "Eg")
+	expectReply(t, sub, `*["psubscribe", "__keyevent@0__:*", :1]`, "PSUBSCRIBE", "__keyevent@0__:*")
+	expectReply(t, w, "+OK", "RESTORE-ASKING", "k", "0", string(d.Str))
+	if got, want := sessionPush(t, sub), `*["pmessage", "__keyevent@0__:*", "__keyevent@0__:restore", "k"]`; got != want {
+		t.Fatalf("RESTORE-ASKING event: got %s want %s", got, want)
+	}
+}
