@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -205,8 +204,7 @@ func (d *ldbSession) flush() error {
 // dataset rolled back in YES mode and the connection closed.
 func (d *ldbSession) send() {
 	if err := d.sendLogs(); err != nil {
-		d.dead = true
-		panic(&lua.FatalError{Msg: "ERR debugger output could not be sent: " + err.Error()})
+		d.abortSession("ERR debugger output could not be sent: " + err.Error())
 	}
 }
 
@@ -338,14 +336,26 @@ func (d *ldbSession) onLine(line int) {
 // raise aborts the script with an error reply carrying msg.
 func (d *ldbSession) raise(msg string) { d.vm.L.Error(errTable("ERR " + msg)) }
 
-// readMore reads more debugger input. A read that fails, or a script kill or
-// server shutdown while waiting, ends the dialogue.
+// Why a wait for debugger input ended without any.
+var (
+	errLdbGone   = errors.New("debugging client gone")
+	errLdbKilled = errors.New("script killed")
+	errLdbIdle   = errors.New("debugging session idle")
+)
+
+// readMore reads more debugger input. It ends without input when the client
+// went away, the script was killed (SCRIPT KILL, shutdown), or the client
+// stayed silent for script-debug-idle-timeout seconds.
 func (d *ldbSession) readMore() ([]byte, error) {
 	br := d.cl.reader.Underlying()
 	buf := make([]byte, 1024)
+	since := time.Now()
 	for {
 		if d.vm.run != nil && d.vm.run.killed.Load() {
-			return nil, io.EOF
+			return nil, errLdbKilled
+		}
+		if idle := time.Duration(d.e.s.cfg.ScriptDebugIdleTimeout.Load()) * time.Second; idle > 0 && time.Since(since) >= idle {
+			return nil, errLdbIdle
 		}
 		_ = d.cl.conn.SetReadDeadline(time.Now().Add(ldbReadPoll))
 		n, err := br.Read(buf)
@@ -353,9 +363,16 @@ func (d *ldbSession) readMore() ([]byte, error) {
 			return buf[:n], nil
 		}
 		if err != nil && !isTimeoutErr(err) {
-			return nil, err
+			return nil, errLdbGone
 		}
 	}
+}
+
+// abortSession stops the script with an error nothing can catch, so the
+// locks are released and, in YES mode, the dataset rolled back.
+func (d *ldbSession) abortSession(msg string) {
+	d.dead = true
+	panic(&lua.FatalError{Msg: msg})
 }
 
 // parseCommand extracts one multi-bulk command from the buffer the way
@@ -453,6 +470,13 @@ func (d *ldbSession) repl() bool {
 				d.raise(msg)
 			}
 			data, err := d.readMore()
+			switch err {
+			case errLdbKilled:
+				d.abortSession("ERR Script killed by user with SCRIPT KILL...")
+			case errLdbIdle:
+				d.abortSession(fmt.Sprintf("ERR script debug session idle for %d seconds, closed (script-debug-idle-timeout)",
+					d.e.s.cfg.ScriptDebugIdleTimeout.Load()))
+			}
 			if err != nil {
 				d.step = false
 				d.bp = nil

@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -33,5 +34,100 @@ func TestScriptDebugWriteDeadlineReleasesLocks(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the stalled debugging client kept the server locked")
+	}
+}
+
+// readEnd reads the end of a session whose script did not return normally:
+// the <endsession> output, the script's error reply, then the close.
+func readEnd(t *testing.T, c *testutil.Client) (errReply string) {
+	t.Helper()
+	wantLogs(t, ldbLogs(t, c), "<endsession>")
+	v, err := c.Read()
+	if err != nil {
+		t.Fatalf("read the script's error reply: %v", err)
+	}
+	return testutil.Render(v, false)
+}
+
+// An idle debugging client must not hold the server: after
+// script-debug-idle-timeout seconds the session ends, rolling back in YES mode.
+func TestScriptDebugIdleTimeoutEndsSession(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	d := testutil.MustDial(t, addr)
+	if got := d.DoS("CONFIG", "GET", "script-debug-idle-timeout"); got != `*["script-debug-idle-timeout", "300"]` {
+		t.Fatalf("default = %s, want 300 seconds", got)
+	}
+	if got := d.DoS("CONFIG", "SET", "script-debug-idle-timeout", "1"); got != "+OK" {
+		t.Fatal(got)
+	}
+	d.DoS("SET", "keep", "1")
+	before := d.DoS("DEBUG", "DIGEST")
+
+	c := testutil.MustDial(t, addr)
+	ldbStart(t, c, "YES", "redis.call('set', 'keep', '2')\nreturn 1", "0")
+	ldbCmd(t, c, "step")
+	start := time.Now()
+	// The idle client says nothing; another client is served once the
+	// session times out.
+	if got := d.DoS("GET", "keep"); got != `"1"` {
+		t.Fatalf("GET keep = %s", got)
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Fatalf("the server stayed locked for %v", waited)
+	}
+	if got := readEnd(t, c); !strings.HasPrefix(got, "-ERR script debug session idle") {
+		t.Fatalf("idle error = %s", got)
+	}
+	if after := d.DoS("DEBUG", "DIGEST"); after != before {
+		t.Fatalf("the idle YES session was not rolled back")
+	}
+}
+
+func TestScriptDebugIdleTimeoutZeroMeansNoLimit(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	d := testutil.MustDial(t, addr)
+	d.DoS("CONFIG", "SET", "script-debug-idle-timeout", "0")
+	c := testutil.MustDial(t, addr)
+	ldbStart(t, c, "SYNC", "return 1", "0")
+	time.Sleep(1500 * time.Millisecond)
+	wantLogs(t, ldbCmd(t, c, "print"), "No local variables in the current context.")
+	ldbFinish(t, c)
+}
+
+func TestScriptKillDebugSession(t *testing.T) {
+	const unkillable = "-UNKILLABLE Sorry the script already executed write commands against the dataset. You can either wait the script termination or kill the server in a hard way using the SHUTDOWN NOSAVE command."
+	_, addr := testutil.StartServer(t, nil)
+	k := testutil.MustDial(t, addr)
+
+	// SYNC, no write yet: Redis rules, the kill works.
+	c := testutil.MustDial(t, addr)
+	ldbStart(t, c, "SYNC", "redis.call('set', 'ks', '1')\nreturn 1", "0")
+	if got := k.DoS("SCRIPT", "KILL"); got != "+OK" {
+		t.Fatalf("SCRIPT KILL of an idle SYNC session = %s", got)
+	}
+	if got := readEnd(t, c); !strings.HasPrefix(got, "-ERR Script killed by user with SCRIPT KILL... script: ") {
+		t.Fatalf("kill error = %s", got)
+	}
+
+	// SYNC after a write: UNKILLABLE, as in Redis, because the changes stay.
+	c = testutil.MustDial(t, addr)
+	ldbStart(t, c, "SYNC", "redis.call('set', 'ks', '1')\nreturn 1", "0")
+	ldbCmd(t, c, "step") // runs line 1 (the write) and stops at line 2
+	if got := k.DoS("SCRIPT", "KILL"); got != unkillable {
+		t.Fatalf("SCRIPT KILL of a SYNC session after a write = %s", got)
+	}
+	ldbFinish(t, c)
+
+	// YES after a write: killable, the writes are rolled back anyway.
+	k.DoS("SET", "yk", "orig")
+	c = testutil.MustDial(t, addr)
+	ldbStart(t, c, "YES", "redis.call('set', 'yk', 'changed')\nreturn 1", "0")
+	ldbCmd(t, c, "step")
+	if got := k.DoS("SCRIPT", "KILL"); got != "+OK" {
+		t.Fatalf("SCRIPT KILL of a YES session after a write = %s", got)
+	}
+	readEnd(t, c)
+	if got := k.DoS("GET", "yk"); got != `"orig"` {
+		t.Fatalf("yk after the killed YES session = %s", got)
 	}
 }

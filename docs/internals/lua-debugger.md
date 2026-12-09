@@ -40,6 +40,24 @@ the debugger switches itself off and the script runs to its end.
 `SCRIPT DEBUG` must not be pipelined (it fails with "must be called outside a pipeline"), and a
 debugging session cannot start while a script is busy.
 
+## The server waits for the debugger
+
+**While a session is open, no other client's key command runs.** Both modes execute the script
+inside `EVAL`, which holds every shard lock (write locks for `EVAL`, read locks for `EVAL_RO`).
+A debugger that waits for a person is therefore a stalled server. This is the price of having no
+fork; do not debug on a server others use. The bounds:
+
+| Bound | Effect |
+|---|---|
+| `script-debug-idle-timeout` (default 300 s, `0` = no limit; `CONFIG SET` works) | A session whose client sends nothing for this long is ended: the script stops with `script debug session idle ...`, a YES session is rolled back, the locks are released and the connection closes |
+| 5 s write deadline on every debugger output | A client that stops reading ends the session the same way |
+| `SCRIPT KILL` | Ends the session. SYNC follows the Redis rule (`UNKILLABLE` once the script wrote); YES may be killed after writes because they are rolled back |
+| client disconnect | The debugger switches itself off and the script runs to its end |
+| `SHUTDOWN` | Ends the session |
+
+Restrict who may start one: `SCRIPT DEBUG` is in `@scripting` and `@slow`; deny it with
+`-script|debug` for users who must not stall the server.
+
 ## Differences from Redis
 
 * **No fork, so no concurrency.** Redis's `YES` mode forks a child that owns the connection and

@@ -34,6 +34,9 @@ type scriptRun struct {
 	wrote   atomic.Bool
 	start   time.Time
 	isWrite bool
+	// rollback is set for a YES-mode debugging run: its writes are undone
+	// when the session ends, so SCRIPT KILL may stop it after a write.
+	rollback atomic.Bool
 }
 
 type luaFunction struct {
@@ -754,6 +757,9 @@ func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Val
 	vm.ctx = c
 	vm.sc = e.scriptClient(c)
 	vm.run = run
+	if vm.ldb != nil {
+		run.rollback.Store(vm.ldb.yes)
+	}
 	vm.readOnly = readOnly
 	vm.resp = 2
 	vm.sha = sha
@@ -887,7 +893,7 @@ func (e *scriptEngine) kill(isFunction bool) string {
 		return "NOTBUSY No scripts in execution right now."
 	}
 	for run := range e.running {
-		if run.wrote.Load() {
+		if run.wrote.Load() && !run.rollback.Load() {
 			return "UNKILLABLE Sorry the script already executed write commands against the dataset. You can either wait the script termination or kill the server in a hard way using the SHUTDOWN NOSAVE command."
 		}
 	}
