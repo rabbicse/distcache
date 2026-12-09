@@ -293,3 +293,15 @@ func TestHllGeoCommands_PFCountCachesCardinality(t *testing.T) {
 		})
 	}
 }
+
+// TestGeoRadiusByMemberStoreNamedMemberACL checks a user limited to ~a* may
+// run GEORADIUSBYMEMBER with a member named "store".
+func TestGeoRadiusByMemberStoreNamedMemberACL(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	admin := testutil.MustDial(t, addr)
+	testutil.RunScript(t, admin, []testutil.Step{
+		testutil.S("+OK", "ACL", "SETUSER", "u", "on", ">pw", "+@all", "~a*"),
+		testutil.S(":1", "GEOADD", "a", "13.361389", "38.115556", "store"),
+		testutil.S("+OK", "ACL", "DRYRUN", "u", "GEORADIUSBYMEMBER", "a", "store", "10", "km"),
+	})
+}
