@@ -246,7 +246,11 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	}
 	c.writeInfoEntry(cmd.Name, cmd.Arity, flags, first, last, step, cmd.acl.Categories,
 		tips, specs, notes, func() {
-			c.W.WriteArrayLen(len(cmd.Subs))
+			if len(cmd.Subs) == 0 {
+				c.W.WriteSetLen(0) // Redis: a set when there are no subcommands
+			} else {
+				c.W.WriteArrayLen(len(cmd.Subs))
+			}
 			for _, sub := range cmd.Subs {
 				c.writeSubcommandInfo(cmd, sub, meta)
 			}
@@ -275,7 +279,7 @@ func (c *Ctx) writeSubcommandInfo(cmd *Command, sub string, parent *commandMeta)
 		flags = withMovableKeys(flags)
 	}
 	c.writeInfoEntry(cmd.Name+"|"+sub, arity, flags, first, last, step, cats, tips, specs, notes, func() {
-		c.W.WriteArrayLen(0)
+		c.W.WriteSetLen(0)
 	})
 }
 

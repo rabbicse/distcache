@@ -7,6 +7,30 @@ import (
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
+// TestCommandInfoRESP3Types checks COMMAND INFO's subcommand slot is a set
+// when a command has no subcommands and an array when it has some, as
+// Redis's addReplyCommandSubCommands does.
+func TestCommandInfoRESP3Types(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	if got := c.DoS("HELLO", "3"); got[0] != '%' {
+		t.Fatalf("HELLO 3: %s", got)
+	}
+	v, err := c.Do("COMMAND", "INFO", "get", "client", "client|id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Elems[0].Elems[9].Type; got != '~' {
+		t.Errorf("get subcommands type %q, want '~'", got)
+	}
+	if got := v.Elems[1].Elems[9].Type; got != '*' {
+		t.Errorf("client subcommands type %q, want '*'", got)
+	}
+	if got := v.Elems[2].Elems[9].Type; got != '~' {
+		t.Errorf("client|id subcommands type %q, want '~'", got)
+	}
+}
+
 // TestCommandReplyLengthsHold checks the full COMMAND, COMMAND INFO and
 // COMMAND DOCS replies are well formed: each declared length matches what is
 // written, so the connection stays in step afterwards.

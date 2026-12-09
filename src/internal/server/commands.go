@@ -447,7 +447,7 @@ func cmdCommand(c *Ctx) {
 			} else if cmd, sub, ok := s.lookupSubcommand(n); ok {
 				c.writeSubcommandInfo(cmd, sub, redisCommandMeta[cmd.Name])
 			} else {
-				c.W.WriteNullArray()
+				c.W.WriteNull() // addReplyNull: $-1 in RESP2
 			}
 		}
 	case "docs":

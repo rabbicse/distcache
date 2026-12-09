@@ -37,7 +37,7 @@ func TestCommandInfoKeySpecs(t *testing.T) {
 		testutil.S(`*[*["config|set", :-4, *[+admin, +noscript, +loading, +stale], :0, :0, :0, `+
 			`*[+@admin, +@slow, +@dangerous], *["request_policy:all_nodes", "response_policy:all_succeeded"], *[], *[]]]`,
 			"COMMAND", "INFO", "config|set"),
-		testutil.S("*[(nil-array)]", "COMMAND", "INFO", "client|nosuch"),
+		testutil.S("*[(nil)]", "COMMAND", "INFO", "client|nosuch"),
 	})
 	// The container itself has no flags (Redis hides the sentinel flag) and
 	// lists each subcommand with its flags.
