@@ -80,6 +80,8 @@ type ldbSession struct {
 	maxlenHint  bool
 
 	started time.Time // last time the script was running freely
+	began   time.Time // when the session started, for script-debug-max-session
+	idleAt  time.Time // when the client was last heard from: session start or its last complete command
 	ticks   uint
 
 	ended bool
@@ -101,6 +103,8 @@ func (d *ldbSession) start(body string, readOnly bool) error {
 	body = strings.TrimRight(body, "\r\n")
 	d.src = strings.Split(body, "\n")
 	d.started = time.Now()
+	d.began = d.started
+	d.idleAt = d.started
 	// Earlier pipelined replies go out before the debugger's output.
 	if err := d.flush(); err != nil {
 		return err
@@ -343,24 +347,39 @@ func (d *ldbSession) raise(msg string) { d.vm.L.Error(errTable("ERR " + msg)) }
 
 // Why a wait for debugger input ended without any.
 var (
-	errLdbGone   = errors.New("debugging client gone")
-	errLdbKilled = errors.New("script killed")
-	errLdbIdle   = errors.New("debugging session idle")
+	errLdbGone    = errors.New("debugging client gone")
+	errLdbKilled  = errors.New("script killed")
+	errLdbIdle    = errors.New("debugging session idle")
+	errLdbTooLong = errors.New("debugging session too long")
 )
 
+// checkLimits reports why the session must end now, or nil: the script was
+// killed (SCRIPT KILL, shutdown), the client has sent no complete command for
+// script-debug-idle-timeout seconds (bytes of an unfinished command do not
+// count, or a slow drip would hold the locks forever), or the whole session
+// has outlasted script-debug-max-session.
+func (d *ldbSession) checkLimits() error {
+	if d.vm.run != nil && d.vm.run.killed.Load() {
+		return errLdbKilled
+	}
+	cfg := d.e.s.cfg
+	if idle := time.Duration(cfg.ScriptDebugIdleTimeout.Load()) * time.Second; idle > 0 && time.Since(d.idleAt) >= idle {
+		return errLdbIdle
+	}
+	if max := time.Duration(cfg.ScriptDebugMaxSession.Load()) * time.Second; max > 0 && time.Since(d.began) >= max {
+		return errLdbTooLong
+	}
+	return nil
+}
+
 // readMore reads more debugger input. It ends without input when the client
-// went away, the script was killed (SCRIPT KILL, shutdown), or the client
-// stayed silent for script-debug-idle-timeout seconds.
+// went away or checkLimits says the session must end.
 func (d *ldbSession) readMore() ([]byte, error) {
 	br := d.cl.reader.Underlying()
 	buf := make([]byte, 1024)
-	since := time.Now()
 	for {
-		if d.vm.run != nil && d.vm.run.killed.Load() {
-			return nil, errLdbKilled
-		}
-		if idle := time.Duration(d.e.s.cfg.ScriptDebugIdleTimeout.Load()) * time.Second; idle > 0 && time.Since(since) >= idle {
-			return nil, errLdbIdle
+		if err := d.checkLimits(); err != nil {
+			return nil, err
 		}
 		_ = d.cl.conn.SetReadDeadline(time.Now().Add(ldbReadPoll))
 		n, err := br.Read(buf)
@@ -462,7 +481,11 @@ func parseLong(s string) (int64, bool) {
 // returns false when the client went away, after switching the debugger off
 // so the script finishes by itself.
 func (d *ldbSession) repl() bool {
+	d.idleAt = time.Now()
 	for {
+		if err := d.checkLimits(); err != nil {
+			d.abortLimit(err)
+		}
 		var argv []string
 		for {
 			var msg string
@@ -475,13 +498,7 @@ func (d *ldbSession) repl() bool {
 				d.raise(msg)
 			}
 			data, err := d.readMore()
-			switch err {
-			case errLdbKilled:
-				d.abortSession("ERR Script killed by user with SCRIPT KILL...")
-			case errLdbIdle:
-				d.abortSession(fmt.Sprintf("ERR script debug session idle for %d seconds, closed (script-debug-idle-timeout)",
-					d.e.s.cfg.ScriptDebugIdleTimeout.Load()))
-			}
+			d.abortLimit(err)
 			if err != nil {
 				d.step = false
 				d.bp = nil
@@ -493,9 +510,26 @@ func (d *ldbSession) repl() bool {
 				d.raise("max client buffer reached")
 			}
 		}
+		d.idleAt = time.Now()
 		if d.dispatch(argv) {
 			return true
 		}
+	}
+}
+
+// abortLimit ends the session when err is one of the limit errors; any other
+// error is left to the caller.
+func (d *ldbSession) abortLimit(err error) {
+	cfg := d.e.s.cfg
+	switch err {
+	case errLdbKilled:
+		d.abortSession("ERR Script killed by user with SCRIPT KILL...")
+	case errLdbIdle:
+		d.abortSession(fmt.Sprintf("ERR script debug session idle for %d seconds, closed (script-debug-idle-timeout)",
+			cfg.ScriptDebugIdleTimeout.Load()))
+	case errLdbTooLong:
+		d.abortSession(fmt.Sprintf("ERR script debug session longer than %d seconds, closed (script-debug-max-session)",
+			cfg.ScriptDebugMaxSession.Load()))
 	}
 }
 

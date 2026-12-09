@@ -49,7 +49,8 @@ fork; do not debug on a server others use. The bounds:
 
 | Bound | Effect |
 |---|---|
-| `script-debug-idle-timeout` (default 300 s, `0` = no limit; `CONFIG SET` works) | A session whose client sends nothing for this long is ended: the script stops with `script debug session idle ...`, a YES session is rolled back, the locks are released and the connection closes |
+| `script-debug-idle-timeout` (default 300 s, `0` = no limit; `CONFIG SET` works) | A session whose client completes no debugger command for this long is ended (the timer restarts only when a whole command has arrived, so a client dripping the bytes of an unfinished command is idle too): the script stops with `script debug session idle ...`, a YES session is rolled back, the locks are released and the connection closes |
+| `script-debug-max-session` (default 3600 s, `0` = no cap; `CONFIG SET` works) | An absolute limit on one session, however busy its client: past it the script stops with `script debug session longer than ...` and the session ends like an idle one |
 | 5 s write deadline on every debugger output | A client that stops reading ends the session the same way |
 | `SCRIPT KILL` | Ends the session. SYNC follows the Redis rule (`UNKILLABLE` once the script wrote); YES may be killed after writes because they are rolled back |
 | client disconnect | The debugger switches itself off and the script runs to its end |
@@ -76,11 +77,16 @@ Restrict who may start one: `SCRIPT DEBUG` is in `@scripting` and `@slow`; deny 
   `Can't run EVAL in debugging mode: ...`, debugging is turned off for the client and nothing
   changes. While the session runs, the script's own commands leave no trace outside it: nothing is
   propagated to the AOF or replicas, no keyspace notification, WATCH invalidation or client-side
-  caching invalidation is sent, and no command statistics, slow log entry or
-  `rdb_changes_since_last_save` count is recorded. Not suppressed: a key that really expires
-  during the session is deleted for real and announced and propagated as usual, wake-ups of
-  clients blocked on a key (they find the rolled-back data and block again), and `LRU` touches
-  that reads make.
+  caching invalidation is sent, wake-ups of clients blocked on a key are not
+  triggered, and no command statistics, slow log entry or `rdb_changes_since_last_save` count is
+  recorded. A key whose TTL the script itself set (or that the script created) and that then
+  runs out during the session is deleted inside the session only: it is not announced, not
+  propagated, not counted in `expired_keys`, and the rollback brings it back. Not suppressed,
+  because they are real events the session did not cause: a key that had already expired before
+  the session started is deleted for real when a script write reaches it, and announced,
+  propagated and counted as usual; evictions under `maxmemory` are real; and reads leave their
+  LRU/LFU touch on keys the script only read (keys the script wrote get their old access data
+  back).
 * **`SYNC` keeps and propagates the changes**, like Redis, and everything above fires normally.
 * An `EVAL` queued in `MULTI` is refused while debugging is on (`EVAL cannot be debugged inside
   MULTI/EXEC`): Redis writes debugger output straight to the socket, here it goes through the
