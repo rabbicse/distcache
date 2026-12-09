@@ -976,7 +976,11 @@ func xreadGeneric(c *Ctx, group bool) {
 					if oldest == math.MaxInt64 {
 						oldest = c.NowMs()
 					}
-					c.blockWakeMs = oldest + minIdle
+					if oldest > math.MaxInt64-minIdle {
+						c.blockWakeMs = math.MaxInt64 // no timer will fire that late
+					} else {
+						c.blockWakeMs = oldest + minIdle
+					}
 				}
 				return
 			}
