@@ -375,3 +375,55 @@ func TestConfigSetCannotOpenServer(t *testing.T) {
 		t.Fatalf("allow-no-auth: CONFIG SET protected-mode no = %s", got)
 	}
 }
+
+// TestGeneratedPasswordNeverSavedForCustomDefault: with a default user the
+// aclfile customises, a generated password still stays out of ACL SAVE, and
+// the saved line is the file's own; ACL SETUSER afterwards saves the user
+// without the generated password.
+func TestGeneratedPasswordNeverSavedForCustomDefault(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "users.acl")
+	if err := os.WriteFile(file, []byte("user default on nopass ~* &* +@all -flushall\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, addr := testutil.StartServer(t, func(c *config.Config) {
+		openNoPassword(dir)(c)
+		if err := c.ParseArgs([]string{"--aclfile", file}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	pw := strings.TrimSpace(mustRead(t, filepath.Join(dir, "distcache.password")))
+	c := asUser(t, addr, "default", pw)
+	mustDo(t, c, "+OK", "ACL", "SAVE")
+	if data := mustRead(t, file); strings.Contains(data, sha(pw)) || !strings.Contains(data, "-flushall") {
+		t.Fatalf("aclfile after ACL SAVE:\n%s", data)
+	}
+	mustDo(t, c, "+OK", "ACL", "SETUSER", "default", "-debug")
+	mustDo(t, c, "+OK", "ACL", "SAVE")
+	if data := mustRead(t, file); strings.Contains(data, sha(pw)) || !strings.Contains(data, "-debug") {
+		t.Fatalf("aclfile after ACL SETUSER and ACL SAVE:\n%s", data)
+	}
+}
+
+// TestGeneratedPasswordNeverRewrittenForCustomDefault: the same for a
+// default user from a config user line and CONFIG REWRITE.
+func TestGeneratedPasswordNeverRewrittenForCustomDefault(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "distcache.conf")
+	if err := os.WriteFile(conf, []byte("port 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, addr := testutil.StartServer(t, func(c *config.Config) {
+		openNoPassword(dir)(c)
+		c.ConfigFile = conf
+		if err := c.ParseArgs([]string{"--user", "default", "on", "nopass", "~*", "&*", "+@all", "-flushall"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	pw := strings.TrimSpace(mustRead(t, filepath.Join(dir, "distcache.password")))
+	c := asUser(t, addr, "default", pw)
+	mustDo(t, c, "+OK", "CONFIG", "REWRITE")
+	if data := mustRead(t, conf); strings.Contains(data, sha(pw)) || strings.Contains(data, pw) || !strings.Contains(data, "-flushall") {
+		t.Fatalf("config after CONFIG REWRITE:\n%s", data)
+	}
+}

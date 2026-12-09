@@ -589,15 +589,26 @@ func (s *Server) syncDefaultPasswordLocked() {
 	if pw := s.cfg.RequirePass(); pw != "" {
 		rules = []string{"resetpass", ">" + pw}
 	}
-	nu, err := s.acl.def.user.Load().ApplyRules(s.aclEnv(), rules)
+	cur := s.acl.def.user.Load()
+	nu, err := cur.ApplyRules(s.aclEnv(), rules)
 	if err != nil {
 		return // resetpass, nopass and >pw never fail
 	}
 	s.aclPublishLocked(s.acl.def, nu, nil)
-	if s.aclDefaultIsBuiltin(nu) {
-		h := s.secretPasswordHash()
+	h := s.secretPasswordHash()
+	switch {
+	case s.aclDefaultIsBuiltin(nu):
 		s.acl.derived["default"] = derivedUser{desc: nu.Describe(), hash: h, owned: h != ""}
-	} else {
+	case h != "":
+		// A customised default user with a secret password (generated, or
+		// from the environment): the files get its definition without that
+		// password, the one recorded earlier when it is unchanged since.
+		saved := cur
+		if d, ok := s.acl.derived["default"]; ok && d.saved != nil && d.desc == cur.Describe() {
+			saved = d.saved
+		}
+		s.acl.derived["default"] = derivedUser{desc: nu.Describe(), saved: saved, hash: h, owned: true}
+	default:
 		delete(s.acl.derived, "default")
 	}
 }
