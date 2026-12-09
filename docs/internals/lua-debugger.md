@@ -87,6 +87,8 @@ Restrict who may start one: `SCRIPT DEBUG` is in `@scripting` and `@slow`; deny 
   propagated and counted as usual; evictions under `maxmemory` are real; and reads leave their
   LRU/LFU touch on keys the script only read (keys the script wrote get their old access data
   back).
+* A restored set is a deep copy with the same members; sets are hash tables here, so member order
+  (visible in `SMEMBERS` and `DUMP`) was never defined and may differ after a rollback.
 * **`SYNC` keeps and propagates the changes**, like Redis, and everything above fires normally.
 * An `EVAL` queued in `MULTI` is refused while debugging is on (`EVAL cannot be debugged inside
   MULTI/EXEC`): Redis writes debugger output straight to the socket, here it goes through the
