@@ -240,7 +240,7 @@ func TestMigrate_CommandInfo(t *testing.T) {
 		testutil.S("-ERR The command has no key arguments", "COMMAND", "GETKEYS", "MIGRATE", "h", "1", "k", "0", "5", "KEYS", "a"),
 	})
 	got := s.DoS("COMMAND", "INFO", "MIGRATE")
-	want := `*[*["migrate", :-6, *[+write, +movablekeys], :3, :3, :1, *[+@keyspace, +@write, +@slow]`
+	want := `*[*["migrate", :-6, *[+write, +movablekeys], :3, :3, :1, *[+@keyspace, +@write, +@slow, +@dangerous]`
 	if !strings.HasPrefix(got, want) {
 		t.Fatalf("COMMAND INFO MIGRATE:\n got %s\nwant prefix %s", got, want)
 	}

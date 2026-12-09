@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
@@ -106,6 +107,9 @@ func registerModuleCommands(module string, cmds ...moduleCommand) {
 			panic("server: module command needs a lower-case name and a handler: " + mc.Name)
 		}
 		parseFlags(mc.Flags)
+		for _, cat := range strings.Fields(mc.ACL) {
+			acl.AddCategory(cat)
+		}
 	}
 	moduleRegs = append(moduleRegs, moduleRegistration{module: module, commands: cmds})
 }
@@ -122,8 +126,9 @@ func moduleByName(name string) *moduleInfo {
 }
 
 // addModuleCommands adds every registered module command to s.commands,
-// honouring rename-command, and records the loaded modules and their ACL
-// categories. registerCommands calls it after the built-in table.
+// honouring rename-command, and records the loaded modules. registerCommands
+// calls it after the built-in table; buildACL gives the commands their ACL
+// view (aclModuleDef).
 func (s *Server) addModuleCommands(renamed map[string]string) {
 	for _, reg := range moduleRegs {
 		mod := moduleByName(reg.module)
@@ -134,13 +139,8 @@ func (s *Server) addModuleCommands(renamed map[string]string) {
 			cmd := &Command{
 				Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
 				First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
-				Keys: mc.Keys, Module: mod.Name, ACL: strings.Fields(mc.ACL),
+				Keys: mc.Keys, Module: mod.Name,
 				Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since,
-			}
-			for _, cat := range cmd.ACL {
-				if !slices.Contains(aclCategories, cat) && !slices.Contains(s.moduleACLCats, cat) {
-					s.moduleACLCats = append(s.moduleACLCats, cat)
-				}
 			}
 			if cmd.Has(FlagWrite) && mc.Notify != 0 {
 				cmd.NotifyClass = mc.Notify
@@ -156,35 +156,6 @@ func (s *Server) addModuleCommands(renamed map[string]string) {
 			s.commands[name] = cmd
 		}
 	}
-}
-
-// aclCategories are Redis's built-in ACL categories in the order ACL CAT and
-// COMMAND INFO list them; module categories follow.
-var aclCategories = []string{"keyspace", "read", "write", "set", "sortedset", "list", "hash", "string",
-	"bitmap", "hyperloglog", "geo", "stream", "pubsub", "admin", "fast", "slow", "blocking", "dangerous",
-	"connection", "transaction", "scripting"}
-
-// moduleCategories returns a module command's ACL categories with '@', in
-// Redis's order: built-in categories in table order, then module ones in
-// registration order.
-func (s *Server) moduleCategories(cmd *Command) []string {
-	out := make([]string, 0, len(cmd.ACL))
-	for _, cat := range aclCategories {
-		if slices.Contains(cmd.ACL, cat) {
-			out = append(out, "@"+cat)
-		}
-	}
-	for _, cat := range s.moduleACLCats {
-		if slices.Contains(cmd.ACL, cat) {
-			out = append(out, "@"+cat)
-		}
-	}
-	return out
-}
-
-// inACLCategory reports whether module command cmd belongs to cat.
-func (cmd *Command) inACLCategory(cat string) bool {
-	return cmd.Module != "" && slices.Contains(cmd.ACL, cat)
 }
 
 // writeModuleList writes the loaded modules as MODULE LIST and HELLO do: an

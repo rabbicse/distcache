@@ -104,6 +104,48 @@ func TestParseArgsEnvPrecedence(t *testing.T) {
 	}
 }
 
+// TestRequirePassOverridesUsers checks which password sources take
+// precedence over the aclfile and user lines: the environment and the
+// command line, also through a secret file they name, but not the config
+// file or a requirepass-file it names.
+func TestRequirePassOverridesUsers(t *testing.T) {
+	noImplicit(t)
+	secret := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(secret, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want bool
+	}{
+		{"none", nil, nil, false},
+		{"config file", []string{writeConf(t, "requirepass p\n")}, nil, false},
+		{"config file secret", []string{writeConf(t, "requirepass-file "+secret+"\n")}, nil, false},
+		{"environment", nil, map[string]string{"DISTCACHE_PASSWORD": "p"}, true},
+		{"environment file", nil, map[string]string{"DISTCACHE_PASSWORD_FILE": secret}, true},
+		{"arguments", []string{"--requirepass", "p"}, nil, true},
+		{"argument file", []string{"--requirepass-file", secret}, nil, true},
+	} {
+		c := Default()
+		if err := c.ParseArgsEnv(tc.args, mapLookup(tc.env)); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := c.RequirePassOverridesUsers(); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	c := Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_PASSWORD": "p"})); err != nil {
+		t.Fatal(err)
+	}
+	c.SetRequirePass("q", SourceRuntime)
+	if c.RequirePassOverridesUsers() {
+		t.Error("a CONFIG SET password still counts as the environment's")
+	}
+}
+
 func TestParseArgsEnvBothValueAndFileIsError(t *testing.T) {
 	noImplicit(t)
 	env := mapLookup(map[string]string{"DISTCACHE_PASSWORD": "a", "DISTCACHE_PASSWORD_FILE": "/x"})
@@ -349,12 +391,23 @@ func TestAuthThrottleParam(t *testing.T) {
 
 func TestUsernameEnvPartA(t *testing.T) {
 	noImplicit(t)
-	if err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "default"})); err != nil {
+	c := Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "default"})); err != nil {
 		t.Fatalf("DISTCACHE_USERNAME=default: %v", err)
 	}
-	err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "alice"}))
-	if err == nil || !strings.Contains(err.Error(), "ACL") || !strings.Contains(err.Error(), "DISTCACHE_USERNAME") {
-		t.Fatalf("err = %v, want one mentioning ACL support", err)
+	if c.Username() != "" {
+		t.Fatalf("Username() = %q, want empty for default", c.Username())
+	}
+	c = Default()
+	if err := c.ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "alice"})); err != nil {
+		t.Fatalf("DISTCACHE_USERNAME=alice: %v", err)
+	}
+	if c.Username() != "alice" {
+		t.Fatalf("Username() = %q, want alice", c.Username())
+	}
+	err := Default().ParseArgsEnv(nil, mapLookup(map[string]string{"DISTCACHE_USERNAME": "a b"}))
+	if err == nil || !strings.Contains(err.Error(), "DISTCACHE_USERNAME") {
+		t.Fatalf("err = %v, want one naming DISTCACHE_USERNAME", err)
 	}
 }
 

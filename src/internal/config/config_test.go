@@ -357,6 +357,20 @@ func TestIgnoredParamsAccepted(t *testing.T) {
 	}
 }
 
+// TestParamsRegisteredOnce fails when a parameter is registered twice, for
+// instance a real parameter still listed in ignoredParams: the later
+// registration would silently replace the other one.
+func TestParamsRegisteredOnce(t *testing.T) {
+	c := Default()
+	seen := map[string]bool{}
+	for _, n := range c.order {
+		if seen[n] {
+			t.Errorf("parameter %q registered twice", n)
+		}
+		seen[n] = true
+	}
+}
+
 func TestGet_PatternAndHelpers(t *testing.T) {
 	c := Default()
 	got := c.Get("MAXMEMORY*")

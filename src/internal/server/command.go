@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
@@ -120,10 +121,9 @@ type Command struct {
 	NotifyClass int64
 	Event       string
 	// Module is the module name of a module command ("bf"), empty for a
-	// built-in. ACL lists its explicit ACL categories without '@'; Summary,
-	// Complexity and Since are its COMMAND DOCS fields (module.go).
+	// built-in. Summary, Complexity and Since are its COMMAND DOCS fields
+	// (module.go); its ACL categories are in acl.
 	Module                     string
-	ACL                        []string
 	Summary, Complexity, Since string
 	// noTrack keeps a read-only command's keys out of the client-side
 	// caching table: EVAL_RO, EVALSHA_RO and FCALL_RO, whose commands are
@@ -132,6 +132,9 @@ type Command struct {
 	// trackWrites says which of a write's keys it changes, for client-side
 	// caching invalidation: all of them, or only its destination.
 	trackWrites uint8
+	// acl is the command's ACL view (categories, key and channel specs,
+	// subcommands), under its original name; set by buildACL.
+	acl *acl.Command
 }
 
 // Values of Command.trackWrites.

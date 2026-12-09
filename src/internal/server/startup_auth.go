@@ -65,7 +65,7 @@ func (s *Server) currentAuthView() authView {
 	return authView{
 		bind:        append([]string(nil), s.cfg.Bind...),
 		protected:   s.cfg.ProtectedMode.Load(),
-		hasPassword: s.cfg.RequirePassSet.Load(),
+		hasPassword: s.acl.authRequired.Load(),
 		allowNoAuth: s.cfg.AllowNoAuth(),
 	}
 }
@@ -195,6 +195,7 @@ func (s *Server) useGeneratedPassword(path string) error {
 			return err
 		}
 		s.cfg.SetRequirePass(pw, config.SourceGenerated)
+		s.syncDefaultPassword()
 		s.log.Info(fmt.Sprintf("using the generated password in %s for user default", path))
 		return nil
 	case !errors.Is(err, fs.ErrNotExist):
@@ -210,6 +211,7 @@ func (s *Server) useGeneratedPassword(path string) error {
 			"cannot be stored in %s: %w; make %s writable, or set requirepass-file or DISTCACHE_PASSWORD_FILE", dir, err, dir)
 	}
 	s.cfg.SetRequirePass(pw, config.SourceGenerated)
+	s.syncDefaultPassword()
 	s.printBanner(pw, path)
 	s.log.Info(fmt.Sprintf("generated a password for user default and stored it in %s; it was printed to standard error once", path))
 	return nil

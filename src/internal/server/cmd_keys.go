@@ -879,6 +879,18 @@ func sortGeneric(c *Ctx, ro bool) {
 	dontSort := false
 	var gets []string
 	var store string
+	// fullKeys caches whether the user may read every key, which BY and GET
+	// patterns need (sort.c); 0 = not asked yet, 1 = yes, 2 = no.
+	fullKeys := 0
+	mayFollow := func() bool {
+		if fullKeys == 0 {
+			fullKeys = 2
+			if c.hasFullReadAccess() {
+				fullKeys = 1
+			}
+		}
+		return fullKeys == 1
+	}
 	for i := 2; i < len(c.Args); i++ {
 		left := len(c.Args) - i - 1
 		switch {
@@ -906,9 +918,16 @@ func sortGeneric(c *Ctx, ro bool) {
 			byPat = c.Arg(i + 1)
 			if !strings.Contains(byPat, "*") {
 				dontSort = true
+			} else if !mayFollow() {
+				c.Err("ERR BY option of SORT denied due to insufficient ACL permissions.")
+				return
 			}
 			i++
 		case c.Is(i, "get") && left >= 1:
+			if !mayFollow() {
+				c.Err("ERR GET option of SORT denied due to insufficient ACL permissions.")
+				return
+			}
 			gets = append(gets, c.Arg(i+1))
 			i++
 		default:

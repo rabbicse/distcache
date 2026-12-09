@@ -91,6 +91,7 @@ func TestWouldOpen(t *testing.T) {
 	var buf bytes.Buffer
 	s := openServer(t, false, &buf)
 	s.cfg.SetRequirePass("pw", config.SourceRuntime)
+	s.syncDefaultPassword()
 	if s.wouldOpen(nil) {
 		t.Fatal("password set: wouldOpen(nil) = true")
 	}

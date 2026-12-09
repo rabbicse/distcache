@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -45,7 +46,6 @@ type Client struct {
 	libName atomic.Value
 	libVer  atomic.Value
 	authed  bool
-	user    string
 
 	multi    *multiState
 	watched  []watchKey
@@ -136,6 +136,16 @@ type Client struct {
 	// split, and when the client is closed: the push goroutine waits on it
 	// in lockWriteAtBoundary.
 	boundary chan struct{}
+	// userRef is the ACL user the connection is authenticated as; perms is
+	// that user's rules, or nil when the user may run everything, so the
+	// command path checks nothing for it (see acl.go). Both are written under
+	// the ACL lock and read without it.
+	userRef atomic.Pointer[aclHandle]
+	perms   atomic.Pointer[acl.User]
+	// revoked is set once the connection's user was deleted, or lost a
+	// channel the connection subscribes to: it runs nothing but no_auth
+	// commands, cannot authenticate again, and is being closed.
+	revoked atomic.Bool
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -165,11 +175,12 @@ func (s *Server) newClient(conn net.Conn) *Client {
 	c.setLastCmd("NULL")
 	c.lastInteraction.Store(time.Now().Unix())
 	c.multiLen.Store(-1)
-	c.authed = !s.cfg.RequirePassSet.Load()
-	c.user = "default"
-	s.clientsMu.Lock()
-	s.clients[c.id] = c
-	s.clientsMu.Unlock()
+	s.attachDefault(c, func() {
+		c.authed = !s.acl.authRequired.Load()
+		s.clientsMu.Lock()
+		s.clients[c.id] = c
+		s.clientsMu.Unlock()
+	})
 	return c
 }
 
@@ -288,7 +299,7 @@ func (s *Server) serveClient(c *Client) {
 		} else if to > 0 {
 			_ = c.conn.SetReadDeadline(time.Time{})
 		}
-		c.reader.Unauthenticated = !c.authed && s.cfg.RequirePassSet.Load()
+		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
 		args, err := c.reader.ReadCommand()
 		if err != nil {
 			var pe *resp.ProtocolError
@@ -657,7 +668,7 @@ func (c *Client) info() string {
 	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=%d resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.user, c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.userName(), c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }
 
 // ackGate is the client writer's resp.Writer.AckGate: the propagator's

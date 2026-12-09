@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/config"
 )
 
@@ -319,6 +320,8 @@ func (s *Server) registerCommands() {
 	s.commands["xinfo"].Subs = []string{"stream", "groups", "consumers", "help"}
 	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "help"}
 	s.commands["function"].Subs = []string{"load", "list", "delete", "flush", "dump", "restore", "stats", "kill", "help"}
+	s.commands["acl"].Subs = []string{"cat", "deluser", "dryrun", "genpass", "getuser", "help", "list", "load", "log", "save", "setuser", "users", "whoami"}
+	s.buildACL(specs)
 }
 
 // lockKeysFor returns the LockKeys of commands that read a key named only
@@ -387,6 +390,14 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 	case "copy", "sort", "georadius", "georadiusbymember":
 		cmd.trackWrites = trackWritesLast
 	}
+	if s.acl != nil {
+		// A command added after startup (tests only): give it an ACL view.
+		// Users created earlier allow it only through allcommands.
+		if cmd.acl = s.acl.table.Lookup(sp.name); cmd.acl == nil {
+			def, fallback := aclDef(sp)
+			cmd.acl = s.acl.table.Add(sp.name, def, fallback)
+		}
+	}
 	name := sp.name
 	if nn, ok := renamed[name]; ok {
 		if nn == "" {
@@ -431,12 +442,8 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	w.WriteInt(int64(cmd.First))
 	w.WriteInt(int64(cmd.Last))
 	w.WriteInt(int64(cmd.Step))
-	var cats []string
-	if cmd.Module != "" {
-		cats = c.server.moduleCategories(cmd)
-	} else {
-		cats = c.builtinCategories(cmd)
-	}
+	// ACL categories, as ACL rules see them, in Redis's order.
+	cats := acl.CategoryNames(cmd.acl.Categories)
 	w.WriteSetLen(len(cats))
 	for _, cat := range cats {
 		w.WriteSimple(cat)
@@ -445,42 +452,25 @@ func (c *Ctx) writeCommandInfo(cmd *Command) {
 	w.WriteArrayLen(0) // key specs
 	w.WriteArrayLen(len(cmd.Subs))
 	for _, sub := range cmd.Subs {
+		arity, subCats := -2, []string(nil)
+		if ac := cmd.acl.Subs[sub]; ac != nil {
+			arity, subCats = ac.Arity, acl.CategoryNames(ac.Categories)
+		}
 		w.WriteArrayLen(10)
 		w.WriteBulkString(cmd.Name + "|" + sub)
-		w.WriteInt(-2)
+		w.WriteInt(int64(arity))
 		w.WriteSetLen(0)
 		w.WriteInt(0)
 		w.WriteInt(0)
 		w.WriteInt(0)
-		w.WriteSetLen(0)
+		w.WriteSetLen(len(subCats))
+		for _, cat := range subCats {
+			w.WriteSimple(cat)
+		}
 		w.WriteSetLen(0)
 		w.WriteArrayLen(0)
 		w.WriteArrayLen(0)
 	}
-}
-
-// builtinCategories returns a built-in command's ACL categories: its group
-// plus the implicit ones Redis derives from the flags.
-func (c *Ctx) builtinCategories(cmd *Command) []string {
-	cats := []string{"@" + cmd.Group}
-	if cmd.Has(FlagWrite) {
-		cats = append(cats, "@write")
-	}
-	if cmd.Has(FlagReadonly) {
-		cats = append(cats, "@read")
-	}
-	if cmd.Has(FlagFast) {
-		cats = append(cats, "@fast")
-	} else {
-		cats = append(cats, "@slow")
-	}
-	if cmd.Has(FlagBlocking) {
-		cats = append(cats, "@blocking")
-	}
-	if cmd.Has(FlagAdmin) {
-		cats = append(cats, "@admin", "@dangerous")
-	}
-	return cats
 }
 
 func cmdCommand(c *Ctx) {
@@ -538,27 +528,42 @@ func cmdCommand(c *Ctx) {
 	case "list":
 		names := s.sortedCommandNames()
 		if len(c.Args) == 5 && c.Is(2, "filterby") {
-			var out []string
+			// As Redis's commandListWithFilter: each command, then its
+			// subcommands by full name ("config|get"); ACLCAT takes a
+			// category name without "@" and an unknown one lists nothing;
+			// MODULE matches the module name case-insensitively.
+			var match func(full string, cmd *Command, ac *acl.Command) bool
 			val := strings.ToLower(c.Arg(4))
+			switch strings.ToLower(c.Arg(3)) {
+			case "aclcat":
+				bit := acl.CategoryByName(val)
+				match = func(_ string, _ *Command, ac *acl.Command) bool {
+					return bit != 0 && ac != nil && ac.Categories&bit != 0
+				}
+			case "pattern":
+				match = func(full string, _ *Command, _ *acl.Command) bool { return matchGlob(val, full) }
+			case "module":
+				match = func(_ string, cmd *Command, _ *acl.Command) bool {
+					return cmd.Module != "" && strings.EqualFold(cmd.Module, val)
+				}
+			default:
+				c.SyntaxErr()
+				return
+			}
+			var out []string
 			for _, n := range names {
 				cmd := s.commands[n]
-				switch strings.ToLower(c.Arg(3)) {
-				case "aclcat":
-					cat := strings.TrimPrefix(val, "@")
-					if cmd.Group == cat && cmd.Module == "" || cmd.inACLCategory(cat) {
-						out = append(out, n)
+				if match(n, cmd, cmd.acl) {
+					out = append(out, n)
+				}
+				for _, sub := range slices.Sorted(slices.Values(cmd.Subs)) {
+					var ac *acl.Command
+					if cmd.acl != nil {
+						ac = cmd.acl.Subs[sub]
 					}
-				case "pattern":
-					if matchGlob(val, n) {
-						out = append(out, n)
+					if full := n + "|" + sub; match(full, cmd, ac) {
+						out = append(out, full)
 					}
-				case "module":
-					if cmd.Module != "" && strings.EqualFold(cmd.Module, c.Arg(4)) {
-						out = append(out, n)
-					}
-				default:
-					c.SyntaxErr()
-					return
 				}
 			}
 			names = out

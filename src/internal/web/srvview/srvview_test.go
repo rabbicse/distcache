@@ -56,6 +56,20 @@ func TestParseClientList(t *testing.T) {
 	if len(got) != 1 || got[0].ID != 0 || got[0].Name != "n" {
 		t.Errorf("junk line: %+v", got)
 	}
+	// Over RESP3 the reply is a verbatim string whose text starts with its
+	// format, "txt:"; the first row keeps its id.
+	if got := ParseClientList("txt:" + clientLines); !reflect.DeepEqual(got, want) {
+		t.Errorf("verbatim: got %+v, want %+v", got, want)
+	}
+}
+
+// TestVerbatimText checks the format prefix is cut only when present.
+func TestVerbatimText(t *testing.T) {
+	for in, want := range map[string]string{"txt:a b": "a b", "mkd:#": "#", "id=1": "id=1", "ab:": "ab:", "": ""} {
+		if got := string(VerbatimText([]byte(in))); got != want {
+			t.Errorf("VerbatimText(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 // TestFilterSortClients checks the filter, a descending sort, and that an

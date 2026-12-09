@@ -73,11 +73,10 @@ type Server struct {
 	keyspace *storage.Keyspace // sharded data; callers hold shard locks
 	log      *slog.Logger
 	commands map[string]*Command
-	// modules are the Redis 8 modules with registered commands, and
-	// moduleACLCats the ACL categories they add, in registration order
-	// (module.go). Both are fixed once registerCommands returns.
-	modules       []*moduleInfo
-	moduleACLCats []string
+	// modules are the Redis 8 modules with registered commands, in
+	// registration order (module.go), fixed once registerCommands returns.
+	// Their ACL categories are acl.Categories past the built-in ones.
+	modules []*moduleInfo
 
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener
@@ -143,8 +142,8 @@ type Server struct {
 	lastOpenWarn time.Time
 	// configSetMu makes CONFIG SET's password-less check and its apply one
 	// step, so two clients cannot each pass the check against the other's
-	// old value. It is a leaf lock: nothing else is acquired while held
-	// except config's own mutex.
+	// old value. While it is held only the ACL lock (aclState.mu, for
+	// requirepass and ACL changes) and config's own mutex are acquired.
 	configSetMu sync.Mutex
 	// stopMu guards stopCh, which stopExecution closes first thing so waits
 	// outside execGate (AUTH pacing) end without delaying shutdown. An
@@ -172,6 +171,11 @@ type Server struct {
 	replicaScratch []*replicaConn
 	// migrate caches MIGRATE's connections to its targets.
 	migrate migrateCache
+	// acl is the ACL user registry and counters (acl.go).
+	acl *aclState
+	// sessions holds every open in-process session, so ACL changes reach
+	// them like network connections. clientsMu guards it.
+	sessions map[*Client]struct{}
 }
 
 // New creates a server from a configuration.
@@ -198,6 +202,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		banner:    os.Stderr,
 	}
 	s.pushSessions = make(map[*Client]struct{})
+	s.sessions = make(map[*Client]struct{})
 	s.unixTime.Store(time.Now().Unix())
 	s.expireHook = s.onKeyExpired
 	s.stats.lastSaveTime.Store(time.Now().Unix())
@@ -214,6 +219,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.authThrottle = newAuthThrottle(time.Now)
 	s.authThrottle.log = log
 	s.registerCommands()
+	cfg.SetUserRewriter(s.aclRewriteUsers)
 	return s
 }
 
@@ -243,10 +249,14 @@ func (s *Server) Addr() string {
 // Ready is closed once the server accepts connections.
 func (s *Server) Ready() <-chan struct{} { return s.ready }
 
-// Start applies the startup password check (prepareAuth: a server reachable
+// Start loads the ACL users (config user lines, aclfile), applies the
+// startup password check (prepareAuth: a server reachable
 // from other hosts never starts without a password), loads persisted data,
 // binds listeners and serves until Shutdown.
 func (s *Server) Start() error {
+	if err := s.loadACLAtStartup(); err != nil {
+		return err
+	}
 	if err := s.prepareAuth(); err != nil {
 		return err
 	}

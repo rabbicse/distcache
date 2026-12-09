@@ -268,7 +268,7 @@ func TestRun_OtherClientWatch(t *testing.T) {
 func TestRun_TwoSessionsIsolated(t *testing.T) {
 	e := newConsoleEnv(t)
 	op := zincrbyOp(t)
-	s2 := e.c.newSession("u2", false, "")
+	s2 := e.c.newSession(defaultUser, false, "")
 	if s2.exTag == e.s.exTag {
 		t.Fatal("same tag")
 	}
@@ -370,7 +370,7 @@ func TestResetExplorer(t *testing.T) {
 func TestCloseSessionUnlinksExplorerKeys(t *testing.T) {
 	e := newConsoleEnv(t)
 	op := zincrbyOp(t)
-	s2 := e.c.newSession("u2", false, "")
+	s2 := e.c.newSession(defaultUser, false, "")
 	if _, err := e.c.runExample(s2, op, 0, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestNewSessionRerollsTag(t *testing.T) {
 		}
 		return tag
 	}
-	s2 := e.c.newSession("u2", false, "")
+	s2 := e.c.newSession(defaultUser, false, "")
 	if s2.exTag != "beef" {
 		t.Errorf("tag = %q", s2.exTag)
 	}

@@ -128,12 +128,8 @@ func TestCatalog_NonDataCoverage(t *testing.T) {
 	defer db.Close()
 	var names []string
 	for _, g := range []string{"server", "connection", "cluster", "pubsub"} {
-		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range v.Elems {
-			names = append(names, string(n.Str))
+		for _, n := range commandsInGroup(t, db, g) {
+			names = append(names, n)
 		}
 	}
 	if len(names) < 40 {

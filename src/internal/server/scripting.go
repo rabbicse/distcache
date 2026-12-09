@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/lua"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -161,11 +162,32 @@ func (e *scriptEngine) newVM() *luaVM {
 		if len(a) == 0 {
 			L.RuntimeError("Please specify at least one argument for this redis lib call")
 		}
-		name, _ := lua.ToStringCoerce(a[0])
-		if e.s.commands[strings.ToLower(name)] == nil {
+		// The check runs for the user the script runs as, without
+		// executing anything (luaRedisAclCheckCmdPermissionsCommand).
+		args := make([][]byte, len(a))
+		for i, v := range a {
+			b, ok := luaArgToBytes(v)
+			if !ok {
+				L.RuntimeError("Lua redis lib command arguments must be strings or integers")
+			}
+			args[i] = b
+		}
+		var ac *acl.Command
+		if cmd := e.s.lookupCommand(args[0]); cmd != nil {
+			ac = cmd.acl.Resolve(args)
+		}
+		if ac == nil {
 			L.RuntimeError("Invalid command passed to redis.acl_check_cmd()")
 		}
-		return one(true)
+		if vm.ctx == nil || vm.sc == nil {
+			L.RuntimeError("redis.acl_check_cmd can only be called inside a script invocation")
+		}
+		u := vm.livePerms()
+		if u == nil {
+			return one(true)
+		}
+		r, _ := u.Check(ac, args)
+		return one(r == acl.OK)
 	})
 	reg("register_function", func(L *lua.State, a []lua.Value) []lua.Value {
 		e.registerFunction(vm, a)
@@ -527,6 +549,11 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if cmd.Has(FlagNoScript) {
 		return fail("ERR This Redis command is not allowed from script")
 	}
+	if r, idx, ac := aclCheck(vm.livePerms(), cmd, args); r != acl.OK {
+		user := vm.sc.userName()
+		s.aclLogDenial(vm.ctx.client, r, acl.CtxLua, ac, args, idx, user)
+		return fail("ERR ACL failure in script: " + acl.ErrorMessage(r, user, ac, string(args[idx]), false))
+	}
 	if cmd.Has(FlagWrite) {
 		if vm.readOnly {
 			return fail("ERR Write commands are not allowed from read-only scripts.")
@@ -614,9 +641,28 @@ func (e *scriptEngine) endRun(run *scriptRun) {
 	}
 }
 
+// livePerms returns the perms of the client running the script, read now,
+// and gives them to the script client (which SORT's pattern check reads),
+// as Redis's scriptCall reads the caller's user on every call: a rule
+// change or a revocation while the script runs applies to its next call.
+func (vm *luaVM) livePerms() *acl.User {
+	if vm.ctx != nil && vm.ctx.client != nil {
+		u := vm.ctx.client.perms.Load()
+		if vm.sc.perms.Load() != u {
+			vm.sc.perms.Store(u)
+			vm.sc.userRef.Store(vm.ctx.client.userRef.Load())
+		}
+		return u
+	}
+	return vm.sc.perms.Load()
+}
+
 func (e *scriptEngine) scriptClient(c *Ctx) *Client {
-	sc := &Client{s: e.s, proto: 2, authed: true, user: "default", unblockCh: make(chan int, 1)}
+	sc := &Client{s: e.s, proto: 2, authed: true, unblockCh: make(chan int, 1)}
 	if c.client != nil {
+		// The script runs as the caller's user: redis.call checks its perms.
+		sc.userRef.Store(c.client.userRef.Load())
+		sc.perms.Store(c.client.perms.Load())
 		sc.db = c.client.db
 		sc.id = c.client.id
 		sc.isMaster = c.client.isMaster

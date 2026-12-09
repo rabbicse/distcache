@@ -7,7 +7,30 @@ package web
 import (
 	"strings"
 	"testing"
+
+	"github.com/rabbicse/distcache/src/internal/server"
 )
+
+// commandsInGroup lists the commands whose COMMAND DOCS group is group, the
+// server's command family that the catalogue follows. COMMAND LIST FILTERBY
+// ACLCAT filters by ACL category instead, as in Redis.
+func commandsInGroup(t *testing.T, db *server.Session, group string) []string {
+	t.Helper()
+	v, err := db.Exec("COMMAND", "DOCS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for i := 0; i+1 < len(v.Elems); i += 2 {
+		doc := v.Elems[i+1].Elems
+		for j := 0; j+1 < len(doc); j += 2 {
+			if string(doc[j].Str) == "group" && string(doc[j+1].Str) == group {
+				out = append(out, string(v.Elems[i].Str))
+			}
+		}
+	}
+	return out
+}
 
 // kindConsoleAllowed names the keyspace entries that are handed to the
 // Console instead of running as demos.
@@ -104,17 +127,13 @@ func TestCatalog_FamilyCoverage_StringsKeys(t *testing.T) {
 	defer db.Close()
 	total := 0
 	for _, g := range []string{"string", "bitmap", "hyperloglog", "keyspace"} {
-		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range v.Elems {
+		for _, n := range commandsInGroup(t, db, g) {
 			total++
-			op, ok := lookupOp(string(n.Str))
+			op, ok := lookupOp(n)
 			if !ok {
-				t.Errorf("%s has no catalogue entry", n.Str)
+				t.Errorf("%s has no catalogue entry", n)
 			} else if op.Family != g {
-				t.Errorf("%s is in family %s, want %s", n.Str, op.Family, g)
+				t.Errorf("%s is in family %s, want %s", n, op.Family, g)
 			}
 		}
 	}
@@ -133,17 +152,13 @@ func TestCatalog_FamilyCoverage_HashList(t *testing.T) {
 	defer db.Close()
 	total := 0
 	for _, g := range []string{"hash", "list"} {
-		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range v.Elems {
+		for _, n := range commandsInGroup(t, db, g) {
 			total++
-			op, ok := lookupOp(string(n.Str))
+			op, ok := lookupOp(n)
 			if !ok {
-				t.Errorf("%s has no catalogue entry", n.Str)
+				t.Errorf("%s has no catalogue entry", n)
 			} else if op.Family != g {
-				t.Errorf("%s is in family %s, want %s", n.Str, op.Family, g)
+				t.Errorf("%s is in family %s, want %s", n, op.Family, g)
 			}
 		}
 	}
@@ -165,17 +180,13 @@ func TestCatalog_FamilyCoverage_Sets(t *testing.T) {
 	defer db.Close()
 	total := 0
 	for _, g := range []string{"set", "sortedset"} {
-		v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range v.Elems {
+		for _, n := range commandsInGroup(t, db, g) {
 			total++
-			op, ok := lookupOp(string(n.Str))
+			op, ok := lookupOp(n)
 			if !ok {
-				t.Errorf("%s has no catalogue entry", n.Str)
+				t.Errorf("%s has no catalogue entry", n)
 			} else if op.Family != g {
-				t.Errorf("%s is in family %s, want %s", n.Str, op.Family, g)
+				t.Errorf("%s is in family %s, want %s", n, op.Family, g)
 			}
 		}
 	}

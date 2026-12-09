@@ -94,6 +94,10 @@ type credential struct {
 
 	value string
 	src   Source
+	// level is the precedence level the value came from: SourceArgs or
+	// SourceEnv for the command line or the environment (a value or a file
+	// they named), SourceConfigFile, or src itself otherwise.
+	level Source
 	// file is the path of the -file directive in force (config file or
 	// command line); empty otherwise. CONFIG GET and REWRITE show it.
 	file   string
@@ -122,6 +126,7 @@ func (cr *credential) input(level Source) *credInput {
 func (cr *credential) apply(v string, src Source) {
 	cr.value = v
 	cr.src = src
+	cr.level = src
 	if cr.flag != nil {
 		cr.flag.Store(v != "")
 	}
@@ -219,12 +224,17 @@ func (c *Config) applyEnv(lookup func(string) (string, bool)) error {
 		v, _ := lookup(k)
 		return v
 	}
-	if u := get(envUsername); u != "" && u != "default" {
-		return fmt.Errorf("%s=%q is not supported in this release: named users arrive with ACL support; unset it or set it to default",
-			envUsername, u)
+	u := get(envUsername)
+	if strings.ContainsAny(u, " \t\r\n") {
+		return fmt.Errorf("%s must be a user name without spaces", envUsername)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A name other than default makes the server create that user with the
+	// configured password and full access (see Username).
+	if u != "default" {
+		c.username = u
+	}
 	if v := get(envAllowNoAuth); v != "" {
 		b, err := parseYesNo(v)
 		if err != nil {
@@ -306,6 +316,7 @@ func (c *Config) resolveCredential(cr *credential) error {
 			return fmt.Errorf("%s: %w", origin, err)
 		}
 		cr.apply(v, SourceSecretFile)
+		cr.level = win
 		cr.file = ""
 		if win != SourceEnv {
 			cr.file = input.file
@@ -394,6 +405,17 @@ func (c *Config) RequirePassSource() Source {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.pass.src
+}
+
+// RequirePassOverridesUsers reports whether requirepass came from the
+// environment or the command line, directly or through a secret file they
+// named. Such a password takes precedence over the users of the aclfile and
+// the config file's user lines (default < config file < environment <
+// arguments), and is never written to either.
+func (c *Config) RequirePassOverridesUsers() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.pass.value != "" && (c.pass.level == SourceEnv || c.pass.level == SourceArgs)
 }
 
 // MasterAuthSource returns where the current masterauth came from.

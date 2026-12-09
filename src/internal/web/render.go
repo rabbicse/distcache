@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/web/srvview"
 )
 
 const (
@@ -66,11 +67,7 @@ func viewOf(v resp.Value) replyView {
 			return nilView()
 		}
 		// Verbatim strings carry a three-letter format and a colon.
-		body := v.Str
-		if len(body) >= 4 && body[3] == ':' {
-			body = body[4:]
-		}
-		return bytesView("verbatim", body)
+		return bytesView("verbatim", srvview.VerbatimText(v.Str))
 	case '*', '~', '>', '%':
 		return aggregateView(v)
 	}

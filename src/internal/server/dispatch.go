@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/acl"
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -91,7 +92,7 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		return
 	}
 	if !c.authed && !cmd.Has(FlagNoAuth) {
-		if !s.cfg.RequirePassSet.Load() {
+		if !s.acl.authRequired.Load() {
 			c.authed = true
 		} else {
 			s.stats.errorReplies.Add(1)
@@ -102,6 +103,11 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 			}
 			return
 		}
+	}
+	// ACL permissions: one load and a predictable branch for a user that may
+	// run everything (perms nil), the full check otherwise.
+	if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
+		return
 	}
 	if c.multi != nil && !cmd.Has(FlagTxControl) {
 		if cmd.Has(FlagNoMulti) {
@@ -386,6 +392,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				hasLocks = false
 				break
 			}
+			// Redis re-runs a woken command through processCommand, so the
+			// user's permissions, changed or revoked while it waited, are
+			// checked again. The default user has no perms: no extra work.
+			if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
+				ctx.errored = true
+				hasLocks = false
+				break
+			}
 			if lockAll {
 				s.keyspace.LockAll(lockWrite)
 			} else {
@@ -616,6 +630,13 @@ func (s *Server) feedMonitors(c *Client, args [][]byte) {
 	if cmd != nil && (cmd.Has(FlagSkipMonitor) || cmd.Has(FlagAdmin)) {
 		return
 	}
+	// Like Redis, an admin subcommand (ACL SETUSER, ...) is hidden even when
+	// its container command is not.
+	if cmd != nil && cmd.acl != nil && cmd.acl.Subs != nil {
+		if sub := cmd.acl.Resolve(args); sub != nil && sub.Categories&acl.CatAdmin != 0 {
+			return
+		}
+	}
 	if cmd != nil && cmd.Name == "client" && len(args) > 1 {
 		switch strings.ToLower(string(args[1])) {
 		case "list", "kill", "no-evict", "pause", "unpause", "unblock":
@@ -675,6 +696,21 @@ func redactArgs(cmd *Command, args [][]byte) [][]byte {
 		return args
 	case "migrate":
 		return redactMigrate(args)
+	case "acl":
+		// ACL SETUSER, DELUSER and GETUSER hide everything after the
+		// subcommand: the user name and its rules, passwords included.
+		if len(args) < 3 {
+			return args
+		}
+		switch strings.ToLower(string(args[1])) {
+		case "setuser", "deluser", "getuser":
+			out := append([][]byte(nil), args...)
+			for i := 2; i < len(out); i++ {
+				out[i] = redactedArg
+			}
+			return out
+		}
+		return args
 	case "config":
 		if len(args) < 4 || !strings.EqualFold(string(args[1]), "set") {
 			return args

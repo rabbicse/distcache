@@ -749,7 +749,13 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
 	br.MaxMultiBulk = resp.DefaultMaxMultiBulk
 	if pass := r.server.cfg.MasterAuth(); pass != "" {
-		line, err := r.sendCmd(conn, br, "AUTH", pass)
+		// AUTH masteruser masterauth when masteruser is set (Redis 6+),
+		// else the one-argument form for the default user.
+		auth := []string{"AUTH", pass}
+		if mu := r.server.cfg.MasterUser(); mu != "" {
+			auth = []string{"AUTH", mu, pass}
+		}
+		line, err := r.sendCmd(conn, br, auth...)
 		if err != nil {
 			return err
 		}
@@ -1064,7 +1070,6 @@ func (r *replication) newMasterClient(conn net.Conn) *Client {
 	mc.libName.Store("")
 	mc.libVer.Store("")
 	mc.setLastCmd("")
-	mc.user = "default"
 	mc.addr = conn.RemoteAddr().String()
 	return mc
 }

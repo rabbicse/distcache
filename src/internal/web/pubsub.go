@@ -326,7 +326,7 @@ func (c *Console) handlePubSubStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.pubsubStreams.Add(-1)
-	db := c.newHiddenSession()
+	db := c.newHiddenSessionAs(s.user)
 	defer db.Close()
 	if c.streamPushLimit > 0 {
 		db.SetPushLimit(c.streamPushLimit)
@@ -389,6 +389,12 @@ func (c *Console) pumpPubSub(w http.ResponseWriter, r *http.Request, rc *http.Re
 			if f := c.frame("stopped", "pubsub-stopped", nil); f != nil {
 				c.streamWrite(w, rc, f)
 			}
+			return
+		case errors.Is(err, server.ErrSessionRevoked):
+			// The user lost a channel of this stream: the server ended the
+			// subscription as it closes such a connection. The page may
+			// reconnect, which subscribes again under the current rules.
+			c.log.Info("web pubsub stream ended: subscription revoked by ACL", "user", s.user)
 			return
 		case err != nil:
 			c.log.Warn("web pubsub read", "err", err)

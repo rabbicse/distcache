@@ -273,7 +273,7 @@ func (c *Console) Start() error {
 		IdleTimeout: 2 * time.Minute,
 		ErrorLog:    slog.NewLogLogger(c.log.Handler(), slog.LevelWarn),
 	}
-	if c.cfg.RequirePass() == "" && !isLoopbackBind(c.cfg.WebBind) {
+	if !c.authRequired() && !isLoopbackBind(c.cfg.WebBind) {
 		c.log.Warn("web console answers only this machine until requirepass is set")
 	}
 	c.mu.Lock()

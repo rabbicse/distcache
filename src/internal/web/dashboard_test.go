@@ -418,8 +418,10 @@ func TestDashboard_StreamsEndWhenPasswordSet(t *testing.T) {
 		}
 		bodies = append(bodies, resp.Body)
 	}
-	if err := cfg.Set("requirepass", "pw", true); err != nil {
-		t.Fatal(err)
+	// Through the server, as CONFIG SET does: requirepass is the default
+	// user's password.
+	if v, err := srv.Exec("CONFIG", "SET", "requirepass", "pw"); err != nil || v.Type == '-' {
+		t.Fatalf("CONFIG SET requirepass: %v %s", err, v.Str)
 	}
 	for i, body := range bodies {
 		done := make(chan struct{})

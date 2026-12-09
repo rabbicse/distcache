@@ -25,6 +25,10 @@ var ErrWouldBlock = errors.New("exec: blocking command with zero timeout")
 // ErrNoPush is returned by ReadPush when no frame arrived before its timeout.
 var ErrNoPush = errors.New("exec: no push before timeout")
 
+// ErrSessionRevoked is returned by ReadPush once the session lost its user
+// (see Session.Revoked): a network connection would have been closed.
+var ErrSessionRevoked = errors.New("exec: session revoked: its user was deleted or lost a subscribed channel")
+
 // ErrSessionOverflow is returned by ReadPush and Exec once the session was
 // dropped because its unread push frames exceeded the push limit (see
 // SetPushLimit), the in-process equivalent of Redis disconnecting a slow
@@ -139,7 +143,6 @@ func (s *Server) NewSession() *Session {
 		id:        s.nextID.Add(1),
 		proto:     2,
 		authed:    true,
-		user:      "default",
 		created:   time.Now(),
 		unblockCh: make(chan int, 1),
 	}
@@ -154,6 +157,11 @@ func (s *Server) NewSession() *Session {
 	c.setLastCmd("NULL")
 	c.lastInteraction.Store(time.Now().Unix())
 	c.multiLen.Store(-1)
+	s.attachDefault(c, func() {
+		s.clientsMu.Lock()
+		s.sessions[c] = struct{}{}
+		s.clientsMu.Unlock()
+	})
 	ss.c = c
 	ss.r = resp.NewReader(ss.buf, 4096)
 	ss.r.MaxBulkLen = resp.Unlimited
@@ -239,11 +247,18 @@ func (ss *Session) SetPushLimit(n int) { ss.buf.setPushLimit(n) }
 // a pub/sub message), waiting up to timeout for one to arrive. It returns
 // ErrNoPush when none arrives in time, and ErrSessionOverflow once the
 // session was dropped for letting too many pushes pile up unread.
+// It returns ErrSessionRevoked once the session lost its user.
 func (ss *Session) ReadPush(timeout time.Duration) (resp.Value, error) {
+	if ss.c.revoked.Load() {
+		return resp.Value{}, ErrSessionRevoked
+	}
 	deadline := time.Now().Add(timeout)
 	for ss.r.Buffered() == 0 && ss.buf.len() == 0 {
 		if ss.buf.overflowed() {
 			return resp.Value{}, ErrSessionOverflow
+		}
+		if ss.c.revoked.Load() {
+			return resp.Value{}, ErrSessionRevoked
 		}
 		if time.Now().After(deadline) {
 			return resp.Value{}, ErrNoPush
@@ -281,6 +296,7 @@ func (ss *Session) Close() {
 	c.pushMu.Unlock()
 	s.clientsMu.Lock()
 	delete(s.pushSessions, c)
+	delete(s.sessions, c)
 	s.clientsMu.Unlock()
 }
 

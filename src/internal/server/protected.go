@@ -25,17 +25,18 @@ const protectedModeError = "-DENIED DistCache is running in protected mode becau
 	"for the server to start accepting connections from the outside.\r\n"
 
 // protectedModeDenies reports whether protected mode refuses a peer: it is on,
-// no password is set, and the peer is not local. A generated password
+// the default user has nopass (defaultNoPass; as in Redis, whether the user
+// is on does not matter), and the peer is not local. A generated password
 // (prepareAuth) counts as set.
-func protectedModeDenies(cfg *config.Config, peer net.Addr) bool {
-	return cfg.ProtectedMode.Load() && !cfg.RequirePassSet.Load() && !isLocalAddr(peer)
+func protectedModeDenies(cfg *config.Config, defaultNoPass bool, peer net.Addr) bool {
+	return cfg.ProtectedMode.Load() && defaultNoPass && !isLocalAddr(peer)
 }
 
 // rejectProtected answers and closes a freshly accepted connection that
 // protected mode refuses, before any command is read. It reports whether the
 // connection was rejected.
 func (s *Server) rejectProtected(conn net.Conn) bool {
-	if !protectedModeDenies(s.cfg, conn.RemoteAddr()) {
+	if !protectedModeDenies(s.cfg, s.acl.defaultNoPass.Load(), conn.RemoteAddr()) {
 		return false
 	}
 	s.stats.rejected.Add(1)

@@ -57,6 +57,12 @@ func newAuthConsole(t *testing.T, mutate func(*config.Config)) (*Console, *fakeC
 // password. mod may adjust the POST request (remote address, headers).
 func postLogin(t *testing.T, c *Console, pass string, mod func(*http.Request)) *httptest.ResponseRecorder {
 	t.Helper()
+	return postLoginAs(t, c, "default", pass, mod)
+}
+
+// postLoginAs is postLogin for the ACL user called user.
+func postLoginAs(t *testing.T, c *Console, user, pass string, mod func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
 	g := httptest.NewRecorder()
 	gr := httptest.NewRequest(http.MethodGet, "/login", nil)
 	if mod != nil {
@@ -67,7 +73,7 @@ func postLogin(t *testing.T, c *Console, pass string, mod func(*http.Request)) *
 	if lc == nil {
 		t.Fatal("GET /login set no login cookie")
 	}
-	form := url.Values{"username": {"default"}, "password": {pass}, "csrf": {lc.Value}}
+	form := url.Values{"username": {user}, "password": {pass}, "csrf": {lc.Value}}
 	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.AddCookie(lc)
