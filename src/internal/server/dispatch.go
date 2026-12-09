@@ -138,7 +138,11 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		return
 	}
 	s.waitPause(cmd)
-	tracked, waited := s.enterWrite(c, cmd)
+	// Only commands that can write reach enterWrite: a plain read skips the call.
+	var tracked, waited bool
+	if cmd.Flags&(FlagWrite|FlagMayReplicate|FlagTxControl) != 0 {
+		tracked, waited = s.enterWrite(c, cmd)
+	}
 	if waited {
 		// A failover pause ended: this node may have become a replica.
 		if rejected := s.preExecRejection(c, cmd, args); rejected != "" {
