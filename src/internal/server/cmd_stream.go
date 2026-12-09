@@ -3,9 +3,7 @@
 package server
 
 import (
-	"cmp"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -903,7 +901,7 @@ func xreadGeneric(c *Ctx, group bool) {
 						if old, exists := g.PEL[e.ID]; exists {
 							delete(old.Consumer.PEL, e.ID)
 							old.Consumer = cons
-							old.DeliveryTime = now
+							g.SetDelivery(old, now)
 							old.DeliveryCount = 1
 							cons.PEL[e.ID] = old
 						} else {
@@ -954,7 +952,7 @@ func xreadGeneric(c *Ctx, group bool) {
 				nils = append(nils, true)
 			}
 			pe.DeliveryCount++
-			pe.DeliveryTime = now
+			g.SetDelivery(pe, now)
 			return true
 		})
 		results = append(results, result{key: key, ents: ents, nils: nils})
@@ -1019,18 +1017,14 @@ func xreadGeneric(c *Ctx, group bool) {
 
 // oldestExistingPending returns the oldest delivery time among g's pending
 // entries whose stream entry still exists, as Redis's scan of pel_by_time
-// does for XREADGROUP CLAIM.
+// does for XREADGROUP CLAIM. It costs O(log PEL) through the group's time
+// index.
 func oldestExistingPending(s *ds.Stream, g *ds.ConsumerGroup) (int64, bool) {
-	oldest, found := int64(0), false
-	for _, pe := range g.PEL {
-		if found && pe.DeliveryTime >= oldest {
-			continue
-		}
-		if _, ok := s.Get(pe.ID); ok {
-			oldest, found = pe.DeliveryTime, true
-		}
+	pe, ok := g.OldestPending(func(id ds.StreamID) bool { _, ok := s.Get(id); return ok })
+	if !ok {
+		return 0, false
 	}
-	return oldest, found
+	return pe.DeliveryTime, true
 }
 
 // claimIdlePending is the claim phase of XREADGROUP CLAIM (Redis's
@@ -1040,34 +1034,22 @@ func oldestExistingPending(s *ds.Stream, g *ds.ConsumerGroup) (int64, bool) {
 // delivery time set to now and delivery count raised. It returns the entries
 // still in the stream with their idle time and the delivery count before the
 // claim, and propagates each as an absolute XCLAIM with lastID as LASTID.
+// It walks only the claimed entries, in the group's time index.
 func (c *Ctx) claimIdlePending(s *ds.Stream, g *ds.ConsumerGroup, cons *ds.Consumer, key, group string, now, minIdle, count int64, lastID ds.StreamID) ([]ds.StreamEntry, [][2]int64) {
-	var eligible []*ds.PendingEntry
-	for _, pe := range g.PEL {
-		if uint64(now-pe.DeliveryTime) >= uint64(minIdle) {
-			eligible = append(eligible, pe)
-		}
-	}
-	slices.SortFunc(eligible, func(a, b *ds.PendingEntry) int {
-		if a.DeliveryTime != b.DeliveryTime {
-			return cmp.Compare(a.DeliveryTime, b.DeliveryTime)
-		}
-		return a.ID.Cmp(b.ID)
-	})
-	if count > 0 && int64(len(eligible)) > count {
-		eligible = eligible[:count]
-	}
+	eligible := g.TakeIdle(int(count), func(dt int64) bool { return uint64(now-dt) >= uint64(minIdle) })
 	var ents []ds.StreamEntry
 	var meta [][2]int64
 	for _, pe := range eligible {
 		e, ok := s.Get(pe.ID)
 		if !ok {
+			g.Requeue(pe)
 			continue
 		}
 		ents = append(ents, *e)
 		meta = append(meta, [2]int64{now - pe.DeliveryTime, pe.DeliveryCount})
 		delete(pe.Consumer.PEL, pe.ID)
 		pe.Consumer = cons
-		pe.DeliveryTime = now
+		g.SetDelivery(pe, now)
 		pe.DeliveryCount++
 		cons.PEL[pe.ID] = pe
 		cons.ActiveTime = now
@@ -1554,9 +1536,9 @@ func cmdXClaim(c *Ctx) {
 			cons.PEL[id] = pe
 		}
 		if deliveryTime != -1 {
-			pe.DeliveryTime = deliveryTime
+			g.SetDelivery(pe, deliveryTime)
 		} else {
-			pe.DeliveryTime = now
+			g.SetDelivery(pe, now)
 		}
 		if retry != -1 {
 			pe.DeliveryCount = retry
@@ -1665,7 +1647,7 @@ func cmdXAutoClaim(c *Ctx) {
 			pe.Consumer = cons
 			cons.PEL[id] = pe
 		}
-		pe.DeliveryTime = now
+		g.SetDelivery(pe, now)
 		if !justID {
 			pe.DeliveryCount++
 		}
