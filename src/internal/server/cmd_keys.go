@@ -807,9 +807,13 @@ type sortItem struct {
 	cmp   []byte
 }
 
+// sortKeys returns SORT's keys, the sorted key and the last STORE
+// destination (Redis's sortGetKeys), and whether a BY or GET pattern makes
+// it lock every shard.
 func sortKeys(args [][]byte) ([]int, bool) {
 	pos := []int{1}
 	lockAll := false
+	store := -1
 	for i := 2; i < len(args); i++ {
 		a := strings.ToLower(string(args[i]))
 		switch a {
@@ -828,11 +832,15 @@ func sortKeys(args [][]byte) ([]int, bool) {
 		case "limit":
 			i += 2
 		case "store":
+			// Only the last STORE is written, as in cmdSort.
 			if i+1 < len(args) {
-				pos = append(pos, i+1)
+				store = i + 1
 				i++
 			}
 		}
+	}
+	if store > 0 {
+		pos = append(pos, store)
 	}
 	return pos, lockAll
 }

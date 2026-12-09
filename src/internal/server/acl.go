@@ -236,7 +236,6 @@ func aclKeyDef(def acl.Def, f Flag, first, last, step int, keys KeysFunc) (acl.D
 	switch {
 	case keys != nil:
 		def.MovableKeys = true
-		def.FallbackFlags = keyFlags
 	case first > 0:
 		if last >= 0 {
 			last -= first

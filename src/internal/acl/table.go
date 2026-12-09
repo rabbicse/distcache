@@ -117,13 +117,10 @@ type Command struct {
 	// (a syntax error the command will report), as Redis falls back to its
 	// getkeys procedures.
 	fallback func(args [][]byte) []int
-	// fallbackFlags are the key flags of fallback positions: none for a
-	// Redis command (Redis's generic getkeys procedures give none), the
-	// caller's choice for a command Redis does not have.
-	fallbackFlags uint16
-	// specErrorFlags are the key flags of fallback positions for a command
-	// without a getkeys procedure whose key specs cannot be applied.
+	// specErrorFlags are the key flags of fallback positions (Keys).
 	specErrorFlags uint16
+	// checkLocked makes Keys add the fallback positions the specs missed.
+	checkLocked bool
 }
 
 // Table is the set of commands users are checked against. It is built once,
@@ -144,37 +141,36 @@ type Def struct {
 	Categories uint64
 	NoAuth     bool
 	KeySpecs   []KeySpec
-	// MovableKeys says the keys come only from the fallback positions,
-	// which are then checked as needing FallbackFlags.
-	MovableKeys   bool
-	FallbackFlags uint16
+	// MovableKeys says the fallback positions move with the arguments. For
+	// a command Redis does not have, its keys come only from them; for
+	// every command, Keys also checks those the key specs did not name.
+	// It applies to every command, Redis's included.
+	MovableKeys bool
 	// SpecErrorFlags are the key flags the fallback positions are checked
-	// with when the key specs cannot be applied to the arguments and there
-	// is no getkeys procedure. It applies to every command, Redis's
-	// included; zero only asks that some key pattern matches.
+	// with when the key specs cannot be applied to the arguments. It
+	// applies to every command, Redis's included; zero only asks that some
+	// key pattern matches.
 	SpecErrorFlags uint16
 }
 
 // Add registers a top-level command under its original lowercase name and
 // returns its ACL view. The Redis 8.4 catalog supplies categories, key specs
 // and subcommands; def is used only for a command Redis does not have, but
-// for its SpecErrorFlags. fallback, which may be nil, gives key positions
+// for its MovableKeys and SpecErrorFlags. fallback, which may be nil, gives key positions
 // when the specs fail.
 func (t *Table) Add(name string, def Def, fallback func(args [][]byte) []int) *Command {
 	name = strings.ToLower(name)
 	e := redisCatalog[name]
-	var fallbackFlags uint16
 	if e == nil {
 		e = &CatalogEntry{Arity: def.Arity, Categories: def.Categories, NoAuth: def.NoAuth, KeySpecs: def.KeySpecs}
 		if def.MovableKeys {
 			e.GetKeys = "generic"
 		}
-		fallbackFlags = def.FallbackFlags
 	}
 	c := t.newCommand(name, name, e, nil)
 	c.fallback = fallback
-	c.fallbackFlags = fallbackFlags
 	c.specErrorFlags = def.SpecErrorFlags
+	c.checkLocked = def.MovableKeys
 	if len(e.Subcommands) > 0 {
 		c.Subs = make(map[string]*Command, len(e.Subcommands))
 		names := make([]string, 0, len(e.Subcommands))

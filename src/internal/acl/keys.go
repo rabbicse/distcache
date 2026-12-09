@@ -31,13 +31,45 @@ type KeyRef struct {
 // getKeysFromCommandWithSpecs does for an ACL check: from the key specs when
 // they are complete and their flags fixed, else from the command's getkeys
 // procedure (SET, BITFIELD, SORT ...), else from the fallback positions,
-// which only happens when the command is about to fail on a syntax error.
-// Where Redis has no getkeys procedure it checks no key at all then (so a
-// user without access to the key can run PFMERGE key); here the fallback
-// positions, the keys the dispatcher locks, are checked with the flags the
-// table's caller gave (Def.SpecErrorFlags), in case the handler accepts what
-// the key spec does not.
+// the keys the dispatcher locks, which only happens when the command is
+// about to fail on a syntax error.
+//
+// DistCache is stricter than Redis in two ways, so that no key the handler
+// touches escapes the check. Fallback positions always carry the flags the
+// table's caller gave (Def.SpecErrorFlags), where Redis checks no key at all
+// without a getkeys procedure (PFMERGE key alone) and flags none with a
+// generic one. And for a command whose keys move (Def.MovableKeys), every
+// fallback position the specs did not name is added
+// too, needing write access for a write command and read access otherwise:
+// GEORADIUS stores into its last STORE, while its key spec names the first.
+// Keys runs only for users with restricted keys, never for the default user.
 func (c *Command) Keys(args [][]byte, buf []KeyRef) []KeyRef {
+	start := len(buf)
+	buf = c.specKeys(args, buf)
+	if c.checkLocked && c.fallback != nil {
+		cover := uint16(KeyAccess)
+		if c.specErrorFlags&KeyUpdate != 0 {
+			cover = KeyUpdate
+		}
+	next:
+		for _, p := range c.fallback(args) {
+			if p >= len(args) {
+				continue
+			}
+			for _, k := range buf[start:] {
+				if k.Pos == p {
+					continue next
+				}
+			}
+			buf = append(buf, KeyRef{Pos: p, Flags: cover})
+		}
+	}
+	return buf
+}
+
+// specKeys is Keys without the check of the locked keys: the key specs, the
+// getkeys procedure or the fallback positions.
+func (c *Command) specKeys(args [][]byte, buf []KeyRef) []KeyRef {
 	varFlags := false
 	for _, s := range c.specs {
 		if s.Flags&KeyVariableFlags != 0 {
@@ -69,14 +101,10 @@ func (c *Command) Keys(args [][]byte, buf []KeyRef) []KeyRef {
 	case "migrate":
 		return migrateKeys(args, buf)
 	}
-	flags := c.fallbackFlags
-	if c.getKeys == "" {
-		flags = c.specErrorFlags
-	}
 	if c.fallback != nil {
 		for _, p := range c.fallback(args) {
 			if p < len(args) {
-				buf = append(buf, KeyRef{Pos: p, Flags: flags})
+				buf = append(buf, KeyRef{Pos: p, Flags: c.specErrorFlags})
 			}
 		}
 	}

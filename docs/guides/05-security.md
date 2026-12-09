@@ -378,8 +378,14 @@ These come from the security work. They are also listed in
   access flags, so Redis lets a user with only `%R~` or `%W~` on the key run
   every `BF.*` command.
 - When a command's arguments do not fit its key specs, for example
-  `PFMERGE dest` with no source keys, Redis checks no key at all and lets
-  the command run. DistCache checks the keys the command would lock.
+  `PFMERGE dest` with no source keys, Redis checks no key at all, or keys
+  with no access requirement, and lets the command run. DistCache checks the
+  keys the command would lock, with read access (and write access for a
+  write command).
+- For a command whose keys depend on its arguments, DistCache also checks
+  every key the command locks that the key specs miss: write access for a
+  write command, read access otherwise. `GEORADIUS ... STORE a STORE b`
+  writes `b`; Redis checks only `a`, DistCache both.
 
 ## 9. Release notes: action needed
 

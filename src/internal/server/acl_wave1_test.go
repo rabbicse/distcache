@@ -58,6 +58,16 @@ func TestACLWave1CommandKeys(t *testing.T) {
 		testutil.S(nokey, "MIGRATE", "127.0.0.1", "1", "", "0", "5", "AUTH2", "a", "b", "KEYS", "w:1"),
 		testutil.S(nokey, "MIGRATE", "127.0.0.1", "1", "secret", "0", "5"),
 		testutil.S(nokey, "RESTORE-ASKING", "r:2", "0", "x"),
+		// GEORADIUS stores into its last STORE or STOREDIST, which the key
+		// spec (the first one) does not name.
+		testutil.S(":1", "GEOADD", "rw:g", "0", "0", "m"),
+		testutil.S(nokey, "GEORADIUS", "rw:g", "0", "0", "10", "km", "STORE", "w:g1", "STORE", "secret"),
+		testutil.S(nokey, "GEORADIUS", "rw:g", "0", "0", "10", "km", "STORE", "w:g1", "STOREDIST", "secret"),
+		testutil.S(nokey, "GEORADIUSBYMEMBER", "rw:g", "m", "10", "km", "STOREDIST", "w:g1", "STORE", "secret"),
+		// The first STORE is checked too, as in Redis.
+		testutil.S(nokey, "GEORADIUS", "rw:g", "0", "0", "10", "km", "STORE", "secret", "STORE", "w:g1"),
+		testutil.S(":1", "GEORADIUS", "rw:g", "0", "0", "10", "km", "STORE", "w:g3", "STORE", "w:g1"),
+		testutil.S(":1", "GEORADIUSBYMEMBER", "rw:g", "m", "10", "km", "STORE", "w:g2"),
 		// Bloom filters: writes need read and write access, reads read
 		// access (stricter than RedisBloom's RO/RW-only key specs).
 		testutil.S(nokey, "BF.ADD", "r:b", "x"),

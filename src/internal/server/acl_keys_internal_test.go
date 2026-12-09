@@ -118,6 +118,11 @@ func TestACLMovableKeysCovered(t *testing.T) {
 		"zunionstore d 2 a b", "zunionstore d 02 a b", "sintercard 2 a b", "eval s 2 a b", "eval s 02 a b",
 		"fcall f 2 a b", "lmpop 2 a b LEFT", "zmpop 2 a b MIN", "blmpop 0 2 a b LEFT", "bzmpop 0 2 a b MIN",
 		"xread STREAMS a b 0 0", "xreadgroup GROUP g c STREAMS a b 0 0", "georadius a 0 0 1 m STORE d",
+		// The handler stores into the last STORE or STOREDIST; the key spec
+		// finds the first.
+		"georadius a 0 0 1 m STORE ok STORE d", "georadius a 0 0 1 m STOREDIST ok STORE d",
+		"georadiusbymember a m 1 m STORE ok STOREDIST d", "georadiusbymember a m 1 m STOREDIST ok STOREDIST d",
+		"sort a STORE ok STORE d",
 		"sort a BY w GET x STORE d", "memory usage k", "object encoding k", "pfmerge d",
 	}
 	// DEBUG OBJECT key is checked as DEBUG alone, as in Redis: DEBUG has
@@ -157,6 +162,32 @@ func TestACLModuleCommandKeys(t *testing.T) {
 			}
 			if keys[0].Flags != want {
 				t.Errorf("%s: key flags %b, want %b", mc.Name, keys[0].Flags, want)
+			}
+		}
+	}
+}
+
+// TestACLSpecErrorFlags checks that when the arguments do not fit a
+// command's key specs, the keys found through its getkeys procedure or the
+// dispatcher's positions need the command's access (write commands read and
+// write, others read), also for Redis's generic procedures, which give no
+// flags in Redis.
+func TestACLSpecErrorFlags(t *testing.T) {
+	s := New(config.Default(), nil)
+	for line, want := range map[string]uint16{
+		"zunionstore d 3 a b": acl.KeyRW | acl.KeyAccess | acl.KeyUpdate,
+		"sintercard 3 a b":    acl.KeyRO | acl.KeyAccess,
+		"pfmerge d":           acl.KeyRW | acl.KeyAccess | acl.KeyUpdate,
+	} {
+		args := splitArgs(line)
+		cmd := s.commands[string(args[0])]
+		keys := aclCommandOf(cmd, args).Keys(args, nil)
+		if len(keys) == 0 {
+			t.Errorf("%q: no keys", line)
+		}
+		for _, k := range keys {
+			if k.Flags != want {
+				t.Errorf("%q: key at %d has flags %b, want %b", line, k.Pos, k.Flags, want)
 			}
 		}
 	}
