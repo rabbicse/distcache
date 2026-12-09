@@ -50,7 +50,7 @@ fork; do not debug on a server others use. The bounds:
 | Bound | Effect |
 |---|---|
 | `script-debug-idle-timeout` (default 300 s, `0` = no limit; `CONFIG SET` works) | A session whose client completes no debugger command for this long is ended (the timer restarts only when a whole command has arrived, so a client dripping the bytes of an unfinished command is idle too): the script stops with `script debug session idle ...`, a YES session is rolled back, the locks are released and the connection closes |
-| `script-debug-max-session` (default 3600 s, `0` = no cap; `CONFIG SET` works) | An absolute limit on one session, however busy its client: past it the script stops with `script debug session longer than ...` and the session ends like an idle one |
+| `script-debug-max-session` (default 3600 s, `0` = no cap; `CONFIG SET` works) | An absolute limit on one session, however busy its client: past it the script stops with `script debug session longer than ...` and the session ends like an idle one. The cap is checked at debugger prompts, so a script running freely (`continue` into a runaway loop) is stopped at the next prompt, which comes after `busy-reply-threshold` of free running: the locks can be held for up to the larger of the cap and `busy-reply-threshold`, the same bound as the BUSY path (`SCRIPT KILL` works at any time) |
 | 5 s write deadline on every debugger output | A client that stops reading ends the session the same way |
 | `SCRIPT KILL` | Ends the session. SYNC follows the Redis rule (`UNKILLABLE` once the script wrote); YES may be killed after writes because they are rolled back |
 | client disconnect | The debugger switches itself off and the script runs to its end |
@@ -86,7 +86,10 @@ Restrict who may start one: `SCRIPT DEBUG` is in `@scripting` and `@slow`; deny 
   the session started is deleted for real when a script write reaches it, and announced,
   propagated and counted as usual; evictions under `maxmemory` are real; and reads leave their
   LRU/LFU touch on keys the script only read (keys the script wrote get their old access data
-  back).
+  back). A key that was already expired before the session, expired for real in it
+  (the script wrote to it) and was then re-created by the script with a short TTL also expires for
+  real only once: the script's TTL on the new key is not a second real expiry. Which record
+  decides this is the one the rollback will restore, so it is also correct after `SWAPDB`.
 * A restored set is a deep copy with the same members; sets are hash tables here, so member order
   (visible in `SMEMBERS` and `DUMP`) was never defined and may differ after a rollback.
 * **`SYNC` keeps and propagates the changes**, like Redis, and everything above fires normally.
