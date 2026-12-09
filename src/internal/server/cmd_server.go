@@ -927,7 +927,7 @@ func cmdDebug(c *Ctx) {
 			if e := db.Lookup(c.Arg(2)); e != nil {
 				found = true
 				out = fmt.Sprintf("Value at:0x0 refcount:1 encoding:%s serializedlength:%d lru:%d lru_seconds_idle:%d",
-					c.server.objectEncoding(e.Value), len(storage.EncodeValue(e.Value)), e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
+					c.server.objectEncoding(e.Value), storage.DumpSize(e.Value), e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
 			}
 		})
 		if !found {
@@ -987,7 +987,7 @@ func (s *Server) digest() string {
 		for d := 0; d < s.keyspace.NumDB; d++ {
 			s.keyspace.ForEachInShard(i, d, func(k string, e *storage.Entry) bool {
 				empty = false
-				h := sha1Sum([]byte(strconv.Itoa(d) + "\x00" + k + "\x00" + string(storage.EncodeValue(canonicalValue(e.Value))) + strconv.FormatInt(e.ExpireAt, 10)))
+				h := entryDigest(d, k, e)
 				for j := range acc {
 					acc[j] ^= h[j]
 				}

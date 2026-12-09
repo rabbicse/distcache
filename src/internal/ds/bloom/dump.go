@@ -1,8 +1,10 @@
 package bloom
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 )
 
@@ -77,6 +79,19 @@ func (f *Filter) Chunk(iter int64, maxLen int) (int64, []byte) {
 // for a header RedisBloom would refuse, and for one whose bit arrays would
 // exceed MaxBytes.
 func FromHeader(p []byte) (*Filter, error) {
+	f, err := parseHeader(p)
+	if err != nil {
+		return nil, err
+	}
+	for i := range f.links {
+		f.links[i].bf = make([]byte, f.links[i].bytes)
+	}
+	return f, nil
+}
+
+// parseHeader validates a SCANDUMP header and returns the filter it shapes,
+// with every link's bit array still nil.
+func parseHeader(p []byte) (*Filter, error) {
 	if len(p) < headerSize {
 		return nil, ErrBadData
 	}
@@ -111,9 +126,6 @@ func FromHeader(p []byte) (*Filter, error) {
 	}
 	if f.options&^optAll != 0 || items != f.size {
 		return nil, ErrBadData
-	}
-	for i := range f.links {
-		f.links[i].bf = make([]byte, f.links[i].bytes)
 	}
 	return f, nil
 }
@@ -160,53 +172,108 @@ func (f *Filter) LoadChunk(iter int64, data []byte) error {
 	return nil
 }
 
-// encodingVersion is the first byte of AppendEncoded's output.
+// encodingVersion is the first byte of the snapshot form. The form is
+// unchanged since version 1 (streaming only changed how it is written and
+// read), so snapshots, AOF preambles and DUMP payloads written earlier load.
 const encodingVersion = 1
 
-// AppendEncoded appends the snapshot form of f: a version byte, the
-// SCANDUMP header, then every link's bit array in order.
-func (f *Filter) AppendEncoded(dst []byte) []byte {
-	dst = append(dst, encodingVersion)
-	dst = f.AppendHeader(dst)
-	for i := range f.links {
-		dst = append(dst, f.links[i].bf...)
-	}
-	return dst
+// encodedHeaderSize is the length of the snapshot form up to the bit arrays.
+func (f *Filter) encodedHeaderSize() int64 {
+	return 1 + headerSize + linkSize*int64(len(f.links))
 }
 
-// Decode parses the output of AppendEncoded, validating it like a SCANDUMP
-// header and requiring exactly the bit array bytes the header declares.
+// EncodedSize implements storage.SizedModuleValue: the length of the
+// snapshot form, from the header and the link sizes alone.
+func (f *Filter) EncodedSize() int64 {
+	n := f.encodedHeaderSize()
+	for i := range f.links {
+		n += int64(len(f.links[i].bf))
+	}
+	return n
+}
+
+// WriteEncoded implements storage.ModuleValue: it streams the snapshot form
+// of f, a version byte, the SCANDUMP header, then every link's bit array in
+// order, writing each bit array straight from the filter.
+func (f *Filter) WriteEncoded(w io.Writer) error {
+	hdr := make([]byte, 0, f.encodedHeaderSize())
+	hdr = append(hdr, encodingVersion)
+	hdr = f.AppendHeader(hdr)
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
+	for i := range f.links {
+		if _, err := w.Write(f.links[i].bf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AppendEncoded appends the snapshot form of f to dst. It is the buffered
+// counterpart of WriteEncoded, for tests and small filters.
+func (f *Filter) AppendEncoded(dst []byte) []byte {
+	b := bytes.NewBuffer(dst)
+	_ = f.WriteEncoded(b)
+	return b.Bytes()
+}
+
+// Decode parses the snapshot form in p; see DecodeFrom.
 func Decode(p []byte) (*Filter, error) {
-	if len(p) < 1+headerSize || p[0] != encodingVersion {
+	return DecodeFrom(bytes.NewReader(p), int64(len(p)))
+}
+
+// DecodeFrom reads the snapshot form, exactly n bytes, from r, validating it
+// like a SCANDUMP header and requiring exactly the bit array bytes the
+// header declares. Each link's bit array is allocated only when the stream
+// reaches it and filled in place, so no second copy of the filter exists and
+// a forged header costs at most one link's allocation before the data fails
+// to arrive.
+func DecodeFrom(r io.Reader, n int64) (*Filter, error) {
+	if n < 1+headerSize {
 		return nil, ErrBadData
 	}
-	p = p[1:]
-	n := uint64(binary.LittleEndian.Uint32(p[8:]))
-	hdr := headerSize + linkSize*n
-	if n == 0 || uint64(len(p)) < hdr {
+	head := make([]byte, 1+headerSize)
+	if _, err := io.ReadFull(r, head); err != nil || head[0] != encodingVersion {
 		return nil, ErrBadData
 	}
-	// Check the declared bit array total against the payload before
-	// FromHeader allocates it.
-	var total uint64
-	for i := uint64(0); i < n; i++ {
-		b := binary.LittleEndian.Uint64(p[headerSize+linkSize*i:])
-		total += b
-		if b > uint64(len(p)) || total > uint64(len(p)) {
+	links := uint64(binary.LittleEndian.Uint32(head[1+8:]))
+	hdr := headerSize + linkSize*links
+	if links == 0 || hdr+1 > uint64(n) {
+		return nil, ErrBadData
+	}
+	// Read the link table in bounded steps; hdr is checked against n above
+	// but n of a stream is only as honest as the file.
+	for uint64(len(head)-1) < hdr {
+		k := min(hdr-uint64(len(head)-1), 1<<20)
+		old := len(head)
+		head = append(head, make([]byte, k)...)
+		if _, err := io.ReadFull(r, head[old:]); err != nil {
 			return nil, ErrBadData
 		}
 	}
-	if total != uint64(len(p))-hdr {
+	// The declared bit array total must match the field before anything is
+	// allocated for it.
+	var total uint64
+	for i := uint64(0); i < links; i++ {
+		b := binary.LittleEndian.Uint64(head[1+headerSize+linkSize*i:])
+		if b > uint64(n) || total+b > uint64(n) {
+			return nil, ErrBadData
+		}
+		total += b
+	}
+	if total != uint64(n)-1-hdr {
 		return nil, ErrBadData
 	}
-	f, err := FromHeader(p[:hdr])
+	f, err := parseHeader(head[1:])
 	if err != nil {
 		return nil, err
 	}
-	data := p[hdr:]
 	for i := range f.links {
-		k := copy(f.links[i].bf, data)
-		data = data[k:]
+		f.links[i].bf = make([]byte, f.links[i].bytes)
+		if _, err := io.ReadFull(r, f.links[i].bf); err != nil {
+			return nil, ErrBadData
+		}
 	}
 	return f, nil
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc64"
+	"io"
 	"slices"
 	"testing"
 )
@@ -33,27 +34,35 @@ func (c *counterValue) MemUsage() int64         { return 24 + 8*int64(cap(c.n)) 
 func (c *counterValue) CloneModule() ModuleValue {
 	return &counterValue{n: slices.Clone(c.n)}
 }
-func (c *counterValue) AppendEncoded(dst []byte) []byte {
-	dst = append(dst, 1)
-	dst = binary.AppendUvarint(dst, uint64(len(c.n)))
+func (c *counterValue) EncodedSize() int64 {
+	return 1 + int64(binary.PutUvarint(make([]byte, binary.MaxVarintLen64), uint64(len(c.n)))) + 8*int64(len(c.n))
+}
+
+func (c *counterValue) WriteEncoded(w io.Writer) error {
+	b := binary.AppendUvarint([]byte{1}, uint64(len(c.n)))
 	for _, v := range c.n {
-		dst = binary.LittleEndian.AppendUint64(dst, v)
+		b = binary.LittleEndian.AppendUint64(b, v)
 	}
-	return dst
+	_, err := w.Write(b)
+	return err
 }
 
 var errBadCounter = errors.New("bad counter")
 
-func decodeCounter(p []byte) (ModuleValue, error) {
+func decodeCounter(r io.Reader, n int64) (ModuleValue, error) {
+	p := make([]byte, n)
+	if _, err := io.ReadFull(r, p); err != nil {
+		return nil, err
+	}
 	if len(p) < 1 || p[0] != 1 {
 		return nil, errBadCounter
 	}
-	n, k := binary.Uvarint(p[1:])
+	cnt, k := binary.Uvarint(p[1:])
 	p = p[1+max(k, 0):]
-	if k <= 0 || n != uint64(len(p))/8 || len(p)%8 != 0 {
+	if k <= 0 || cnt != uint64(len(p))/8 || len(p)%8 != 0 {
 		return nil, errBadCounter
 	}
-	c := &counterValue{n: make([]uint64, n)}
+	c := &counterValue{n: make([]uint64, cnt)}
 	for i := range c.n {
 		c.n[i] = binary.LittleEndian.Uint64(p[8*i:])
 	}
@@ -93,7 +102,7 @@ func TestModuleTagsAreDistinct(t *testing.T) {
 }
 
 func TestRegisterModuleTypeRejectsBadTypes(t *testing.T) {
-	dec := func([]byte) (ModuleValue, error) { return nil, nil }
+	dec := func(io.Reader, int64) (ModuleValue, error) { return nil, nil }
 	for name, mt := range map[string]*ModuleType{
 		"nil decode":   {Tag: 0x30, Name: "x"},
 		"no name":      {Tag: 0x30, Decode: dec},
