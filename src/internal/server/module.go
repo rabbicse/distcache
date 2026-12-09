@@ -83,6 +83,10 @@ type moduleCommand struct {
 	// Summary, Complexity and Since are the COMMAND DOCS fields; empty for a
 	// command the module gives no command info.
 	Summary, Complexity, Since string
+	// Args is the argument table COMMAND DOCS reports as "arguments", from
+	// the module's command info (module_args.go); nil for a command the
+	// module gives no command info.
+	Args []moduleArg
 }
 
 // moduleRegistration is the commands one init function registered.
@@ -107,6 +111,7 @@ func registerModuleCommands(module string, cmds ...moduleCommand) {
 			panic("server: module command needs a lower-case name and a handler: " + mc.Name)
 		}
 		parseFlags(mc.Flags)
+		validateModuleArgs(mc.Name, mc.Args)
 		for _, cat := range strings.Fields(mc.ACL) {
 			acl.AddCategory(cat)
 		}
@@ -140,7 +145,7 @@ func (s *Server) addModuleCommands(renamed map[string]string) {
 				Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
 				First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
 				Keys: mc.Keys, Module: mod.Name,
-				Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since,
+				Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, Args: mc.Args,
 			}
 			if cmd.Has(FlagWrite) && mc.Notify != 0 {
 				cmd.NotifyClass = mc.Notify
@@ -186,7 +191,8 @@ func (s *Server) moduleInfoLines() []any {
 }
 
 // writeModuleDocs writes a module command's COMMAND DOCS map: the documented
-// fields it has, then group "module" and the module name, as Redis does.
+// fields it has, then group "module", the module name and the argument
+// table, in the order of Redis's addReplyCommandDocs.
 func (c *Ctx) writeModuleDocs(cmd *Command) {
 	var kv []string
 	if cmd.Summary != "" {
@@ -200,9 +206,17 @@ func (c *Ctx) writeModuleDocs(cmd *Command) {
 		kv = append(kv, "complexity", cmd.Complexity)
 	}
 	kv = append(kv, "module", cmd.Module)
-	c.W.WriteMapLen(len(kv) / 2)
+	n := len(kv) / 2
+	if len(cmd.Args) > 0 {
+		n++
+	}
+	c.W.WriteMapLen(n)
 	for _, s := range kv {
 		c.W.WriteBulkString(s)
+	}
+	if len(cmd.Args) > 0 {
+		c.W.WriteBulkString("arguments")
+		c.writeModuleArgs(cmd.Args)
 	}
 }
 

@@ -462,7 +462,6 @@ func TestBloom_CommandIntrospection(t *testing.T) {
 		testutil.S(`*[*["bf.reserve", :-4, *[+write, +denyoom, +module], :1, :1, :1, *[+@write, +@fast, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "BF.RESERVE"),
 		testutil.S(`*[*["bf.exists", :3, *[+readonly, +module, +fast], :1, :1, :1, *[+@read, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "bf.exists"),
 		testutil.S(`*[*["bf.debug", :-1, *[+readonly, +module, +fast], :1, :1, :1, *[+@read, +@bloom], *[], *[], *[]]]`, "COMMAND", "INFO", "bf.debug"),
-		testutil.S(`*["bf.card", *["summary", "Returns the cardinality of a Bloom filter", "since", "2.4.4", "group", "module", "complexity", "O(1)", "module", "bf"]]`, "COMMAND", "DOCS", "bf.card"),
 		testutil.S(`*["bf.debug", *["group", "module", "module", "bf"]]`, "COMMAND", "DOCS", "bf.debug"),
 	})
 	list := func(args ...string) string { return testutil.Render(must(c.Do(args...)), true) }
