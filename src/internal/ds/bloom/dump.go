@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"slices"
 )
 
 // SCANDUMP layout. The header is RedisBloom's packed dumpedChainHeader
@@ -279,32 +278,41 @@ func DecodeFrom(r io.Reader, n int64) (*Filter, error) {
 	return f, nil
 }
 
-// growStep bounds how much of a bit array is allocated ahead of the data that
-// has arrived when the stream's length cannot be trusted.
+// growStep is the size of the chunks a stream of untrusted length is read in.
 const growStep = 1 << 20
 
 // readLink reads one link's size bytes from r. When r reports (Len) that it
 // holds at least that many, as a DUMP payload in memory does, the array is
 // allocated once. Otherwise the length came from a stream, snapshot file or
-// replication link, and is only a claim: the array grows in growStep steps as
-// data arrives, so a corrupt file or hostile master declaring gigabytes costs
-// no more than the bytes it really sends (the price is Go's append growth
-// while loading a very large link).
+// replication link, and is only a claim: the data is read into growStep
+// chunks, each allocated only after the previous one filled, so a corrupt file
+// or hostile master declaring gigabytes costs no more than the bytes it really
+// sends. Once all size bytes have arrived they are copied once into an exact
+// allocation, releasing the chunks as they go: the cost of an honest large
+// link is one extra copy and a brief peak near twice the link, instead of the
+// regrowth chain and capacity slack of append.
 func readLink(r io.Reader, size uint64) ([]byte, error) {
 	if l, ok := r.(interface{ Len() int }); ok && uint64(l.Len()) >= size {
 		buf := make([]byte, size)
 		_, err := io.ReadFull(r, buf)
 		return buf, err
 	}
-	buf := make([]byte, 0, min(size, growStep))
-	for uint64(len(buf)) < size {
-		k := int(min(size-uint64(len(buf)), growStep))
-		buf = slices.Grow(buf, k)
-		old := len(buf)
-		buf = buf[:old+k]
-		if _, err := io.ReadFull(r, buf[old:]); err != nil {
+	var chunks [][]byte
+	for got := uint64(0); got < size; {
+		c := make([]byte, min(size-got, growStep))
+		if _, err := io.ReadFull(r, c); err != nil {
 			return nil, err
 		}
+		chunks = append(chunks, c)
+		got += uint64(len(c))
+	}
+	if len(chunks) == 1 {
+		return chunks[0], nil
+	}
+	buf := make([]byte, 0, size)
+	for i, c := range chunks {
+		buf = append(buf, c...)
+		chunks[i] = nil
 	}
 	return buf, nil
 }
