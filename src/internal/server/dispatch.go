@@ -137,9 +137,14 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		w.WriteError(rejected)
 		return
 	}
-	if s.waitPause(c, cmd) {
+	s.waitPause(cmd)
+	tracked, waited := s.enterWrite(c, cmd)
+	if waited {
 		// A failover pause ended: this node may have become a replica.
 		if rejected := s.preExecRejection(c, cmd, args); rejected != "" {
+			if tracked {
+				c.inflight.Store(false)
+			}
 			s.stats.errorReplies.Add(1)
 			cmd.Rejected.Add(1)
 			w.WriteError(rejected)
@@ -150,6 +155,9 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	// The context of a top-level call goes back to the client for reuse,
 	// so call returns nil here.
 	s.call(c, cmd, args, w, nil, false, false)
+	if tracked {
+		c.inflight.Store(false)
+	}
 }
 
 func truncate(s string, n int) string {
@@ -191,28 +199,22 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 	return ""
 }
 
-// waitPause holds a command back while CLIENT PAUSE or a FAILOVER pauses
-// it: writes and may-replicate commands for WRITE and failover pauses, all
-// for ALL. An EXEC counts as a write when a command it queued is. It reports
-// whether it waited for a failover, after which the caller repeats its
-// pre-execution checks. Without a pause it costs two atomic loads.
-func (s *Server) waitPause(c *Client, cmd *Command) bool {
-	waited := false
-	if s.failoverPaused.Load() && (cmd.Has(FlagWrite) || cmd.Has(FlagMayReplicate) || (cmd.Name == "exec" && execQueuesWrite(c))) {
-		waited = s.waitFailoverPause()
-	}
+// waitPause holds a command back while CLIENT PAUSE pauses it: writes and
+// may-replicate commands for WRITE, all for ALL. The failover pause is
+// enterWrite's. Without a pause it costs one atomic load.
+func (s *Server) waitPause(cmd *Command) {
 	end := s.pauseEnd.Load()
 	if end == 0 {
-		return waited
+		return
 	}
 	if !s.pauseAll.Load() && !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) {
-		return waited
+		return
 	}
 	for {
 		end = s.pauseEnd.Load()
 		d := time.Until(time.UnixMilli(end))
 		if end == 0 || d <= 0 || s.execStopped.Load() { // shutdown must not wait for the pause
-			return waited
+			return
 		}
 		if d > 50*time.Millisecond {
 			d = 50 * time.Millisecond
@@ -403,6 +405,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			if outcome != blockWoken {
 				if outcome == blockUnblockErr {
 					w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+				} else if outcome == blockStateChange {
+					w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
+					c.closeAfterReply = true
 				} else if outcome == blockTimeout || outcome == blockUnblockTimeout {
 					ctx.timeoutReply(w)
 				}

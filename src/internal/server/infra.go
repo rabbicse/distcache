@@ -142,6 +142,9 @@ const (
 	blockClosed
 	blockUnblockTimeout
 	blockUnblockErr
+	// blockStateChange: the node turned replica; the client gets -UNBLOCKED
+	// and is disconnected, as Redis' disconnectAllBlockedClients does.
+	blockStateChange
 )
 
 func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {

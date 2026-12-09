@@ -85,11 +85,26 @@ func (r *replication) findReplica(host string, port int64) *replicaConn {
 	return nil
 }
 
-// replicaMatches reports whether rc is the replica at host:port.
-func replicaMatches(rc *replicaConn, host string, port int64) bool {
-	h, _, _ := net.SplitHostPort(rc.c.addr)
+// replicaAddr returns the address rc is known by: the ip it announced with
+// REPLCONF ip-address, else its peer address, and the port it announced with
+// listening-port (0 when it announced none or an invalid one).
+func replicaAddr(rc *replicaConn) (host string, port int64) {
+	host = rc.c.replIP
+	if host == "" {
+		host, _, _ = net.SplitHostPort(rc.c.addr)
+	}
 	n, err := strconv.ParseInt(rc.port, 10, 64)
-	return err == nil && n == port && strings.EqualFold(h, host)
+	if err != nil || n <= 0 || n > 65535 {
+		n = 0
+	}
+	return host, n
+}
+
+// replicaMatches reports whether rc is the replica at host:port. A replica
+// that announced no listening port matches nothing: it cannot be dialled.
+func replicaMatches(rc *replicaConn, host string, port int64) bool {
+	h, n := replicaAddr(rc)
+	return n != 0 && n == port && strings.EqualFold(h, host)
 }
 
 // cmdFailover is FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT ms],
@@ -169,9 +184,13 @@ func cmdFailover(c *Ctx) {
 		c.server.log.Info("FAILOVER requested to any replica")
 	}
 	r.fo.mu.Lock()
-	if r.failoverActive() { // two FAILOVERs raced past the check above
+	if r.failoverActive() || r.isReplica() { // raced past the checks above
 		r.fo.mu.Unlock()
-		c.Err("ERR FAILOVER already in progress.")
+		if r.isReplica() {
+			c.Err("ERR FAILOVER is not valid when server is a replica.")
+		} else {
+			c.Err("ERR FAILOVER already in progress.")
+		}
 		return
 	}
 	r.fo.host, r.fo.port, r.fo.hasHost, r.fo.force = host, port, hasHost, force
@@ -189,6 +208,9 @@ func cmdFailover(c *Ctx) {
 // failoverLoop drives a failover that is waiting for sync until it either
 // starts the hand-over or ends, polling like Redis' replication cron.
 func (r *replication) failoverLoop() {
+	// Writes that passed the pause check before it was set may still be
+	// executing; the offset is read only once they are done.
+	r.server.drainWrites()
 	t := time.NewTicker(failoverPollPeriod)
 	defer t.Stop()
 	for {
@@ -214,6 +236,10 @@ func (r *replication) updateFailoverStatus() {
 	if !r.failoverWaiting() {
 		return
 	}
+	if r.isReplica() { // a REPLICAOF raced with the start of this failover
+		r.abortFailoverLocked("Server became a replica")
+		return
+	}
 	if r.fo.endMs != 0 && r.fo.endMs <= time.Now().UnixMilli() {
 		if r.fo.force {
 			r.server.log.Info("FAILOVER time out exceeded, failing over", "host", r.fo.host, "port", r.fo.port)
@@ -231,9 +257,7 @@ func (r *replication) updateFailoverStatus() {
 		p := r.server.propagator
 		p.lock()
 		for rc := range p.replicas {
-			if rc.ackOffset.Load() == off {
-				h, _, _ := net.SplitHostPort(rc.c.addr)
-				n, _ := strconv.ParseInt(rc.port, 10, 64)
+			if h, n := replicaAddr(rc); n != 0 && rc.ackOffset.Load() == off {
 				r.fo.host, r.fo.port, r.fo.hasHost = h, n, true
 				target = rc
 				break
@@ -245,6 +269,13 @@ func (r *replication) updateFailoverStatus() {
 		r.server.log.Info("Failover target is synced, failing over", "host", r.fo.host, "port", r.fo.port)
 		r.startFailoverLocked()
 	}
+}
+
+// isFailoverTarget reports whether host:port is the running failover's target.
+func (r *replication) isFailoverTarget(host, port string) bool {
+	r.fo.mu.Lock()
+	defer r.fo.mu.Unlock()
+	return r.fo.hasHost && r.fo.host == host && strconv.FormatInt(r.fo.port, 10) == port
 }
 
 // startFailoverLocked moves to failover-in-progress and makes this node a
@@ -321,4 +352,75 @@ func execQueuesWrite(c *Client) bool {
 		}
 	}
 	return false
+}
+
+// enterWrite is the failover pause gate of a command about to run. A write or
+// may-replicate command (an EXEC holding one) marks the client in flight and
+// then reads the pause flag; FAILOVER sets the flag and then looks for marked
+// clients (drainWrites), so a write either sees the pause and waits, or is
+// seen and waited for: none executes unnoticed after the offset is read.
+// Blocking commands wait for the pause but are not marked, since they would
+// stay marked while blocked. tracked says the client was marked (the caller
+// clears it after the command); waited says the command waited for a pause,
+// after which the caller repeats its pre-execution checks, since the node may
+// now be a replica. Commands from the master link and non-writes pay one
+// flag test.
+func (s *Server) enterWrite(c *Client, cmd *Command) (tracked, waited bool) {
+	if cmd.Flags&(FlagWrite|FlagMayReplicate|FlagTxControl) == 0 || c.isMaster {
+		return false, false
+	}
+	if !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) && !(cmd.Name == "exec" && execQueuesWrite(c)) {
+		return false, false
+	}
+	mark := !cmd.Has(FlagBlocking)
+	for {
+		if mark {
+			c.inflight.Store(true)
+		}
+		if !s.failoverPaused.Load() {
+			return mark, waited
+		}
+		if mark {
+			c.inflight.Store(false)
+		}
+		waited = true
+		s.waitFailoverPause()
+		if s.execStopped.Load() {
+			return false, waited
+		}
+	}
+}
+
+// drainWrites waits until no client is executing a write that passed the
+// failover pause check before the pause was set. It gives up on a client
+// after a few seconds so a wedged command cannot hold the failover forever.
+func (s *Server) drainWrites() {
+	s.clientsMu.RLock()
+	cs := make([]*Client, 0, len(s.clients))
+	for _, c := range s.clients {
+		cs = append(cs, c)
+	}
+	s.clientsMu.RUnlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, c := range cs {
+		for c.inflight.Load() && time.Now().Before(deadline) && !s.execStopped.Load() {
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+// disconnectBlockedClients unblocks every client blocked on keys with the
+// -UNBLOCKED error and closes it after the reply, as Redis does when a node
+// becomes a replica (disconnectAllBlockedClients).
+func (s *Server) disconnectBlockedClients() {
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	for _, c := range s.clients {
+		if c.blockedNow.Load() {
+			select {
+			case c.unblockCh <- blockStateChange:
+			default:
+			}
+		}
+	}
 }

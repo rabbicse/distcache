@@ -244,6 +244,16 @@ becomes a replica of it and tells it to take over (`PSYNC ... FAILOVER`).
 over after the timeout even if the replica is behind, which can lose the
 writes it has not received. Point clients at the new primary yourself.
 
+While a failover is in progress the old primary refuses `REPLICAOF`; use
+`FAILOVER ABORT` to leave it. One window exists, as in Redis: if the new
+primary takes over but its `+CONTINUE` reply is lost, the old primary's retry
+is refused ("PSYNC FAILOVER can't be sent to a master") and it aborts, going
+back to primary while the target is also a primary. If a failover ends with a
+lost connection at that moment, check `ROLE` on both nodes before sending
+traffic. Writes, eviction and active expiry are held while it waits; clients
+blocked on keys are disconnected with `-UNBLOCKED` when the old primary
+becomes a replica.
+
 #### Faster apply on replicas with more CPUs
 
 A replica applies its master's stream in the master's exact order, one

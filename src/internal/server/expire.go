@@ -71,7 +71,9 @@ const evictPassBudget = 50 * time.Millisecond
 // evicted in the background.
 func (s *Server) performEvictions() evictResult {
 	max := s.cfg.MaxMemory.Load()
-	if max <= 0 || s.evictionMemory() <= max {
+	if max <= 0 || s.failoverPaused.Load() || s.evictionMemory() <= max {
+		// A FAILOVER pause holds eviction too, as in Redis: its DELs would
+		// move the offset the target has to reach.
 		return evictOK
 	}
 	policy := s.cfg.MaxMemoryPolicy.Load()

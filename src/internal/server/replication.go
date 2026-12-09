@@ -237,7 +237,9 @@ func cmdReplconf(c *Ctx) {
 		switch opt {
 		case "listening-port":
 			cl.replPort = val
-		case "ip-address", "capa", "rdb-only", "rdb-filter-only", "rdb-channel":
+		case "ip-address":
+			cl.replIP = val
+		case "capa", "rdb-only", "rdb-filter-only", "rdb-channel":
 		case "ack", "fack":
 			if cl.replica != nil {
 				n, _ := strconv.ParseInt(val, 10, 64)
@@ -529,7 +531,15 @@ func cmdReplicaOf(c *Ctx) {
 	// that arrives on the master link itself: that link's applier is the
 	// one running it, so waiting for the link would wait for itself.
 	wait := !c.inMulti && !c.isMaster
-	if s.replication.failoverActive() {
+	// The check takes the lock FAILOVER starts under. The role change must
+	// not hold it: it can wait for a link whose applier runs a REPLICAOF
+	// of its own. A FAILOVER that starts in between ends itself, since it
+	// finds the node a replica (updateFailoverStatus).
+	fo := &s.replication.fo
+	fo.mu.Lock()
+	active := s.replication.failoverActive()
+	fo.mu.Unlock()
+	if active {
 		c.Err("ERR REPLICAOF not allowed while failing over.")
 		return
 	}
@@ -644,6 +654,8 @@ func (r *replication) startReplica(host, port string, wait bool, from chan struc
 	r.linkUp.Store(false)
 	r.linkState.Store("connect")
 	r.mu.Unlock()
+	// Clients blocked as a master would be served by replicated pushes.
+	r.server.disconnectBlockedClients()
 	if wait && prev != nil {
 		<-prev
 	}
@@ -812,6 +824,17 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	cachedOff := r.server.propagator.offsetValue()
 	psyncID, psyncOff := "?", "-1"
 	failover := r.failoverInProgress()
+	if failover {
+		// A REPLICAOF that slipped in may have pointed the link elsewhere:
+		// FAILOVER is only sent to its target.
+		r.mu.Lock()
+		h, p := r.masterHost, r.masterPort
+		r.mu.Unlock()
+		if !r.isFailoverTarget(h, p) {
+			r.clearFailoverState()
+			failover = false
+		}
+	}
 	// A failover always offers this node's own history, like Redis, which
 	// caches itself as the master: the target must see the matching ID.
 	if failover || ((r.masterOffset.Load() > 0 || cachedOff > 0) && !r.fullSyncNeeded.Load()) {
