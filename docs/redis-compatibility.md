@@ -10,8 +10,8 @@ by one, and running the comparison tests.
 
 | Area | Status |
 |---|---|
-| Core commands | 247 of Redis's 259 (95%). Every shared command reports the same arity as Redis. |
-| Commands from the modules bundled with Redis 8 | 0 of 154: JSON, search, time series, probabilistic structures and vector sets are not implemented. |
+| Core commands | 259 of Redis's 259 (100%). Every shared command reports the same arity as Redis. |
+| Commands from the modules bundled with Redis 8 | 11 of 154: the Bloom filter commands (`BF.*`) are implemented; JSON, search, time series, the other probabilistic structures and vector sets are not. |
 | Replies | About 30 comparison scripts, covering every command family, return the same reply as Redis 8.4.8 step by step. 19 commands are exempt because their output describes the server itself (`INFO`, `CLIENT LIST`, `DUMP`, …). |
 | Clients | Any Redis client should work. go-redis is exercised by the end-to-end tests. `examples/` has programs for go-redis, Jedis, redis-py and ioredis; only the Go one has been run so far. |
 | Data files | Not compatible. DistCache cannot read `dump.rdb`, and Redis cannot read `dump.dcs`. |
@@ -85,11 +85,7 @@ by one, and running the comparison tests.
 
 ## Commands Redis has and DistCache lacks
 
-Core commands (1):
-
-| Command | What it is |
-|---|---|
-| `FAILOVER` | Coordinated primary/replica switch |
+Core commands: none.
 
 `ASKING`, `RESTORE-ASKING` and `TRIMSLOTS` exist only for clients that send
 them: without cluster mode they behave as in a standalone Redis.
@@ -112,7 +108,6 @@ Subcommands that reply with an error:
 | Command | Missing subcommands |
 |---|---|
 | `CLUSTER` | all, as in a standalone Redis |
-| `SCRIPT` | `DEBUG` |
 | `MODULE` | `LOAD`, `LOADEX` |
 
 ## Differences in commands that exist

@@ -125,3 +125,8 @@ func (s *Server) SignalBlockedForTest() { s.blocker.signalAll() }
 // SetInflightForTest sets or clears the failover in-flight mark of ss, to
 // stand in for a write that is stuck mid-execution.
 func (ss *Session) SetInflightForTest(v bool) { ss.c.inflight.Store(v) }
+
+// BlockWaits returns how many times a command has gone to sleep waiting for
+// a key since startup (a re-block after a wake-up counts again). It is for
+// tests and diagnostics.
+func (s *Server) BlockWaits() int64 { return s.stats.totalBlocking.Load() }

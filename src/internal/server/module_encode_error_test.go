@@ -52,18 +52,18 @@ func TestDumpOfUnencodableModuleValueIsAnError(t *testing.T) {
 	if got := c.DoS("MKLIAR", "k"); got != "+OK" {
 		t.Fatalf("mkliar: %s", got)
 	}
-	got := c.DoS("DUMP", "k")
-	if !strings.HasPrefix(got, "-") {
-		t.Fatalf("DUMP replied %q, want an error", got)
+	dump := c.DoS("DUMP", "k")
+	if !strings.HasPrefix(dump, "-") {
+		t.Fatalf("DUMP replied %q, want an error", dump)
+	}
+	if strings.Contains(dump, "snapshot") {
+		t.Fatalf("DUMP error mentions a snapshot: %s", dump)
 	}
 	if got := c.DoS("DEBUG", "DIGEST"); !strings.HasPrefix(got, "-") {
 		t.Fatalf("DEBUG DIGEST replied %q, want an error", got)
 	}
 	if got := c.DoS("DEBUG", "OBJECT", "k"); !strings.HasPrefix(got, "-") {
 		t.Fatalf("DEBUG OBJECT replied %q, want an error", got)
-	}
-	if strings.Contains(got, "snapshot") {
-		t.Fatalf("DUMP error mentions a snapshot: %s", got)
 	}
 }
 

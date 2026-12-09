@@ -26,7 +26,7 @@
 > commands on all cores at once: the keyspace is split into 256 shards, each
 > with its own lock, and commands on different shards run in parallel.
 
-Behaviour and replies follow Redis 8.4: 247 commands, Lua scripting,
+Behaviour and replies follow Redis 8.4: 270 commands, Lua scripting,
 functions, transactions, pub/sub, streams, persistence and replication.
 
 ## Why DistCache
@@ -230,7 +230,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 
 | Area | Status |
 |---|---|
-| Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (247 commands) |
+| Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (270 commands) |
 | RESP2 and RESP3, pipelining, pub/sub, sharded pub/sub, MULTI/EXEC/WATCH, blocking commands | Implemented |
 | Lua scripting (EVAL, EVALSHA, SCRIPT) and FUNCTIONs on a built-in Lua 5.1 interpreter | Implemented |
 | TTL, eviction (LRU, LFU, random, TTL), keyspace notifications | Implemented |
@@ -244,15 +244,15 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, monitor)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Bloom filters (`BF.*`) implemented; the others planned |
-| Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
+| Cluster mode, TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
 [docs/commands.md](docs/commands.md).
 
 ## Compatibility
 
-DistCache implements 247 of Redis 8.4's 259 core commands and none of the
-154 module commands. Replies are compared with a real Redis 8.4 in
+DistCache implements all 259 of Redis 8.4's core commands and 11 of the
+154 module commands (the Bloom filter `BF.*` family). Replies are compared with a real Redis 8.4 in
 differential tests; intentional differences are listed in
 [src/internal/testutil/differential.go](src/internal/testutil/differential.go).
 The snapshot format (DCSNAP) is not RDB, so RDB files and `DUMP` payloads
@@ -336,7 +336,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/architecture.md](docs/architecture.md) | How it works, end to end |
 | [docs/diagrams](docs/diagrams/README.md) | C4, sequence, data-flow and state diagrams |
 | [docs/features.md](docs/features.md) | Everything the server does, with its status |
-| [docs/commands.md](docs/commands.md) | All 247 commands |
+| [docs/commands.md](docs/commands.md) | All 270 commands |
 | [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
 | [docs/testing.md](docs/testing.md) | The six test suites and how to run them |
@@ -356,7 +356,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 1. Test harness, baseline and README (done)
 2. Single-node throughput (first round done; next: the AOF's global mutex and allocations in the protocol reader)
 3. Redis Cluster-compatible cluster mode
-4. Hardening: protected mode, protected configs, the DEBUG gate and ACL users are done; automatic AOF rewrite, TLS and FAILOVER are planned
+4. Hardening: protected mode, protected configs, the DEBUG gate and ACL users are done; automatic AOF rewrite, and TLS are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
 7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages and the Monitor page done; console guide and demo recording done; later project (public demo mode) next

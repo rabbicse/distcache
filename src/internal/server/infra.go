@@ -153,11 +153,6 @@ const (
 // this one fires.
 const maxClaimWake = time.Hour
 
-// BlockWaits returns how many times a command has gone to sleep waiting for
-// a key since startup (a re-block after a wake-up counts again). It is for
-// tests and diagnostics.
-func (s *Server) BlockWaits() int64 { return s.stats.totalBlocking.Load() }
-
 func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 	if s.execStopped.Load() { // shutting down: give up, see stopExecution
 		return blockClosed

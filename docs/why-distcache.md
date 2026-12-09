@@ -138,7 +138,7 @@ the save are copied, and `SAVE` does not block other clients either.
 
 Your Redis client library connects unchanged: the
 [examples](../examples/README.md) use go-redis, Jedis, redis-py and
-ioredis. 247 of Redis 8.4's 259 core commands are implemented, including
+ioredis. All 259 of Redis 8.4's core commands are implemented, including
 Lua scripting, functions, `MULTI`/`EXEC`/`WATCH`, blocking commands,
 pub/sub, streams, hash field TTL, eviction policies, keyspace notifications,
 snapshots, the append-only file and replication with partial resync.

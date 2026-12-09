@@ -484,7 +484,10 @@ func (s *Server) holdForFailover(c *Client, ctx *Ctx) int {
 	for {
 		if !s.failoverPaused.Load() {
 			// A disconnect seen at the same time wins: no element is popped
-			// for a client that has gone.
+			// for a client that has gone. Stop the watcher first, as
+			// waitBlocked does, so a close the watcher is still reporting
+			// is seen by the check below.
+			stop()
 			select {
 			case <-closed:
 				return blockClosed

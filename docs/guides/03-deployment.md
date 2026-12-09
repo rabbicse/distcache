@@ -260,6 +260,11 @@ embedded sessions, including blocking pops). That wait is bounded only by
 `TIMEOUT` and by `FAILOVER ABORT`, so a write that runs for a very long
 time delays the failover, or times it out, instead of being skipped.
 
+A blocking command that arrives during the pause and was held before it first
+looked for data counts its `BLOCK` timeout from the end of the pause, and
+`CLIENT UNBLOCK` cannot release it while it is held (it returns 0). Waiters
+that were woken and are held by the pause honour both.
+
 #### Faster apply on replicas with more CPUs
 
 A replica applies its master's stream in the master's exact order, one
