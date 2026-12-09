@@ -165,9 +165,10 @@ user. So `ACL SETUSER default resetpass >new` changes the console password,
 user's passwords or of its on/off state (including `CONFIG SET requirepass`
 for the default user) also ends that user's open console sessions, since a
 session cookie outlives a connection; RESP connections keep working, as in
-Redis. Without ACL users this is the same as signing in with `requirepass`. The console offers this
-machine a session without a password only while the default user is `on`
-and `nopass`; turning it off ends those sessions.
+Redis. Without ACL users this is the same as signing in with
+`requirepass`. The console offers this machine a session without a password
+only while the default user is `on` and `nopass`; turning it off ends those
+sessions.
 
 ### 4.4 Users in the config file
 
@@ -309,15 +310,17 @@ not skip it. Replies are the same as without the wait.
       default user is kept for administration.
 - [ ] `rename-command` hides commands applications do not need, for example
       `rename-command FLUSHALL ""` or `CONFIG`. `rename-command MIGRATE ""`
-      stops clients from making the server connect to other hosts. While a
+      (or ACL users without `MIGRATE`, which is in `@dangerous`) stops
+      clients from making the server connect to other hosts. While a
       `MIGRATE` waits on its target, up to its timeout per step, it holds its
       keys' shards, and commands that lock every shard (`EVAL`, `FLUSHALL`,
       `BGSAVE` and the automatic save, a replica's full sync) and the
       clients queued behind them wait too, as with Redis, where one
       `MIGRATE` blocks the whole server. A cached `MIGRATE` connection keeps
       its `AUTH` until it has been idle for 10 s (each reuse restarts that
-      window) and is reused by any client's `MIGRATE` to the same target. The target must be a DistCache server: a Redis target
-      rejects the payload with a checksum error and the keys stay here.
+      window) and is reused by any client's `MIGRATE` to the same target.
+      The target must be a DistCache server: a Redis target rejects the
+      payload with a checksum error and the keys stay here.
 - [ ] `enable-debug-command` and `enable-protected-configs` stay at `no`.
 - [ ] Kubernetes: the shipped NetworkPolicy admits only pods labelled
       `distcache-client: "true"` and the replicas. Your network plugin must
