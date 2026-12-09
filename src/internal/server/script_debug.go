@@ -300,6 +300,11 @@ func (d *ldbSession) onLine(line int) {
 		d.raise("timeout during Lua debugging with client closing connection")
 	}
 	d.started = time.Now()
+	if d.vm.run != nil {
+		// As Redis does after a stop: the time spent at the prompt is not
+		// script time, so it must not trip busy-reply-threshold.
+		d.vm.run.start = d.started
+	}
 }
 
 // raise aborts the script with an error reply carrying msg.

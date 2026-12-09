@@ -5,6 +5,7 @@ package server_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
@@ -29,4 +30,26 @@ func TestScriptDebugRefusedInsideMulti(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLogs(t, ldbLogs(t, c), "* Stopped at 1, stop reason = step over", "-> 1   return 1")
+}
+
+// Time spent waiting for the person at the prompt must not count towards
+// busy-reply-threshold: Redis resets the script's start time after each stop.
+func TestScriptDebugStopResetsBusyTimer(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	if got := c.DoS("CONFIG", "SET", "busy-reply-threshold", "150"); got != "+OK" {
+		t.Fatal(got)
+	}
+	ldbStart(t, c, "SYNC", "redis.call('set', 'b', '1')\nlocal n = 0\nfor i = 1, 30000 do n = n + 1 end\nreturn n", "0")
+	ldbCmd(t, c, "break", "4")
+	time.Sleep(400 * time.Millisecond) // thinking at the prompt
+	if err := c.Send("continue"); err != nil {
+		t.Fatal(err)
+	}
+	wantLogs(t, ldbLogs(t, c), "* Stopped at 4, stop reason = break point", "->#4   return n")
+	d := testutil.MustDial(t, addr)
+	if got := d.DoS("PING"); got != "+PONG" {
+		t.Fatalf("PING while the debugger waits = %s, want +PONG (the idle time counted as script time)", got)
+	}
+	ldbFinish(t, c)
 }
