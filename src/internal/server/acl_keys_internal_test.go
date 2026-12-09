@@ -192,3 +192,33 @@ func TestACLSpecErrorFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestGeoRadiusKeysScanFromOptions checks georadiusKeys starts looking for
+// STORE/STOREDIST at argument 5 like Redis's georadiusGetKeys, so a member
+// named "store" is not an option, and that the last store key wins.
+func TestGeoRadiusKeysScanFromOptions(t *testing.T) {
+	b := func(s ...string) [][]byte {
+		var out [][]byte
+		for _, x := range s {
+			out = append(out, []byte(x))
+		}
+		return out
+	}
+	cases := []struct {
+		args [][]byte
+		want []int
+	}{
+		{b("GEORADIUSBYMEMBER", "a", "store", "10", "km"), []int{1}},
+		{b("GEORADIUSBYMEMBER", "a", "storedist", "10", "km"), []int{1}},
+		{b("GEORADIUS", "a", "1", "1", "10", "km", "STORE", "d"), []int{1, 7}},
+		{b("GEORADIUSBYMEMBER", "a", "m", "10", "km", "storedist", "d"), []int{1, 6}},
+		{b("GEORADIUS", "a", "1", "1", "10", "km", "STORE", "d", "STOREDIST", "e"), []int{1, 9}},
+		{b("GEORADIUS", "a", "1", "1", "10", "km", "STORE"), []int{1}},
+	}
+	for _, tc := range cases {
+		got, _ := georadiusKeys(tc.args)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: keys %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}

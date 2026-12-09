@@ -350,6 +350,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		// waiter is registered on the first block and kept across retries so
 		// the client keeps its FIFO position on the keys.
 		var waiter *waiter
+		// timerWoke is set when the last wake-up was a timer, not a write:
+		// the next waiter on the keys has nothing new to look at.
+		timerWoke := false
 		// Deferred so a recovered handler panic cannot leave a dead waiter
 		// at the head of a key's queue.
 		defer func() {
@@ -365,7 +368,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			if waiter == nil {
 				// Register while still holding the locks so no wake-up is lost.
 				waiter = s.blocker.register(c, ctx.DB.Idx, ctx.blockKeys)
-			} else {
+			} else if !timerWoke {
 				// Woken but still blocked: let the next waiter try.
 				s.blocker.passOn(waiter)
 			}
@@ -378,6 +381,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 			}
 			outcome := s.waitBlocked(c, waiter, ctx)
+			timerWoke = outcome == blockTimerWake
+			if timerWoke {
+				outcome = blockWoken
+			}
 			if c.trackUsed {
 				// waitBlocked's flush ended the busy period; the reply
 				// still to come must again precede the pushes.
@@ -513,7 +520,7 @@ func (s *Server) runHandler(ctx *Ctx) {
 				ctx.unit.add(ctx.DB.Idx, ctx.Args)
 			}
 		}
-		if len(ctx.keys) > 0 {
+		if len(ctx.keys) > 0 && !ctx.noSignal {
 			s.watches.touch(ctx.DB.Idx, ctx.keys)
 			s.blocker.signal(ctx.DB.Idx, ctx.keys)
 			if cmd.NotifyClass != 0 {

@@ -255,6 +255,9 @@ func (t *Table) All() []*Command { return t.byID }
 // doesCommandHaveKeys).
 func (c *Command) HasKeys() bool { return c.hasKeys }
 
+// KeySpecs returns the command's key specs, as COMMAND INFO lists them.
+func (c *Command) KeySpecs() []KeySpec { return c.specs }
+
 // HasChannels reports whether the command names channels that the given
 // check applies to (publish or subscribe, not unsubscribe).
 func (c *Command) hasCheckedChannels() bool {

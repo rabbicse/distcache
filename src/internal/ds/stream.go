@@ -116,6 +116,7 @@ type ConsumerGroup struct {
 	EntriesRead int64 // -1 when unknown
 	PEL         map[StreamID]*PendingEntry
 	pelOrder    []StreamID
+	timeIdx     *timeIndex // delivery-time order of the PEL, built on first CLAIM
 	Consumers   map[string]*Consumer
 }
 
@@ -462,6 +463,7 @@ func (g *ConsumerGroup) AddPending(pe *PendingEntry) {
 	}
 	g.PEL[pe.ID] = pe
 	pe.Consumer.PEL[pe.ID] = pe
+	g.indexPush(pe)
 }
 
 // RemovePending deletes id from the group and owning consumer PEL.

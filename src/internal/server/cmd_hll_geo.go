@@ -735,14 +735,21 @@ func cmdGeoSearchStore(c *Ctx) {
 	c.geoExecute(q, c.Arg(2))
 }
 
+// georadiusKeys returns the keys GEORADIUS and GEORADIUSBYMEMBER lock: the
+// source and the STORE or STOREDIST destination. Like Redis georadiusGetKeys
+// it scans options from argument 5 (so a member named "store" is not an
+// option) and the last destination wins.
 func georadiusKeys(args [][]byte) ([]int, bool) {
 	pos := []int{1}
-	for i := 2; i < len(args)-1; i++ {
-		a := strings.ToLower(string(args[i]))
-		if a == "store" || a == "storedist" {
-			pos = append(pos, i+1)
+	dest := -1
+	for i := 5; i+1 < len(args); i++ {
+		if strings.EqualFold(string(args[i]), "store") || strings.EqualFold(string(args[i]), "storedist") {
+			dest = i + 1
 			i++
 		}
+	}
+	if dest > 0 {
+		pos = append(pos, dest)
 	}
 	return pos, false
 }

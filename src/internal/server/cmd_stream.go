@@ -618,7 +618,7 @@ type xreadState struct {
 }
 
 // scanXReadOptions walks the XREAD/XREADGROUP options the way xreadGeneric
-// does: COUNT n, BLOCK ms, GROUP group consumer and NOACK precede the
+// does: COUNT n, BLOCK ms, CLAIM ms, GROUP group consumer and NOACK precede the
 // STREAMS keyword, and option values are never taken for keywords. It
 // returns the index of STREAMS (-1 when absent or the options are malformed)
 // and the last BLOCK value, which is the one the handler honours.
@@ -626,7 +626,7 @@ func scanXReadOptions(args [][]byte) (streamsPos int, block []byte, hasBlock boo
 	for i := 1; i < len(args); i++ {
 		left := len(args) - i - 1
 		switch opt := strings.ToLower(string(args[i])); {
-		case (opt == "count" || opt == "block") && left >= 1:
+		case (opt == "count" || opt == "block" || opt == "claim") && left >= 1:
 			if opt == "block" {
 				block, hasBlock = args[i+1], true
 			}
@@ -677,11 +677,28 @@ func xreadGeneric(c *Ctx, group bool) {
 	count := int64(0)
 	blockMs := int64(-1)
 	noack := false
+	minIdle := int64(-1) // CLAIM min-idle-time; -1 when absent
 	var groupName, consumer string
 	streamsPos := -1
 	for i := 1; i < len(c.Args); i++ {
 		left := len(c.Args) - i - 1
 		switch {
+		case c.Is(i, "claim") && left >= 1:
+			if !group {
+				c.Err("ERR The CLAIM option is only supported by XREADGROUP. You called XREAD instead.")
+				return
+			}
+			n, ok := parseInt(c.Args[i+1])
+			if !ok {
+				c.Err("ERR min-idle-time is not an integer or out of range")
+				return
+			}
+			if n < 0 {
+				c.Err("ERR min-idle-time must be a positive integer")
+				return
+			}
+			minIdle = n
+			i++
 		case c.Is(i, "count") && left >= 1:
 			n, ok := c.Int(i + 1)
 			if !ok {
@@ -799,8 +816,14 @@ func xreadGeneric(c *Ctx, group bool) {
 		key  string
 		ents []ds.StreamEntry
 		nils []bool
+		// meta holds each entry's idle time and delivery count when the
+		// reply uses four-element entries (XREADGROUP CLAIM).
+		meta [][2]int64
 	}
 	var results []result
+	// minPel is the oldest delivery time of a pending entry still in its
+	// stream across the streams read, for the CLAIM wake-up time.
+	minPel := int64(math.MaxInt64)
 	for j, key := range keys {
 		s, ok := c.getStream(key)
 		if !ok {
@@ -828,44 +851,82 @@ func xreadGeneric(c *Ctx, group bool) {
 		now := c.NowMs()
 		cons, _ := g.Consumer(consumer, now, true)
 		cons.SeenTime = now
-		if st.ids[j] == ds.MaxStreamID {
-			start, _ := g.LastID.Incr()
-			ents := streamRange(s, start, ds.MaxStreamID, nonZero(count), false)
-			if len(ents) == 0 {
+		history := st.ids[j] != ds.MaxStreamID
+		claimable := false
+		if minIdle >= 0 {
+			if oldest, ok := oldestExistingPending(s, g); ok {
+				minPel = min(minPel, oldest)
+				claimable = uint64(now-oldest) >= uint64(minIdle)
+			}
+		}
+		if history {
+			// Like Redis, CLAIM is ignored once a stream is served from
+			// history, for the streams after it as well.
+			minIdle = -1
+		} else {
+			hasNew := s.Len() > 0 && s.Entries[s.Len()-1].ID.Cmp(g.LastID) > 0
+			if !hasNew && !claimable {
 				continue
 			}
-			cons.ActiveTime = now
+			var ents []ds.StreamEntry
+			var meta [][2]int64
+			lastAtStart := g.LastID
+			dirty := false
+			if minIdle >= 0 {
+				ents, meta = c.claimIdlePending(s, g, cons, key, groupName, now, minIdle, count, lastAtStart)
+				dirty = len(ents) > 0
+			}
 			var claims [][]byte
-			for _, e := range ents {
-				if e.ID.Cmp(g.LastID) > 0 {
-					if g.EntriesRead != ds.InvalidEntriesRead && !s.RangeHasTombstones(&e.ID, nil) {
-						g.EntriesRead++
-					} else if s.EntriesAdded > 0 {
-						g.EntriesRead = s.EstimateDistance(e.ID)
-					}
-					g.LastID = e.ID
+			if hasNew && (count == 0 || int64(len(ents)) < count) {
+				start, _ := g.LastID.Incr()
+				limit := int64(-1)
+				if count > 0 {
+					limit = count - int64(len(ents))
 				}
-				if !noack {
-					if old, exists := g.PEL[e.ID]; exists {
-						delete(old.Consumer.PEL, e.ID)
-						old.Consumer = cons
-						old.DeliveryTime = now
-						old.DeliveryCount = 1
-						cons.PEL[e.ID] = old
-					} else {
-						g.AddPending(&ds.PendingEntry{ID: e.ID, Consumer: cons, DeliveryTime: now, DeliveryCount: 1})
+				newEnts := streamRange(s, start, ds.MaxStreamID, limit, false)
+				if len(newEnts) > 0 {
+					cons.ActiveTime = now
+					dirty = true
+				}
+				for _, e := range newEnts {
+					if e.ID.Cmp(g.LastID) > 0 {
+						if g.EntriesRead != ds.InvalidEntriesRead && !s.RangeHasTombstones(&e.ID, nil) {
+							g.EntriesRead++
+						} else if s.EntriesAdded > 0 {
+							g.EntriesRead = s.EstimateDistance(e.ID)
+						}
+						g.LastID = e.ID
 					}
-					claims = append(claims, []byte(e.ID.String()))
+					if !noack {
+						if old, exists := g.PEL[e.ID]; exists {
+							delete(old.Consumer.PEL, e.ID)
+							old.Consumer = cons
+							g.SetDelivery(old, now)
+							old.DeliveryCount = 1
+							cons.PEL[e.ID] = old
+						} else {
+							g.AddPending(&ds.PendingEntry{ID: e.ID, Consumer: cons, DeliveryTime: now, DeliveryCount: 1})
+						}
+						claims = append(claims, []byte(e.ID.String()))
+					}
+					ents = append(ents, e)
+					if minIdle >= 0 {
+						meta = append(meta, [2]int64{0, 0})
+					}
 				}
 			}
-			c.Dirty(1)
+			if dirty {
+				c.Dirty(1)
+			}
 			for _, id := range claims {
 				c.Rewrite([]byte("XCLAIM"), []byte(key), []byte(groupName), []byte(consumer), []byte("0"), id,
 					[]byte("TIME"), formatInt(now), []byte("RETRYCOUNT"), []byte("1"), []byte("FORCE"),
 					[]byte("JUSTID"), []byte("LASTID"), []byte(g.LastID.String()))
 			}
-			c.RewriteStrings("XGROUP", "SETID", key, groupName, g.LastID.String(), "ENTRIESREAD", strconv.FormatInt(g.EntriesRead, 10))
-			results = append(results, result{key: key, ents: ents})
+			if hasNew {
+				c.RewriteStrings("XGROUP", "SETID", key, groupName, g.LastID.String(), "ENTRIESREAD", strconv.FormatInt(g.EntriesRead, 10))
+			}
+			results = append(results, result{key: key, ents: ents, meta: meta})
 			continue
 		}
 		// History of this consumer's PEL strictly after the given ID, like
@@ -891,7 +952,7 @@ func xreadGeneric(c *Ctx, group bool) {
 				nils = append(nils, true)
 			}
 			pe.DeliveryCount++
-			pe.DeliveryTime = now
+			g.SetDelivery(pe, now)
 			return true
 		})
 		results = append(results, result{key: key, ents: ents, nils: nils})
@@ -909,6 +970,18 @@ func xreadGeneric(c *Ctx, group bool) {
 			}
 			if canBlockHere {
 				c.Block(keys, deadline, nullArrayReply)
+				if minIdle >= 0 {
+					// Wake when the oldest pending entry becomes claimable.
+					oldest := minPel
+					if oldest == math.MaxInt64 {
+						oldest = c.NowMs()
+					}
+					if oldest > math.MaxInt64-minIdle {
+						c.blockWakeMs = math.MaxInt64 // no timer will fire that late
+					} else {
+						c.blockWakeMs = oldest + minIdle
+					}
+				}
 				return
 			}
 		}
@@ -933,9 +1006,63 @@ func xreadGeneric(c *Ctx, group bool) {
 				c.W.WriteNullArray()
 				continue
 			}
+			if r.meta != nil {
+				c.W.WriteArrayLen(4)
+				c.W.WriteBulkString(r.ents[i].ID.String())
+				c.W.WriteBulks(r.ents[i].Fields)
+				c.W.WriteInt(r.meta[i][0])
+				c.W.WriteInt(r.meta[i][1])
+				continue
+			}
 			writeEntry(c.W, &r.ents[i])
 		}
 	}
+}
+
+// oldestExistingPending returns the oldest delivery time among g's pending
+// entries whose stream entry still exists, as Redis's scan of pel_by_time
+// does for XREADGROUP CLAIM. It costs O(log PEL) through the group's time
+// index.
+func oldestExistingPending(s *ds.Stream, g *ds.ConsumerGroup) (int64, bool) {
+	pe, ok := g.OldestPending(func(id ds.StreamID) bool { _, ok := s.Get(id); return ok })
+	if !ok {
+		return 0, false
+	}
+	return pe.DeliveryTime, true
+}
+
+// claimIdlePending is the claim phase of XREADGROUP CLAIM (Redis's
+// streamReplyWithRange with min_idle_time): the pending entries of g idle for
+// at least minIdle ms, oldest delivery first and at most count of them
+// (0 = all) even when some are gone from the stream, move to cons with their
+// delivery time set to now and delivery count raised. It returns the entries
+// still in the stream with their idle time and the delivery count before the
+// claim, and propagates each as an absolute XCLAIM with lastID as LASTID.
+// It walks only the claimed entries, in the group's time index.
+func (c *Ctx) claimIdlePending(s *ds.Stream, g *ds.ConsumerGroup, cons *ds.Consumer, key, group string, now, minIdle, count int64, lastID ds.StreamID) ([]ds.StreamEntry, [][2]int64) {
+	eligible := g.TakeIdle(int(count), func(dt int64) bool { return uint64(now-dt) >= uint64(minIdle) })
+	var ents []ds.StreamEntry
+	var meta [][2]int64
+	for _, pe := range eligible {
+		e, ok := s.Get(pe.ID)
+		if !ok {
+			g.Requeue(pe)
+			continue
+		}
+		ents = append(ents, *e)
+		meta = append(meta, [2]int64{now - pe.DeliveryTime, pe.DeliveryCount})
+		delete(pe.Consumer.PEL, pe.ID)
+		pe.Consumer = cons
+		g.SetDelivery(pe, now)
+		pe.DeliveryCount++
+		cons.PEL[pe.ID] = pe
+		cons.ActiveTime = now
+		c.RewriteStrings("XCLAIM", key, group, cons.Name, "0", pe.ID.String(),
+			"TIME", strconv.FormatInt(now, 10),
+			"RETRYCOUNT", strconv.FormatInt(pe.DeliveryCount, 10),
+			"FORCE", "JUSTID", "LASTID", lastID.String())
+	}
+	return ents, meta
 }
 
 func nonZero(n int64) int64 {
@@ -1181,6 +1308,8 @@ func cmdXAck(c *Ctx) {
 		}
 	}
 	c.Dirty(n)
+	// xackCommand counts the acknowledgements but never signals the key.
+	c.noSignal = true
 	c.W.WriteInt(n)
 }
 
@@ -1411,9 +1540,9 @@ func cmdXClaim(c *Ctx) {
 			cons.PEL[id] = pe
 		}
 		if deliveryTime != -1 {
-			pe.DeliveryTime = deliveryTime
+			g.SetDelivery(pe, deliveryTime)
 		} else {
-			pe.DeliveryTime = now
+			g.SetDelivery(pe, now)
 		}
 		if retry != -1 {
 			pe.DeliveryCount = retry
@@ -1522,7 +1651,7 @@ func cmdXAutoClaim(c *Ctx) {
 			pe.Consumer = cons
 			cons.PEL[id] = pe
 		}
-		pe.DeliveryTime = now
+		g.SetDelivery(pe, now)
 		if !justID {
 			pe.DeliveryCount++
 		}

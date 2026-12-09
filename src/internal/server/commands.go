@@ -422,60 +422,6 @@ var flagWire = []struct {
 	{FlagFast, "fast"}, {FlagNoAuth, "no_auth"}, {FlagMayReplicate, "may_replicate"}, {FlagAllowBusy, "allow_busy"},
 }
 
-func (c *Ctx) writeCommandInfo(cmd *Command) {
-	w := c.W
-	w.WriteArrayLen(10)
-	w.WriteBulkString(cmd.Name)
-	w.WriteInt(int64(cmd.Arity))
-	var flags []string
-	for _, f := range flagWire {
-		if cmd.Has(f.f) {
-			flags = append(flags, f.name)
-		}
-	}
-	if cmd.Has(FlagLockAll) && cmd.Group == "scripting" {
-		flags = append(flags, "movablekeys")
-	} else if cmd.Keys != nil {
-		flags = append(flags, "movablekeys")
-	}
-	w.WriteSetLen(len(flags))
-	for _, f := range flags {
-		w.WriteSimple(f)
-	}
-	w.WriteInt(int64(cmd.First))
-	w.WriteInt(int64(cmd.Last))
-	w.WriteInt(int64(cmd.Step))
-	// ACL categories, as ACL rules see them, in Redis's order.
-	cats := acl.CategoryNames(cmd.acl.Categories)
-	w.WriteSetLen(len(cats))
-	for _, cat := range cats {
-		w.WriteSimple(cat)
-	}
-	w.WriteSetLen(0)   // tips
-	w.WriteArrayLen(0) // key specs
-	w.WriteArrayLen(len(cmd.Subs))
-	for _, sub := range cmd.Subs {
-		arity, subCats := -2, []string(nil)
-		if ac := cmd.acl.Subs[sub]; ac != nil {
-			arity, subCats = ac.Arity, acl.CategoryNames(ac.Categories)
-		}
-		w.WriteArrayLen(10)
-		w.WriteBulkString(cmd.Name + "|" + sub)
-		w.WriteInt(int64(arity))
-		w.WriteSetLen(0)
-		w.WriteInt(0)
-		w.WriteInt(0)
-		w.WriteInt(0)
-		w.WriteSetLen(len(subCats))
-		for _, cat := range subCats {
-			w.WriteSimple(cat)
-		}
-		w.WriteSetLen(0)
-		w.WriteArrayLen(0)
-		w.WriteArrayLen(0)
-	}
-}
-
 func cmdCommand(c *Ctx) {
 	s := c.server
 	if len(c.Args) == 1 {
@@ -498,8 +444,10 @@ func cmdCommand(c *Ctx) {
 		for _, n := range names {
 			if cmd := s.commands[strings.ToLower(n)]; cmd != nil {
 				c.writeCommandInfo(cmd)
+			} else if cmd, sub, ok := s.lookupSubcommand(n); ok {
+				c.writeSubcommandInfo(cmd, sub, redisCommandMeta[cmd.Name])
 			} else {
-				c.W.WriteNullArray()
+				c.W.WriteNull() // addReplyNull: $-1 in RESP2
 			}
 		}
 	case "docs":
@@ -507,26 +455,27 @@ func cmdCommand(c *Ctx) {
 		if len(names) == 0 {
 			names = s.sortedCommandNames()
 		}
-		var found []*Command
+		type docEntry struct {
+			name string
+			cmd  *Command
+			sub  string
+		}
+		var found []docEntry
 		for _, n := range names {
 			if cmd := s.commands[strings.ToLower(n)]; cmd != nil {
-				found = append(found, cmd)
+				found = append(found, docEntry{cmd.Name, cmd, ""})
+			} else if cmd, sub, ok := s.lookupSubcommand(n); ok {
+				found = append(found, docEntry{cmd.Name + "|" + sub, cmd, sub})
 			}
 		}
 		c.W.WriteMapLen(len(found))
-		for _, cmd := range found {
-			c.W.WriteBulkString(cmd.Name)
-			if cmd.Module != "" {
-				c.writeModuleDocs(cmd)
+		for _, e := range found {
+			c.W.WriteBulkString(e.name)
+			if e.cmd.Module != "" {
+				c.writeModuleDocs(e.cmd)
 				continue
 			}
-			c.W.WriteMapLen(3)
-			c.W.WriteBulkString("summary")
-			c.W.WriteBulkString("See https://redis.io/commands/" + cmd.Name)
-			c.W.WriteBulkString("since")
-			c.W.WriteBulkString("1.0.0")
-			c.W.WriteBulkString("group")
-			c.W.WriteBulkString(cmd.Group)
+			c.writeCommandDocs(e.cmd, e.sub)
 		}
 	case "list":
 		names := s.sortedCommandNames()

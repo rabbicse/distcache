@@ -502,7 +502,7 @@ func TestInteractivePiped(t *testing.T) {
 		"(integer) 1\n(integer) 2\n(integer) 3\n" +
 		"Invalid redis-cli repeat command option value.\n" +
 		"OK\nOK\n" +
-		"\r\n  \x1b[1mGET\x1b[0m\r\n  \x1b[33msummary:\x1b[0m See https://redis.io/commands/get\r\n" +
+		"\r\n  \x1b[1mGET\x1b[0m\r\n  \x1b[33msummary:\x1b[0m Returns the string value of a key.\r\n" +
 		"  \x1b[33msince:\x1b[0m 1.0.0\r\n  \x1b[33mgroup:\x1b[0m string\r\n\r\n"
 	if r.stdout != want || r.status != 0 {
 		t.Errorf("got\n%q\nwant\n%q", r.stdout, want)

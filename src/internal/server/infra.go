@@ -142,7 +142,18 @@ const (
 	blockClosed
 	blockUnblockTimeout
 	blockUnblockErr
+	// blockTimerWake is a CLAIM wake-up with no write behind it.
+	blockTimerWake
 )
+
+// maxClaimWake caps one CLAIM wake-up sleep; a later wake-up is re-armed when
+// this one fires.
+const maxClaimWake = time.Hour
+
+// BlockWaits returns how many times a command has gone to sleep waiting for
+// a key since startup (a re-block after a wake-up counts again). It is for
+// tests and diagnostics.
+func (s *Server) BlockWaits() int64 { return s.stats.totalBlocking.Load() }
 
 func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 	if s.execStopped.Load() { // shutting down: give up, see stopExecution
@@ -164,17 +175,34 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 		defer t.Stop()
 		timer = t.C
 	}
+	// A blocked XREADGROUP CLAIM wakes at the time a pending entry becomes
+	// claimable, with no write to the key.
+	var wake <-chan time.Time
+	// The arithmetic stays in int64 milliseconds: converting a huge
+	// min-idle-time to a Duration would wrap. No timer is needed when the
+	// BLOCK deadline comes first, and a far wake-up sleeps at most
+	// maxClaimWake before the command re-runs and re-arms it.
+	if ctx.blockWakeMs > 0 && (ctx.blockTimeout == 0 || ctx.blockWakeMs < ctx.blockTimeout) {
+		ms := ctx.blockWakeMs - ctx.server.Now().UnixMilli()
+		ms = min(max(ms, 1), maxClaimWake.Milliseconds())
+		t := time.NewTimer(time.Duration(ms) * time.Millisecond)
+		defer t.Stop()
+		wake = t.C
+	}
 	// Flush pending replies so pipelined clients see earlier results.
 	_ = c.flush()
 	// Detect client disconnects while blocked, so a disconnected client
 	// never pops data it can no longer receive.
 	closed, stopWatch := s.watchDisconnect(c)
 	defer stopWatch()
-	outcome := s.selectBlocked(c, w, timer, closed)
+	outcome := s.selectBlocked(c, w, timer, wake, closed)
+	if outcome == blockTimerWake && s.execStopped.Load() {
+		return blockClosed
+	}
 	if outcome == blockWoken && s.execStopped.Load() {
 		return blockClosed
 	}
-	if outcome == blockWoken {
+	if outcome == blockWoken || outcome == blockTimerWake {
 		// A disconnect seen by the watcher wins over a racing wake-up, so no
 		// element is popped for a dead client; unregister passes the turn on.
 		stopWatch()
@@ -224,10 +252,12 @@ func (s *Server) watchDisconnect(c *Client) (closed <-chan struct{}, stop func()
 }
 
 // selectBlocked waits for the first event that ends a block.
-func (s *Server) selectBlocked(c *Client, w *waiter, timer <-chan time.Time, closed <-chan struct{}) int {
+func (s *Server) selectBlocked(c *Client, w *waiter, timer, wake <-chan time.Time, closed <-chan struct{}) int {
 	select {
 	case <-w.ch:
 		return blockWoken
+	case <-wake: // a nil channel never fires
+		return blockTimerWake
 	case <-timer:
 		return blockTimeout
 	case how := <-c.unblockCh:
@@ -245,6 +275,7 @@ func (c *Ctx) Block(keys []string, deadline int64, timeoutReply func(w *resp.Wri
 	c.blocked = true
 	c.blockKeys = keys
 	c.blockTimeout = deadline
+	c.blockWakeMs = 0
 	c.timeoutReply = timeoutReply
 }
 
