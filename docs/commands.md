@@ -85,13 +85,13 @@ How to read the tables:
 |---|---:|---|---|---|
 | `HDEL` | -3 | 1, 1, 1 | fast, write |  |
 | `HEXISTS` | 3 | 1, 1, 1 | fast, readonly |  |
-| `HEXPIRE` | -6 | 1, 1, 1 | denyoom, fast, write |  |
-| `HEXPIREAT` | -6 | 1, 1, 1 | denyoom, fast, write |  |
+| `HEXPIRE` | -6 | 1, 1, 1 | fast, write |  |
+| `HEXPIREAT` | -6 | 1, 1, 1 | fast, write |  |
 | `HEXPIRETIME` | -5 | 1, 1, 1 | fast, readonly |  |
 | `HGET` | 3 | 1, 1, 1 | fast, readonly |  |
 | `HGETALL` | 2 | 1, 1, 1 | readonly |  |
 | `HGETDEL` | -5 | 1, 1, 1 | fast, write |  |
-| `HGETEX` | -5 | 1, 1, 1 | denyoom, fast, write |  |
+| `HGETEX` | -5 | 1, 1, 1 | fast, write |  |
 | `HINCRBY` | 4 | 1, 1, 1 | denyoom, fast, write |  |
 | `HINCRBYFLOAT` | 4 | 1, 1, 1 | denyoom, fast, write |  |
 | `HKEYS` | 2 | 1, 1, 1 | readonly |  |
@@ -99,8 +99,8 @@ How to read the tables:
 | `HMGET` | -3 | 1, 1, 1 | fast, readonly |  |
 | `HMSET` | -4 | 1, 1, 1 | denyoom, fast, write |  |
 | `HPERSIST` | -5 | 1, 1, 1 | fast, write |  |
-| `HPEXPIRE` | -6 | 1, 1, 1 | denyoom, fast, write |  |
-| `HPEXPIREAT` | -6 | 1, 1, 1 | denyoom, fast, write |  |
+| `HPEXPIRE` | -6 | 1, 1, 1 | fast, write |  |
+| `HPEXPIREAT` | -6 | 1, 1, 1 | fast, write |  |
 | `HPEXPIRETIME` | -5 | 1, 1, 1 | fast, readonly |  |
 | `HPTTL` | -5 | 1, 1, 1 | fast, readonly |  |
 | `HRANDFIELD` | -2 | 1, 1, 1 | readonly |  |
@@ -145,11 +145,11 @@ How to read the tables:
 | `ZCARD` | 2 | 1, 1, 1 | fast, readonly |  |
 | `ZCOUNT` | 4 | 1, 1, 1 | fast, readonly |  |
 | `ZDIFF` | -3 | by argument | movablekeys, readonly |  |
-| `ZDIFFSTORE` | -4 | by argument | denyoom, movablekeys, write |  |
+| `ZDIFFSTORE` | -4 | 1, 1, 1 | denyoom, movablekeys, write |  |
 | `ZINCRBY` | 4 | 1, 1, 1 | denyoom, fast, write |  |
 | `ZINTER` | -3 | by argument | movablekeys, readonly |  |
 | `ZINTERCARD` | -3 | by argument | movablekeys, readonly |  |
-| `ZINTERSTORE` | -4 | by argument | denyoom, movablekeys, write |  |
+| `ZINTERSTORE` | -4 | 1, 1, 1 | denyoom, movablekeys, write |  |
 | `ZLEXCOUNT` | 4 | 1, 1, 1 | fast, readonly |  |
 | `ZMPOP` | -4 | by argument | movablekeys, write |  |
 | `ZMSCORE` | -3 | 1, 1, 1 | fast, readonly |  |
@@ -172,7 +172,7 @@ How to read the tables:
 | `ZSCAN` | -3 | 1, 1, 1 | readonly |  |
 | `ZSCORE` | 3 | 1, 1, 1 | fast, readonly |  |
 | `ZUNION` | -3 | by argument | movablekeys, readonly |  |
-| `ZUNIONSTORE` | -4 | by argument | denyoom, movablekeys, write |  |
+| `ZUNIONSTORE` | -4 | 1, 1, 1 | denyoom, movablekeys, write |  |
 
 ## Streams (17)
 
@@ -185,8 +185,8 @@ How to read the tables:
 | `XCLAIM` | -6 | 1, 1, 1 | fast, write |  |
 | `XDEL` | -3 | 1, 1, 1 | fast, write |  |
 | `XDELEX` | -5 | 1, 1, 1 | fast, write |  |
-| `XGROUP` | -2 | 2, 2, 1 | denyoom, write | CREATE, CREATECONSUMER, DELCONSUMER, DESTROY, HELP, SETID |
-| `XINFO` | -2 | 2, 2, 1 | readonly | CONSUMERS, GROUPS, HELP, STREAM |
+| `XGROUP` | -2 | none |  | CREATE, CREATECONSUMER, DELCONSUMER, DESTROY, HELP, SETID |
+| `XINFO` | -2 | none |  | CONSUMERS, GROUPS, HELP, STREAM |
 | `XLEN` | 2 | 1, 1, 1 | fast, readonly |  |
 | `XPENDING` | -3 | 1, 1, 1 | readonly |  |
 | `XRANGE` | -4 | 1, 1, 1 | readonly |  |
@@ -201,7 +201,7 @@ How to read the tables:
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
 | `PFADD` | -2 | 1, 1, 1 | denyoom, fast, write |  |
-| `PFCOUNT` | -2 | 1, -1, 1 | may_replicate, readonly |  |
+| `PFCOUNT` | -2 | 1, -1, 1 | readonly |  |
 | `PFDEBUG` | 3 | 2, 2, 1 | admin, denyoom, write |  |
 | `PFMERGE` | -2 | 1, -1, 1 | denyoom, write |  |
 | `PFSELFTEST` | 1 | none | admin |  |
@@ -238,7 +238,7 @@ How to read the tables:
 | `KEYS` | 2 | none | readonly |  |
 | `MIGRATE` | -6 | 3, 3, 1 | movablekeys, write |  |
 | `MOVE` | 3 | 1, 1, 1 | fast, write |  |
-| `OBJECT` | -2 | 2, 2, 1 | readonly | ENCODING, FREQ, HELP, IDLETIME, REFCOUNT |
+| `OBJECT` | -2 | none |  | ENCODING, FREQ, HELP, IDLETIME, REFCOUNT |
 | `PERSIST` | 2 | 1, 1, 1 | fast, write |  |
 | `PEXPIRE` | -3 | 1, 1, 1 | fast, write |  |
 | `PEXPIREAT` | -3 | 1, 1, 1 | fast, write |  |
@@ -271,27 +271,27 @@ How to read the tables:
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
-| `EVAL` | -3 | by argument | may_replicate, movablekeys, noscript, skip_monitor |  |
-| `EVAL_RO` | -3 | by argument | movablekeys, noscript, readonly, skip_monitor |  |
-| `EVALSHA` | -3 | by argument | may_replicate, movablekeys, noscript, skip_monitor |  |
-| `EVALSHA_RO` | -3 | by argument | movablekeys, noscript, readonly, skip_monitor |  |
-| `FCALL` | -3 | by argument | may_replicate, movablekeys, noscript, skip_monitor |  |
-| `FCALL_RO` | -3 | by argument | movablekeys, noscript, readonly, skip_monitor |  |
-| `FUNCTION` | -2 | none | allow_busy, may_replicate, noscript | DELETE, DUMP, FLUSH, HELP, KILL, LIST, LOAD, RESTORE, STATS |
-| `SCRIPT` | -2 | none | allow_busy, noscript | EXISTS, FLUSH, HELP, KILL, LOAD |
+| `EVAL` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, skip_monitor, stale |  |
+| `EVAL_RO` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, readonly, skip_monitor, stale |  |
+| `EVALSHA` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, skip_monitor, stale |  |
+| `EVALSHA_RO` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, readonly, skip_monitor, stale |  |
+| `FCALL` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, skip_monitor, stale |  |
+| `FCALL_RO` | -3 | by argument | movablekeys, no_mandatory_keys, noscript, readonly, skip_monitor, stale |  |
+| `FUNCTION` | -2 | none |  | DELETE, DUMP, FLUSH, HELP, KILL, LIST, LOAD, RESTORE, STATS |
+| `SCRIPT` | -2 | none |  | EXISTS, FLUSH, HELP, KILL, LOAD |
 
 ## Pub/Sub (9)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
-| `PSUBSCRIBE` | -2 | none | loading, noscript, pubsub, stale |  |
-| `PUBLISH` | 3 | none | fast, loading, may_replicate, pubsub, stale |  |
-| `PUBSUB` | -2 | none | loading, pubsub, stale |  |
+| `PSUBSCRIBE` | -2 | none | denyoom, loading, noscript, pubsub, stale |  |
+| `PUBLISH` | 3 | none | fast, loading, pubsub, stale |  |
+| `PUBSUB` | -2 | none |  |  |
 | `PUNSUBSCRIBE` | -1 | none | loading, noscript, pubsub, stale |  |
-| `SPUBLISH` | 3 | none | fast, loading, may_replicate, pubsub, stale |  |
-| `SSUBSCRIBE` | -2 | none | loading, noscript, pubsub, stale |  |
-| `SUBSCRIBE` | -2 | none | loading, noscript, pubsub, stale |  |
-| `SUNSUBSCRIBE` | -1 | none | loading, noscript, pubsub, stale |  |
+| `SPUBLISH` | 3 | 1, 1, 1 | fast, loading, pubsub, stale |  |
+| `SSUBSCRIBE` | -2 | 1, -1, 1 | denyoom, loading, noscript, pubsub, stale |  |
+| `SUBSCRIBE` | -2 | none | denyoom, loading, noscript, pubsub, stale |  |
+| `SUNSUBSCRIBE` | -1 | 1, -1, 1 | loading, noscript, pubsub, stale |  |
 | `UNSUBSCRIBE` | -1 | none | loading, noscript, pubsub, stale |  |
 
 ## Connection (11)
@@ -300,10 +300,10 @@ How to read the tables:
 |---|---:|---|---|---|
 | `ASKING` | 1 | none | fast |  |
 | `AUTH` | -2 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
-| `CLIENT` | -2 | none | loading, noscript, stale | CACHING, GETNAME, GETREDIR, HELP, ID, INFO, KILL, LIST, NO-EVICT, NO-TOUCH, PAUSE, REPLY, SETINFO, SETNAME, TRACKING, TRACKINGINFO, UNBLOCK, UNPAUSE |
+| `CLIENT` | -2 | none |  | CACHING, GETNAME, GETREDIR, HELP, ID, INFO, KILL, LIST, NO-EVICT, NO-TOUCH, PAUSE, REPLY, SETINFO, SETNAME, TRACKING, TRACKINGINFO, UNBLOCK, UNPAUSE |
 | `ECHO` | 2 | none | fast, loading, stale |  |
 | `HELLO` | -1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
-| `PING` | -1 | none | fast, loading, stale |  |
+| `PING` | -1 | none | fast |  |
 | `QUIT` | -1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
 | `READONLY` | 1 | none | fast, loading, stale |  |
 | `READWRITE` | 1 | none | fast, loading, stale |  |
@@ -314,34 +314,34 @@ How to read the tables:
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
-| `ACL` | -2 | none | loading, noscript, stale | CAT, DELUSER, DRYRUN, GENPASS, GETUSER, HELP, LIST, LOAD, LOG, SAVE, SETUSER, USERS, WHOAMI |
-| `BGREWRITEAOF` | 1 | none | admin, noscript |  |
-| `BGSAVE` | -1 | none | admin, noscript |  |
+| `ACL` | -2 | none |  | CAT, DELUSER, DRYRUN, GENPASS, GETUSER, HELP, LIST, LOAD, LOG, SAVE, SETUSER, USERS, WHOAMI |
+| `BGREWRITEAOF` | 1 | none | admin, no_async_loading, noscript |  |
+| `BGSAVE` | -1 | none | admin, no_async_loading, noscript |  |
 | `CLUSTER` | -2 | none |  |  |
 | `COMMAND` | -1 | none | loading, stale |  |
-| `CONFIG` | -2 | none | admin, loading, noscript, stale | GET, HELP, RESETSTAT, REWRITE, SET |
+| `CONFIG` | -2 | none |  | GET, HELP, RESETSTAT, REWRITE, SET |
 | `DEBUG` | -2 | none | admin, loading, noscript, stale |  |
 | `INFO` | -1 | none | loading, stale |  |
 | `LASTSAVE` | 1 | none | fast, loading, stale |  |
-| `LATENCY` | -2 | none | admin, loading, noscript, stale |  |
+| `LATENCY` | -2 | none |  |  |
 | `LOLWUT` | -1 | none | fast, readonly |  |
-| `MEMORY` | -2 | none | readonly |  |
-| `MODULE` | -2 | none | admin, noscript |  |
+| `MEMORY` | -2 | none |  |  |
+| `MODULE` | -2 | none |  |  |
 | `MONITOR` | 1 | none | admin, loading, noscript, stale |  |
-| `PSYNC` | -3 | none | admin, noscript |  |
+| `PSYNC` | -3 | none | admin, no_async_loading, no_multi, noscript |  |
 | `REPLCONF` | -1 | none | admin, allow_busy, loading, noscript, stale |  |
-| `REPLICAOF` | 3 | none | admin, noscript, stale |  |
+| `REPLICAOF` | 3 | none | admin, no_async_loading, noscript, stale |  |
 | `RESTORE-ASKING` | -4 | 1, 1, 1 | asking, denyoom, write |  |
 | `ROLE` | 1 | none | fast, loading, noscript, stale |  |
-| `SAVE` | 1 | none | admin, noscript |  |
-| `SHUTDOWN` | -1 | none | admin, loading, noscript, stale |  |
-| `SLAVEOF` | 3 | none | admin, noscript, stale |  |
-| `SLOWLOG` | -2 | none | admin, loading, stale |  |
-| `SYNC` | 1 | none | admin, noscript |  |
+| `SAVE` | 1 | none | admin, no_async_loading, no_multi, noscript |  |
+| `SHUTDOWN` | -1 | none | admin, allow_busy, loading, no_multi, noscript, stale |  |
+| `SLAVEOF` | 3 | none | admin, no_async_loading, noscript, stale |  |
+| `SLOWLOG` | -2 | none |  |  |
+| `SYNC` | 1 | none | admin, no_async_loading, no_multi, noscript |  |
 | `TIME` | 1 | none | fast, loading, stale |  |
 | `TRIMSLOTS` | -5 | none | write |  |
-| `WAIT` | 3 | none | noscript |  |
-| `WAITAOF` | 4 | none | noscript |  |
+| `WAIT` | 3 | none | blocking |  |
+| `WAITAOF` | 4 | none | blocking |  |
 
 ## module (11)
 
