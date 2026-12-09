@@ -96,7 +96,8 @@ The `ModuleValue` contract (see `src/internal/storage/module.go`):
   `storage.SizedModuleValue.EncodedSize`. The snapshot frame is
   `length:uvarint` then the bytes, so without it the encoder makes one extra
   pass that counts. A `WriteEncoded` that writes a different number of bytes
-  than `EncodedSize` says fails the snapshot with an error.
+  than `EncodedSize` says fails the snapshot, DUMP, MIGRATE and DEBUG DIGEST with
+an error; no truncated payload is ever returned.
 - **`Decode(r io.Reader, n int64)`** reads input that may come from an
   untrusted RESTORE. `r` yields exactly `n` bytes, and the decoder must
   consume all of them. Read straight into the value's own buffers
@@ -152,7 +153,8 @@ module source) sets `Immutable: true`. A config file or `--name value` still set
 it, but CONFIG SET answers `CONFIG SET failed (possibly related to argument
 'name') - can't set immutable config`, as for the built-in immutable
 parameters. Check the module's `RedisModule_RegisterXxxConfig` flags for each
-parameter. The Bloom parameters are all mutable.
+parameter. The Bloom parameters are configurable at load and
+by CONFIG SET.
 
 Float parameters use the open range `(min, max)`. They may take an `Adjust`
 function, which bf-error-rate uses to cap values at 0.25. Integer parameters

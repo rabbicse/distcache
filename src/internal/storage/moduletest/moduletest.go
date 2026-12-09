@@ -16,6 +16,9 @@ import (
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
+// repeats is how many extra times each encoding is repeated.
+const repeats = 15
+
 // T is the part of testing.TB the checks use, so the checks themselves can be
 // tested with a recorder.
 type T interface {
@@ -26,7 +29,7 @@ type T interface {
 // CheckEncoding checks that v's encoding is deterministic and survives a
 // round trip, on every path a value takes:
 //
-//   - WriteEncoded called twice writes identical bytes, as many as
+//   - WriteEncoded called repeatedly writes identical bytes, as many as
 //     EncodedSize says;
 //   - a CloneModule encodes to the same bytes;
 //   - encode, decode and encode again gives the first bytes back, and the
@@ -44,10 +47,14 @@ func CheckEncoding(t T, v storage.ModuleValue) {
 		t.Errorf("%s: first encode: %v", typ.Name, err)
 		return
 	}
-	second, err := storage.EncodeModule(v)
-	if err != nil || !bytes.Equal(first, second) {
-		t.Errorf("%s: encoding the same value twice gave different bytes (%s)", typ.Name, diff(first, second, err))
-		return
+	// Several encodes: with a handful of map entries a random order repeats
+	// by chance, so two would miss it half the time.
+	for range repeats {
+		again, err := storage.EncodeModule(v)
+		if err != nil || !bytes.Equal(first, again) {
+			t.Errorf("%s: encoding the same value again gave different bytes (%s)", typ.Name, diff(first, again, err))
+			return
+		}
 	}
 	if n := storage.EncodedSize(v); n != int64(len(first)) {
 		t.Errorf("%s: EncodedSize = %d but WriteEncoded wrote %d bytes", typ.Name, n, len(first))
@@ -69,10 +76,12 @@ func CheckEncoding(t T, v storage.ModuleValue) {
 		t.Errorf("%s: encode, decode, encode changed the bytes (%s)", typ.Name, diff(first, third, err))
 	}
 	// Through the DUMP framing.
-	d1, d2 := storage.EncodeValue(v), storage.EncodeValue(v)
-	if !bytes.Equal(d1, d2) {
-		t.Errorf("%s: DUMP payloads of the same value differ (%s)", typ.Name, diff(d1, d2, nil))
-		return
+	d1 := storage.EncodeValue(v)
+	for range repeats {
+		if d2 := storage.EncodeValue(v); !bytes.Equal(d1, d2) {
+			t.Errorf("%s: DUMP payloads of the same value differ (%s)", typ.Name, diff(d1, d2, nil))
+			return
+		}
 	}
 	back, err := storage.DecodeValue(d1)
 	if err != nil {

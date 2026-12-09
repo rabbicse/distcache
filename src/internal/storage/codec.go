@@ -713,6 +713,7 @@ func readStream(br *byteReader) *ds.Stream {
 type moduleReader struct {
 	b    *byteReader
 	left int64
+	err  error // first read error: truncated or failing input
 }
 
 // Len reports how many more bytes of the field are known to be present: all
@@ -739,6 +740,9 @@ func (m *moduleReader) Read(p []byte) (int, error) {
 	if err == io.EOF && m.left > 0 {
 		err = io.ErrUnexpectedEOF
 	}
+	if err != nil && m.err == nil && m.left > 0 {
+		m.err = err
+	}
 	return n, err
 }
 
@@ -760,6 +764,12 @@ func readModule(br *byteReader, mt *ModuleType) any {
 	}
 	mr := &moduleReader{b: br, left: int64(n)}
 	v, err := mt.Decode(mr, int64(n))
+	if err != nil && mr.err != nil {
+		// Truncated or unreadable input, reported as the snapshot path
+		// always has (io.ErrUnexpectedEOF), not as an invalid value.
+		br.err = mr.err
+		return nil
+	}
 	if err != nil || v == nil || v.ModuleType() != mt || mr.left != 0 {
 		br.err = ErrInvalidValue
 		return nil
