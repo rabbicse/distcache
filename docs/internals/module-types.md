@@ -67,14 +67,15 @@ Write the structure as a plain Go package with no server imports, plus a
 ```go
 var Type = &storage.ModuleType{
     Tag: storage.TagCuckoo, Name: "MBbloomCF", Display: "Cuckoo filter",
-    InfoCommand: "CF.INFO", CountCommand: "", Decode: decodeValue,
+    InfoCommand: "CF.INFO", CountCommand: "", Decode: decodeValue, // func(r io.Reader, n int64)
 }
 
 func init() { storage.RegisterModuleType(Type) }
 
 func (f *Filter) ModuleType() *storage.ModuleType  { return Type }
 func (f *Filter) CloneModule() storage.ModuleValue { return f.Clone() }
-// plus MemUsage() int64 and AppendEncoded(dst []byte) []byte
+// plus MemUsage() int64, WriteEncoded(w io.Writer) error and, when the size
+// is known without encoding, EncodedSize() int64
 ```
 
 The `ModuleValue` contract (see `src/internal/storage/module.go`):
@@ -83,17 +84,38 @@ The `ModuleValue` contract (see `src/internal/storage/module.go`):
   eviction. Keep it O(1); never walk the data.
 - **`CloneModule`** returns a deep copy with no shared mutable memory. COPY
   uses it, and so does the copy-on-write view of a running BGSAVE.
-- **`AppendEncoded`** writes the value to snapshots, the AOF preamble, DUMP
+- **`WriteEncoded`** streams the value to snapshots, the AOF preamble, DUMP
   and replica full sync. Start it with a format version byte and keep the
   layout stable forever. The output must be deterministic: the same value
   gives the same bytes on every call, for a clone, and after a decode round
   trip. DEBUG DIGEST hashes it, so sort anything unordered (Go maps) before
-  writing it.
-- **`Decode`** reads input that may come from an untrusted RESTORE. Validate
-  everything, and check sizes before allocating so that a short payload
-  cannot request gigabytes. Return an error, never a value that breaks the
-  type's invariants. The codec turns any error into `ErrInvalidValue` (DUMP
-  payload version or checksum is wrong).
+  writing it. Write in pieces (a few MiB at most): never assemble the whole
+  encoding in one slice first, because the point is that a large value (a big
+  JSON document, a big filter) needs no second copy. A type that knows its
+  encoded length without producing it also implements
+  `storage.SizedModuleValue.EncodedSize`. The snapshot frame is
+  `length:uvarint` then the bytes, so without it the encoder makes one extra
+  pass that counts. A `WriteEncoded` that writes a different number of bytes
+  than `EncodedSize` says fails the snapshot, DUMP, MIGRATE, DEBUG DIGEST and DEBUG OBJECT
+with an error; no truncated payload is ever returned.
+- **`Decode(r io.Reader, n int64)`** reads input that may come from an
+  untrusted RESTORE. `r` yields exactly `n` bytes, and the decoder must
+  consume all of them. Read straight into the value's own buffers
+  (`io.ReadFull`) instead of collecting the input in a slice. Validate
+  everything, and check sizes against `n` before allocating, so that a short
+  payload cannot request gigabytes. For RESTORE, `n` is checked against the
+  payload before `Decode` runs. For a snapshot file it is only what the file
+  declares, so allocate lazily where one forged length could ask for much more
+  than the stream holds (Bloom allocates one link at a time). Return an error,
+  never a value that breaks the type's invariants. The codec turns any error
+  into `ErrInvalidValue` (a DUMP payload with a wrong version or checksum is
+  `ErrBadSnapshot`). `storage.EncodeModule` and `storage.DecodeModule` give
+  the whole-slice forms for tests and small values.
+- **Format versions.** The frame has not changed since the first module type,
+  so snapshots written before streaming load unchanged. When a type changes its
+  own layout, bump its leading version byte and keep decoding the old
+  versions. Test that with bytes built by hand, as
+  `TestStreamingMatchesVersion1Form` does for Bloom.
 - **Resource bounds are the same on every path.** Any limit the type puts on
   growth (a memory cap, say) must be checked identically where the value is
   built by commands and where it is decoded. Otherwise a value that commands
@@ -125,6 +147,15 @@ RedisBloom's texts:
 - ``Invalid value for `name` ``
 - ``Value for `name` must be in the range [min, max]``
 
+A parameter that the module registers as immutable (`REDISMODULE_CONFIG_IMMUTABLE`,
+as some RediSearch and RedisTimeSeries parameters are; check each one in the
+module source) sets `Immutable: true`. A config file or `--name value` still sets
+it, but CONFIG SET answers `CONFIG SET failed (possibly related to argument
+'name') - can't set immutable config`, as for the built-in immutable
+parameters. Check the module's `RedisModule_RegisterXxxConfig` flags for each
+parameter. The Bloom parameters are configurable at load and
+by CONFIG SET.
+
 Float parameters use the open range `(min, max)`. They may take an `Adjust`
 function, which bf-error-rate uses to cap values at 0.25. Integer parameters
 may take a `Check` function for rules that depend on another parameter.
@@ -148,6 +179,17 @@ Register every command with `registerModuleCommands(module, ...)`. A
 - `Summary`, `Complexity` and `Since` feed COMMAND DOCS. Leave them empty
   for a command the module gives no command info; such a command also has
   arity -1, like BF.DEBUG.
+- `Args` is the argument table of COMMAND DOCS, copied from the module's
+  `RedisModuleCommandArg` list (RedisBloom keeps them in `src/cmd_info/*.c`,
+  RedisJSON and RedisTimeSeries in `commands.json`). Build it with `argKey`,
+  `argString`, `argInt`, `argDouble`, `argPattern`, `argTime`, `argToken`,
+  `argOneOf` and `argBlock`, and the modifiers `.opt()`, `.multi()`,
+  `.multiToken()`, `.tok("TOKEN")`, `.since()`, `.doc()` and `.display()`.
+  Keep the module's own names, typos included (BF.INFO's `capcaity`): the
+  table is compared with a real server. A command with no command info has no
+  `Args`. Registration panics on a table Redis would refuse. The rendering
+  is in `module_args.go`; `TestModuleDocsArguments` is the template for the
+  test.
 - `Notify` sets a keyspace event class for modules that notify on writes.
   RedisBloom 8.4 sends no keyspace notifications, so the Bloom commands
   leave it zero.
@@ -216,8 +258,11 @@ Use `src/internal/ds/bloom/bloom_test.go` and
     lines, sizes and MEMORY figures. Use the same hash functions and seeds.
   - Hash test vectors computed by the module's own C hash code, not
     trivial inputs.
-  - An `AppendEncoded`/`Decode` round trip, and the same value encoded
-    twice gives the same bytes.
+  - `moduletest.CheckEncoding(t, v)` (`src/internal/storage/moduletest`) on
+    values of several shapes. It encodes twice and asserts identical bytes,
+    checks `EncodedSize`, a clone, and encode, decode, encode, all through
+    `WriteEncoded` and through the DUMP framing.
+  - Bytes of the previous format version still decode.
   - With any memory cap lowered through a test hook, a value grown to the
     cap by commands still decodes.
   - `Decode` rejects truncated, oversized and corrupt input without
@@ -244,3 +289,35 @@ Use `src/internal/ds/bloom/bloom_test.go` and
   commands; CI fails if it is stale.
 
 Run `go test -race` on every touched package, then `go test ./...` once.
+
+## Checklist for a new family
+
+The foundation is the same for the Cuckoo filter, Count-min sketch, Top-K,
+t-digest, JSON, time series, vector sets and search. In order:
+
+1. **Identifiers.** Use the tag, TYPE name, module and category already
+   assigned in the table above. Do not edit `knownModules` or the tags.
+2. **Data structure** in `src/internal/ds/<type>/`: the structure, then
+   `module.go` with `storage.ModuleType`, `ModuleType`, `MemUsage` (O(1)),
+   `CloneModule`, `WriteEncoded` (streaming, versioned, canonical),
+   `EncodedSize` when cheap, and `Decode(r, n)` (validating, reading into the
+   final buffers).
+3. **Resource bounds** identical on the command and the decode path.
+4. **Config parameters** with `config.RegisterModule*`, `Immutable` where the
+   module's flags say so.
+5. **Commands** in `cmd_<type>.go` with `registerModuleCommands`: flags, key
+   positions, ACL categories, `Summary`/`Complexity`/`Since`, and `Args`
+   from the module's command info.
+6. **Encoding test**: `moduletest.CheckEncoding` on empty, small, large and
+   differently-built values, plus a test with hand-built bytes of the
+   current format version.
+7. **Command tests** through `testutil.RunScript`, including COMMAND DOCS
+   arguments, DUMP/RESTORE, DEBUG RELOAD, AOF and replica checks as listed
+   under "What to test".
+8. **Web explorer** catalogue entries and `TestDemos_<Type>`.
+9. **Docs**: `make docs-commands`, then a note in the type's own guide.
+
+For a large value (JSON, vector sets) check the memory cost of SAVE, BGSAVE,
+DUMP and DEBUG DIGEST: they stream through `WriteEncoded`, so the peak above
+the value itself should be a buffer, not a copy. MIGRATE still builds the
+DUMP payload in memory.

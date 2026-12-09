@@ -1,6 +1,10 @@
 package bloom
 
-import "github.com/rabbicse/distcache/src/internal/storage"
+import (
+	"io"
+
+	"github.com/rabbicse/distcache/src/internal/storage"
+)
 
 // Type is the Bloom filter's module data type: TYPE reports "MBbloom--",
 // the name RedisBloom registers.
@@ -13,10 +17,10 @@ var Type = &storage.ModuleType{
 	Decode:       decodeValue,
 }
 
-// decodeValue adapts Decode to storage.ModuleType.Decode without turning a
-// nil *Filter into a non-nil interface.
-func decodeValue(p []byte) (storage.ModuleValue, error) {
-	f, err := Decode(p)
+// decodeValue adapts DecodeFrom to storage.ModuleType.Decode without turning
+// a nil *Filter into a non-nil interface.
+func decodeValue(r io.Reader, n int64) (storage.ModuleValue, error) {
+	f, err := DecodeFrom(r, n)
 	if err != nil {
 		return nil, err
 	}

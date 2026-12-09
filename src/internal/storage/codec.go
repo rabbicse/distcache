@@ -25,7 +25,11 @@ import (
 //	bytes  := len:uvarint data
 //
 // A module data type (module.go) has the type byte of its registered Tag,
-// and its value is one bytes field holding the type's AppendEncoded output.
+// and its value is one bytes field holding the type's WriteEncoded output.
+// The encoder streams that field (length first, from ModuleValue sizing) and
+// the decoder hands the type a reader limited to it, so a large module value
+// is never held twice. The framing is unchanged since the first module type,
+// so snapshots written before streaming load as they are.
 
 const (
 	snapMagic   = "DCSNAP"
@@ -140,7 +144,32 @@ func writeValue(e *Encoder, key string, v any, withKey bool) {
 	case *ds.Stream:
 		writeStream(e, x)
 	case ModuleValue:
-		e.bytes(x.AppendEncoded(nil))
+		writeModule(e, x)
+	}
+}
+
+// Write makes the Encoder an io.Writer over the snapshot stream (counted and
+// checksummed like every other field), which is how module values stream.
+func (e *Encoder) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	e.raw(p)
+	return len(p), e.err
+}
+
+// writeModule writes one module value as a length-prefixed field, streaming
+// the body from the value. A value whose body does not match its declared
+// size fails the encoder: the file would be unreadable.
+func writeModule(e *Encoder, v ModuleValue) {
+	n := EncodedSize(v)
+	e.uvarint(uint64(n))
+	start := e.n
+	if err := v.WriteEncoded(e); err != nil && e.err == nil {
+		e.err = err
+	}
+	if e.err == nil && e.n-start != n {
+		e.err = fmt.Errorf("module value %s wrote %d bytes, declared %d", v.ModuleType().Name, e.n-start, n)
 	}
 }
 
@@ -228,19 +257,53 @@ func (e *Encoder) Close() error {
 const DumpVersion = 1
 
 // EncodeValue serialises a single value for DUMP: type+value, a 2 byte
-// version and a CRC64 of everything before it.
+// version and a CRC64 of everything before it. It returns nil when the value
+// cannot be encoded (a module value whose WriteEncoded fails or disagrees
+// with its EncodedSize); callers that can report that use DumpValue.
 func EncodeValue(v any) []byte {
+	p, _ := DumpValue(v)
+	return p
+}
+
+// DumpValue is EncodeValue with the error: a module value is encoded straight
+// into a buffer sized for it, with no intermediate copy, and a payload is
+// returned only if it is complete and carries its checksum.
+func DumpValue(v any) ([]byte, error) {
 	var buf bytesBuffer
+	if m, ok := v.(ModuleValue); ok {
+		buf.b = make([]byte, 0, min(EncodedSize(m), 1<<40)+32)
+	}
+	if err := EncodeValueTo(&buf, v); err != nil {
+		return nil, err
+	}
+	return buf.b, nil
+}
+
+// EncodeValueTo streams the DUMP payload of v to w, as EncodeValue returns
+// it. Memory use is the bufio buffer plus whatever the value's WriteEncoded
+// needs, so a large module value can go to a file or socket without a copy.
+func EncodeValueTo(w io.Writer, v any) error {
 	e := &Encoder{crc: crc64.New(crcTable), db: -1}
-	e.w = bufio.NewWriter(&buf)
+	e.w = bufio.NewWriter(w)
 	writeValue(e, "", v, false)
-	_ = e.w.Flush()
-	out := buf.b
-	out = append(out, DumpVersion, 0)
-	sum := crc64.Checksum(out, crcTable)
+	e.raw([]byte{DumpVersion, 0})
 	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], sum)
-	return append(out, b[:]...)
+	binary.LittleEndian.PutUint64(b[:], e.crc.Sum64())
+	if e.err == nil {
+		_, e.err = e.w.Write(b[:])
+	}
+	if e.err == nil {
+		e.err = e.w.Flush()
+	}
+	return e.err
+}
+
+// DumpSize returns len(EncodeValue(v)) without building the payload, or the
+// error that encoding v fails with.
+func DumpSize(v any) (int64, error) {
+	var c countWriter
+	err := EncodeValueTo(&c, v)
+	return c.n, err
 }
 
 // DecodeValue parses a DUMP payload. It returns ErrBadSnapshot when the
@@ -343,8 +406,8 @@ func (b *byteReader) read(n uint64) []byte { return b.readMax(n, 1<<32) }
 
 // maxModulePayload bounds one module value's encoded size. It is far above
 // the 4 GiB bound of other fields because a module value (a large Bloom
-// filter, say) is one field; reads still grow in readChunk steps, so a forged
-// length costs no more memory than the bytes that exist.
+// filter, say) is one field. The decoder streams it, and checks the length
+// against the payload when that is in memory (RESTORE).
 const maxModulePayload = 1 << 40
 
 // readMax reads an n-byte field, failing when n exceeds limit.
@@ -646,16 +709,69 @@ func readStream(br *byteReader) *ds.Stream {
 	return s
 }
 
-// readModule decodes one value of the module type mt: a bytes field handed
-// to mt.Decode. It returns nil, with br.err set, on truncated input or when
-// Decode rejects the payload.
+// moduleReader hands a module decoder the n bytes of its field, checksummed
+// like the rest of the stream, and nothing past them.
+type moduleReader struct {
+	b    *byteReader
+	left int64
+	err  error // first read error: truncated or failing input
+}
+
+// Len reports how many more bytes of the field are known to be present: all
+// of them for an in-memory DUMP payload, which fits was checked against, and
+// 0 for a stream, whose declared length is only a claim. Decoders use it to
+// decide whether a length they read may be allocated up front.
+func (m *moduleReader) Len() int {
+	if r := m.b.remaining(); r >= 0 {
+		return int(min(m.left, r))
+	}
+	return 0
+}
+
+func (m *moduleReader) Read(p []byte) (int, error) {
+	if m.left == 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > m.left {
+		p = p[:m.left]
+	}
+	n, err := m.b.r.Read(p)
+	m.b.crc.Write(p[:n])
+	m.left -= int64(n)
+	if err == io.EOF && m.left > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil && m.err == nil && m.left > 0 {
+		m.err = err
+	}
+	return n, err
+}
+
+// readModule decodes one value of the module type mt: a length-prefixed
+// field streamed to mt.Decode. It returns nil, with br.err set, on truncated
+// input, when Decode rejects the payload or when Decode leaves part of it
+// unread.
 func readModule(br *byteReader, mt *ModuleType) any {
-	p := br.readMax(br.uvarint(), maxModulePayload)
+	n := br.uvarint()
 	if br.err != nil {
 		return nil
 	}
-	v, err := mt.Decode(p)
-	if err != nil || v == nil || v.ModuleType() != mt {
+	if n > maxModulePayload {
+		br.err = errors.New("snapshot: length too large")
+		return nil
+	}
+	if !br.fits(n) {
+		return nil
+	}
+	mr := &moduleReader{b: br, left: int64(n)}
+	v, err := mt.Decode(mr, int64(n))
+	if err != nil && mr.err != nil {
+		// Truncated or unreadable input, reported as the snapshot path
+		// always has (io.ErrUnexpectedEOF), not as an invalid value.
+		br.err = mr.err
+		return nil
+	}
+	if err != nil || v == nil || v.ModuleType() != mt || mr.left != 0 {
 		br.err = ErrInvalidValue
 		return nil
 	}

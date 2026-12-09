@@ -920,16 +920,24 @@ func cmdDebug(c *Ctx) {
 			return
 		}
 		var out string
+		var encErr error
 		found := false
 		c.withKeys([]string{c.Arg(2)}, false, func() {
 			db := c.server.newDB(c.client, false, c.DB.Now)
 			db.NoTouch = true
 			if e := db.Lookup(c.Arg(2)); e != nil {
 				found = true
-				out = fmt.Sprintf("Value at:0x0 refcount:1 encoding:%s serializedlength:%d lru:%d lru_seconds_idle:%d",
-					c.server.objectEncoding(e.Value), len(storage.EncodeValue(e.Value)), e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
+				var n int64
+				if n, encErr = storage.DumpSize(e.Value); encErr == nil {
+					out = fmt.Sprintf("Value at:0x0 refcount:1 encoding:%s serializedlength:%d lru:%d lru_seconds_idle:%d",
+						c.server.objectEncoding(e.Value), n, e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
+				}
 			}
 		})
+		if encErr != nil {
+			c.Err("ERR DEBUG OBJECT failed: " + encErr.Error())
+			return
+		}
 		if !found {
 			c.Err(errNoSuchKey)
 			return
@@ -948,7 +956,12 @@ func cmdDebug(c *Ctx) {
 		c.server.replication.changeReplID()
 		c.W.WriteOK()
 	case "digest":
-		c.W.WriteBulkString(c.server.digest())
+		d, err := c.server.digest()
+		if err != nil {
+			c.Err("ERR DEBUG DIGEST failed: " + err.Error())
+			return
+		}
+		c.W.WriteBulkString(d)
 	case "jmap", "quicklist-packed-threshold", "stringmatch-len", "listpack", "set-disable-deny-scripts",
 		"replybuffer", "dict-resizing", "pause-cron":
 		c.W.WriteOK()
@@ -977,17 +990,23 @@ func (s *Server) debugReload() error {
 	return err
 }
 
-// digest returns a dataset fingerprint independent of iteration order.
-func (s *Server) digest() string {
+// digest returns a dataset fingerprint independent of iteration order. It
+// fails when a value cannot be encoded: a partial value must not be hashed.
+func (s *Server) digest() (string, error) {
+	var encErr error
 	var acc [20]byte
 	s.keyspace.LockAll(false)
 	defer s.keyspace.UnlockAll(false)
 	empty := true
-	for i := 0; i < s.keyspace.NumShards(); i++ {
-		for d := 0; d < s.keyspace.NumDB; d++ {
+	for i := 0; i < s.keyspace.NumShards() && encErr == nil; i++ {
+		for d := 0; d < s.keyspace.NumDB && encErr == nil; d++ {
 			s.keyspace.ForEachInShard(i, d, func(k string, e *storage.Entry) bool {
 				empty = false
-				h := sha1Sum([]byte(strconv.Itoa(d) + "\x00" + k + "\x00" + string(storage.EncodeValue(canonicalValue(e.Value))) + strconv.FormatInt(e.ExpireAt, 10)))
+				h, err := entryDigest(d, k, e)
+				if err != nil {
+					encErr = fmt.Errorf("key %q: %w", k, err)
+					return false
+				}
 				for j := range acc {
 					acc[j] ^= h[j]
 				}
@@ -995,10 +1014,13 @@ func (s *Server) digest() string {
 			})
 		}
 	}
-	if empty {
-		return strings.Repeat("0", 40)
+	if encErr != nil {
+		return "", encErr
 	}
-	return fmt.Sprintf("%x", acc)
+	if empty {
+		return strings.Repeat("0", 40), nil
+	}
+	return fmt.Sprintf("%x", acc), nil
 }
 
 // canonicalValue orders unordered collections for digest purposes.

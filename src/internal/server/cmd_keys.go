@@ -612,7 +612,12 @@ func cmdDump(c *Ctx) {
 		c.W.WriteNull()
 		return
 	}
-	c.W.WriteBulk(storage.EncodeValue(e.Value))
+	p, err := storage.DumpValue(e.Value)
+	if err != nil {
+		c.Err("ERR DUMP failed: " + err.Error())
+		return
+	}
+	c.W.WriteBulk(p)
 }
 
 // cmdRestore implements RESTORE key ttl payload [REPLACE] [ABSTTL]

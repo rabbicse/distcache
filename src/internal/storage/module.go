@@ -8,7 +8,9 @@
 package storage
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 )
@@ -26,15 +28,59 @@ type ModuleValue interface {
 	// CloneModule returns a deep copy that shares no mutable memory with
 	// the receiver (COPY, and the copy-on-write view of a running BGSAVE).
 	CloneModule() ModuleValue
-	// AppendEncoded appends the value's serialized form to dst and returns
-	// the extended slice. The form must be stable across versions: it is
-	// stored in snapshots, AOF preambles and DUMP payloads, and sent to
-	// replicas. Start it with a format version byte. The output must be
-	// deterministic (canonical): equal values encode to equal bytes, every
-	// call, for clones and after a decode round trip. DEBUG DIGEST hashes
-	// it, so never walk a Go map or any other unordered structure without
-	// sorting first.
-	AppendEncoded(dst []byte) []byte
+	// WriteEncoded streams the value's serialized form to w. The form must
+	// be stable across versions: it is stored in snapshots, AOF preambles
+	// and DUMP payloads, and sent to replicas. Start it with a format
+	// version byte. The output must be deterministic (canonical): equal
+	// values encode to equal bytes, every call, for clones and after a
+	// decode round trip. DEBUG DIGEST hashes it, so never walk a Go map or
+	// any other unordered structure without sorting first. Write in pieces
+	// (a few MiB at most) rather than assembling the whole form first: the
+	// point of the interface is that a large value needs no second copy.
+	// Types whose size is known cheaply should also implement
+	// SizedModuleValue.
+	WriteEncoded(w io.Writer) error
+}
+
+// SizedModuleValue is implemented by module values that know the exact
+// length of their WriteEncoded output without producing it. The snapshot
+// format prefixes the value with its length, so a value without it costs one
+// extra counting pass (EncodedSize).
+type SizedModuleValue interface {
+	ModuleValue
+	// EncodedSize returns the exact number of bytes WriteEncoded writes.
+	EncodedSize() int64
+}
+
+// countWriter counts the bytes written to it.
+type countWriter struct{ n int64 }
+
+func (c *countWriter) Write(p []byte) (int, error) { c.n += int64(len(p)); return len(p), nil }
+
+// EncodedSize returns the length of v's WriteEncoded output: O(1) for a
+// SizedModuleValue, otherwise one pass that discards the bytes.
+func EncodedSize(v ModuleValue) int64 {
+	if s, ok := v.(SizedModuleValue); ok {
+		return s.EncodedSize()
+	}
+	var c countWriter
+	_ = v.WriteEncoded(&c)
+	return c.n
+}
+
+// EncodeModule returns v's WriteEncoded output as one slice. It is for tests,
+// small values and callers that need the whole form (DEBUG, digests of
+// small types); the snapshot, AOF rewrite and replication paths stream.
+func EncodeModule(v ModuleValue) ([]byte, error) {
+	var b bytes.Buffer
+	b.Grow(int(min(EncodedSize(v), 1<<30)))
+	err := v.WriteEncoded(&b)
+	return b.Bytes(), err
+}
+
+// DecodeModule decodes p, the output of WriteEncoded, with t's decoder.
+func DecodeModule(t *ModuleType, p []byte) (ModuleValue, error) {
+	return t.Decode(bytes.NewReader(p), int64(len(p)))
 }
 
 // ModuleType describes one module data type.
@@ -57,11 +103,17 @@ type ModuleType struct {
 	// only argument that replies with an integer element count (BF.CARD).
 	// The web console shows it as the key's size.
 	CountCommand string
-	// Decode parses the output of AppendEncoded. It must validate the input
-	// fully (it may come from an untrusted RESTORE payload) and return an
-	// error rather than a value that breaks the type's invariants or would
-	// allocate memory out of proportion to len(p).
-	Decode func(p []byte) (ModuleValue, error)
+	// Decode parses the output of WriteEncoded from r, which yields exactly
+	// n bytes and then io.EOF; the decoder must consume all of them. It must
+	// validate the input fully (it may come from an untrusted RESTORE
+	// payload) and return an error rather than a value that breaks the
+	// type's invariants or would allocate memory out of proportion to n.
+	// Read into the value's own buffers (io.ReadFull) instead of collecting
+	// the input in a slice first. For DUMP/RESTORE n is checked against the
+	// payload size before Decode is called; for a snapshot stream it is the
+	// length the file declares, so allocate lazily where a forged length
+	// could ask for much more than the stream holds.
+	Decode func(r io.Reader, n int64) (ModuleValue, error)
 }
 
 // Codec type tags of the module data types. Each type owns one tag forever:

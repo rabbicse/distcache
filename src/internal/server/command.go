@@ -125,6 +125,8 @@ type Command struct {
 	// (module.go); its ACL categories are in acl.
 	Module                     string
 	Summary, Complexity, Since string
+	// Args is the argument table COMMAND DOCS reports (module_args.go).
+	Args []moduleArg
 	// noTrack keeps a read-only command's keys out of the client-side
 	// caching table: EVAL_RO, EVALSHA_RO and FCALL_RO, whose commands are
 	// remembered instead, as in Redis.

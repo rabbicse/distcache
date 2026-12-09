@@ -340,9 +340,9 @@ type migrateKey struct {
 
 // migrateRestores builds the RESTORE pipeline for keys, dropping from keys
 // those that expired since the lookup. Each value is encoded once by
-// storage.EncodeValue into a temporary payload, which is then appended to the
-// pipeline buffer.
-func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []byte) {
+// storage.DumpValue into a temporary payload, which is then appended to the
+// pipeline buffer. It fails, sending nothing, when a value cannot be encoded.
+func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []byte, error) {
 	nargs := 4
 	if replace {
 		nargs = 5
@@ -363,12 +363,16 @@ func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, 
 		b = appendBulk(b, []byte("RESTORE"))
 		b = appendBulk(b, k.arg)
 		b = appendBulk(b, strconv.AppendInt(nil, ttl, 10))
-		b = appendBulk(b, storage.EncodeValue(k.e.Value))
+		p, err := storage.DumpValue(k.e.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		b = appendBulk(b, p)
 		if replace {
 			b = appendBulk(b, []byte("REPLACE"))
 		}
 	}
-	return keys[:n], b
+	return keys[:n], b, nil
 }
 
 // cmdMigrate implements MIGRATE host port key|"" destination-db timeout
@@ -490,7 +494,15 @@ func cmdMigrate(c *Ctx) {
 			return
 		}
 		if !built {
-			keys, restores = migrateRestores(keys, c.NowMs(), replace)
+			var berr error
+			keys, restores, berr = migrateRestores(keys, c.NowMs(), replace)
+			if berr != nil {
+				// Nothing was sent, so the connection is still good.
+				cache.put(conn)
+				conn = nil
+				c.Err("ERR MIGRATE failed: " + berr.Error())
+				return
+			}
 			built = true
 		}
 		var prefix []byte
