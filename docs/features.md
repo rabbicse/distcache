@@ -49,7 +49,7 @@ written.
 | Functions | works | `FUNCTION LOAD`, `FCALL`, `FCALL_RO`, flags, dump and restore |
 | Atomic scripts | works | A script holds every shard lock while it runs; its writes are replicated as the commands it ran |
 | Sandbox | works | Scripts cannot change globals or library tables, recursion and nesting are bounded, and a slow script makes the server reply `BUSY` after `lua-time-limit`; `SCRIPT KILL` stops one that has not written |
-| Script debugger | planned | `SCRIPT DEBUG` |
+| Script debugger | works | `SCRIPT DEBUG YES\|SYNC\|NO` and the Redis Lua debugger protocol (step, continue, break, print, eval, redis, trace, list, whole, maxlen, abort, help). Both modes hold every shard lock for the whole session, so the server waits for the debugging client; `YES` rolls the dataset back at the end, `SYNC` keeps the changes. See [the debugger](internals/lua-debugger.md) |
 
 ## Messaging
 

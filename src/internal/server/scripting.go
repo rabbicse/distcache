@@ -83,6 +83,8 @@ type luaVM struct {
 	resp     int
 	sha      string
 	loading  *luaLibrary
+	// ldb is the debugging session of this run, nil for ordinary runs.
+	ldb *ldbSession
 }
 
 func newScriptEngine(s *Server) *scriptEngine {
@@ -156,8 +158,23 @@ func (e *scriptEngine) newVM() *luaVM {
 	})
 	reg("set_repl", func(L *lua.State, a []lua.Value) []lua.Value { return nil })
 	reg("replicate_commands", func(L *lua.State, a []lua.Value) []lua.Value { return one(true) })
-	reg("breakpoint", func(L *lua.State, a []lua.Value) []lua.Value { return one(false) })
-	reg("debug", func(L *lua.State, a []lua.Value) []lua.Value { return nil })
+	reg("breakpoint", func(L *lua.State, a []lua.Value) []lua.Value {
+		if vm.ldb == nil {
+			return one(false)
+		}
+		vm.ldb.luabp = true
+		return one(true)
+	})
+	reg("debug", func(L *lua.State, a []lua.Value) []lua.Value {
+		if d := vm.ldb; d != nil {
+			parts := make([]string, len(a))
+			for i, v := range a {
+				parts[i] = ldbValue(v, 0)
+			}
+			d.log(fmt.Sprintf("<debug> line %d: %s", d.currentLine, strings.Join(parts, ", ")))
+		}
+		return nil
+	})
 	reg("acl_check_cmd", func(L *lua.State, a []lua.Value) []lua.Value {
 		if len(a) == 0 {
 			L.RuntimeError("Please specify at least one argument for this redis lib call")
@@ -519,6 +536,9 @@ func normaliseErr(s string) string {
 func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value {
 	L := vm.L
 	fail := func(msg string) lua.Value {
+		if vm.ldb.logging() {
+			vm.ldb.log("<error> " + strings.TrimPrefix(msg, "ERR "))
+		}
 		if raise {
 			L.Error(errTable(msg))
 		}
@@ -537,6 +557,9 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	}
 	if vm.ctx == nil {
 		return fail("ERR redis.call is not available while loading a library")
+	}
+	if vm.ldb.logging() {
+		vm.ldb.logCommand(args)
 	}
 	s := e.s
 	cmd := s.lookupCommand(args[0])
@@ -581,6 +604,12 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if err != nil {
 		return fail("ERR internal reply conversion error")
 	}
+	if vm.ldb.logging() {
+		if val.Type == '-' {
+			vm.ldb.log("<error> " + string(val.Str))
+		}
+		vm.ldb.logReply(w.Bytes())
+	}
 	if val.Type == '-' {
 		if raise {
 			L.Error(errTable(string(val.Str)))
@@ -607,7 +636,7 @@ func (e *scriptEngine) newPool() *sync.Pool {
 func (e *scriptEngine) getVM() *luaVM { return e.pool.Load().Get().(*luaVM) }
 
 func (e *scriptEngine) putVM(vm *luaVM) {
-	vm.ctx, vm.sc, vm.run, vm.loading = nil, nil, nil, nil
+	vm.ctx, vm.sc, vm.run, vm.loading, vm.ldb = nil, nil, nil, nil, nil
 	vm.resp = 2
 	if p := e.pool.Load(); vm.pool == p {
 		p.Put(vm)
@@ -762,6 +791,21 @@ func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Val
 
 func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	e := c.server.scripts
+	// A client in SCRIPT DEBUG mode debugs its EVAL; see script_debug.go.
+	var dbg *ldbSession
+	if cl := c.client; cl != nil && cl.luaDebug != ldbOff {
+		if bySha {
+			if len(c.Arg(1)) != 40 {
+				c.Err("NOSCRIPT No matching script. Please use EVAL.")
+			} else {
+				c.Err("ERR Please use EVAL instead of EVALSHA for debugging")
+			}
+			return
+		}
+		dbg = newLdbSession(e, c)
+		dbg.start(c.Arg(1), readOnly || hasShebangNoWrites(c.Arg(1)))
+		defer dbg.end()
+	}
 	numkeys, ok := parseNumKeys(c, errNotInt)
 	if !ok {
 		return
@@ -783,8 +827,20 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	}
 	vm := e.getVM()
 	defer e.putVM(vm)
-	fn := vm.compiled[sha]
-	if fn == nil {
+	var fn *lua.Closure
+	if dbg != nil {
+		// A debug chunk carries line hooks, so it is never cached.
+		cl, err := vm.L.CompileDebug(body, "user_script")
+		if err != nil {
+			c.Err("ERR Error compiling script (new function): " + err.Error())
+			return
+		}
+		fn = cl
+		dbg.vm = vm
+		vm.ldb = dbg
+		vm.L.LineHook = dbg.onLine
+		defer func() { vm.L.LineHook = nil }()
+	} else if fn = vm.compiled[sha]; fn == nil {
 		cl, err := vm.L.Compile(body, "user_script")
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
@@ -836,6 +892,41 @@ func (e *scriptEngine) kill(isFunction bool) string {
 	}
 	_ = isFunction
 	return ""
+}
+
+// scriptDebug implements SCRIPT DEBUG YES|SYNC|NO: it sets the mode in which
+// this client's following EVALs run, and, like Redis, refuses a pipeline.
+func scriptDebug(c *Ctx) {
+	if len(c.Args) != 3 {
+		c.WrongSubArgs()
+		return
+	}
+	if c.server.scripts.busy() {
+		// SCRIPT is allow_busy for KILL's sake; DEBUG is an ordinary command.
+		c.Err("BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.")
+		return
+	}
+	cl := c.client
+	if cl == nil {
+		c.Err("ERR SCRIPT DEBUG needs a client connection")
+		return
+	}
+	if cl.writer.Len() > 0 {
+		c.Err("ERR SCRIPT DEBUG must be called outside a pipeline")
+		return
+	}
+	switch strings.ToLower(c.Arg(2)) {
+	case "no":
+		cl.luaDebug = ldbOff
+	case "yes":
+		cl.luaDebug = ldbYes
+	case "sync":
+		cl.luaDebug = ldbSync
+	default:
+		c.Err("ERR Use SCRIPT DEBUG YES/SYNC/NO")
+		return
+	}
+	c.W.WriteOK()
 }
 
 func cmdScript(c *Ctx) {
@@ -900,7 +991,7 @@ func cmdScript(c *Ctx) {
 			"LOAD <script>", "    Load a script into the scripts cache without executing it.",
 		})
 	case "debug":
-		c.Err("ERR SCRIPT DEBUG is not supported by DistCache")
+		scriptDebug(c)
 	default:
 		c.UnknownSub()
 	}

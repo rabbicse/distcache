@@ -146,6 +146,9 @@ type Client struct {
 	// channel the connection subscribes to: it runs nothing but no_auth
 	// commands, cannot authenticate again, and is being closed.
 	revoked atomic.Bool
+	// luaDebug is the client's SCRIPT DEBUG mode (ldbOff, ldbYes, ldbSync);
+	// only the client's own goroutine touches it.
+	luaDebug uint8
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {

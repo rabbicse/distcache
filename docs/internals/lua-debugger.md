@@ -1,0 +1,73 @@
+# The Lua debugger (SCRIPT DEBUG)
+
+DistCache implements Redis 8.4's Lua debugger: `SCRIPT DEBUG YES|SYNC|NO` and the session protocol
+that `redis-cli --ldb` speaks. The code is in `src/internal/server/script_debug.go` (session and
+commands) and `src/internal/lua/debug.go` (interpreter support).
+
+## Using it
+
+```
+SCRIPT DEBUG YES        # or SYNC; NO turns it off
+EVAL "local a = 1\nreturn a" 0
+```
+
+Only the client that ran `SCRIPT DEBUG` is affected, and only its `EVAL` and `EVAL_RO` (`EVALSHA`
+answers "Please use EVAL instead of EVALSHA for debugging"; `FCALL` is not debuggable). The EVAL
+does not return a normal reply. The server answers with a multi-bulk of status replies, for
+example `* Stopped at 1, stop reason = step over` and `-> 1   local a = 1`, then reads one debugger
+command from the same socket. Commands (the first letter works too):
+
+| Command | Effect |
+|---|---|
+| `step`, `next` | run the current line and stop again; commands the line runs are logged as `<redis> ...` and `<reply> ...` |
+| `continue` | run to the next breakpoint |
+| `list [line [ctx]]`, `whole` | show source |
+| `print [var]` | all locals of the current frame, or one variable (locals outward, then `KEYS` and `ARGV`) |
+| `break`, `break <line>`, `break -<line>`, `break 0` | list, add, remove, clear breakpoints (64 at most) |
+| `trace` | the call stack |
+| `eval <code>` | run Lua in a frame of its own (it does not see the script's locals) |
+| `redis <cmd ...>` | run a command through `redis.call` |
+| `maxlen [n]` | trim replies and dumps (default 256, `0` unlimited) |
+| `abort` | stop the script; it fails with `script aborted for user request` |
+| `help` | the command list |
+
+When the script ends, the server sends `<endsession>`, then the script's reply, and closes the
+connection, as Redis does. `redis.debug(...)` and `redis.breakpoint()` work inside a session and
+do nothing outside one. A script that runs for longer than `busy-reply-threshold` without
+stopping is stopped by the debugger ("timeout reached, infinite loop?"). If the client goes away
+the debugger switches itself off and the script runs to its end.
+
+`SCRIPT DEBUG` must not be pipelined (it fails with "must be called outside a pipeline"), and a
+debugging session cannot start while a script is busy.
+
+## Differences from Redis
+
+* **No fork, so no concurrency.** Redis's `YES` mode forks a child that owns the connection and
+  works on a private copy of the dataset; the server goes on serving. DistCache has no fork. Both
+  modes run the script inside the `EVAL`, holding every shard lock for the whole session, which
+  is what Redis's `SYNC` does: no other command runs until the debugger finishes, and a debugger
+  waiting for a person blocks the server. Do not debug on a server others use.
+* **`YES` rolls back instead of forking.** When the session starts the keyspace is encoded in
+  memory with the DCSNAP codec (skipped for read-only scripts). The script's propagated commands
+  are dropped so neither the AOF nor replicas see them, and when the session ends the keyspace is
+  emptied and the snapshot loaded back, so the script's writes are gone, as in a forked child.
+  Cost: time and memory proportional to the dataset. What it cannot undo: keyspace notifications,
+  client-side-caching invalidations and WATCH invalidations the script's writes caused while it
+  ran, the `total_commands_processed` style counters, and the effect of keys that expired
+  during the session (those are deleted for real and propagated). `rdb_changes_since_last_save`
+  is put back.
+* **`SYNC` keeps and propagates the changes**, like Redis.
+* Hidden loop variables (`(for index)` and friends) are not listed by `print`.
+* The unit is the statement: a line holding two statements stops twice, where Lua stops once per line.
+* The debugger reads commands in the loose multi-bulk form Redis uses; it also keeps input that
+  arrives after the first command instead of dropping it.
+
+## How the hook costs nothing
+
+`State.CompileDebug` compiles the chunk with a hook statement in front of every statement and at
+the end of every loop iteration, plus a frame record around each function body. `Compile`, used for
+every normal script, contains none of it: there is no flag or branch in the interpreter loop. A
+debug chunk is compiled for the session and never cached. `redisCall` makes one nil check of the
+session pointer. In the interpreter benchmark (`BenchmarkRun`, `src/internal/lua/bench_test.go`)
+the ordinary path measured the same before and after the change (about 0.45 ms/op in both);
+`BenchmarkRunDebug`, a debug chunk with an empty hook, is about 18% slower.
