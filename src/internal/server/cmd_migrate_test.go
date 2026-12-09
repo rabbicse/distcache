@@ -562,3 +562,26 @@ func BenchmarkRedactArgs(b *testing.B) {
 		})
 	}
 }
+
+// TestMigrate_WorksAfterFailedShutdown checks that a SHUTDOWN whose save
+// fails lets MIGRATE connect again: shutdown stops new MIGRATE connections
+// while it waits, and must resume them when it gives up.
+func TestMigrate_WorksAfterFailedShutdown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, saddr := testutil.StartServer(t, func(c *config.Config) { c.Dir = dir })
+	_, daddr := testutil.StartServer(t, nil)
+	host, port, _ := net.SplitHostPort(daddr)
+	s := testutil.MustDial(t, saddr)
+	// The save cannot create its temporary file once the directory is gone.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunScript(t, s, []testutil.Step{
+		testutil.S("-ERR Errors trying to SHUTDOWN. Check logs.", "SHUTDOWN", "SAVE"),
+		testutil.S("+OK", "SET", "k", "v"),
+		testutil.S("+OK", "MIGRATE", host, port, "k", "0", "1000"),
+	})
+}
