@@ -57,6 +57,7 @@ type Client struct {
 	multiLen              atomic.Int32
 	watchCount            atomic.Int32
 	replPort              string
+	replIP                string // REPLCONF ip-address, when the replica announced one
 
 	pushMu sync.Mutex
 	pushCh chan []byte
@@ -100,6 +101,9 @@ type Client struct {
 	trackOn, trackUsed, trackCaching bool
 	addr, laddr                      string
 	closeAfterReply                  bool
+	// inflight is set while a write that may have passed the failover pause
+	// check executes; FAILOVER waits for it to clear (see enterWrite).
+	inflight atomic.Bool
 	// shutdownReq is set by SHUTDOWN; the caller of processCommand runs the
 	// shutdown (saving when shutdownSave) after leaving execGate.
 	shutdownReq  bool

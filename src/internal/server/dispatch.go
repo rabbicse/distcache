@@ -138,10 +138,26 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		return
 	}
 	s.waitPause(cmd)
+	tracked, waited := s.enterWrite(c, cmd)
+	if waited {
+		// A failover pause ended: this node may have become a replica.
+		if rejected := s.preExecRejection(c, cmd, args); rejected != "" {
+			if tracked {
+				c.inflight.Store(false)
+			}
+			s.stats.errorReplies.Add(1)
+			cmd.Rejected.Add(1)
+			w.WriteError(rejected)
+			return
+		}
+	}
 	s.feedMonitors(c, args)
 	// The context of a top-level call goes back to the client for reuse,
 	// so call returns nil here.
 	s.call(c, cmd, args, w, nil, false, false)
+	if tracked {
+		c.inflight.Store(false)
+	}
 }
 
 func truncate(s string, n int) string {
@@ -183,6 +199,9 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 	return ""
 }
 
+// waitPause holds a command back while CLIENT PAUSE pauses it: writes and
+// may-replicate commands for WRITE, all for ALL. The failover pause is
+// enterWrite's. Without a pause it costs one atomic load.
 func (s *Server) waitPause(cmd *Command) {
 	end := s.pauseEnd.Load()
 	if end == 0 {
@@ -353,14 +372,68 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		// timerWoke is set when the last wake-up was a timer, not a write:
 		// the next waiter on the keys has nothing new to look at.
 		timerWoke := false
+		markBlocking := write && ctx.canBlock
 		// Deferred so a recovered handler panic cannot leave a dead waiter
-		// at the head of a key's queue.
+		// at the head of a key's queue, nor the in-flight mark set.
 		defer func() {
 			if waiter != nil {
 				s.blocker.unregister(waiter)
 			}
+			if markBlocking {
+				c.inflight.Store(false)
+			}
 		}()
+		// unblocked writes the reply of a blocked command that ended without
+		// being served.
+		unblocked := func(outcome int) {
+			switch outcome {
+			case blockUnblockErr:
+				w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+			case blockStateChange:
+				w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
+				c.closeAfterReply = true
+			case blockTimeout, blockUnblockTimeout:
+				if ctx.timeoutReply != nil {
+					ctx.timeoutReply(w)
+				}
+			}
+		}
+		// A blocking write is marked in flight (see enterWrite) around each
+		// run of its handler, from the pause check to the flush of what it
+		// propagates, but not while it waits for data. A run that finds the
+		// pause holds back like a held write.
 		for !combined {
+			if markBlocking {
+				c.inflight.Store(true)
+				if s.failoverPaused.Load() {
+					c.inflight.Store(false)
+					if hasLocks {
+						if lockAll {
+							s.keyspace.UnlockAll(lockWrite)
+						} else {
+							s.keyspace.Unlock(idx, lockWrite)
+						}
+					}
+					if outcome := s.holdForFailover(c, ctx); outcome != blockWoken {
+						unblocked(outcome)
+						hasLocks = false
+						break
+					}
+					if hasLocks {
+						if lockAll {
+							s.keyspace.LockAll(lockWrite)
+						} else {
+							s.keyspace.Lock(idx, lockWrite)
+						}
+					}
+					if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+						w.WriteError(errReadonly) // the node was demoted meanwhile
+						ctx.errored = true
+						break
+					}
+					continue
+				}
+			}
 			s.runHandler(ctx)
 			if !ctx.blocked {
 				break
@@ -373,6 +446,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				s.blocker.passOn(waiter)
 			}
 			s.flushUnit(ctx)
+			if markBlocking {
+				c.inflight.Store(false)
+			}
 			if hasLocks {
 				if lockAll {
 					s.keyspace.UnlockAll(lockWrite)
@@ -391,11 +467,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				c.trackBusy()
 			}
 			if outcome != blockWoken {
-				if outcome == blockUnblockErr {
-					w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
-				} else if outcome == blockTimeout || outcome == blockUnblockTimeout {
-					ctx.timeoutReply(w)
-				}
+				unblocked(outcome)
 				hasLocks = false
 				break
 			}
@@ -422,6 +494,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 		if !combined {
 			s.flushUnit(ctx)
+		}
+		if markBlocking {
+			c.inflight.Store(false)
 		}
 		if hasLocks {
 			if lockAll {

@@ -287,6 +287,7 @@ func (s *Server) registerCommands() {
 		{"acl", -2, "noscript loading stale", 0, 0, 0, "server", cmdACL, nil},
 		{"slowlog", -2, "admin loading stale", 0, 0, 0, "server", cmdSlowlog, nil},
 		{"role", 1, "noscript loading stale fast", 0, 0, 0, "server", cmdRole, nil},
+		{"failover", -1, "admin noscript stale", 0, 0, 0, "server", cmdFailover, nil},
 		{"replicaof", 3, "admin noscript stale", 0, 0, 0, "server", cmdReplicaOf, nil},
 		{"slaveof", 3, "admin noscript stale", 0, 0, 0, "server", cmdReplicaOf, nil},
 		{"sync", 1, "admin noscript", 0, 0, 0, "server", cmdSync, nil},

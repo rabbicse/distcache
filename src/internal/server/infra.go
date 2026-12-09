@@ -144,6 +144,9 @@ const (
 	blockUnblockErr
 	// blockTimerWake is a CLAIM wake-up with no write behind it.
 	blockTimerWake
+	// blockStateChange: the node turned replica; the client gets -UNBLOCKED
+	// and is disconnected, as Redis' disconnectAllBlockedClients does.
+	blockStateChange
 )
 
 // maxClaimWake caps one CLAIM wake-up sleep; a later wake-up is re-armed when
@@ -160,7 +163,15 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 		return blockClosed
 	}
 	c.blockedNow.Store(true)
-	defer c.blockedNow.Store(false)
+	defer func() {
+		c.blockedNow.Store(false)
+		// A signal that arrived as the block ended must not unblock the
+		// next one.
+		select {
+		case <-c.unblockCh:
+		default:
+		}
+	}()
 	s.stats.totalBlocking.Add(1)
 	var timer <-chan time.Time
 	if ctx.blockTimeout > 0 {
