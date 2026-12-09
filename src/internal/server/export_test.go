@@ -117,3 +117,11 @@ func RedactArgs(cmd *Command, args [][]byte) [][]byte { return redactArgs(cmd, a
 
 // LookupCommand returns the command table entry for name.
 func (s *Server) LookupCommand(name string) *Command { return s.lookupCommand([]byte(name)) }
+
+// SignalBlockedForTest wakes every blocked client, as a replica's dataset
+// load does, so each re-runs its command.
+func (s *Server) SignalBlockedForTest() { s.blocker.signalAll() }
+
+// SetInflightForTest sets or clears the failover in-flight mark of ss, to
+// stand in for a write that is stuck mid-execution.
+func (ss *Session) SetInflightForTest(v bool) { ss.c.inflight.Store(v) }

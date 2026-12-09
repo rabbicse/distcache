@@ -369,18 +369,36 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		// waiter is registered on the first block and kept across retries so
 		// the client keeps its FIFO position on the keys.
 		var waiter *waiter
+		markBlocking := write && ctx.canBlock
 		// Deferred so a recovered handler panic cannot leave a dead waiter
-		// at the head of a key's queue.
+		// at the head of a key's queue, nor the in-flight mark set.
 		defer func() {
 			if waiter != nil {
 				s.blocker.unregister(waiter)
 			}
+			if markBlocking {
+				c.inflight.Store(false)
+			}
 		}()
+		// unblocked writes the reply of a blocked command that ended without
+		// being served.
+		unblocked := func(outcome int) {
+			switch outcome {
+			case blockUnblockErr:
+				w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+			case blockStateChange:
+				w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
+				c.closeAfterReply = true
+			case blockTimeout, blockUnblockTimeout:
+				if ctx.timeoutReply != nil {
+					ctx.timeoutReply(w)
+				}
+			}
+		}
 		// A blocking write is marked in flight (see enterWrite) around each
 		// run of its handler, from the pause check to the flush of what it
 		// propagates, but not while it waits for data. A run that finds the
 		// pause holds back like a held write.
-		markBlocking := write && ctx.canBlock
 		for !combined {
 			if markBlocking {
 				c.inflight.Store(true)
@@ -393,7 +411,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 							s.keyspace.Unlock(idx, lockWrite)
 						}
 					}
-					s.waitFailoverPause()
+					if outcome := s.holdForFailover(c, ctx); outcome != blockWoken {
+						unblocked(outcome)
+						hasLocks = false
+						break
+					}
 					if hasLocks {
 						if lockAll {
 							s.keyspace.LockAll(lockWrite)
@@ -438,14 +460,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				c.trackBusy()
 			}
 			if outcome != blockWoken {
-				if outcome == blockUnblockErr {
-					w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
-				} else if outcome == blockStateChange {
-					w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
-					c.closeAfterReply = true
-				} else if outcome == blockTimeout || outcome == blockUnblockTimeout {
-					ctx.timeoutReply(w)
-				}
+				unblocked(outcome)
 				hasLocks = false
 				break
 			}

@@ -375,17 +375,18 @@ func (s *Server) enterWrite(c *Client, cmd *Command) (tracked, waited bool) {
 	if !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) && !(cmd.Name == "exec" && execQueuesWrite(c)) {
 		return false, false
 	}
-	mark := !cmd.Has(FlagBlocking)
+	if cmd.Has(FlagBlocking) {
+		// call's blocking loop marks and gates each run of the handler, and
+		// can watch the client's socket, CLIENT UNBLOCK and its timeout
+		// while it waits.
+		return false, false
+	}
 	for {
-		if mark {
-			c.inflight.Store(true)
-		}
+		c.inflight.Store(true)
 		if !s.failoverPaused.Load() {
-			return mark, waited
+			return true, waited
 		}
-		if mark {
-			c.inflight.Store(false)
-		}
+		c.inflight.Store(false)
 		waited = true
 		s.waitFailoverPause()
 		if s.execStopped.Load() {
@@ -442,6 +443,70 @@ func (s *Server) disconnectBlockedClients() {
 				default:
 				}
 			}
+		}
+	}
+}
+
+// holdForFailover holds a blocking write that found the failover pause up,
+// without its shard locks, until the pause ends (blockWoken) or the client
+// goes away (blockClosed, no reply), is unblocked by CLIENT UNBLOCK, reaches
+// its BLOCK timeout, or the node turns replica or shuts down. A command that
+// has not run yet (ctx.timeoutReply nil) does not know its timeout, which is
+// then honoured only after the pause, and is not reported as blocked, so
+// CLIENT UNBLOCK does not see it.
+func (s *Server) holdForFailover(c *Client, ctx *Ctx) int {
+	known := ctx.timeoutReply != nil
+	var timer <-chan time.Time
+	if known && ctx.blockTimeout > 0 {
+		remaining := ctx.blockTimeout - s.Now().UnixMilli()
+		if remaining <= 0 {
+			return blockTimeout
+		}
+		t := time.NewTimer(time.Duration(remaining) * time.Millisecond)
+		defer t.Stop()
+		timer = t.C
+	}
+	_ = c.flush()
+	closed, stop := s.watchDisconnect(c)
+	defer stop()
+	if known {
+		c.blockedNow.Store(true)
+		defer func() {
+			c.blockedNow.Store(false)
+			select {
+			case <-c.unblockCh:
+			default:
+			}
+		}()
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if !s.failoverPaused.Load() {
+			// A disconnect seen at the same time wins: no element is popped
+			// for a client that has gone.
+			select {
+			case <-closed:
+				return blockClosed
+			default:
+			}
+			return blockWoken
+		}
+		if s.execStopped.Load() {
+			return blockClosed
+		}
+		select {
+		case <-tick.C:
+		case <-timer:
+			return blockTimeout
+		case how := <-c.unblockCh:
+			if known {
+				return how
+			}
+		case <-closed:
+			return blockClosed
+		case <-s.done:
+			return blockClosed
 		}
 	}
 }
