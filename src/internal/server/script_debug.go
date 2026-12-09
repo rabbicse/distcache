@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"sync/atomic"
 	"strings"
 	"time"
 
@@ -40,8 +41,13 @@ const (
 
 // ldbSendTimeout is the write deadline of every debugger output, as Redis's
 // connSendTimeout(5000): a client that stops reading must not hold the
-// server's locks for ever. A variable so tests can shorten it.
-var ldbSendTimeout = 5 * time.Second
+// server's locks for ever. Atomic because a session a test left behind may
+// still read it while the test restores the value.
+var ldbSendTimeout = func() *atomic.Int64 {
+	v := new(atomic.Int64)
+	v.Store(int64(5 * time.Second))
+	return v
+}()
 
 // ldbBeginUndo starts a YES-mode session's undo log; a variable so tests can
 // make it fail.
@@ -192,7 +198,7 @@ func (d *ldbSession) sendLogs() error {
 // flush writes the client's buffered output under the send deadline. The
 // deadline is the whole point: this runs under every shard lock.
 func (d *ldbSession) flush() error {
-	_ = d.cl.conn.SetWriteDeadline(time.Now().Add(ldbSendTimeout))
+	_ = d.cl.conn.SetWriteDeadline(time.Now().Add(time.Duration(ldbSendTimeout.Load())))
 	err := d.cl.writer.Flush()
 	_ = d.cl.conn.SetWriteDeadline(time.Time{})
 	return err

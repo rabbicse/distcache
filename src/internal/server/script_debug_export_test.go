@@ -12,9 +12,8 @@ import (
 // SetLdbSendTimeout shortens the Lua debugger's write deadline and returns a
 // function that restores it. Tests using it must not run in parallel.
 func SetLdbSendTimeout(d time.Duration) (restore func()) {
-	old := ldbSendTimeout
-	ldbSendTimeout = d
-	return func() { ldbSendTimeout = old }
+	old := ldbSendTimeout.Swap(int64(d))
+	return func() { ldbSendTimeout.Store(old) }
 }
 
 // FailLdbUndo makes starting a YES-mode session's undo log fail, and returns a
