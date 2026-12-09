@@ -20,6 +20,11 @@ import (
 type ModuleIntParam struct {
 	Name              string
 	Default, Min, Max int64
+	// Immutable parameters can be set only at load time (configuration
+	// file or command line); CONFIG SET fails with Redis's "can't set
+	// immutable config", like a module parameter registered with
+	// REDISMODULE_CONFIG_IMMUTABLE.
+	Immutable bool
 	// Check, when set, runs after the range check and may reject the value
 	// with an error whose text becomes the CONFIG SET reply. It runs with
 	// the configuration write lock held, so it may read other module
@@ -32,6 +37,8 @@ type ModuleIntParam struct {
 type ModuleFloatParam struct {
 	Name              string
 	Default, Min, Max float64
+	// Immutable: set only at load time; see ModuleIntParam.
+	Immutable bool
 	// Adjust, when set, maps an accepted value to the one stored (RedisBloom
 	// caps bf-error-rate at 0.25). CONFIG GET then shows the adjusted value.
 	Adjust func(v float64) float64
@@ -40,6 +47,8 @@ type ModuleFloatParam struct {
 // ModuleStringParam declares a free-form string module parameter.
 type ModuleStringParam struct {
 	Name, Default string
+	// Immutable: set only at load time; see ModuleIntParam.
+	Immutable bool
 	// Check, when set, validates a new value; its error text becomes the
 	// CONFIG SET reply.
 	Check func(v string) error
@@ -159,6 +168,17 @@ func (d *moduleParamDef) name() string {
 	return d.s.Name
 }
 
+// immutable reports whether CONFIG SET must refuse the parameter.
+func (d *moduleParamDef) immutable() bool {
+	switch d.kind {
+	case modInt:
+		return d.i.Immutable
+	case modFloat:
+		return d.f.Immutable
+	}
+	return d.s.Immutable
+}
+
 // Get returns the parameter's current value in c. It reads one atomic and
 // takes no lock.
 func (h ModuleInt) Get(c *Config) int64 { return c.mod.ints[h.idx].Load() }
@@ -195,7 +215,7 @@ func (c *Config) registerModuleParams() {
 			m.strs[d.idx].Store(&v)
 			m.text[name] = v
 		}
-		c.add(name, true, func(c *Config) string { return c.mod.text[name] },
+		c.add(name, !d.immutable(), func(c *Config) string { return c.mod.text[name] },
 			func(c *Config, v string) error { return c.setModuleParam(d, v) })
 	}
 }
