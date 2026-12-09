@@ -221,7 +221,7 @@ How to read the tables:
 | `GEOSEARCH` | -7 | 1, 1, 1 | readonly |  |
 | `GEOSEARCHSTORE` | -8 | 1, 2, 1 | denyoom, write |  |
 
-## Keys and expiry (32)
+## Keys and expiry (31)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
@@ -248,7 +248,6 @@ How to read the tables:
 | `RENAME` | 3 | 1, 2, 1 | write |  |
 | `RENAMENX` | 3 | 1, 2, 1 | fast, write |  |
 | `RESTORE` | -4 | 1, 1, 1 | denyoom, write |  |
-| `RESTORE-ASKING` | -4 | 1, 1, 1 | asking, denyoom, write |  |
 | `SCAN` | -2 | none | readonly |  |
 | `SORT` | -2 | 1, 1, 1 | denyoom, movablekeys, write |  |
 | `SORT_RO` | -2 | 1, 1, 1 | movablekeys, readonly |  |
@@ -311,11 +310,11 @@ How to read the tables:
 | `RESET` | 1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
 | `SELECT` | 2 | none | fast, loading, stale |  |
 
-## Server and administration (27)
+## Server and administration (28)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
-| `ACL` | -2 | none | loading, noscript, stale |  |
+| `ACL` | -2 | none | loading, noscript, stale | CAT, DELUSER, DRYRUN, GENPASS, GETUSER, HELP, LIST, LOAD, LOG, SAVE, SETUSER, USERS, WHOAMI |
 | `BGREWRITEAOF` | 1 | none | admin, noscript |  |
 | `BGSAVE` | -1 | none | admin, noscript |  |
 | `CLUSTER` | -2 | none |  |  |
@@ -332,6 +331,7 @@ How to read the tables:
 | `PSYNC` | -3 | none | admin, noscript |  |
 | `REPLCONF` | -1 | none | admin, allow_busy, loading, noscript, stale |  |
 | `REPLICAOF` | 3 | none | admin, noscript, stale |  |
+| `RESTORE-ASKING` | -4 | 1, 1, 1 | asking, denyoom, write |  |
 | `ROLE` | 1 | none | fast, loading, noscript, stale |  |
 | `SAVE` | 1 | none | admin, noscript |  |
 | `SHUTDOWN` | -1 | none | admin, loading, noscript, stale |  |
