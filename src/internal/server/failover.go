@@ -210,7 +210,10 @@ func cmdFailover(c *Ctx) {
 func (r *replication) failoverLoop() {
 	// Writes that passed the pause check before it was set may still be
 	// executing; the offset is read only once they are done.
-	r.server.drainWrites()
+	r.fo.mu.Lock()
+	endMs := r.fo.endMs
+	r.fo.mu.Unlock()
+	r.server.drainWrites(endMs)
 	t := time.NewTicker(failoverPollPeriod)
 	defer t.Stop()
 	for {
@@ -391,19 +394,27 @@ func (s *Server) enterWrite(c *Client, cmd *Command) (tracked, waited bool) {
 	}
 }
 
-// drainWrites waits until no client is executing a write that passed the
-// failover pause check before the pause was set. It gives up on a client
-// after a few seconds so a wedged command cannot hold the failover forever.
-func (s *Server) drainWrites() {
+// drainWrites waits until no client or in-process session is executing a
+// write that passed the failover pause check before the pause was set. It
+// waits as long as the failover waits: it returns early if the failover ends
+// (ABORT) and at endMs, the FAILOVER TIMEOUT deadline in Unix milliseconds
+// (0 for none), after which the caller times the failover out or forces it.
+// A write that long can still be lost, like a forced failover's.
+func (s *Server) drainWrites(endMs int64) {
 	s.clientsMu.RLock()
-	cs := make([]*Client, 0, len(s.clients))
+	cs := make([]*Client, 0, len(s.clients)+len(s.sessions))
 	for _, c := range s.clients {
 		cs = append(cs, c)
 	}
+	for c := range s.sessions {
+		cs = append(cs, c)
+	}
 	s.clientsMu.RUnlock()
-	deadline := time.Now().Add(5 * time.Second)
 	for _, c := range cs {
-		for c.inflight.Load() && time.Now().Before(deadline) && !s.execStopped.Load() {
+		for c.inflight.Load() {
+			if s.execStopped.Load() || !s.replication.failoverWaiting() || (endMs != 0 && time.Now().UnixMilli() >= endMs) {
+				return
+			}
 			time.Sleep(time.Millisecond)
 		}
 	}
@@ -420,6 +431,16 @@ func (s *Server) disconnectBlockedClients() {
 			select {
 			case c.unblockCh <- blockStateChange:
 			default:
+				// A signal is already queued (CLIENT UNBLOCK): replace it,
+				// so the state change is not lost.
+				select {
+				case <-c.unblockCh:
+				default:
+				}
+				select {
+				case c.unblockCh <- blockStateChange:
+				default:
+				}
 			}
 		}
 	}

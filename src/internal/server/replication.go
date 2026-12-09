@@ -557,7 +557,19 @@ func cmdReplicaOf(c *Ctx) {
 		c.Err("ERR Invalid master port")
 		return
 	}
-	s.replication.startReplica(c.Arg(1), c.Arg(2), wait, from)
+	// REPLICAOF to the master already followed restarts the link (a way to
+	// force a resync) but, like Redis, which does nothing then, does not
+	// disconnect blocked clients.
+	r := s.replication
+	same := false
+	if r.isReplica() {
+		r.mu.Lock()
+		p1, _ := strconv.Atoi(r.masterPort)
+		p2, _ := strconv.Atoi(c.Arg(2))
+		same = strings.EqualFold(r.masterHost, c.Arg(1)) && p1 == p2
+		r.mu.Unlock()
+	}
+	r.startReplicaLink(c.Arg(1), c.Arg(2), wait, from, !same)
 	c.W.WriteSimple("OK")
 }
 
@@ -633,6 +645,12 @@ func (p *propagator) offsetValue() int64 {
 //
 // from is as in promote: a REPLICAOF from a replaced master link is ignored.
 func (r *replication) startReplica(host, port string, wait bool, from chan struct{}) {
+	r.startReplicaLink(host, port, wait, from, true)
+}
+
+// startReplicaLink is startReplica; unblock says whether clients blocked on
+// keys are disconnected (not when the master is unchanged).
+func (r *replication) startReplicaLink(host, port string, wait bool, from chan struct{}, unblock bool) {
 	r.mu.Lock()
 	if from != nil && r.stopCh != from {
 		r.mu.Unlock()
@@ -655,7 +673,9 @@ func (r *replication) startReplica(host, port string, wait bool, from chan struc
 	r.linkState.Store("connect")
 	r.mu.Unlock()
 	// Clients blocked as a master would be served by replicated pushes.
-	r.server.disconnectBlockedClients()
+	if unblock {
+		r.server.disconnectBlockedClients()
+	}
 	if wait && prev != nil {
 		<-prev
 	}

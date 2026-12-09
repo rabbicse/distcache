@@ -152,7 +152,15 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 		return blockClosed
 	}
 	c.blockedNow.Store(true)
-	defer c.blockedNow.Store(false)
+	defer func() {
+		c.blockedNow.Store(false)
+		// A signal that arrived as the block ended must not unblock the
+		// next one.
+		select {
+		case <-c.unblockCh:
+		default:
+		}
+	}()
 	s.stats.totalBlocking.Add(1)
 	var timer <-chan time.Time
 	if ctx.blockTimeout > 0 {

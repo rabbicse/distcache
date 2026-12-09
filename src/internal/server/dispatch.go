@@ -376,7 +376,39 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				s.blocker.unregister(waiter)
 			}
 		}()
+		// A blocking write is marked in flight (see enterWrite) around each
+		// run of its handler, from the pause check to the flush of what it
+		// propagates, but not while it waits for data. A run that finds the
+		// pause holds back like a held write.
+		markBlocking := write && ctx.canBlock
 		for !combined {
+			if markBlocking {
+				c.inflight.Store(true)
+				if s.failoverPaused.Load() {
+					c.inflight.Store(false)
+					if hasLocks {
+						if lockAll {
+							s.keyspace.UnlockAll(lockWrite)
+						} else {
+							s.keyspace.Unlock(idx, lockWrite)
+						}
+					}
+					s.waitFailoverPause()
+					if hasLocks {
+						if lockAll {
+							s.keyspace.LockAll(lockWrite)
+						} else {
+							s.keyspace.Lock(idx, lockWrite)
+						}
+					}
+					if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+						w.WriteError(errReadonly) // the node was demoted meanwhile
+						ctx.errored = true
+						break
+					}
+					continue
+				}
+			}
 			s.runHandler(ctx)
 			if !ctx.blocked {
 				break
@@ -389,6 +421,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				s.blocker.passOn(waiter)
 			}
 			s.flushUnit(ctx)
+			if markBlocking {
+				c.inflight.Store(false)
+			}
 			if hasLocks {
 				if lockAll {
 					s.keyspace.UnlockAll(lockWrite)
@@ -437,6 +472,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 		if !combined {
 			s.flushUnit(ctx)
+		}
+		if markBlocking {
+			c.inflight.Store(false)
 		}
 		if hasLocks {
 			if lockAll {

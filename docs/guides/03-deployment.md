@@ -254,6 +254,12 @@ traffic. Writes, eviction and active expiry are held while it waits; clients
 blocked on keys are disconnected with `-UNBLOCKED` when the old primary
 becomes a replica.
 
+Before it looks at the replica's offset, the primary waits for writes that
+were already running when the pause began (from clients, the console and
+embedded sessions, including blocking pops). That wait is bounded only by
+`TIMEOUT` and by `FAILOVER ABORT`, so a write that runs for a very long
+time delays the failover, or times it out, instead of being skipped.
+
 #### Faster apply on replicas with more CPUs
 
 A replica applies its master's stream in the master's exact order, one
