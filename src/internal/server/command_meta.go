@@ -334,7 +334,7 @@ func (c *Ctx) writeCommandDocs(cmd *Command, sub string) {
 		n++
 	}
 	subs := []string(nil)
-	if sub == "" && len(meta.Subs) > 0 {
+	if sub == "" && len(cmd.Subs) > 0 {
 		subs = cmd.Subs
 		n++
 	}
@@ -344,7 +344,14 @@ func (c *Ctx) writeCommandDocs(cmd *Command, sub string) {
 	w.WriteBulkString("since")
 	w.WriteBulkString(meta.Since)
 	w.WriteBulkString("group")
-	w.WriteBulkString(meta.Group)
+	group := meta.Group
+	if sub == "" {
+		// The server's own group names ("keyspace", "sortedset") stay for
+		// commands: the console and docs generator group by them, and they
+		// differ from Redis's ("generic", "sorted-set") for some commands.
+		group = cmd.Group
+	}
+	w.WriteBulkString(group)
 	if meta.Complexity != "" {
 		w.WriteBulkString("complexity")
 		w.WriteBulkString(meta.Complexity)
