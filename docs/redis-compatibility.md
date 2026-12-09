@@ -116,11 +116,9 @@ Subcommands that reply with an error:
 
 ## Differences in commands that exist
 
-- `COMMAND` reports different key positions for nine commands: `OBJECT`,
-  `XGROUP`, `XINFO` (2,2,1 instead of 0,0,0), `ZUNIONSTORE`, `ZINTERSTORE`,
-  `ZDIFFSTORE` and the sharded pub/sub commands (0,0,0 instead of 1,1,1).
-  This affects only clients that route by `COMMAND` output; locking is correct.
-- `COMMAND DOCS` returns a summary line and a link, without argument syntax.
+- `COMMAND DOCS` returns Redis's summary, since, group, complexity, history
+  and subcommands for every Redis command, without argument syntax;
+  commands of this server that Redis lacks get a summary line and a link.
 - `SET` with `IFEQ`, `IFNE`, `IFDEQ` or `IFDNE` and no expiry propagates to
   replicas and the AOF as a plain `SET key value`, and an unconditional
   `DELEX` as `DEL`; Redis propagates the command as given. The data is the
