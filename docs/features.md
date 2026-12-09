@@ -19,13 +19,14 @@ written.
 | Hashes | works | Including per-field expiry (`HEXPIRE`, `HGETEX`, `HSETEX`) |
 | Sets | works | Including `SINTERCARD` |
 | Sorted sets | works | Range by rank, score and lex; unions and intersections; blocking pops |
-| Streams | works | Consumer groups, `XAUTOCLAIM`, trimming |
+| Streams | works | Consumer groups, `XAUTOCLAIM`, trimming, `XACKDEL`/`XDELEX` and the `KEEPREF`/`DELREF`/`ACKED` deletion options |
 | HyperLogLog | works | `PFADD`, `PFCOUNT`, `PFMERGE` |
 | Geospatial | works | `GEOADD`, `GEOSEARCH`, `GEORADIUS` families |
 | 16 databases | works | `SELECT`, `MOVE`, `SWAPDB`, `COPY … DB` |
 | Expiry | works | Per key and per hash field; expired keys are removed on access and by a background cycle |
 | Eviction | works | `maxmemory` with eight policies: LRU, LFU, random and TTL, over all keys or only keys with an expiry |
-| JSON, search, time series, probabilistic types, vector sets | planned | The Redis 8 module families |
+| Bloom filters | works | `BF.*`, reported as Redis 8's `bf` module |
+| JSON, search, time series, other probabilistic types, vector sets | planned | The Redis 8 module families |
 
 247 commands in all.
 
@@ -57,7 +58,7 @@ written.
 | Pub/Sub | works | Channels, patterns and sharded channels; a subscriber that falls too far behind is disconnected |
 | Keyspace notifications | works | `notify-keyspace-events` |
 | `MONITOR` | works | |
-| Client-side caching | planned | `CLIENT TRACKING` |
+| Client-side caching | works | `CLIENT TRACKING` (default, `BCAST`, `OPTIN`, `OPTOUT`, `NOLOOP`, `REDIRECT`), `CLIENT CACHING`, RESP3 pushes and the RESP2 `__redis__:invalidate` channel |
 
 ## Durability
 
@@ -95,7 +96,7 @@ written.
 | Protected settings | works | `dir` and `dbfilename` cannot be changed at runtime unless `enable-protected-configs` allows it |
 | `DEBUG` gate | works | Off unless `enable-debug-command` allows it |
 | Disabling or renaming commands | works | `rename-command FLUSHALL ""` |
-| ACL users and permissions | planned | Only the `default` user exists |
+| ACL users and permissions | works | Users with command, key and channel permissions and selectors, `ACL LOG`, the aclfile and `user` lines; the web console signs in through them. See [guides/05-security.md](guides/05-security.md) |
 | TLS | planned | |
 
 ## Operations

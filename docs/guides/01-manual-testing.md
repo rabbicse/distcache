@@ -208,10 +208,10 @@ Replies are compared with a real Redis 8.4 in the test suite, so for the
 commands DistCache has, differences are few. The ones you are most likely to
 meet by hand:
 
-- Commands from Redis's bundled modules (`JSON.*`, `FT.*`, `TS.*`, `BF.*`,
-  vector sets) and a few new core ones (`MSETEX`, `DELEX`, `DIGEST`) reply
-  "unknown command".
-- `ACL SETUSER` replies with an error: there is one user, `default`.
+- Commands from Redis's bundled modules other than Bloom filters
+  (`JSON.*`, `FT.*`, `TS.*`, `CF.*`, vector sets) reply "unknown command".
+- `MIGRATE` works only between DistCache servers: a Redis target refuses
+  DistCache's `DUMP` payloads.
 - `DEBUG` is refused unless you start the server with
   `--enable-debug-command yes` (the same default as Redis).
 - `DUMP` payloads and the snapshot file are DistCache's own format.

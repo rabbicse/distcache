@@ -16,7 +16,7 @@ by one, and running the comparison tests.
 | Clients | Any Redis client should work. go-redis is exercised by the end-to-end tests. `examples/` has programs for go-redis, Jedis, redis-py and ioredis; only the Go one has been run so far. |
 | Data files | Not compatible. DistCache cannot read `dump.rdb`, and Redis cannot read `dump.dcs`. |
 | Replication with Redis | Not possible in either direction. DistCache replicates only with DistCache. |
-| Cluster, Sentinel, ACL users, TLS on the Redis port | Not implemented. |
+| Cluster, Sentinel, TLS on the Redis port | Not implemented. |
 
 ## Features
 
@@ -24,9 +24,10 @@ by one, and running the comparison tests.
 |---|---|---|---|
 | Strings, lists, hashes, sets, sorted sets | yes | yes | |
 | Hash field expiry (`HEXPIRE`, `HGETEX`, `HSETEX`, …) | yes | yes | |
-| Streams and consumer groups | yes | yes | `XACKDEL` and `XDELEX` are missing |
+| Streams and consumer groups | yes | yes | Including `XACKDEL`, `XDELEX` and the `KEEPREF`, `DELREF` and `ACKED` options of `XADD` and `XTRIM`; `XREADGROUP CLAIM` is missing |
 | Bitmaps, HyperLogLog, geospatial | yes | yes | |
-| JSON, search and vectors, time series, Bloom/cuckoo/top-k/t-digest, vector sets | yes | no | 154 commands |
+| Bloom filters (`BF.*`) | yes | yes | All 11 commands, reported as the `bf` module (`MODULE LIST`, `COMMAND`, the `@bloom` ACL category) |
+| JSON, search and vectors, time series, cuckoo/top-k/t-digest/count-min, vector sets | yes | no | 143 commands |
 | Key expiry, eviction (8 `maxmemory` policies) | yes | yes | |
 | Transactions (`MULTI`, `EXEC`, `WATCH`) | yes | yes | |
 | Lua scripts (`EVAL`) and functions (`FUNCTION`, `FCALL`) | yes | yes | Own Lua 5.1 interpreter with `cjson`, `cmsgpack` and `bit`; no `struct`; `SCRIPT DEBUG` is missing |
@@ -34,16 +35,17 @@ by one, and running the comparison tests.
 | Keyspace notifications | yes | yes | |
 | RESP2 and RESP3 (`HELLO`) | yes | yes | |
 | Blocking commands (`BLPOP`, `BZPOPMIN`, `XREAD BLOCK`, …) | yes | yes | |
-| Client-side caching (`CLIENT TRACKING`) | yes | no | Replies with an error |
+| Client-side caching (`CLIENT TRACKING`) | yes | yes | Default mode, `BCAST`, `OPTIN`, `OPTOUT`, `NOLOOP` and `REDIRECT`, over RESP3 and RESP2; small differences are listed in the [manual testing guide](guides/01-manual-testing.md#6-pubsub-two-clients) |
 | Snapshots | RDB | own format | `SAVE`, `BGSAVE`; file `dump.dcs` |
 | Append-only file | yes | yes | Automatic rewrite is not implemented; run `BGREWRITEAOF`. Starting with `appendonly yes`, no AOF file and a snapshot, DistCache loads the snapshot and writes an AOF from it before serving; Redis 8.4 ignores the RDB file then and starts empty. Acknowledged writes survive a process crash as in Redis, but a read can return a value a few microseconds before its AOF bytes reach the kernel, so a crash in that window loses a value someone saw; Redis writes the AOF before any reply ([deployment guide](guides/03-deployment.md)) |
 | `DUMP` / `RESTORE` | yes | yes | Payloads are not interchangeable with Redis |
+| `MIGRATE` | yes | yes | Between DistCache servers only: it sends DistCache `DUMP` payloads, which a Redis target refuses with a checksum error, and the keys stay on the source |
 | Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works. All replicas read one shared in-memory stream, each through its own cursor and writer. The backlog is the retained window of that stream (`repl-backlog-size`). `repl-backlog-ttl` (default 3600) and `repl-disable-tcp-nodelay` (default no) work as in Redis. `replica-apply-workers` (DistCache only, 1 to 64, default 1) lets a replica apply single-shard writes in parallel; above 1, order is kept per key and at batch boundaries but not across keys within a batch (see the deployment guide). The backlog window is not counted in `used_memory`; only the bytes held for replicas that lag beyond it are |
 | Automatic failover (Sentinel, `FAILOVER`) | yes | no | |
-| Cluster mode | yes | no | `CLUSTER` replies "cluster support disabled", as a standalone Redis does |
+| Cluster mode | yes | no | `CLUSTER` and `TRIMSLOTS` reply "cluster support disabled", as a standalone Redis does; `ASKING` and `RESTORE-ASKING` behave as there |
 | Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
 | `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked on the server cron, so the interval depends on `hz`: 100 ms at the default `hz 10` (never more than 100 ms apart at `hz` 10 or more), `1/hz` seconds below that. A stalled replica can pass its limit by up to the stream rate times that interval |
-| ACL users and permissions | yes | no | Only the `default` user; `ACL SETUSER` replies with an error |
+| ACL users and permissions | yes | yes | Users, selectors, command, key (`%R~`, `%W~`) and channel permissions, `ACL LOG`, `ACL DRYRUN`, the aclfile and `user` lines; differences are in the [security guide](guides/05-security.md#8-known-differences-from-redis) |
 | Protected mode, protected configs, `enable-debug-command` | yes | yes | Same defaults as Redis |
 | TLS | yes | no | Use a TLS-terminating proxy or a private network |
 | Unix socket | yes | yes | |
@@ -72,21 +74,26 @@ by one, and running the comparison tests.
   with TLS.
 - New directives with no Redis counterpart: `requirepass-file`,
   `masterauth-file`, `allow-no-auth`, `auth-throttle`.
+- ACL users differ from Redis in a few places, all listed in the
+  [security guide](guides/05-security.md#8-known-differences-from-redis):
+  among them, Bloom filter commands ask for read and write access to their
+  key where RedisBloom asks for none, a command whose arguments do not fit
+  its key specs (`PFMERGE dest` alone) still has its keys checked, and
+  `ACL SAVE` and `CONFIG REWRITE` never write a password from the
+  environment, a secret file or generation.
 
 ## Commands Redis has and DistCache lacks
 
-Core commands (12):
+Core commands (1):
 
 | Command | What it is |
 |---|---|
-| `MSETEX`, `DELEX`, `DIGEST` | Redis 8.4 string additions. The `SET` options `IFEQ`, `IFNE`, `IFDEQ` and `IFDNE` are missing too. |
-| `XACKDEL`, `XDELEX` | Redis 8.2 stream additions |
 | `FAILOVER` | Coordinated primary/replica switch |
-| `MIGRATE` | Move keys to another server |
-| `ASKING`, `RESTORE-ASKING`, `TRIMSLOTS` | Cluster only |
-| `PFDEBUG`, `PFSELFTEST` | HyperLogLog internals |
 
-Module commands (154):
+`ASKING`, `RESTORE-ASKING` and `TRIMSLOTS` exist only for clients that send
+them: without cluster mode they behave as in a standalone Redis.
+
+Module commands (143):
 
 | Family | Commands |
 |---|---:|
@@ -96,7 +103,6 @@ Module commands (154):
 | Cuckoo filter (`CF.*`) | 14 |
 | t-digest (`TDIGEST.*`) | 14 |
 | Vector sets (`VADD`, `VSIM`, …) | 13 |
-| Bloom filter (`BF.*`) | 11 |
 | Top-K (`TOPK.*`) | 7 |
 | Count-min sketch (`CMS.*`) | 6 |
 
@@ -104,8 +110,6 @@ Subcommands that reply with an error:
 
 | Command | Missing subcommands |
 |---|---|
-| `ACL` | `SETUSER`, `DELUSER`, `DRYRUN`, `GENPASS`, `LOAD`, `SAVE` (the read-only ones work) |
-| `CLIENT` | `CACHING`, and `TRACKING ON` |
 | `CLUSTER` | all, as in a standalone Redis |
 | `SCRIPT` | `DEBUG` |
 | `MODULE` | `LOAD`, `LOADEX` |
@@ -117,6 +121,24 @@ Subcommands that reply with an error:
   `ZDIFFSTORE` and the sharded pub/sub commands (0,0,0 instead of 1,1,1).
   This affects only clients that route by `COMMAND` output; locking is correct.
 - `COMMAND DOCS` returns a summary line and a link, without argument syntax.
+- `SET` with `IFEQ`, `IFNE`, `IFDEQ` or `IFDNE` and no expiry propagates to
+  replicas and the AOF as a plain `SET key value`, and an unconditional
+  `DELEX` as `DEL`; Redis propagates the command as given. The data is the
+  same.
+- `XADD` and `XTRIM` with `ACKED` and an exact `MAXLEN`: Redis stops after
+  the listpack node in which the length limit falls, even when entries still
+  referenced by a group kept the stream longer. DistCache has no such nodes
+  and keeps deleting unreferenced entries until the length is reached, so
+  the two differ when that node holds referenced entries.
+- `XADD` and `XTRIM` reject a repeated `MAXLEN` or `MINID`, as Redis 8.4
+  does. DistCache used to accept it and keep the last one.
+- An `XACKDEL` that only acknowledges entries (deleting none) still counts
+  as a change of the stream for `WATCH`, so it aborts a transaction that
+  watches the key; Redis does not.
+- A `BF.*` write that fails after opening its key (on a key of another
+  type, for example) leaves `WATCH` alone. Redis marks a key modified
+  whenever a module closes it after opening it for writing, so in Redis such
+  a call aborts transactions that watch the key.
 - `INFO` has 12 of Redis's sections and 94 of its 240 fields. `Latencystats`,
   `Threads` and `Keysizes` are missing. It adds Go runtime fields
   (`goroutines`, `go_heap_alloc`, …) and `shards`.

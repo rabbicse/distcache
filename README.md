@@ -237,12 +237,13 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Persistence: snapshots (SAVE/BGSAVE) and AOF | Implemented, own format (not RDB) |
 | Replication with partial resync, WAIT, WAITAOF | Implemented |
 | Protected mode, protected configs, `enable-debug-command`, limits before `AUTH` | Implemented, with Redis's defaults |
-| ACL | Partial: one `default` user backed by `requirepass` |
+| ACL users (commands, keys, channels, selectors, `ACL LOG`, aclfile) | Implemented |
+| Client-side caching (`CLIENT TRACKING`), `MIGRATE` between DistCache servers | Implemented |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
 | Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, monitor)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
-| Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Planned; HGETDEL/HGETEX/HSETEX exist |
+| Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Bloom filters (`BF.*`) implemented; the others planned |
 | Cluster mode, FAILOVER, TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
@@ -355,7 +356,7 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 1. Test harness, baseline and README (done)
 2. Single-node throughput (first round done; next: the AOF's global mutex and allocations in the protocol reader)
 3. Redis Cluster-compatible cluster mode
-4. Hardening: protected mode, protected configs and the DEBUG gate are done; ACL users, automatic AOF rewrite, TLS and FAILOVER are planned
+4. Hardening: protected mode, protected configs, the DEBUG gate and ACL users are done; automatic AOF rewrite, TLS and FAILOVER are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
 7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages and the Monitor page done; console guide and demo recording done; later project (public demo mode) next
