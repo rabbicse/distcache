@@ -533,7 +533,10 @@ func (db *DB) Lookup(key string) *Entry {
 	if db.IsExpired(e) {
 		if db.Write && !db.ReplicaMode {
 			db.Delete(key)
-			if db.OnExpire != nil {
+			// An expiry the undo log will take back (a TTL the rolled-back
+			// session itself set) is not a real one: it is neither announced
+			// nor propagated, and the rollback restores the key.
+			if db.OnExpire != nil && !db.KS.undoMadeExpiry(db.Idx, key, db.Now) {
 				db.OnExpire(db.Idx, key)
 			}
 		}

@@ -91,3 +91,34 @@ func (ks *Keyspace) logSwap(a, b int) {
 	}
 	ks.undo.stages = append(ks.undo.stages, st)
 }
+
+// undoMadeExpiry reports whether key of database idx, found expired now, is
+// one the undo log will restore to a state that was not expired: its TTL, or
+// the key itself, comes from the session being rolled back. A key already
+// expired before the session started (or never touched by it) expires for
+// real. The caller holds the key's shard lock.
+func (ks *Keyspace) undoMadeExpiry(idx int, key string, now int64) bool {
+	if ks.undo == nil {
+		return false
+	}
+	live := func(prior *Entry) bool { return prior == nil || prior.ExpireAt == 0 || prior.ExpireAt > now }
+	si := ks.ShardOf(key)
+	if prior, ok := ks.shards[si].overlay[idx][key]; ok {
+		return live(prior)
+	}
+	// Before a SWAPDB the key sat in the other database of the pair.
+	d := idx
+	for i := len(ks.undo.stages) - 1; i >= 0; i-- {
+		st := ks.undo.stages[i]
+		switch d {
+		case st.a:
+			d = st.b
+		case st.b:
+			d = st.a
+		}
+		if prior, ok := st.overlays[si][d][key]; ok {
+			return live(prior)
+		}
+	}
+	return false
+}
