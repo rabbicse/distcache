@@ -63,7 +63,7 @@ func init() {
 			demoExample("Create a group that starts at the beginning", true, strs("$s"), streamSetup, "XGROUP CREATE $s workers 0"),
 			demoExample("Add a consumer to a group", true, strs("$s"), append(append([]string{}, streamSetup...), "XGROUP CREATE $s workers 0"), "XGROUP CREATECONSUMER $s workers bob"),
 			demoExample("Destroy a group", true, strs("$s"), append(append([]string{}, streamSetup...), "XGROUP CREATE $s workers 0"), "XGROUP DESTROY $s workers")),
-		demoEntry("XREADGROUP", stream, "Read entries as a consumer of a group; they stay pending until acknowledged", "XREADGROUP GROUP group consumer [COUNT count] [BLOCK milliseconds] [NOACK] STREAMS key [key ...] id [id ...]",
+		demoEntry("XREADGROUP", stream, "Read entries as a consumer of a group; they stay pending until acknowledged", "XREADGROUP GROUP group consumer [COUNT count] [BLOCK milliseconds] [CLAIM min-idle-time] [NOACK] STREAMS key [key ...] id [id ...]",
 			demoExample("Alice reads two new entries", true, strs("$s"), append(append([]string{}, streamSetup...), "XGROUP CREATE $s workers 0"), "XREADGROUP GROUP workers alice COUNT 2 STREAMS $s >"),
 			demoExample("BLOCK waits for data; here it is already there", true, strs("$s"), append(append([]string{}, streamSetup...), "XGROUP CREATE $s workers 0"), "XREADGROUP GROUP workers alice BLOCK 100 STREAMS $s >")),
 		demoEntry("XACK", stream, "Acknowledge entries so they leave the pending list", "XACK key group id [id ...]",

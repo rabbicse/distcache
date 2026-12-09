@@ -219,6 +219,7 @@ type Ctx struct {
 	blocked         bool
 	blockKeys       []string
 	blockTimeout    int64 // ms, 0 = forever
+	blockWakeMs     int64 // unix ms to re-run the command at without a write, 0 = never
 	timeoutReply    func(w *resp.Writer)
 	blockState      any
 	blockDeadlineMs int64

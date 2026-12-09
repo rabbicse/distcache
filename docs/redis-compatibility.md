@@ -24,7 +24,7 @@ by one, and running the comparison tests.
 |---|---|---|---|
 | Strings, lists, hashes, sets, sorted sets | yes | yes | |
 | Hash field expiry (`HEXPIRE`, `HGETEX`, `HSETEX`, …) | yes | yes | |
-| Streams and consumer groups | yes | yes | Including `XACKDEL`, `XDELEX` and the `KEEPREF`, `DELREF` and `ACKED` options of `XADD` and `XTRIM`; `XREADGROUP CLAIM` is missing |
+| Streams and consumer groups | yes | yes | Including `XACKDEL`, `XDELEX` and the `KEEPREF`, `DELREF` and `ACKED` options of `XADD` and `XTRIM`, and the `CLAIM` option of `XREADGROUP` |
 | Bitmaps, HyperLogLog, geospatial | yes | yes | |
 | Bloom filters (`BF.*`) | yes | yes | All 11 commands, reported as the `bf` module (`MODULE LIST`, `COMMAND`, the `@bloom` ACL category) |
 | JSON, search and vectors, time series, cuckoo/top-k/t-digest/count-min, vector sets | yes | no | 143 commands |

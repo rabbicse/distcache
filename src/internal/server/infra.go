@@ -164,13 +164,25 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 		defer t.Stop()
 		timer = t.C
 	}
+	// A blocked XREADGROUP CLAIM wakes at the time a pending entry becomes
+	// claimable, with no write to the key.
+	var wake <-chan time.Time
+	if ctx.blockWakeMs > 0 {
+		d := time.Duration(ctx.blockWakeMs-ctx.server.Now().UnixMilli()) * time.Millisecond
+		if d < time.Millisecond {
+			d = time.Millisecond
+		}
+		t := time.NewTimer(d)
+		defer t.Stop()
+		wake = t.C
+	}
 	// Flush pending replies so pipelined clients see earlier results.
 	_ = c.flush()
 	// Detect client disconnects while blocked, so a disconnected client
 	// never pops data it can no longer receive.
 	closed, stopWatch := s.watchDisconnect(c)
 	defer stopWatch()
-	outcome := s.selectBlocked(c, w, timer, closed)
+	outcome := s.selectBlocked(c, w, timer, wake, closed)
 	if outcome == blockWoken && s.execStopped.Load() {
 		return blockClosed
 	}
@@ -224,9 +236,11 @@ func (s *Server) watchDisconnect(c *Client) (closed <-chan struct{}, stop func()
 }
 
 // selectBlocked waits for the first event that ends a block.
-func (s *Server) selectBlocked(c *Client, w *waiter, timer <-chan time.Time, closed <-chan struct{}) int {
+func (s *Server) selectBlocked(c *Client, w *waiter, timer, wake <-chan time.Time, closed <-chan struct{}) int {
 	select {
 	case <-w.ch:
+		return blockWoken
+	case <-wake: // a nil channel never fires
 		return blockWoken
 	case <-timer:
 		return blockTimeout
@@ -245,6 +259,7 @@ func (c *Ctx) Block(keys []string, deadline int64, timeoutReply func(w *resp.Wri
 	c.blocked = true
 	c.blockKeys = keys
 	c.blockTimeout = deadline
+	c.blockWakeMs = 0
 	c.timeoutReply = timeoutReply
 }
 
