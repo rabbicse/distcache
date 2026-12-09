@@ -169,7 +169,7 @@ func writeModule(e *Encoder, v ModuleValue) {
 		e.err = err
 	}
 	if e.err == nil && e.n-start != n {
-		e.err = fmt.Errorf("snapshot: module value %s wrote %d bytes, declared %d", v.ModuleType().Name, e.n-start, n)
+		e.err = fmt.Errorf("module value %s wrote %d bytes, declared %d", v.ModuleType().Name, e.n-start, n)
 	}
 }
 
@@ -298,11 +298,12 @@ func EncodeValueTo(w io.Writer, v any) error {
 	return e.err
 }
 
-// DumpSize returns len(EncodeValue(v)) without building the payload.
-func DumpSize(v any) int64 {
+// DumpSize returns len(EncodeValue(v)) without building the payload, or the
+// error that encoding v fails with.
+func DumpSize(v any) (int64, error) {
 	var c countWriter
-	_ = EncodeValueTo(&c, v)
-	return c.n
+	err := EncodeValueTo(&c, v)
+	return c.n, err
 }
 
 // DecodeValue parses a DUMP payload. It returns ErrBadSnapshot when the

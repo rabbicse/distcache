@@ -59,6 +59,12 @@ func TestDumpOfUnencodableModuleValueIsAnError(t *testing.T) {
 	if got := c.DoS("DEBUG", "DIGEST"); !strings.HasPrefix(got, "-") {
 		t.Fatalf("DEBUG DIGEST replied %q, want an error", got)
 	}
+	if got := c.DoS("DEBUG", "OBJECT", "k"); !strings.HasPrefix(got, "-") {
+		t.Fatalf("DEBUG OBJECT replied %q, want an error", got)
+	}
+	if strings.Contains(got, "snapshot") {
+		t.Fatalf("DUMP error mentions a snapshot: %s", got)
+	}
 }
 
 func TestMigrateOfUnencodableModuleValueIsAnError(t *testing.T) {

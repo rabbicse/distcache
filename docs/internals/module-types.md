@@ -96,8 +96,8 @@ The `ModuleValue` contract (see `src/internal/storage/module.go`):
   `storage.SizedModuleValue.EncodedSize`. The snapshot frame is
   `length:uvarint` then the bytes, so without it the encoder makes one extra
   pass that counts. A `WriteEncoded` that writes a different number of bytes
-  than `EncodedSize` says fails the snapshot, DUMP, MIGRATE and DEBUG DIGEST with
-an error; no truncated payload is ever returned.
+  than `EncodedSize` says fails the snapshot, DUMP, MIGRATE, DEBUG DIGEST and DEBUG OBJECT
+with an error; no truncated payload is ever returned.
 - **`Decode(r io.Reader, n int64)`** reads input that may come from an
   untrusted RESTORE. `r` yields exactly `n` bytes, and the decoder must
   consume all of them. Read straight into the value's own buffers

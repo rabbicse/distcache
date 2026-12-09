@@ -920,16 +920,24 @@ func cmdDebug(c *Ctx) {
 			return
 		}
 		var out string
+		var encErr error
 		found := false
 		c.withKeys([]string{c.Arg(2)}, false, func() {
 			db := c.server.newDB(c.client, false, c.DB.Now)
 			db.NoTouch = true
 			if e := db.Lookup(c.Arg(2)); e != nil {
 				found = true
-				out = fmt.Sprintf("Value at:0x0 refcount:1 encoding:%s serializedlength:%d lru:%d lru_seconds_idle:%d",
-					c.server.objectEncoding(e.Value), storage.DumpSize(e.Value), e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
+				var n int64
+				if n, encErr = storage.DumpSize(e.Value); encErr == nil {
+					out = fmt.Sprintf("Value at:0x0 refcount:1 encoding:%s serializedlength:%d lru:%d lru_seconds_idle:%d",
+						c.server.objectEncoding(e.Value), n, e.LRU(), c.server.keyspace.Clock.Load()-e.LRU())
+				}
 			}
 		})
+		if encErr != nil {
+			c.Err("ERR DEBUG OBJECT failed: " + encErr.Error())
+			return
+		}
 		if !found {
 			c.Err(errNoSuchKey)
 			return
@@ -990,8 +998,8 @@ func (s *Server) digest() (string, error) {
 	s.keyspace.LockAll(false)
 	defer s.keyspace.UnlockAll(false)
 	empty := true
-	for i := 0; i < s.keyspace.NumShards(); i++ {
-		for d := 0; d < s.keyspace.NumDB; d++ {
+	for i := 0; i < s.keyspace.NumShards() && encErr == nil; i++ {
+		for d := 0; d < s.keyspace.NumDB && encErr == nil; d++ {
 			s.keyspace.ForEachInShard(i, d, func(k string, e *storage.Entry) bool {
 				empty = false
 				h, err := entryDigest(d, k, e)

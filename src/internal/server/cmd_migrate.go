@@ -497,6 +497,9 @@ func cmdMigrate(c *Ctx) {
 			var berr error
 			keys, restores, berr = migrateRestores(keys, c.NowMs(), replace)
 			if berr != nil {
+				// Nothing was sent, so the connection is still good.
+				cache.put(conn)
+				conn = nil
 				c.Err("ERR MIGRATE failed: " + berr.Error())
 				return
 			}

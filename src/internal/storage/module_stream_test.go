@@ -116,7 +116,7 @@ func TestEncodeValueToMatchesEncodeValue(t *testing.T) {
 	if err := EncodeValueTo(&b, v); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(b.Bytes(), EncodeValue(v)) || DumpSize(v) != int64(b.Len()) {
+	if n, err := DumpSize(v); err != nil || !bytes.Equal(b.Bytes(), EncodeValue(v)) || n != int64(b.Len()) {
 		t.Fatal("EncodeValueTo, EncodeValue and DumpSize disagree")
 	}
 }
