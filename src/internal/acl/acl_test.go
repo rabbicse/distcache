@@ -371,6 +371,22 @@ func TestParseUsers(t *testing.T) {
 	}
 }
 
+// TestParseUsersRedactsRules checks that an aclfile error quotes a rule
+// only when it cannot hold a secret, also for a selector whose own quotes
+// would end a quoted rule early.
+func TestParseUsersRedactsRules(t *testing.T) {
+	env := testEnv(t)
+	for _, data := range []string{
+		"user a on (~'a' +nosuchcmd >topsecret)\n",
+		"user a on (+nosuchcmd >topsecret)\n",
+	} {
+		_, err := ParseUsers(env, "users.acl", data)
+		if err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "'(redacted)'") {
+			t.Errorf("%q: %v", data, err)
+		}
+	}
+}
+
 func TestLog(t *testing.T) {
 	var l Log
 	l.Add(DeniedCmd, CtxToplevel, "get", "u", "id=1", 1000, 10)

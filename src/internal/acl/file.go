@@ -52,7 +52,9 @@ func ParseUsers(env Env, name, data string) ([]*User, error) {
 			if err := u.apply(env, a); err != nil {
 				switch {
 				case errors.Is(err, ErrUnknownCommand):
-					fmt.Fprintf(&errs, "%s:%d: Error in applying operation '%s': %v. ", name, ln, a, err)
+					// SafeRule: the rule may hold a password, and a
+					// selector's own quotes would fool a later rewrite.
+					fmt.Fprintf(&errs, "%s:%d: Error in applying operation '%s': %v. ", name, ln, SafeRule(a), err)
 				case !syntaxErr:
 					fmt.Fprintf(&errs, "%s:%d: %v. ", name, ln, err)
 					syntaxErr = true
