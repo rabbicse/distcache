@@ -1,8 +1,8 @@
 // Hooks that run a Server as an in-process mirror of another server: a
 // program that follows a master like a replica (distcache-sync) loads the
 // full sync with LoadMirror, applies the command stream with ApplyReplicated
-// and reads the data back through NewSession. distcache-server never calls
-// any of this.
+// and reads the data back through NewReadSession. distcache-server never
+// calls any of this.
 
 package server
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
 // mirrorLink is a mirror's side of its master link.
@@ -34,21 +35,65 @@ var mirrorLinks sync.Map
 
 // NewMirror returns a server that mirrors a master's data. It is New without
 // Start: nothing listens, no background work runs and nothing is persisted,
-// so it needs no Shutdown. It is a replica, so sessions can only read, and
-// its clock stands still, so it never expires keys itself (TTL replies are
-// therefore meaningless on it).
+// so it needs no Shutdown.
 //
-// cfg.Databases must be at least the master's: LoadMirror skips keys of
-// databases the mirror does not have.
+// It is a replica, and expires data as one does. A key past its expiry stays
+// until the master's stream deletes it. A hash field past its expiry is gone
+// by the mirror's own clock, because the master never sends its removal.
+//
+// Read it with NewReadSession: a session from NewSession cannot write
+// either, but it does not see keys past their expiry.
+//
+// cfg.Databases must be at least the master's, or LoadMirror fails.
 func NewMirror(cfg *config.Config, log *slog.Logger) *Server {
 	s := New(cfg, log)
-	// No expiry time lies before the Unix epoch, so with the clock stopped
-	// there nothing is ever found expired: keys and hash fields go only when
-	// the master's stream deletes them.
-	s.SetClock(func() time.Time { return time.UnixMilli(0) })
 	s.replication.replicaMode.Store(true)
 	mirrorLinks.Store(s, &mirrorLink{client: s.newMirrorClient()})
 	return s
+}
+
+// MirrorSession is an in-process client that reads a mirror's data as its
+// master link sees it: keys past their expiry that the master has not deleted
+// yet are still there. Like Session, it is not safe for concurrent use.
+type MirrorSession struct {
+	ss *Session
+}
+
+// NewReadSession returns a read-only session on database 0 of a server made
+// by NewMirror. Call Close when done.
+func (s *Server) NewReadSession() *MirrorSession {
+	ss := s.NewSession()
+	// The flag makes reads ignore key expiry. It also lifts the replica's
+	// refusal of writes, so Exec refuses them itself.
+	ss.c.isMaster = true
+	return &MirrorSession{ss: ss}
+}
+
+// Exec runs one command and returns its reply, as Session.Exec does. Only
+// SELECT and read-only commands run; anything else, scripts included, gets a
+// READONLY error reply.
+func (m *MirrorSession) Exec(args ...string) (resp.Value, error) {
+	if len(args) > 0 && !mirrorReadable(m.ss.s.lookupCommand([]byte(args[0]))) {
+		return resp.Value{Type: '-', Str: []byte(errReadonly)}, nil
+	}
+	return m.ss.Exec(args...)
+}
+
+// Close releases the session. It is idempotent.
+func (m *MirrorSession) Close() { m.ss.Close() }
+
+// mirrorReadable reports whether a MirrorSession may run cmd, which is nil
+// for an unknown command. PFCOUNT is refused for its may-replicate flag: on a
+// master link it stores its cached count in the key. Scripts are refused
+// because the commands they call would run as the master's.
+func mirrorReadable(cmd *Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if cmd.Name == "select" {
+		return true
+	}
+	return cmd.Has(FlagReadonly) && !cmd.Has(FlagWrite|FlagMayReplicate) && cmd.Group != "scripting"
 }
 
 // newMirrorClient returns a client that runs commands as the master link
@@ -75,8 +120,9 @@ func (s *Server) mirrorLink() (*mirrorLink, error) {
 
 // LoadMirror replaces the mirror's data with the snapshot in r, the payload
 // of a full sync, and starts the command stream afresh: database 0, no open
-// transaction. It reads no further than the end of the snapshot from r. On
-// an error the mirror is left empty. Sessions may read while it runs; they
+// transaction. It reads no further than the end of the snapshot from r. A key
+// in a database the mirror does not have is an error. On an error the mirror
+// is left empty. Sessions may read while it runs; they
 // wait until the load is done.
 func (s *Server) LoadMirror(r *bufio.Reader) error {
 	l, err := s.mirrorLink()
@@ -97,12 +143,26 @@ func (s *Server) LoadMirror(r *bufio.Reader) error {
 		s.blocker.signalAll()
 	}()
 	s.keyspace.FlushAll()
-	if _, err := s.loadSnapshot(r); err != nil {
+	if err := s.loadMirrorSnapshot(r); err != nil {
 		s.keyspace.FlushAll()
 		s.resetModuleStates()
 		return fmt.Errorf("loading mirror snapshot: %w", err)
 	}
 	return nil
+}
+
+// loadMirrorSnapshot is loadSnapshot, except that a key in a database the
+// server does not have fails the load instead of being skipped. The caller
+// holds all shard locks.
+func (s *Server) loadMirrorSnapshot(r *bufio.Reader) error {
+	s.resetModuleStates()
+	return storage.DecodeWithAux(r, func(db int, key string, v any, exp int64) error {
+		if db < 0 || db >= s.keyspace.NumDB {
+			return fmt.Errorf("the snapshot has a key in database %d, the mirror has %d databases", db, s.keyspace.NumDB)
+		}
+		s.loadKey(db, key, v, exp)
+		return nil
+	}, s.loadAux)
 }
 
 // ApplyReplicated runs one command of the master's stream as the master link
