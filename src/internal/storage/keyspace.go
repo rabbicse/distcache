@@ -602,7 +602,8 @@ func (db *DB) SetValue(key string, v any, keepTTL bool) *Entry {
 // when keepTTL is true. The keyspace ends up as after SetValue, without
 // allocating a new entry or writing the map slot, which is what an overwriting
 // SET spends most of its storage time on. Callers must not rely on e's old
-// value afterwards.
+// value afterwards, and must have called Preserve if a snapshot is active (as
+// runHandler does).
 func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	if !keepTTL && e.ExpireAt != 0 {
 		db.SetExpire(key, e, 0)

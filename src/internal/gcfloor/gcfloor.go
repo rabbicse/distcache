@@ -5,8 +5,10 @@
 // last collection. A server holding a few megabytes therefore collects dozens
 // of times a second under write load, at a visible cost in throughput. The
 // floor raises GOGC just far enough that the heap may reach a set size before
-// the next collection, and leaves it at the default 100 once the live heap is
-// half that size or more. The extra memory is thus bounded by the floor.
+// the next collection, and leaves it at the default 100 once that would take no
+// raise. The heap goal is thus bounded by the floor. The runtime scales the
+// goal with goroutine stacks and globals as well as the live heap, so a server
+// with thousands of connections gets a smaller raise, or none.
 package gcfloor
 
 import (
@@ -26,14 +28,16 @@ const (
 )
 
 // Percent returns the GOGC value under which a heap with live bytes
-// surviving may grow to about floor bytes before the next collection. It is
-// never below the default.
-func Percent(floor, live int64) int {
-	base := max(live, runtimeMinHeap)
-	if floor/2 <= base {
+// surviving may grow to about floor bytes before the next collection, given
+// roots bytes of goroutine stacks and globals. The runtime's goal is
+// live + (live+roots)*GOGC/100. The result is never below the default.
+func Percent(floor, live, roots int64) int {
+	headroom := floor - max(live, runtimeMinHeap)
+	scanned := max(live+roots, runtimeMinHeap)
+	if headroom <= scanned {
 		return defaultPercent
 	}
-	return int(min((floor-base)/(base/100), maxPercent))
+	return int(min(headroom/(scanned/100), maxPercent))
 }
 
 // sentinel is an object nothing refers to, so that its cleanup runs after the
@@ -73,9 +77,15 @@ func (w *watcher) adjust() {
 	if w.stopped {
 		return
 	}
-	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	sample := []metrics.Sample{
+		{Name: "/gc/heap/live:bytes"},
+		{Name: "/gc/scan/stack:bytes"},
+		{Name: "/gc/scan/globals:bytes"},
+	}
 	metrics.Read(sample)
-	if p := Percent(w.floor(), int64(sample[0].Value.Uint64())); p != w.percent {
+	live := int64(sample[0].Value.Uint64())
+	roots := int64(sample[1].Value.Uint64() + sample[2].Value.Uint64())
+	if p := Percent(w.floor(), live, roots); p != w.percent {
 		w.percent = p
 		debug.SetGCPercent(p)
 	}

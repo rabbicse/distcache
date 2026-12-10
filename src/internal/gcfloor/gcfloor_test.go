@@ -4,6 +4,7 @@ package gcfloor
 import (
 	"runtime"
 	"runtime/metrics"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,20 +16,24 @@ func TestPercent(t *testing.T) {
 		name        string
 		floor, live int64
 		want        int
+		roots       int64 // stacks and globals
 	}{
-		{"off", 0, 10 * mb, 100},
-		{"negative", -1, 10 * mb, 100},
-		{"empty heap", 64 * mb, 0, 1500},
-		{"below the runtime minimum", 64 * mb, 1 * mb, 1500},
-		{"small heap", 64 * mb, 16 * mb, 300},
-		{"half the floor", 64 * mb, 32 * mb, 100},
-		{"large heap", 64 * mb, 4096 * mb, 100},
-		{"floor under the default goal", 4 * mb, 0, 100},
-		{"huge floor is capped", 1 << 50, 0, maxPercent},
+		{"off", 0, 10 * mb, 100, 0},
+		{"negative", -1, 10 * mb, 100, 0},
+		{"empty heap", 64 * mb, 0, 1500, 0},
+		{"below the runtime minimum", 64 * mb, 1 * mb, 1500, 0},
+		{"small heap", 64 * mb, 16 * mb, 300, 0},
+		{"half the floor", 64 * mb, 32 * mb, 100, 0},
+		{"large heap", 64 * mb, 4096 * mb, 100, 0},
+		{"floor under the default goal", 4 * mb, 0, 100, 0},
+		{"huge floor is capped", 1 << 50, 0, maxPercent, 0},
+		// The runtime multiplies stacks and globals by GOGC too.
+		{"some stacks", 64 * mb, 8 * mb, 350, 8 * mb},
+		{"thousands of connections", 64 * mb, 5 * mb, 100, 133 * mb},
 	}
 	for _, tc := range cases {
-		if got := Percent(tc.floor, tc.live); got != tc.want {
-			t.Errorf("%s: Percent(%d, %d) = %d, want %d", tc.name, tc.floor, tc.live, got, tc.want)
+		if got := Percent(tc.floor, tc.live, tc.roots); got != tc.want {
+			t.Errorf("%s: Percent(%d, %d, %d) = %d, want %d", tc.name, tc.floor, tc.live, tc.roots, got, tc.want)
 		}
 	}
 }
@@ -51,6 +56,53 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		runtime.GC()
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// TestGoalStaysNearTheFloorWithManyGoroutines checks the memory bound with a
+// large amount of stack, which the runtime's heap goal grows with as well.
+func TestGoalStaysNearTheFloorWithManyGoroutines(t *testing.T) {
+	release := make(chan struct{})
+	var ready sync.WaitGroup
+	for range 2000 {
+		ready.Add(1)
+		go func() {
+			deepen(40, &ready, release)
+		}()
+	}
+	ready.Wait()
+	defer close(release)
+
+	const floor = 64 << 20
+	stop := Start(func() int64 { return floor })
+	defer stop()
+	runtime.GC()
+	time.Sleep(20 * time.Millisecond)
+	runtime.GC()
+	time.Sleep(20 * time.Millisecond)
+	s := []metrics.Sample{{Name: "/gc/heap/goal:bytes"}, {Name: "/gc/scan/stack:bytes"}}
+	metrics.Read(s)
+	goal, stack := s[0].Value.Uint64(), s[1].Value.Uint64()
+	if stack < 4<<20 {
+		t.Skipf("only %d bytes of stack; not enough to show the effect", stack)
+	}
+	// At the default GOGC the goal may exceed the floor by the stacks alone.
+	if limit := uint64(floor) + stack + 16<<20; goal > limit {
+		t.Fatalf("heap goal %d MB with %d MB of stack, want at most %d MB", goal>>20, stack>>20, limit>>20)
+	}
+}
+
+// deepen grows the goroutine's stack by n frames, then waits for release.
+//
+//go:noinline
+func deepen(n int, ready *sync.WaitGroup, release <-chan struct{}) byte {
+	var pad [512]byte
+	pad[n%len(pad)] = byte(n)
+	if n > 0 {
+		return deepen(n-1, ready, release) + pad[0]
+	}
+	ready.Done()
+	<-release
+	return pad[0]
 }
 
 // TestStartFollowsTheHeap checks that the setting is raised while the heap is
