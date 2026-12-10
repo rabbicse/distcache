@@ -131,6 +131,9 @@ type Command struct {
 	// caching table: EVAL_RO, EVALSHA_RO and FCALL_RO, whose commands are
 	// remembered instead, as in Redis.
 	noTrack bool
+	// batch marks a command whose pipelined repeats may run as one batch
+	// (batch.go).
+	batch bool
 	// trackWrites says which of a write's keys it changes, for client-side
 	// caching invalidation: all of them, or only its destination.
 	trackWrites uint8
@@ -239,6 +242,9 @@ type Ctx struct {
 	// other clients' commands, which are not this one's time. Zero means
 	// call measures the duration itself when the command returns.
 	ranFor time.Duration
+	// follow holds the pipelined repeats of this command that run with it
+	// under one lock acquisition (batch.go).
+	follow [][][]byte
 
 	// Storage for values every command needs, kept inside the context so a
 	// command costs one allocation for all of them: the database handle DB

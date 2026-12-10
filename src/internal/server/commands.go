@@ -322,6 +322,9 @@ func (s *Server) registerCommands() {
 	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "debug", "help"}
 	s.commands["function"].Subs = []string{"load", "list", "delete", "flush", "dump", "restore", "stats", "kill", "help"}
 	s.commands["acl"].Subs = []string{"cat", "deluser", "dryrun", "genpass", "getuser", "help", "list", "load", "log", "save", "setuser", "users", "whoami"}
+	for _, name := range batchableCommands {
+		s.commands[name].batch = true
+	}
 	s.buildACL(specs)
 }
 

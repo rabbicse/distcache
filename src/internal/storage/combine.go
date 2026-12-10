@@ -28,11 +28,13 @@ import "time"
 // keeps losing for a millisecond puts the mutex in starvation mode, which
 // hands it the lock next; a waiting reader is let in at the next release.
 
-// Op is a command that runs while its shard's write lock is held.
+// Op is a command, or a short run of them, that runs while its shard's write
+// lock is held.
 type Op interface {
-	// RunLocked runs the command. The shard's write lock is held, possibly
-	// by another goroutine than the one that submitted it.
-	RunLocked()
+	// RunLocked runs the commands and returns how many it ran. The shard's
+	// write lock is held, possibly by another goroutine than the one that
+	// submitted it.
+	RunLocked() int
 }
 
 // combineMax is how many commands a combiner runs before it hands its role
@@ -151,8 +153,7 @@ func (sh *Shard) combine(self, list *Request) {
 				r.wake <- wakeCombine
 				return
 			}
-			runOp(r)
-			ran++
+			ran += runOp(r)
 			if r != self {
 				r.wake <- wakeDone
 			}
@@ -169,13 +170,15 @@ func (sh *Shard) combine(self, list *Request) {
 	}
 }
 
-// runOp runs r's op, keeping a panic for the submitting goroutine so the
-// combiner goes on and the lock is released.
-func runOp(r *Request) {
+// runOp runs r's op and returns the number of commands it ran, keeping a
+// panic for the submitting goroutine so the combiner goes on and the lock is
+// released.
+func runOp(r *Request) (ran int) {
 	defer func() {
 		if p := recover(); p != nil {
 			r.panicked = p
+			ran = 1
 		}
 	}()
-	r.op.RunLocked()
+	return r.op.RunLocked()
 }

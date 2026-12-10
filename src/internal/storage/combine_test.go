@@ -16,9 +16,10 @@ type countOp struct {
 }
 
 // RunLocked implements Op.
-func (o *countOp) RunLocked() {
+func (o *countOp) RunLocked() int {
 	*o.n++
 	*o.ran = true
+	return 1
 }
 
 // TestCombine_ManyGoroutinesOneShard hammers one shard from many goroutines,
@@ -90,7 +91,7 @@ func TestCombine_MixedWithPlainLocks(t *testing.T) {
 type panicOp struct{}
 
 // RunLocked implements Op.
-func (panicOp) RunLocked() { panic("boom") }
+func (panicOp) RunLocked() int { panic("boom") }
 
 // waitQueued waits until n requests sit on shard sh's combining stack.
 func waitQueued(t *testing.T, sh *Shard, n int) {

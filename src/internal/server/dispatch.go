@@ -351,8 +351,22 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			if c.combineReq == nil {
 				c.combineReq = storage.NewRequest()
 			}
+			var follow [][][]byte
+			if cmd.batch && c.reader != nil && c.reader.Buffered() > 0 {
+				follow = s.gatherBatch(c, cmd, args, w)
+				for range follow {
+					s.keyspace.CountOps(idx)
+				}
+				ctx.follow = follow
+			}
 			s.keyspace.Combine(idx[0], c.combineReq, ctx)
 			combined = true
+			if len(follow) > 0 {
+				// ctx now describes the batch's last command, which the rest
+				// of this call accounts for.
+				args = ctx.Args
+				clear(follow) // do not keep the arguments alive
+			}
 		} else if lockAll {
 			s.keyspace.LockAll(lockWrite)
 			ctx.allLocks = true
@@ -992,9 +1006,15 @@ func (c *Ctx) withKeys(keys []string, write bool, fn func()) {
 
 // RunLocked runs a command whose single shard's write lock is held, for
 // storage.Keyspace.Combine: the handler, then its propagation while the lock
-// is still held.
-func (ctx *Ctx) RunLocked() {
+// is still held, then the same for the rest of its pipeline batch. It returns
+// the number of commands run.
+func (ctx *Ctx) RunLocked() int {
 	ctx.server.runHandler(ctx)
 	ctx.server.flushUnit(ctx)
+	n := 1
+	if len(ctx.follow) > 0 {
+		n = ctx.runBatch(ctx.follow)
+	}
 	ctx.ranFor = time.Since(ctx.start)
+	return n
 }

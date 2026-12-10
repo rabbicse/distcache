@@ -115,6 +115,8 @@ type Client struct {
 	// combineReq carries this client's commands through a busy shard's
 	// combining stack (storage.Keyspace.Combine); created on first use.
 	combineReq *storage.Request
+	// follow is the reused buffer of a pipeline batch's commands (batch.go).
+	follow [][][]byte
 
 	// out counts push messages queued and not yet written; see obuf.go.
 	out outputMeter
