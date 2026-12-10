@@ -273,3 +273,30 @@ func TestDumpValue_RoundTripAndRejects(t *testing.T) {
 		})
 	}
 }
+
+// ScanAux reports the records ahead of the first key and decodes no key.
+func TestCodec_ScanAux(t *testing.T) {
+	var buf bytes.Buffer
+	enc := NewEncoder(&buf)
+	enc.WriteAux("a", []byte("1"))
+	enc.WriteAux("b", []byte("2"))
+	enc.WriteEntry(3, "k", &Entry{Value: []byte("v")})
+	enc.WriteAux("late", nil)
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	err := ScanAux(bufio.NewReader(&buf), func(name string, data []byte) error {
+		got = append(got, name+"="+string(data))
+		return nil
+	})
+	if err != nil || !slices.Equal(got, []string{"a=1", "b=2"}) {
+		t.Fatalf("ScanAux = %v, %v", got, err)
+	}
+	boom := errors.New("boom")
+	data := encodeAll(t, buildAllTypes())
+	err = ScanAux(bufio.NewReader(bytes.NewReader(data)), func(string, []byte) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("callback error: got %v, want boom", err)
+	}
+}

@@ -36,6 +36,7 @@
 package server
 
 import (
+	"bufio"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -256,19 +257,43 @@ func (s *Server) loadAux(name string, data []byte) error {
 	return nil
 }
 
-// loadModuleAux hands data to the persisted state called name. It is an
-// error when the server has none, as Redis's "The RDB file contains AUX
-// module data I can't load" (rdb.c).
+// loadModuleAux hands data to the persisted state called name.
 func (s *Server) loadModuleAux(name string, data []byte) error {
+	a, err := s.moduleAuxStateOf(name)
+	if err != nil {
+		return err
+	}
+	if err := a.LoadAux(data); err != nil {
+		return fmt.Errorf("loading the state of module %s: %w", name, err)
+	}
+	return nil
+}
+
+// moduleAuxStateOf returns the persisted state called name. It is an error
+// when the server has none, as Redis's "The RDB file contains AUX module data
+// I can't load" (rdb.c).
+func (s *Server) moduleAuxStateOf(name string) (moduleAuxState, error) {
 	for _, m := range s.moduleStates {
 		if a, ok := m.state.(moduleAuxState); ok && m.name == name {
-			if err := a.LoadAux(data); err != nil {
-				return fmt.Errorf("loading the state of module %s: %w", name, err)
-			}
-			return nil
+			return a, nil
 		}
 	}
-	return fmt.Errorf("the data holds module state this server cannot load: no matching module '%s'", name)
+	return nil, fmt.Errorf("the data holds module state this server cannot load: no matching module '%s'", name)
+}
+
+// checkModuleAux reads the records ahead of the keys of the snapshot in r and
+// returns an error when one belongs to a module the server does not have, so
+// that a load can be refused while the dataset it would replace is intact.
+// Any other fault of the snapshot is left for the load to report.
+func (s *Server) checkModuleAux(r *bufio.Reader) error {
+	var refused error
+	_ = storage.ScanAux(r, func(name string, _ []byte) error { // other errors: see above
+		if mod, ok := strings.CutPrefix(name, auxModulePrefix); ok {
+			_, refused = s.moduleAuxStateOf(mod)
+		}
+		return refused
+	})
+	return refused
 }
 
 // resetModuleStates empties every module state before a load.

@@ -4,7 +4,10 @@
 package server_test
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -200,18 +203,46 @@ func TestModuleAuxUnknownModuleAOFPreamble(t *testing.T) {
 	wantLoadRefused(t, dir, aof)
 }
 
-// A replica without the module fails the full sync and stays empty.
+// A replica without the module refuses the full sync before it touches its
+// own data, so neither the dataset nor the saved dump is lost.
 func TestModuleAuxUnknownModuleReplica(t *testing.T) {
 	ms, _, mc := startFake(t, t.TempDir(), nil)
 	testutil.RunScript(t, mc, []testutil.Step{
 		testutil.S("+OK", "FAKE.CREATE", "a"),
-		testutil.S("+OK", "SET", "k", "v"),
+		testutil.S("+OK", "SET", "theirs", "v"),
 	})
-	logs, _, rc := startLoggedServer(t)
+	var logs testutil.LogBuffer
+	dir := t.TempDir()
+	inDir := func(c *config.Config) { c.Dir = dir }
+	rs, addr := testutil.StartServerOpts(t, testutil.Options{Log: logs.Logger(), Mutate: inDir})
+	rc := testutil.MustDial(t, addr)
+	own := []testutil.Step{
+		testutil.S(":2", "DBSIZE"),
+		testutil.S(`"1"`, "GET", "mine:1"),
+		testutil.S(`"2"`, "GET", "mine:2"),
+	}
+	testutil.RunScript(t, rc, []testutil.Step{
+		testutil.S("+OK", "MSET", "mine:1", "1", "mine:2", "2"),
+		testutil.S("+OK", "SAVE"),
+	})
+	dump := filepath.Join(dir, "dump.dcs")
+	saved, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
 	replicaOf(t, rc, ms.Addr())
 	waitFor(t, "the full sync to fail", func() bool { return strings.Contains(logs.String(), noModule) })
 	if got := rc.DoS("INFO", "replication"); !strings.Contains(got, "master_link_status:down") {
 		t.Errorf("replica link is not down: %s", got)
 	}
-	testutil.RunScript(t, rc, []testutil.Step{testutil.S(":0", "DBSIZE")})
+	testutil.RunScript(t, rc, own)
+	if now, err := os.ReadFile(dump); err != nil || !bytes.Equal(now, saved) {
+		t.Errorf("the dump changed: %d bytes, was %d (%v)", len(now), len(saved), err)
+	}
+	// Shutdown saves what is in memory, as SIGTERM does.
+	if err := rs.Shutdown(true); err != nil {
+		t.Fatal(err)
+	}
+	_, addr = testutil.StartServer(t, inDir)
+	testutil.RunScript(t, testutil.MustDial(t, addr), own)
 }
