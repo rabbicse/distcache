@@ -115,6 +115,7 @@ func TestACLMovableKeysCovered(t *testing.T) {
 		"restore-asking k 0 payload", "bf.add k i", "bf.madd k a b", "bf.insert k ITEMS a",
 		"bf.exists k i", "bf.mexists k a b", "bf.info k", "bf.card k", "bf.reserve k 0.1 10",
 		"bf.scandump k 0", "bf.loadchunk k 1 data", "bf.debug k",
+		"tdigest.merge d 2 a b", "tdigest.merge d 02 a b", "tdigest.merge d 1 a COMPRESSION 100 OVERRIDE",
 		"zunionstore d 2 a b", "zunionstore d 02 a b", "sintercard 2 a b", "eval s 2 a b", "eval s 02 a b",
 		"fcall f 2 a b", "lmpop 2 a b LEFT", "zmpop 2 a b MIN", "blmpop 0 2 a b LEFT", "bzmpop 0 2 a b MIN",
 		"xread STREAMS a b 0 0", "xreadgroup GROUP g c STREAMS a b 0 0", "georadius a 0 0 1 m STORE d",
@@ -149,6 +150,10 @@ func TestACLModuleCommandKeys(t *testing.T) {
 	s := New(config.Default(), nil)
 	for _, reg := range moduleRegs {
 		for _, mc := range reg.commands {
+			// Movable keys are covered by TestACLMovableKeysCovered.
+			if mc.Keys != nil {
+				continue
+			}
 			cmd := s.commands[mc.Name]
 			args := [][]byte{[]byte(mc.Name), []byte("k"), []byte("a"), []byte("b"), []byte("c")}
 			keys := cmd.acl.Keys(args, nil)
