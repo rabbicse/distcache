@@ -484,11 +484,12 @@ func TestBloom_CommandIntrospection(t *testing.T) {
 	if got := list("ACL", "CAT", "slow"); strings.Contains(got, "bf.") {
 		t.Errorf("module commands must not be implicitly @slow: %s", got)
 	}
-	mod := `*[*["name", "bf", "ver", :80400, "path", "/usr/local/lib/redis/modules/redisbloom.so", "args", *[]]]`
-	if got := c.DoS("MODULE", "LIST"); got != mod {
+	// Other implemented modules (vectorset) are listed too.
+	mod := `*["name", "bf", "ver", :80400, "path", "/usr/local/lib/redis/modules/redisbloom.so", "args", *[]]`
+	if got := c.DoS("MODULE", "LIST"); !strings.HasPrefix(got, "*["+mod) {
 		t.Errorf("MODULE LIST: %s", got)
 	}
-	if got := c.DoS("HELLO"); !strings.Contains(got, `"modules", `+mod) {
+	if got := c.DoS("HELLO"); !strings.Contains(got, `"modules", *[`+mod) {
 		t.Errorf("HELLO: %s", got)
 	}
 	if got := c.DoS("INFO", "modules"); !strings.Contains(got, "module:name=bf,ver=80400,api=1,filters=0,usedby=[],using=[],options=[handle-io-errors]") {

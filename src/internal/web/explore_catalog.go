@@ -64,7 +64,9 @@ type opEntry struct {
 }
 
 // opFamily is a catalogue family; Key equals the server command group name,
-// or for a module command its module ACL category (such as "bloom").
+// or for a module command its module ACL category (such as "bloom"). Vector
+// set commands have no ACL category in Redis, so their family is keyed by
+// the module name, "vectorset".
 type opFamily struct{ Key, Title string }
 
 // opFamilies lists the families in display order.
@@ -78,7 +80,8 @@ var opFamilies = []opFamily{
 	{"stream", "Streams"},
 	{"geo", "Geo"},
 	{"hyperloglog", "HyperLogLog"},
-	// Module data types, keyed by their module ACL category. Families
+	// Module data types, keyed by their module ACL category (vector sets,
+	// which have none, by their module name). Families
 	// without entries are hidden, so a type's family is listed here before
 	// its catalogue file exists.
 	{"bloom", "Bloom filters"},
