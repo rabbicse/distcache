@@ -21,14 +21,14 @@ Benchmark host: 4 cores, server and load tool on separate cores. Branch `perf/ho
 | `SET`, pipeline 16, 50 clients | 1230 | 1438 | 1.17x |
 | `ZADD`, one key, pipeline 16 | 306 | 395 | 1.29x |
 
-The newest code (`perf/hot-key-batch-tune`, a8ff74b) has not been through this benchmark yet.
+The newest code (a8ff74b, now on master) has not been through this benchmark yet.
 
 ## 0. Finish the paused work
 
 - [ ] Re-run the review of the batching fixes (`git diff 7d4efd1 a8ff74b`). It was stopped before reporting. Full race and e2e tests already pass on a8ff74b.
 - [ ] Run the final benchmark, with and without AOF.
 - [ ] Update README, chart and `docs/benchmarks.md` with the measured numbers.
-- [ ] Merge `perf/hot-key-batch-tune` into master and push.
+- [x] Merge `perf/hot-key-batch-tune` into master and push (a8ff74b, 2026-12-11).
 
 ## 1. Measure every operation (do this before more tuning)
 
