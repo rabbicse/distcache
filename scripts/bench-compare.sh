@@ -6,7 +6,8 @@
 #   scripts/bench-compare.sh before=v1.0.0 after=WORKTREE
 #
 # Each "label=ref" is built from that git ref (WORKTREE means the files as
-# they are now); "redis" adds the redis-server of the image. The variants
+# they are now); "redis" adds the redis-server of the image and "redis-io"
+# the same with --io-threads 4. The variants
 # then take turns, REPS times (default 3), inside one redis:8.4 container:
 # the server pinned to CPUs 0-3 and the load tool to CPUs 4-7, so they do
 # not compete and slow drift of the machine hits every variant alike. The
@@ -25,6 +26,8 @@
 #                 are copied there and Docker runs there
 #   BENCH_GOARCH  that machine's architecture (default: this machine's)
 #   BENCH_IMAGE   image with redis-server and taskset (default redis:8.4)
+#   AOF           appendfsync policy (always, everysec or no) to run every
+#                 variant with the append-only file on; default: off
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,7 +41,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,29p' "$0" >&2
+  sed -n '2,32p' "$0" >&2
   exit 1
 fi
 
@@ -52,8 +55,8 @@ build() { # source-dir output-dir
 
 labels=()
 for spec in "$@"; do
-  if [ "$spec" = redis ]; then
-    labels+=(redis)
+  if [ "$spec" = redis ] || [ "$spec" = redis-io ]; then
+    labels+=("$spec")
     continue
   fi
   label="${spec%%=*}"
@@ -81,14 +84,17 @@ cell() { # label name bench-args...
   taskset -c "$CLIENT_CPUS" $B -p 6395 -c 1 -n 1 -t flushall -q >/dev/null
   taskset -c "$CLIENT_CPUS" $B -p 6395 "$@" --csv | awk -F, -v l="$label" -v c="$name" '{printf "%s,%s,%s,%.0f\n", c, $1, l, $2}'
 }
+persist=(--appendonly no)
+[ -n "${AOF:-}" ] && persist=(--appendonly yes --appendfsync "$AOF")
 for rep in $(seq 1 "$REPS"); do
   for label in "$@"; do
     rm -rf /tmp/s; mkdir -p /tmp/s
-    if [ "$label" = redis ]; then
-      taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
+    if [ "$label" = redis ] || [ "$label" = redis-io ]; then
+      io=(); [ "$label" = redis-io ] && io=(--io-threads 4)
+      taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" "${persist[@]}" "${io[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
     else
       web=(); [ -e "/w/bin-$label/web-port" ] && web=(--web-port 0)
-      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 "${web[@]}" --save "" --appendonly no --dir /tmp/s >/tmp/s.log 2>&1 &
+      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 "${web[@]}" --save "" "${persist[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
     fi
     pid=$!
     sleep 1.2
@@ -103,7 +109,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS")
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}")
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-compare.$$"
   (cd "$WORK" && COPYFILE_DISABLE=1 tar -c bench bin-* inner.sh) | $BENCH_SSH "rm -rf $remote && mkdir -p $remote && tar -x -C $remote"
