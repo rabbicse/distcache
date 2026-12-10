@@ -75,16 +75,16 @@ shards its keys are on.
 
 In one test, 50 clients ran `SET` and `GET` while one more client ran
 `SINTERCARD` over two sets of 500,000 members, back to back
-(2026-11-23, Docker on an Apple M1):
+(2026-12-10, Docker on a 4-core Intel Core i7-4790):
 
 | Server | `GET`s per second | `GET` median latency | `SET`s per second |
 |---|---:|---:|---:|
-| DistCache | 185,772 | 0.23 ms | 17,959 |
-| Redis 8.4.8 | 978 | 51 ms | 792 |
+| DistCache | 186,684 | 0.22 ms | 31,031 |
+| Redis 8.4.8 | 712 | 70 ms | 714 |
 
-Reads went on as if nothing else were running. Writes slowed, because the
-writes that hash to the two shards holding the sets wait for each
-`SINTERCARD`, but they still ran about 23 times faster than on Redis.
+Reads barely slowed. Writes slowed a lot, because the writes that hash to
+the shards holding the sets wait for each `SINTERCARD`, but they still ran
+about 43 times faster than on Redis.
 
 The same applies to `KEYS`, `SCAN` and other commands that walk the
 keyspace: they read one shard at a time under a read lock, so only writes
@@ -93,20 +93,21 @@ to that one shard wait, and only while it is being read.
 ### One node uses several cores
 
 Commands on different shards run at the same time, and reads on the same
-shard run at the same time too. On a 4-core Linux machine (2026-12-03,
+shard run at the same time too. On a 4-core Linux machine (2026-12-10,
 Intel Core i7-4790, server and load tool on separate cores, Redis 8.4.8 in
 its default configuration, median of three runs), DistCache served more
 operations per second than Redis:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients | `GET` / `SET` | 1.36 / 1.31 |
-| 50 clients, pipeline 16 | `GET` / `SET` | 1.39 / 1.26 |
-| 500 clients, pipeline 16 | `GET` / `SET` | 1.45 / 1.37 |
-| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.15 / 1.24 / 1.32 |
+| 50 clients | `GET` / `SET` | 1.52 / 1.38 |
+| 50 clients, pipeline 16 | `GET` / `SET` | 1.45 / 1.30 |
+| 500 clients, pipeline 16 | `GET` / `SET` | 1.54 / 1.40 |
+| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.31 / 1.30 |
 
-The full table, with operations per second, is in the
-[README](../README.md#performance).
+Redis with I/O threads turned on is a closer match; see
+[below](#redis-with-threaded-io). The full table, with operations per
+second, is in the [README](../README.md#performance).
 
 ### Snapshots without fork
 
@@ -154,22 +155,32 @@ lock, so DistCache gains nothing from its cores. A busy shard runs queued
 single-key writes back to back on whichever client holds the lock
 ([combining](benchmarks.md#combining-writes-on-a-busy-shard-2026-12-03)),
 which keeps the lock from sitting idle between owners, but one key's writes
-still run one at a time. From the same 2026-12-03 run:
+still run one at a time. From the same 2026-12-10 run:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients, pipeline 16, one key | `SADD` | 0.97 |
+| 50 clients, pipeline 16, one key | `SADD` | 1.03 |
 | 50 clients, pipeline 16, one key | `ZADD` | 1.48 |
-| 50 clients, no pipelining, one key | `ZADD` | 1.75 |
+| 50 clients, no pipelining, one key | `ZADD` | 1.74 |
 
-So a hot key no longer puts DistCache behind on `ZADD`, but it removes the
+So a hot key does not put DistCache behind on `ZADD`, but it removes the
 lead DistCache has elsewhere: `SADD` to one key is level with Redis.
 
 ### Redis with threaded I/O
 
-Started with `--io-threads 4`, Redis was faster than DistCache in three of
-the four load shapes tested, by 1.3 to 4.8 times (2026-11-23, Apple M1). Those runs
-were before the latest throughput work and have not been repeated since.
+Started with `--io-threads 4`, Redis was faster than DistCache on most
+loads in the 2026-12-10 run, by up to 1.45 times (`SADD` to one key).
+DistCache stayed ahead on pipelined `ZADD`, by 1.11 times over many keys and
+1.32 times on one.
+
+### Replicas and clusters
+
+With two or more replicas sharing the machine, a Redis master takes more
+writes than a DistCache master, and Redis serves more reads across the
+replicas, mainly because a DistCache replica applies writes more slowly.
+DistCache has no cluster mode, and Redis Cluster with 3 or 5 masters beats
+one DistCache node on the same cores. See
+[benchmarks.md](benchmarks.md#everything-re-measured-2026-12-10).
 
 ### Scripts and transactions over many keys
 

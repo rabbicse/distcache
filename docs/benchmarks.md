@@ -1,50 +1,28 @@
 # Benchmarks: DistCache and Redis 8.4
 
-Measured on 2026-11-23 against Redis 8.4.8. The raw result files are in
+Measured against Redis 8.4.8. The raw result files are in
 [bench/results](../bench/results/); every number here comes from them.
 
 ## The short answer
 
-DistCache is **not faster than Redis overall** today.
+As of 2026-12-10, on a Linux server with the load tool on separate cores
+([details](#everything-re-measured-2026-12-10)):
 
-- **Simple commands, no pipelining:** DistCache is 1.1 to 1.5 times faster
-  than Redis in its default configuration.
-- **Pipelined commands:** Redis is faster: by 10 to 25% on `SET`, `GET` and
-  `INCR`, and by up to 3 times on the list, set, hash and sorted-set tests.
-  Those four tests write to **one key**, which is the worst case for
-  DistCache; spread over many keys they are within about 25% of Redis.
-- **Redis with `--io-threads 4`:** Redis is faster in three of the four
-  load shapes tested, by 1.3 to 4.8 times depending on the command.
-- **Sorted-set writes (`ZADD`):** Redis is about 2 to 3.5 times faster when
-  every client writes the same sorted set, and 10 to 25% faster over many.
-- **When one client runs a slow command:** Redis stops serving everyone
-  else until it finishes; DistCache keeps going. In that test DistCache
-  served about 190 times more `GET`s per second than Redis.
+- **One node, against Redis in its default configuration:** DistCache is 1.3
+  to 1.7 times faster, and level on `SADD` when every client writes one set.
+- **Against Redis with `--io-threads 4`:** Redis is faster on most loads.
+  DistCache is ahead on pipelined `ZADD`.
+- **With replicas:** Redis is ahead once there are two or more, because a
+  DistCache replica applies writes more slowly. Redis also serves more reads
+  across replicas.
+- **Against Redis Cluster:** with 3 or 5 masters on the same cores it beats
+  one DistCache node.
+- **When one client runs a slow command:** Redis stops serving everyone else
+  until it finishes; DistCache keeps going.
 
-So the multi-core design pays off for isolation between clients, not yet
-for raw throughput. The numbers in this summary are from 2026-11-23. A first
-round of throughput work has since brought pipelined commands level with
-Redis and halved the hot-key gap; see
-[After the first round of throughput work](#after-the-first-round-of-throughput-work-2026-11-24).
-On a Linux server with the load tool on separate cores, DistCache is ahead of
-Redis on `SET` and `GET` with and without pipelining; see
-[On a Linux server](#on-a-linux-server-and-a-change-that-did-not-help-2026-12-02).
-With several nodes on one machine, Redis is ahead: Redis Cluster on the same
-CPUs beats one DistCache node, and a DistCache master slows much more than a
-Redis master when it feeds replicas; see
-[Several nodes in Docker](#several-nodes-in-docker-2026-12-02).
-A shared replication stream has since made a master with 4 replicas that do
-no work faster than Redis, but with real replicas Redis is still ahead; see
-[Replica fan-out phase 1](#replica-fan-out-phase-1-2026-12-07).
-Later work on hash, set and sorted-set writes put DistCache ahead of Redis
-on that server for `HSET`, `SADD` and `ZADD` over many keys and `ZADD` to one
-key, and level on `SADD` to one key; see
-[Hash, set and sorted-set writes](#hash-set-and-sorted-set-writes-2026-12-03).
-Letting the holder of a busy shard lock run the writes queued behind it
-then took `ZADD` to one key from 1.19 to 1.48 times Redis, which leaves
-`SADD` to one key (0.97 times) as the only cell of that table where Redis is
-not behind; see
-[Combining writes on a busy shard](#combining-writes-on-a-busy-shard-2026-12-03).
+The sections below are in the order the work happened, starting with the
+first measurement on 2026-11-23 (an Apple M1, where Redis was well ahead on
+pipelined writes).
 
 ## How it was measured
 
@@ -809,6 +787,131 @@ of 537.05 (new) and 540.0 ns (old). Single runs ranged from 300.9 to
 1,000,000 keys, one run each. `used_memory` matched within 0.1% between
 1bcde0a and 2ba3dcf. RSS on 2ba3dcf was 8.83% higher with 16 B values,
 4.44% lower with 64 B values and 18.03% lower with 1 KiB values.
+
+## Everything re-measured (2026-12-10)
+
+DistCache af38e99 against Redis 8.4.8, on the Linux server (Intel Core
+i7-4790, 4 cores, 8 threads, Ubuntu, Docker). Medians of three alternating
+runs. Single-node runs pin the server to CPUs 0,1,4,5 and the load tool to
+2,3,6,7. Raw output, with every run:
+[2026-12-10-linux-i7-4790-full.md](../bench/results/2026-12-10-linux-i7-4790-full.md).
+
+### One node
+
+Thousands of operations per second; the ratio is against default Redis.
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache |
+|---|---|---:|---:|---:|
+| P1, 50 clients | `GET` | 155 | 261 (1.69) | 235 (1.52) |
+| P1, 50 clients | `SET` | 146 | 247 (1.68) | 203 (1.38) |
+| P16, 50 clients | `GET` | 1,019 | 1,668 (1.64) | 1,476 (1.45) |
+| P16, 50 clients | `SET` | 886 | 1,256 (1.42) | 1,156 (1.30) |
+| P16, 500 clients | `GET` | 956 | 1,523 (1.59) | 1,474 (1.54) |
+| P16, 500 clients | `SET` | 827 | 1,164 (1.41) | 1,155 (1.40) |
+| P16, many keys | `HSET` | 794 | 1,193 (1.50) | 1,013 (1.28) |
+| P16, many keys | `SADD` | 713 | 933 (1.31) | 936 (1.31) |
+| P16, many keys | `ZADD` | 558 | 654 (1.17) | 727 (1.30) |
+| P16, one key | `SADD` | 815 | 1,218 (1.49) | 842 (1.03) |
+| P16, one key | `ZADD` | 276 | 309 (1.12) | 409 (1.48) |
+| P1, one key | `ZADD` | 115 | 226 (1.97) | 200 (1.74) |
+
+### One node, append-only file on (`appendfsync everysec`)
+
+| Load | Command | Redis, default | DistCache | Ratio |
+|---|---|---:|---:|---:|
+| P1, 50 clients | `GET` | 157 | 234 | 1.49 |
+| P1, 50 clients | `SET` | 134 | 165 | 1.24 |
+| P16, 50 clients | `GET` | 1,024 | 1,452 | 1.42 |
+| P16, 50 clients | `SET` | 643 | 927 | 1.44 |
+| P16, 500 clients | `GET` | 958 | 1,471 | 1.53 |
+| P16, 500 clients | `SET` | 624 | 933 | 1.50 |
+| P16, many keys | `HSET` | 566 | 804 | 1.42 |
+| P16, many keys | `SADD` | 542 | 759 | 1.40 |
+| P16, many keys | `ZADD` | 421 | 630 | 1.50 |
+| P16, one key | `SADD` | 710 | 731 | 1.03 |
+| P16, one key | `ZADD` | 230 | 351 | 1.53 |
+| P1, one key | `ZADD` | 103 | 169 | 1.63 |
+
+### Replicas
+
+`scripts/bench-cluster.sh`: one container per node, driven by
+`redis-benchmark`. Cells are DistCache / Redis. `SET` goes to the master;
+"`GET`, all nodes" is the total with every node serving its own clients.
+Throughput is in thousands per second; catch-up is how long replicas take to
+apply a burst of writes.
+
+All nodes sharing CPUs 0,1,4,5:
+
+| Replicas | `SET` P16 | `SET` P1 | `GET`, all nodes, P16 | Catch-up, ms |
+|---:|---|---|---|---|
+| 0 | 1,000 / 799 | 160 / 123 | 1,239 / 1,008 | |
+| 1 | 666 / 615 | 114 / 107 | 1,339 / 1,745 | 386 / 3 |
+| 2 | 421 / 500 | 107 / 100 | 1,372 / 2,022 | 6 / 6 |
+| 4 | 267 / 420 | 84 / 94 | 1,301 / 2,192 | 12 / 11 |
+
+The 386 ms catch-up with one replica showed in all three runs (385, 386,
+471) and is not explained yet.
+
+Master on one physical core (CPUs 0,4), replicas on another (1,5):
+
+| Replicas | `SET` P16 | `SET` P1 | `GET`, all nodes, P16 | Catch-up, ms |
+|---:|---|---|---|---|
+| 0 | 571 / 800 | 94 / 123 | 727 / 1,021 | |
+| 1 | 444 / 666 | 80 / 114 | 1,390 / 1,825 | 3 / 3 |
+| 2 | 421 / 615 | 76 / 107 | 1,420 / 1,973 | 7 / 6 |
+| 4 | 500 / 615 | 73 / 107 | 1,385 / 2,005 | 5,423 / 2,358 |
+
+DistCache's lead needs more than one core: on one, Redis is ahead everywhere.
+
+Replicas that only discard the stream and acknowledge it, which isolates
+what feeding them costs the master:
+
+| Replicas | `SET` P16 | `SET` P1 |
+|---:|---|---|
+| 0 | 1,000 / 800 | 160 / 123 |
+| 1 | 888 / 666 | 123 / 107 |
+| 2 | 888 / 666 | 123 / 107 |
+| 4 | 800 / 615 | 123 / 107 |
+
+Applying a stream of 2,000,000 `SET`s as a replica, on one hyperthread:
+DistCache 883,000 per second, Redis 1,492,000. So feeding replicas is no
+longer the bottleneck; applying the writes is.
+
+With 4 replicas on shared CPUs, DistCache's master did 135,000 pipelined
+`SET`s per second on 2026-12-02 and does 267,000 now.
+
+### Against Redis Cluster
+
+DistCache has no cluster mode, so this compares one DistCache node with 1
+Redis node and with Redis Cluster on the same CPUs. Thousands per second.
+
+| Test | DistCache, 1 node | Redis, 1 node | Cluster, 3 masters | Cluster, 5 masters |
+|---|---:|---:|---:|---:|
+| `SET` P1 | 178 | 123 | 178 | 200 |
+| `GET` P1 | 178 | 123 | 178 | 200 |
+| `SET` P16 | 1,091 | 799 | 1,332 | 1,499 |
+| `GET` P16 | 1,333 | 923 | 1,712 | 1,999 |
+| `SET` P16, 500 clients | 1,088 | 748 | 1,329 | 1,495 |
+| `GET` P16, 500 clients | 1,330 | 855 | 1,707 | 1,708 |
+
+The unpipelined rows are probably limited by the load tool, since DistCache
+and 3-master Cluster land on the same figure.
+
+### One slow command
+
+`scripts/bench-slow-command.sh` inside one container, without CPU pinning,
+three runs.
+
+| Server | Background | `GET` ops/s | `GET` median | `SET` ops/s | `SET` median |
+|---|---|---:|---:|---:|---:|
+| DistCache | none | 217,388 | 0.18 ms | 205,345 | 0.20 ms |
+| DistCache | slow command loop | 186,684 | 0.22 ms | 31,031 | 0.12 ms |
+| Redis | none | 102,340 | 0.46 ms | 99,312 | 0.47 ms |
+| Redis | slow command loop | 712 | 69.6 ms | 714 | 69.4 ms |
+
+DistCache's `SET` throughput falls to about a seventh while the loop runs,
+with a low median: most writes are unaffected and the ones aimed at the
+shards being read wait.
 
 ## Limits of these numbers
 

@@ -156,45 +156,86 @@ The Server pages (slow log, clients, config, replication, monitor) follow the sa
 
 ## Performance
 
-Measured on 2026-12-03 on a 4-core, 8-thread Intel Core i7-4790 running
-Ubuntu, against Redis 8.4.8 in its default configuration. The server and the
-load tool were pinned to separate cores. Thousands of operations per second,
-median of three runs:
+Measured on 2026-12-10 against Redis 8.4.8 on a 4-core, 8-thread Intel Core
+i7-4790 running Ubuntu. The server and the load tool were pinned to separate
+cores (two physical cores each). Every number is the median of three runs.
 
-| Load | Command | DistCache | Redis 8.4.8 | DistCache ÷ Redis |
+<p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads, and below Redis with 4 I/O threads on five of them" width="900"></p>
+
+- **Against Redis as it ships**, DistCache is 1.3 to 1.7 times faster,
+  except when every client writes the same set, where the two are level.
+- **Against Redis with `--io-threads 4`**, Redis is faster on most loads.
+- **One slow command** does not stall DistCache's other clients.
+
+### One node
+
+Thousands of operations per second.
+
+| Load | Command | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---|---:|---:|---:|
-| 50 clients | `GET` | 270 | 199 | **1.36** |
-| 50 clients | `SET` | 247 | 189 | **1.31** |
-| 50 clients, pipeline 16 | `GET` | 1,584 | 1,140 | **1.39** |
-| 50 clients, pipeline 16 | `SET` | 1,210 | 964 | **1.26** |
-| 500 clients, pipeline 16 | `GET` | 1,532 | 1,060 | **1.45** |
-| 500 clients, pipeline 16 | `SET` | 1,211 | 882 | **1.37** |
-| Many keys, pipeline 16 | `HSET` | 1,002 | 869 | **1.15** |
-| Many keys, pipeline 16 | `SADD` | 950 | 765 | **1.24** |
-| Many keys, pipeline 16 | `ZADD` | 769 | 584 | **1.32** |
-| One key, pipeline 16 | `SADD` | 838 | 866 | 0.97 |
-| One key, pipeline 16 | `ZADD` | 419 | 284 | **1.48** |
-| One key, no pipelining | `ZADD` | 236 | 135 | **1.75** |
+| 50 clients | `GET` | 235 | 155 | **261** |
+| 50 clients | `SET` | 203 | 146 | **247** |
+| 50 clients, pipeline 16 | `GET` | 1,476 | 1,019 | **1,668** |
+| 50 clients, pipeline 16 | `SET` | 1,156 | 886 | **1,256** |
+| 500 clients, pipeline 16 | `GET` | 1,474 | 956 | **1,523** |
+| 500 clients, pipeline 16 | `SET` | 1,155 | 827 | **1,164** |
+| Many keys, pipeline 16 | `HSET` | 1,013 | 794 | **1,193** |
+| Many keys, pipeline 16 | `SADD` | **936** | 713 | 933 |
+| Many keys, pipeline 16 | `ZADD` | **727** | 558 | 654 |
+| One key, pipeline 16 | `SADD` | 842 | 815 | **1,218** |
+| One key, pipeline 16 | `ZADD` | **409** | 276 | 309 |
+| One key, no pipelining | `ZADD` | 200 | 115 | **226** |
 
-DistCache is ahead of Redis on every row except `SADD` when all 50 clients
-write the same set, where the two are level. Redis with `--io-threads` was
-faster than DistCache in earlier runs and has not been re-measured since.
+With the append-only file on (`appendfsync everysec`), DistCache is 1.2 to
+1.6 times faster than Redis in its default configuration, and level on
+`SADD` to one key. I/O threads were not measured with persistence.
 
-One slow command, measured on 2026-11-23 in Docker on an Apple M1: 50
-clients ran `SET`/`GET` while one more ran `SINTERCARD` over two sets of
+### One slow command
+
+50 clients ran `SET`/`GET` while one more ran `SINTERCARD` over two sets of
 500,000 members back to back.
 
-| Server | `GET` ops/s | `GET` median latency |
-|---|---:|---:|
-| DistCache | 185,772 | 0.23 ms |
-| Redis 8.4.8 | 978 | 51 ms |
+| Server | `GET` ops/s | `GET` median latency | `SET` ops/s |
+|---|---:|---:|---:|
+| DistCache | **186,684** | **0.22 ms** | **31,031** |
+| Redis 8.4.8 | 712 | 70 ms | 714 |
 
-[docs/benchmarks.md](docs/benchmarks.md) has every run, the method, and the
-changes that were tried and dropped. To measure on your own machine:
+DistCache's writes slow down too, from about 205,000 per second, because
+some of them wait for the shards the slow command is reading.
+
+### Replicas and clusters
+
+Redis is ahead in most of these, so check them if you plan to run more than
+one node.
+
+| Pipelined `SET` on the master, thousands per second | DistCache | Redis 8.4.8 |
+|---|---:|---:|
+| No replicas | **1,000** | 799 |
+| 1 replica | **666** | 615 |
+| 2 replicas | 421 | **500** |
+| 4 replicas | 267 | **420** |
+
+All nodes in that table share the same cores.
+
+- **Replicas apply writes more slowly:** 883,000 `SET`s per second against
+  Redis's 1,492,000. With replicas that discard what they receive, the
+  DistCache master stays ahead of Redis (800,000 against 615,000 with four).
+- **Reads from replicas:** with one or more replicas, Redis serves 1.3 to
+  1.7 times more `GET`s across all the nodes.
+- **One core per master:** when the master was limited to one physical core,
+  Redis was ahead in every test.
+- **Redis Cluster:** DistCache has no cluster mode. One DistCache node did
+  1.09 million pipelined `SET`s per second; Redis Cluster on the same cores
+  did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
+  did 0.80 million.
+
+[docs/benchmarks.md](docs/benchmarks.md#everything-re-measured-2026-12-10)
+has every number and the method. To measure on your own machine:
 
 ```sh
 make bench                                          # DistCache vs redis-server on PATH
-scripts/bench-compare.sh old=master new=HEAD redis  # builds side by side, in Docker
+scripts/bench-compare.sh new=HEAD redis redis-io    # side by side, in Docker
+scripts/bench-cluster.sh                            # replicas and Redis Cluster
 scripts/bench-slow-command.sh                       # one slow command vs everyone else
 ```
 

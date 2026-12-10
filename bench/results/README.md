@@ -26,6 +26,7 @@ explains the latest results.
 | `2026-12-02-linux-i7-4790-pipeline-batching.md` | `bench-compare.sh` on a Linux server: pipeline lock batching (dropped) |
 | `2026-12-02-linux-i7-4790-multi-node.md` | Several nodes in Docker on the Linux server |
 | `2026-12-03-linux-i7-4790-collection-writes.md` | `bench-compare.sh` runs and memory for the hash, set and sorted-set write work |
+| `2026-12-10-linux-i7-4790-full.md` | Every benchmark on the Linux server: one node, AOF, replicas, Redis Cluster, slow command |
 | `microbench-baseline.txt` | Go micro-benchmarks (`make microbench`) |
 
 ## Running in Docker

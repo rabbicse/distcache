@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="508" viewBox="0 0 900 508" font-family="system-ui,-apple-system,Segoe UI,sans-serif" role="img" aria-label="Throughput of DistCache, Redis in default configuration and Redis with 4 I/O threads">
+<style>.bg{fill:#ffffff}.t{fill:#191919}.m{fill:#666666}.g{stroke:#e5e5e5}.s1{fill:#257de0}.s2{fill:#f47230}.s3{fill:#00b894}@media (prefers-color-scheme:dark){.bg{fill:#191919}.t{fill:#efefef}.m{fill:#9c9c9c}.g{stroke:#333333}.s1{fill:#338ced}.s2{fill:#e76624}.s3{fill:#00a888}}</style>
+<rect class="bg" width="900" height="508" rx="8"/>
+<text class="t" x="20" y="28" font-size="16" font-weight="600">Throughput, thousand operations per second (higher is better)</text>
+<rect class="s1" x="20" y="44" width="11" height="11" rx="2"/><text class="m" x="37" y="54" font-size="12">DistCache</text>
+<rect class="s2" x="118.4" y="44" width="11" height="11" rx="2"/><text class="m" x="135.4" y="54" font-size="12">Redis 8.4.8, default</text>
+<rect class="s3" x="289.4" y="44" width="11" height="11" rx="2"/><text class="m" x="306.4" y="54" font-size="12">Redis 8.4.8, 4 I/O threads</text>
+<line class="g" x1="210.0" y1="72" x2="210.0" y2="484"/><text class="m" x="210.0" y="500" font-size="11" text-anchor="middle">0</text>
+<line class="g" x1="387.1" y1="72" x2="387.1" y2="484"/><text class="m" x="387.1" y="500" font-size="11" text-anchor="middle">500</text>
+<line class="g" x1="564.3" y1="72" x2="564.3" y2="484"/><text class="m" x="564.3" y="500" font-size="11" text-anchor="middle">1,000</text>
+<line class="g" x1="741.4" y1="72" x2="741.4" y2="484"/><text class="m" x="741.4" y="500" font-size="11" text-anchor="middle">1,500</text>
+<text class="t" x="200" y="106.5" font-size="12" text-anchor="end">GET</text>
+<path class="s1" d="M210,78h79.3a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-79.3z"><title>GET, DistCache: 235k ops/s</title></path>
+<text class="m" x="299.3" y="89.5" font-size="11">235</text>
+<path class="s2" d="M210,95h50.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-50.9z"><title>GET, Redis 8.4.8, default: 155k ops/s</title></path>
+<text class="m" x="270.9" y="106.5" font-size="11">155</text>
+<path class="s3" d="M210,112h88.5a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-88.5z"><title>GET, Redis 8.4.8, 4 I/O threads: 261k ops/s</title></path>
+<text class="m" x="308.5" y="123.5" font-size="11">261</text>
+<text class="t" x="200" y="173.5" font-size="12" text-anchor="end">SET</text>
+<path class="s1" d="M210,145h67.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-67.9z"><title>SET, DistCache: 203k ops/s</title></path>
+<text class="m" x="287.9" y="156.5" font-size="11">203</text>
+<path class="s2" d="M210,162h47.7a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-47.7z"><title>SET, Redis 8.4.8, default: 146k ops/s</title></path>
+<text class="m" x="267.7" y="173.5" font-size="11">146</text>
+<path class="s3" d="M210,179h83.5a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-83.5z"><title>SET, Redis 8.4.8, 4 I/O threads: 247k ops/s</title></path>
+<text class="m" x="303.5" y="190.5" font-size="11">247</text>
+<text class="t" x="200" y="240.5" font-size="12" text-anchor="end">GET, pipeline 16</text>
+<path class="s1" d="M210,212h518.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-518.9z"><title>GET, pipeline 16, DistCache: 1,476k ops/s</title></path>
+<text class="m" x="738.9" y="223.5" font-size="11">1,476</text>
+<path class="s2" d="M210,229h357.0a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-357.0z"><title>GET, pipeline 16, Redis 8.4.8, default: 1,019k ops/s</title></path>
+<text class="m" x="577.0" y="240.5" font-size="11">1,019</text>
+<path class="s3" d="M210,246h586.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-586.9z"><title>GET, pipeline 16, Redis 8.4.8, 4 I/O threads: 1,668k ops/s</title></path>
+<text class="m" x="806.9" y="257.5" font-size="11">1,668</text>
+<text class="t" x="200" y="307.5" font-size="12" text-anchor="end">SET, pipeline 16</text>
+<path class="s1" d="M210,279h405.6a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-405.6z"><title>SET, pipeline 16, DistCache: 1,156k ops/s</title></path>
+<text class="m" x="625.6" y="290.5" font-size="11">1,156</text>
+<path class="s2" d="M210,296h309.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-309.9z"><title>SET, pipeline 16, Redis 8.4.8, default: 886k ops/s</title></path>
+<text class="m" x="529.9" y="307.5" font-size="11">886</text>
+<path class="s3" d="M210,313h441.0a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-441.0z"><title>SET, pipeline 16, Redis 8.4.8, 4 I/O threads: 1,256k ops/s</title></path>
+<text class="m" x="661.0" y="324.5" font-size="11">1,256</text>
+<text class="t" x="200" y="374.5" font-size="12" text-anchor="end">HSET, pipeline 16</text>
+<path class="s1" d="M210,346h354.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-354.9z"><title>HSET, pipeline 16, DistCache: 1,013k ops/s</title></path>
+<text class="m" x="574.9" y="357.5" font-size="11">1,013</text>
+<path class="s2" d="M210,363h277.3a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-277.3z"><title>HSET, pipeline 16, Redis 8.4.8, default: 794k ops/s</title></path>
+<text class="m" x="497.3" y="374.5" font-size="11">794</text>
+<path class="s3" d="M210,380h418.7a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-418.7z"><title>HSET, pipeline 16, Redis 8.4.8, 4 I/O threads: 1,193k ops/s</title></path>
+<text class="m" x="638.7" y="391.5" font-size="11">1,193</text>
+<text class="t" x="200" y="441.5" font-size="12" text-anchor="end">ZADD one key, pipeline 16</text>
+<path class="s1" d="M210,413h140.9a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-140.9z"><title>ZADD one key, pipeline 16, DistCache: 409k ops/s</title></path>
+<text class="m" x="360.9" y="424.5" font-size="11">409</text>
+<path class="s2" d="M210,430h93.8a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-93.8z"><title>ZADD one key, pipeline 16, Redis 8.4.8, default: 276k ops/s</title></path>
+<text class="m" x="313.8" y="441.5" font-size="11">276</text>
+<path class="s3" d="M210,447h105.5a4,4 0 0 1 4,4v7a4,4 0 0 1 -4,4h-105.5z"><title>ZADD one key, pipeline 16, Redis 8.4.8, 4 I/O threads: 309k ops/s</title></path>
+<text class="m" x="325.5" y="458.5" font-size="11">309</text>
+</svg>
