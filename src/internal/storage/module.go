@@ -114,6 +114,21 @@ type ModuleType struct {
 	// length the file declares, so allocate lazily where a forged length
 	// could ask for much more than the stream holds.
 	Decode func(r io.Reader, n int64) (ModuleValue, error)
+	// NoCopy makes COPY refuse the type's keys with "ERR not supported for
+	// this module key", as Redis does for a module type without a copy
+	// callback (vector sets). CloneModule is still used for BGSAVE.
+	NoCopy bool
+}
+
+// DigestModuleValue is implemented by module values whose WriteEncoded form
+// can differ between a master and its replica for the same content (the
+// vector set's HNSW graph uses random levels). DEBUG DIGEST hashes
+// WriteDigest's output instead, which must be deterministic for equal
+// content however it was built.
+type DigestModuleValue interface {
+	ModuleValue
+	// WriteDigest writes the value's content in a canonical form.
+	WriteDigest(w io.Writer) error
 }
 
 // Codec type tags of the module data types. Each type owns one tag forever:
