@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"os"
@@ -338,15 +339,27 @@ type migrateKey struct {
 	e   *storage.Entry
 }
 
+// migratePart is a piece of the RESTORE pipeline: buffered bytes, then, when
+// stream is not nil, the DUMP payload of that value, size bytes long, encoded
+// while it is sent.
+type migratePart struct {
+	buf    []byte
+	stream any
+	size   int64
+}
+
 // migrateRestores builds the RESTORE pipeline for keys, dropping from keys
-// those that expired since the lookup. Each value is encoded once by
-// storage.DumpValue into a temporary payload, which is then appended to the
-// pipeline buffer. It fails, sending nothing, when a value cannot be encoded.
-func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []byte, error) {
+// those that expired since the lookup. A value is encoded by
+// storage.DumpValue into a temporary payload and appended to the pipeline
+// buffer, except a large module value (streamsDump), which is only measured
+// here and encoded by sendRestores. It fails, sending nothing, when a value
+// cannot be encoded.
+func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []migratePart, error) {
 	nargs := 4
 	if replace {
 		nargs = 5
 	}
+	var parts []migratePart
 	var b []byte
 	n := 0
 	for _, k := range keys {
@@ -363,16 +376,75 @@ func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, 
 		b = appendBulk(b, []byte("RESTORE"))
 		b = appendBulk(b, k.arg)
 		b = appendBulk(b, strconv.AppendInt(nil, ttl, 10))
-		p, err := storage.DumpValue(k.e.Value)
-		if err != nil {
-			return nil, nil, err
+		if v := k.e.Value; streamsDump(v) {
+			size, err := storage.DumpSize(v)
+			if err != nil {
+				return nil, nil, err
+			}
+			b = append(b, '$')
+			b = strconv.AppendInt(b, size, 10)
+			b = append(b, '\r', '\n')
+			parts = append(parts, migratePart{b, v, size})
+			b = []byte("\r\n")
+		} else {
+			p, err := storage.DumpValue(v)
+			if err != nil {
+				return nil, nil, err
+			}
+			b = appendBulk(b, p)
 		}
-		b = appendBulk(b, p)
 		if replace {
 			b = appendBulk(b, []byte("REPLACE"))
 		}
 	}
-	return keys[:n], b, nil
+	return keys[:n], append(parts, migratePart{buf: b}), nil
+}
+
+// migrateWriter sends what is written to it, each chunk under its own
+// deadline, and counts it. It sends at most size bytes, the length announced
+// to the target, which would read anything more as the next command.
+type migrateWriter struct {
+	conn    *migrateConn
+	timeout time.Duration
+	size    int64
+	n       int64
+}
+
+// Write sends p, or nothing when p does not fit in what is left of size.
+func (w *migrateWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.size-w.n {
+		return 0, fmt.Errorf("value encodes to more than the %d bytes measured", w.size)
+	}
+	if err := w.conn.write(p, w.timeout); err != nil {
+		return 0, err
+	}
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+// sendRestores sends the pipeline. A streamed value that does not come out at
+// its measured size is an error: the connection is then unusable.
+func (c *migrateConn) sendRestores(parts []migratePart, timeout time.Duration) error {
+	for _, p := range parts {
+		if err := c.write(p.buf, timeout); err != nil {
+			return err
+		}
+		if p.stream == nil {
+			continue
+		}
+		w := &migrateWriter{conn: c, timeout: timeout, size: p.size}
+		bw := bufio.NewWriterSize(w, migrateChunk)
+		if err := storage.EncodeValueTo(bw, p.stream); err != nil {
+			return err
+		}
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		if w.n != p.size {
+			return fmt.Errorf("value encoded to %d bytes, measured %d", w.n, p.size)
+		}
+	}
+	return nil
 }
 
 // cmdMigrate implements MIGRATE host port key|"" destination-db timeout
@@ -481,7 +553,7 @@ func cmdMigrate(c *Ctx) {
 			cache.drop(conn)
 		}
 	}()
-	var restores []byte // built once, after the first successful connect
+	var restores []migratePart // built once, after the first successful connect
 	built := false
 	var deleted [][]byte
 	for mayRetry := true; ; {
@@ -528,7 +600,7 @@ func cmdMigrate(c *Ctx) {
 		var authReply, selReply string
 		err = conn.write(prefix, timeout)
 		if err == nil {
-			err = conn.write(restores, timeout)
+			err = conn.sendRestores(restores, timeout)
 		}
 		if err != nil {
 			writeErr = true

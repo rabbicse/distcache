@@ -87,6 +87,8 @@ type ldbSession struct {
 	ended bool
 	dead  bool // the session was cut off: no more prompts
 	undo  bool // YES mode with a running undo log
+	// moduleAux is the module state to restore with the undo log.
+	moduleAux []moduleAuxRecord
 }
 
 // newLdbSession prepares a session for the EVAL in c; vm is attached later.
@@ -115,10 +117,14 @@ func (d *ldbSession) start(body string, readOnly bool) error {
 		mode = "forked-equivalent (undo log and rollback)"
 		// A read-only script cannot write, so it has nothing to undo.
 		if !readOnly {
+			saved, err := s.saveModuleAux()
+			if err != nil {
+				return err
+			}
 			if err := ldbBeginUndo(s.keyspace); err != nil {
 				return err
 			}
-			d.undo = true
+			d.undo, d.moduleAux = true, saved
 		}
 		s.quiet.Store(true)
 	}
@@ -140,6 +146,7 @@ func (d *ldbSession) end() {
 		// reloaded copy of the dataset.
 		if d.undo {
 			s.keyspace.EndUndo(true)
+			s.restoreModuleStates(d.moduleAux)
 		}
 		s.quiet.Store(false)
 	}

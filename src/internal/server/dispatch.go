@@ -627,6 +627,9 @@ func (s *Server) runHandler(ctx *Ctx) {
 		for _, k := range ctx.keys {
 			ctx.DB.Updated(k)
 		}
+		if s.keyObservers != nil {
+			s.observeKeys(ctx.DB, ctx.keys)
+		}
 		if quiet {
 			return
 		}
@@ -714,6 +717,9 @@ func (s *Server) afterPanic(ctx *Ctx) {
 	ctx.propSet = false
 	if ctx.dirty > 0 && len(ctx.keys) > 0 {
 		s.watches.touch(ctx.DB.Idx, ctx.keys)
+		if s.keyObservers != nil {
+			s.observeKeys(ctx.DB, ctx.keys)
+		}
 	}
 	ctx.dirty = 0
 }
@@ -738,6 +744,9 @@ func (s *Server) flushUnit(ctx *Ctx) {
 // the keyspace event.
 func (s *Server) onKeyExpired(db int, key string) {
 	s.stats.expiredKeys.Add(1)
+	if s.keyObservers != nil {
+		s.observeKey(db, key, nil)
+	}
 	s.propagator.propagate([]propagatedCommand{{db: db, args: [][]byte{[]byte("DEL"), []byte(key)}}}, false)
 	// A key really expired, even inside a debugging session.
 	s.watches.touchNow(db, []string{key})

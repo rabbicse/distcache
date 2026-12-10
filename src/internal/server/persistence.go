@@ -85,7 +85,10 @@ func (s *Server) enableAOF() {
 	}
 }
 
+// loadSnapshot loads a snapshot into an empty keyspace, replacing the module
+// states with the ones it holds. It returns the number of keys loaded.
 func (s *Server) loadSnapshot(r *bufio.Reader) (int, error) {
+	s.resetModuleStates()
 	n := 0
 	err := storage.DecodeWithAux(r, func(db int, key string, v any, exp int64) error {
 		if s.loadKey(db, key, v, exp) {
@@ -110,6 +113,9 @@ func (s *Server) loadKey(db int, key string, v any, exp int64) bool {
 	e := s.keyspace.NewEntry(v)
 	e.ExpireAt = exp
 	d.Set(key, e)
+	if s.keyObservers != nil {
+		s.observeKey(db, key, v)
+	}
 	return true
 }
 
@@ -117,12 +123,20 @@ func (s *Server) loadKey(db int, key string, v any, exp int64) bool {
 // snapshot instant with all shards locked; a snapshot with a cut starts a
 // stream consumer, so it begins through beginSnapshotCut.
 func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
+	// Module states are encoded at the same instant the keys are frozen.
+	var aux []moduleAuxRecord
+	var auxErr error
+	save := func() { aux, auxErr = s.saveModuleAux() }
 	if cut != nil {
-		s.beginSnapshotCut(cut)
+		s.beginSnapshotCut(func() {
+			save()
+			cut()
+		})
 	} else {
-		s.keyspace.BeginSnapshot(nil)
+		s.keyspace.BeginSnapshot(save)
 	}
 	enc := storage.NewEncoder(w)
+	writeModuleAux(enc, aux)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })
 	}
@@ -130,7 +144,7 @@ func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
 	for _, code := range s.scripts.libraryCodes() {
 		enc.WriteAux("function", []byte(code))
 	}
-	return enc.Close()
+	return errors.Join(auxErr, enc.Close())
 }
 
 // beginSnapshotCut begins a snapshot whose cut starts a consumer of the
@@ -146,16 +160,6 @@ func (s *Server) beginSnapshotCut(cut func()) {
 	s.replication.applyMu.Lock()
 	defer s.replication.applyMu.Unlock()
 	s.keyspace.BeginSnapshot(cut)
-}
-
-// loadAux restores auxiliary snapshot records.
-func (s *Server) loadAux(name string, data []byte) error {
-	if name == "function" {
-		if _, err := s.scripts.functionLoad(string(data), true); err != nil {
-			s.log.Warn("failed to restore function library", "err", err)
-		}
-	}
-	return nil
 }
 
 // saveSync performs SAVE. Thanks to copy-on-write snapshots, unlike Redis'

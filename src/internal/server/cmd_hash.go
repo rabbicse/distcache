@@ -26,9 +26,18 @@ func (c *Ctx) getHash(key string) (*ds.Hash, bool) {
 	}
 	if h.HasTTLs() {
 		if c.DB.Write {
-			if n := h.Purge(c.DB.Now); n > 0 && h.RawLen() == 0 {
-				c.DB.Delete(key)
-				return nil, true
+			if n := h.Purge(c.DB.Now); n > 0 {
+				empty := h.RawLen() == 0
+				if empty {
+					c.DB.Delete(key)
+				}
+				// The command may not count this as a change.
+				if c.server.keyObservers != nil {
+					c.server.observeKeys(c.DB, []string{key})
+				}
+				if empty {
+					return nil, true
+				}
 			}
 		} else if h.Len(c.DB.Now) == 0 {
 			return nil, true
