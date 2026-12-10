@@ -119,6 +119,10 @@ type Client struct {
 	follow [][][]byte
 	// batchSkip is how many commands to run before looking for a batch again.
 	batchSkip int
+	// leftover holds commands a batch read but did not run, and draining is
+	// set while they run one by one.
+	leftover [][][]byte
+	draining bool
 
 	// out counts push messages queued and not yet written; see obuf.go.
 	out outputMeter

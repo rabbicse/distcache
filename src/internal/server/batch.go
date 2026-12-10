@@ -43,24 +43,19 @@ var batchHook func(n int)
 // gatherBatch takes from c's read buffer the commands following args, which
 // has passed every pre-execution check, that run the same command on the same
 // key. It returns nil whenever something must see commands one at a time:
-// MONITOR, CLIENT PAUSE, client-side caching, a restricted ACL user, or the
-// replication link.
+// MONITOR, CLIENT PAUSE, CLIENT REPLY, client-side caching, a restricted ACL
+// user, the replication link, or anything else batchAdmits refuses.
 func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer) [][][]byte {
 	if c.batchSkip > 0 {
 		c.batchSkip--
 		return nil
 	}
-	if w != c.writer || w.Len() >= batchReplyRoom || c.isMaster || c.trackUsed ||
-		c.perms.Load() != nil || s.monitorN.Load() != 0 || s.pauseEnd.Load() != 0 {
+	if w != c.writer || c.replyMode != replyOn || w.Len() >= batchReplyRoom ||
+		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, time.Now()) {
 		return nil
 	}
 	follow := c.follow[:0]
 	for len(follow) < batchMax-1 {
-		// Checked for each, as when they run one by one: memory may run out.
-		// A refused command stays buffered and gets its error in its turn.
-		if s.preExecRejection(c, cmd, args) != "" {
-			break
-		}
 		next, ok := c.reader.NextRepeat(args[0], args[1], cmd.Arity)
 		if !ok {
 			break
@@ -76,19 +71,65 @@ func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Wri
 	return follow
 }
 
+// batchAdmits reports whether another command of a batch may run without
+// going through processCommand's checks. It is asked right before each one,
+// since the answer can change as the batch runs, and with the shard lock held,
+// so it must not evict or block: whenever the answer could be anything but a
+// plain yes it says no, and the command takes the normal path.
+func (s *Server) batchAdmits(c *Client, cmd *Command, now time.Time) bool {
+	if c.perms.Load() != nil || s.monitorN.Load() != 0 || s.loading.Load() || s.scripts.busy() {
+		return false
+	}
+	if end := s.pauseEnd.Load(); end != 0 && end > now.UnixMilli() {
+		return false
+	}
+	if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+		return false
+	}
+	if limit := s.cfg.MaxMemory.Load(); limit > 0 && cmd.Has(FlagDenyOOM) && s.evictionMemory() > limit {
+		return false
+	}
+	if s.cfg.StopWritesOnBgsave.Load() && !s.stats.lastBgsaveOK.Load() && len(s.cfg.Save) > 0 {
+		return false
+	}
+	return s.propagator.aofWriteError() == ""
+}
+
+// runLeftover runs, one by one, the commands a batch took from the read buffer
+// but did not admit. They come before whatever is still buffered, so none of
+// them may start a batch of its own.
+func (s *Server) runLeftover(c *Client) {
+	rest := c.leftover
+	c.leftover = nil
+	c.draining = true
+	for _, args := range rest {
+		if c.closeAfterReply {
+			break
+		}
+		s.processCommand(c, args)
+	}
+	c.draining = false
+	clear(rest) // do not keep the arguments alive
+}
+
 // runBatch runs the commands of follow after ctx's first one has run, with the
 // shard lock still held. It records every command's statistics but the last
-// one's, which call does as for any command, and returns how many ran.
+// one's, which call does as for any command, and returns how many ran. From
+// the first command batchAdmits refuses, they are left in c.leftover.
 func (ctx *Ctx) runBatch(follow [][][]byte) int {
 	s, c, cmd, w := ctx.server, ctx.client, ctx.Cmd, ctx.W
 	n := 1
-	for _, args := range follow {
+	for i, args := range follow {
 		if c.closeAfterReply {
 			break
 		}
 		took := time.Since(ctx.start)
-		s.recordBatched(ctx, took)
 		start := ctx.start.Add(took)
+		if !s.batchAdmits(c, cmd, start) {
+			c.leftover = follow[i:]
+			break
+		}
+		s.recordBatched(ctx, took)
 		now := s.keyspace.NowAt(start)
 		s.keyspace.SetTime(now)
 		*ctx = Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, start: start,

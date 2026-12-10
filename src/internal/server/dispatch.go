@@ -162,6 +162,9 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	if tracked {
 		c.inflight.Store(false)
 	}
+	if len(c.leftover) > 0 {
+		s.runLeftover(c)
+	}
 }
 
 func truncate(s string, n int) string {
@@ -354,9 +357,6 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			var follow [][][]byte
 			if cmd.batch && c.reader != nil && c.reader.Buffered() > 0 {
 				follow = s.gatherBatch(c, cmd, args, w)
-				for range follow {
-					s.keyspace.CountOps(idx)
-				}
 				ctx.follow = follow
 			}
 			s.keyspace.Combine(idx[0], c.combineReq, ctx)
@@ -365,7 +365,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				// ctx now describes the batch's last command, which the rest
 				// of this call accounts for.
 				args = ctx.Args
-				clear(follow) // do not keep the arguments alive
+				ran := follow[:len(follow)-len(c.leftover)]
+				for range ran {
+					s.keyspace.CountOps(idx)
+				}
+				clear(ran) // do not keep the arguments alive
 			}
 		} else if lockAll {
 			s.keyspace.LockAll(lockWrite)
