@@ -37,6 +37,34 @@ func TestCatalog_FamilyCoverage_Bloom(t *testing.T) {
 	}
 }
 
+// TestDemos_Cuckoo runs every cuckoo filter demo.
+func TestDemos_Cuckoo(t *testing.T) {
+	runFamilyDemos(t, "cuckoo")
+}
+
+// TestCatalog_FamilyCoverage_Cuckoo checks every command in the cuckoo ACL
+// category has a catalogue entry in the cuckoo family.
+func TestCatalog_FamilyCoverage_Cuckoo(t *testing.T) {
+	e := newConsoleEnv(t)
+	db := e.c.srv.NewSession()
+	defer db.Close()
+	v, err := db.Exec("COMMAND", "LIST", "FILTERBY", "ACLCAT", "cuckoo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Elems) != 14 {
+		t.Fatalf("%d cuckoo commands listed, want 14", len(v.Elems))
+	}
+	for _, n := range v.Elems {
+		op, ok := lookupOp(string(n.Str))
+		if !ok {
+			t.Errorf("%s has no catalogue entry", n.Str)
+		} else if op.Family != "cuckoo" {
+			t.Errorf("%s is in family %s, want cuckoo", n.Str, op.Family)
+		}
+	}
+}
+
 // TestKeyViews_Module checks a Bloom filter key opens with the module viewer:
 // the BF.INFO properties, the BF.CARD count and the raw encoding.
 func TestKeyViews_Module(t *testing.T) {

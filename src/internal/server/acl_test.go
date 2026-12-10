@@ -135,7 +135,7 @@ func TestACLListGetUserAndErrors(t *testing.T) {
 		t.Fatalf("GENPASS 5 = %s", got)
 	}
 	cats := c.DoS("ACL", "CAT")
-	if !strings.HasPrefix(cats, `*["keyspace", "read", "write", "set", "sortedset"`) || !strings.HasSuffix(cats, `"scripting", "bloom"]`) {
+	if !strings.HasPrefix(cats, `*["keyspace", "read", "write", "set", "sortedset"`) || !strings.Contains(cats, `"scripting", "bloom"`) {
 		t.Fatalf("ACL CAT = %s", cats)
 	}
 	if got := c.DoS("ACL", "CAT", "dangerous"); !strings.Contains(got, `"flushall"`) || !strings.Contains(got, `"acl|setuser"`) ||

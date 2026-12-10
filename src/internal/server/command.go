@@ -267,6 +267,9 @@ type executionUnit struct {
 	// writeLocked is set by EXEC when it took write locks, so the queued
 	// commands' contexts know they may mutate (see Ctx.writeLocked).
 	writeLocked bool
+	// scriptWriteLocked is set by runScript when the running script holds
+	// write locks (CF.COMPACT, which is not a write command, needs them).
+	scriptWriteLocked bool
 	// allLocks is set by EXEC when it locked every shard, so the queued
 	// commands' contexts may walk the whole keyspace.
 	allLocks bool
