@@ -5,6 +5,9 @@
 // preamble, replica full sync) as auxiliary records and tells about FLUSHDB,
 // FLUSHALL, SWAPDB and loads.
 //
+// A state that also implements moduleKeyObserver (a search index over hash
+// and JSON keys) is told about every key that changes.
+//
 // A state must guard itself with its own mutex: its read commands (FT.SEARCH)
 // take no shard lock. A command that changes persisted state must have the
 // flags "write lockall", and call Ctx.Dirty so it reaches the AOF and the
@@ -12,7 +15,8 @@
 // instant a snapshot is cut and against the propagation stream.
 //
 // Lock order: shard locks, then the state's mutex. A method of the state must
-// never take a shard lock.
+// never take a shard lock. KeyChanged calls for keys of different shards run
+// concurrently.
 
 package server
 
@@ -53,6 +57,59 @@ type moduleAuxState interface {
 	LoadAux(data []byte) error
 }
 
+// moduleKeyObserver is a moduleState that follows the keyspace. With it and
+// the methods of moduleState a module sees every change: commands (also from
+// MULTI, scripts, the AOF and the master), expiry, eviction, loads, FLUSHDB,
+// FLUSHALL and SWAPDB.
+type moduleKeyObserver interface {
+	moduleState
+	// KeyChanged reports that key of database db may have changed. value is
+	// what the key holds now, or nil when it does not exist. It runs after
+	// the change with the key's shard lock held, so value may be read during
+	// the call, but must not be modified or kept: copy what is needed.
+	//
+	// It says what the key is, not what happened to it: it can be called
+	// when nothing changed (a source key of a STORE command) and more than
+	// once for one command. A hash may still hold fields whose TTL passed.
+	KeyChanged(db int, key string, value any)
+}
+
+// observeKey tells the key observers what key of database db now holds. Hot
+// paths check s.keyObservers != nil before calling it.
+func (s *Server) observeKey(db int, key string, value any) {
+	for _, o := range s.keyObservers {
+		o.KeyChanged(db, key, value)
+	}
+}
+
+// observeKeys reports the current state of keys of db. The caller holds
+// their shard locks.
+func (s *Server) observeKeys(db *storage.DB, keys []string) {
+	for _, k := range keys {
+		var v any
+		if e := db.Peek(k); e != nil && !db.IsExpired(e) {
+			v = e.Value
+		}
+		s.observeKey(db.Idx, k, v)
+	}
+}
+
+// observeAll reports every key of the dataset. The caller holds every shard
+// lock.
+func (s *Server) observeAll() {
+	if s.keyObservers == nil {
+		return
+	}
+	for i := 0; i < s.keyspace.NumShards(); i++ {
+		for db := 0; db < s.keyspace.NumDB; db++ {
+			s.keyspace.ForEachInShard(i, db, func(key string, e *storage.Entry) bool {
+				s.observeKey(db, key, e.Value)
+				return true
+			})
+		}
+	}
+}
+
 // moduleStateReg is one registered module state factory.
 type moduleStateReg struct {
 	name string
@@ -88,6 +145,9 @@ func (s *Server) initModuleStates() {
 	for _, r := range moduleStateRegs {
 		if st := r.new(s); st != nil {
 			s.moduleStates = append(s.moduleStates, namedModuleState{r.name, st})
+			if o, ok := st.(moduleKeyObserver); ok {
+				s.keyObservers = append(s.keyObservers, o)
+			}
 		}
 	}
 }
@@ -191,8 +251,9 @@ func (s *Server) swapModuleStates(a, b int) {
 }
 
 // restoreModuleStates puts the module states back to what saveModuleAux
-// returned, after the keyspace was rolled back (the Lua debugger's YES mode).
-// The caller holds every shard lock.
+// returned, after the keyspace was rolled back (the Lua debugger's YES mode):
+// the observers are rebuilt from the restored keys. The caller holds every
+// shard lock.
 func (s *Server) restoreModuleStates(saved []moduleAuxRecord) {
 	s.resetModuleStates()
 	for _, r := range saved {
@@ -200,4 +261,5 @@ func (s *Server) restoreModuleStates(saved []moduleAuxRecord) {
 			s.log.Error("restoring module state after a debugging session", "err", err)
 		}
 	}
+	s.observeAll()
 }

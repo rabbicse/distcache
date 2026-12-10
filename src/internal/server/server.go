@@ -85,6 +85,9 @@ type Server struct {
 	// moduleStates is the modules' state outside the keyspace
 	// (module_state.go), fixed once New returns.
 	moduleStates []namedModuleState
+	// keyObservers are the module states that follow key changes; nil when
+	// there are none, which is all the write path checks.
+	keyObservers []moduleKeyObserver
 
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener

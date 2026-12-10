@@ -113,6 +113,9 @@ func (s *Server) loadKey(db int, key string, v any, exp int64) bool {
 	e := s.keyspace.NewEntry(v)
 	e.ExpireAt = exp
 	d.Set(key, e)
+	if s.keyObservers != nil {
+		s.observeKey(db, key, v)
+	}
 	return true
 }
 

@@ -7,9 +7,14 @@ package server
 
 import (
 	"errors"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/rabbicse/distcache/src/internal/ds"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
 // FakeModule is the fake module's state on one server.
@@ -18,6 +23,16 @@ type FakeModule struct {
 	defs []string
 	// saveErr, when set, makes SaveAux fail.
 	saveErr error
+	// docs mirrors the keyspace from the KeyChanged calls.
+	docs map[fakeDoc]string
+	// lateAux records that LoadAux ran after keys had been reported.
+	lateAux bool
+}
+
+// fakeDoc names one key.
+type fakeDoc struct {
+	db  int
+	key string
 }
 
 // fakeModules maps a server's data directory to the fake it must use, so
@@ -45,14 +60,104 @@ func init() {
 func (f *FakeModule) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.defs = nil
+	f.defs, f.docs = nil, nil
 }
 
-// FlushDB drops every definition, whatever the database, as search does.
-func (f *FakeModule) FlushDB(int) { f.Reset() }
+// FlushDB drops every definition, whatever the database, as search does, and
+// the documents of the flushed database.
+func (f *FakeModule) FlushDB(db int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.defs = nil
+	for d := range f.docs {
+		if db < 0 || d.db == db {
+			delete(f.docs, d)
+		}
+	}
+}
 
-// SwapDB leaves the definitions alone, as search does.
-func (f *FakeModule) SwapDB(int, int) {}
+// SwapDB leaves the definitions alone and moves the documents.
+func (f *FakeModule) SwapDB(a, b int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	docs := make(map[fakeDoc]string, len(f.docs))
+	for d, v := range f.docs {
+		switch d.db {
+		case a:
+			d.db = b
+		case b:
+			d.db = a
+		}
+		docs[d] = v
+	}
+	f.docs = docs
+}
+
+// KeyChanged updates the mirror.
+func (f *FakeModule) KeyChanged(db int, key string, value any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if value == nil {
+		delete(f.docs, fakeDoc{db, key})
+		return
+	}
+	if f.docs == nil {
+		f.docs = map[fakeDoc]string{}
+	}
+	f.docs[fakeDoc{db, key}] = fingerprint(value)
+}
+
+// fingerprint describes a value: the content of strings and hashes, the type
+// of anything else.
+func fingerprint(v any) string {
+	switch x := v.(type) {
+	case []byte:
+		return "string:" + string(x)
+	case *ds.Hash:
+		var fields []string
+		x.ForEach(math.MinInt64, func(f string, val []byte) bool {
+			fields = append(fields, f+"="+string(val))
+			return true
+		})
+		slices.Sort(fields)
+		return "hash:" + strings.Join(fields, ",")
+	}
+	return storage.TypeName(v)
+}
+
+// Docs returns the mirrored keys as "db/key" to fingerprint.
+func (f *FakeModule) Docs() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]string, len(f.docs))
+	for d, v := range f.docs {
+		out[strconv.Itoa(d.db)+"/"+d.key] = v
+	}
+	return out
+}
+
+// AuxLoadedLate reports whether a load restored the definitions after keys.
+func (f *FakeModule) AuxLoadedLate() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lateAux
+}
+
+// ActualDocs returns what Docs should return, read from the keyspace.
+func (s *Server) ActualDocs() map[string]string {
+	s.keyspace.LockAll(false)
+	defer s.keyspace.UnlockAll(false)
+	out := map[string]string{}
+	for i := 0; i < s.keyspace.NumShards(); i++ {
+		for db := 0; db < s.keyspace.NumDB; db++ {
+			s.keyspace.ForEachInShard(i, db, func(key string, e *storage.Entry) bool {
+				out[strconv.Itoa(db)+"/"+key] = fingerprint(e.Value)
+				return true
+			})
+		}
+	}
+	return out
+}
 
 // SaveAux encodes the definitions, or nil when there are none.
 func (f *FakeModule) SaveAux() ([]byte, error) {
@@ -75,6 +180,7 @@ func (f *FakeModule) LoadAux(p []byte) error {
 		return errors.New("fake: unknown format")
 	}
 	f.defs = strings.Split(string(p[1:]), ",")
+	f.lateAux = f.lateAux || len(f.docs) > 0
 	return nil
 }
 

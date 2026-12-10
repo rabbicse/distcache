@@ -390,6 +390,9 @@ func cmdMove(c *Ctx) {
 	ne.ExpireAt = e.ExpireAt
 	dst.Set(key, ne)
 	c.Dirty(1)
+	if c.server.keyObservers != nil {
+		c.server.observeKey(dbi, key, ne.Value)
+	}
 	c.server.watches.touch(dbi, []string{key})
 	c.server.blocker.signal(dbi, []string{key})
 	c.W.WriteInt(1)
@@ -439,6 +442,9 @@ func cmdCopy(c *Ctx) {
 	c.Dirty(1)
 	if dst.Idx != c.DB.Idx {
 		dst.Updated(dstKey)
+		if c.server.keyObservers != nil {
+			c.server.observeKey(dst.Idx, dstKey, ne.Value)
+		}
 		c.server.watches.touch(dst.Idx, []string{dstKey})
 		c.server.blocker.signal(dst.Idx, []string{dstKey})
 	}
