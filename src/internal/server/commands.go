@@ -542,6 +542,12 @@ func cmdCommand(c *Ctx) {
 		}
 		pos, _ := cmd.KeyPositions(args)
 		if len(pos) == 0 {
+			// A module command with movable keys finds none in bad
+			// arguments, which Redis words differently from having no keys.
+			if cmd.Module != "" && cmd.Keys != nil {
+				c.Err("ERR Invalid arguments specified for command")
+				return
+			}
 			c.Err("ERR The command has no key arguments")
 			return
 		}

@@ -155,6 +155,21 @@ func ErrorMessage(r Result, user string, cmd *Command, arg string, verbose bool)
 	return ""
 }
 
+// CheckKey reports whether some selector of u grants perm on key, whatever
+// the command (ACLUserCheckKeyPerm). Module commands ask it for keys their
+// key positions do not name.
+func (u *User) CheckKey(key string, perm uint8) bool {
+	if u.open {
+		return true
+	}
+	for _, s := range u.selectors {
+		if s.flags&selAllKeys != 0 || s.keyAllowed(key, perm) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckUnrestrictedKeys reports whether u may run cmd with args and, through
 // the same selector, has perm access to every key in the keyspace
 // (ACLUserCheckCmdWithUnrestrictedKeyAccess). SORT asks it before it

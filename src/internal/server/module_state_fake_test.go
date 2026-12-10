@@ -212,6 +212,75 @@ func (s *Server) RegisterFakeCommands() {
 	}, nil}, nil, nil)
 }
 
+// RegisterFakeKeyCommands adds three module commands in the shapes whose
+// keys are not a plain range: FAKE.MERGE dest numkeys src... (a key count),
+// FAKE.MGET key... path (a trailing non-key) and FAKE.FIND prefix (keys
+// found by walking the keyspace). Call it before any client connects.
+func (s *Server) RegisterFakeKeyCommands() {
+	for _, mc := range []moduleCommand{
+		{Name: "fake.merge", Arity: -4, Flags: "write denyoom", First: 1, Last: 1, Step: 1,
+			Keys: keysNumKeys(2, 1), ACL: "write", Handler: fakeMerge},
+		{Name: "fake.mget", Arity: -3, Flags: "readonly", First: 1, Last: -2, Step: 1, ACL: "read",
+			Handler: fakeMGet},
+		{Name: "fake.find", Arity: 2, Flags: "readonly global", ACL: "read", Handler: fakeFind},
+	} {
+		cmd := newModuleCommand("bf", mc)
+		def, fallback := aclModuleDef(mc)
+		cmd.acl = s.acl.table.Add(mc.Name, def, fallback)
+		s.commands[mc.Name] = cmd
+	}
+}
+
+// fakeMerge stores the concatenation of the source strings in dest.
+func fakeMerge(c *Ctx) {
+	pos, _ := c.Cmd.Keys(c.Args)
+	if pos == nil {
+		c.Err("ERR invalid numkeys")
+		return
+	}
+	var out []byte
+	for _, p := range pos[1:] {
+		if e := c.Lookup(c.Arg(p)); e != nil {
+			b, _ := e.Value.([]byte)
+			out = append(out, b...)
+		}
+	}
+	c.DB.Add(c.Arg(1), out)
+	c.Dirty(1)
+	c.W.WriteInt(int64(len(out)))
+}
+
+// fakeMGet replies with the string of every key; the last argument is
+// ignored, as JSON.MGET's path.
+func fakeMGet(c *Ctx) {
+	c.W.WriteArrayLen(len(c.Args) - 2)
+	for i := 1; i < len(c.Args)-1; i++ {
+		if e := c.Lookup(c.Arg(i)); e != nil {
+			b, _ := e.Value.([]byte)
+			c.W.WriteBulk(b)
+		} else {
+			c.W.WriteNull()
+		}
+	}
+}
+
+// fakeFind replies with the sorted keys starting with the prefix that the
+// client may read.
+func fakeFind(c *Ctx) {
+	var found []string
+	c.forEachShard(false, func(i int) bool {
+		c.server.keyspace.ForEachInShard(i, c.DB.Idx, func(k string, _ *storage.Entry) bool {
+			if strings.HasPrefix(k, c.Arg(1)) && c.keyReadable(k) {
+				found = append(found, k)
+			}
+			return true
+		})
+		return true
+	})
+	slices.Sort(found)
+	c.W.WriteStrings(found)
+}
+
 // RollbackModuleStateForTest saves the module state, runs fn with every shard
 // locked under an undo log, and rolls both back, as a YES-mode Lua debugging
 // session does.

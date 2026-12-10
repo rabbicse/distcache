@@ -141,16 +141,6 @@ func (s *Server) addModuleCommands(renamed map[string]string) {
 			s.modules = append(s.modules, mod)
 		}
 		for _, mc := range reg.commands {
-			cmd := &Command{
-				Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
-				First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
-				Keys: mc.Keys, Module: mod.Name,
-				Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, Args: mc.Args,
-			}
-			if cmd.Has(FlagWrite) && mc.Notify != 0 {
-				cmd.NotifyClass = mc.Notify
-				cmd.Event = mc.Name
-			}
 			name := mc.Name
 			if nn, ok := renamed[name]; ok {
 				if nn == "" {
@@ -158,9 +148,25 @@ func (s *Server) addModuleCommands(renamed map[string]string) {
 				}
 				name = strings.ToLower(nn)
 			}
-			s.commands[name] = cmd
+			s.commands[name] = newModuleCommand(mod.Name, mc)
 		}
 	}
+}
+
+// newModuleCommand builds the command table entry of mc, a command of the
+// module called module.
+func newModuleCommand(module string, mc moduleCommand) *Command {
+	cmd := &Command{
+		Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
+		First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
+		Keys: mc.Keys, Module: module,
+		Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, Args: mc.Args,
+	}
+	if cmd.Has(FlagWrite) && mc.Notify != 0 {
+		cmd.NotifyClass = mc.Notify
+		cmd.Event = mc.Name
+	}
+	return cmd
 }
 
 // writeModuleList writes the loaded modules as MODULE LIST and HELLO do: an
