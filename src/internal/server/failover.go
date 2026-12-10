@@ -376,7 +376,7 @@ func (s *Server) enterWrite(c *Client, cmd *Command) (tracked, waited bool) {
 		return false, false
 	}
 	if cmd.Has(FlagBlocking) {
-		// call's blocking loop marks and gates each run of the handler, and
+		// callBlocking's loop marks and gates each run of the handler, and
 		// can watch the client's socket, CLIENT UNBLOCK and its timeout
 		// while it waits.
 		return false, false

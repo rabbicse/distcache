@@ -666,7 +666,8 @@ func (s *Server) runHandler(ctx *Ctx) {
 // invokeHandler runs the command handler and reports whether it returned
 // normally. A panic is logged with its stack, counted, and answered with
 // errInternal instead of crashing the process. Recovery happens here, below
-// call, so call's lock release, blocking loop and snapshot barrier run
+// call, so the lock release, the blocking loop (callBlocking) and call's
+// snapshot barrier run
 // exactly as for a normal return; EXEC and scripts (locked=true) likewise
 // keep ownership of their locks.
 //
