@@ -899,7 +899,10 @@ func (s *Server) rewriteAOF() error {
 		s.stats.lastAofRewriteOK.Store(false)
 		return err
 	}
+	var aux []moduleAuxRecord
+	var auxErr error
 	s.beginSnapshotCut(func() {
+		aux, auxErr = s.saveModuleAux()
 		p.lock()
 		p.everActive.Store(true)
 		p.startDrainer()
@@ -908,6 +911,7 @@ func (s *Server) rewriteAOF() error {
 		p.unlock()
 	})
 	enc := storage.NewEncoder(f)
+	writeModuleAux(enc, aux)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })
 	}
@@ -915,7 +919,7 @@ func (s *Server) rewriteAOF() error {
 	for _, code := range s.scripts.libraryCodes() {
 		enc.WriteAux("function", []byte(code))
 	}
-	err = enc.Close()
+	err = errors.Join(auxErr, enc.Close())
 	if err == nil {
 		// Drain the rewrite buffer in steps to keep the final switch short.
 		for {
@@ -1041,6 +1045,7 @@ func (s *Server) loadAOF(path string) error {
 	br := bufio.NewReaderSize(cr, 1<<16)
 	peek, _ := br.Peek(6)
 	keys := 0
+	s.resetModuleStates()
 	if string(peek) == "DCSNAP" {
 		err := storage.DecodeWithAux(br, func(db int, key string, v any, exp int64) error {
 			s.loadKey(db, key, v, exp)

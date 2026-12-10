@@ -735,6 +735,7 @@ func cmdFlushDB(c *Ctx) {
 		return
 	}
 	c.server.keyspace.FlushDB(c.DB.Idx)
+	c.server.flushModuleStates(c.DB.Idx)
 	c.server.watches.touchDB(c.DB.Idx)
 	c.server.trackFlush()
 	c.Dirty(1)
@@ -746,6 +747,7 @@ func cmdFlushAll(c *Ctx) {
 		return
 	}
 	c.server.keyspace.FlushAll()
+	c.server.flushModuleStates(-1)
 	c.server.watches.touchDB(-1)
 	c.server.trackFlush()
 	c.Dirty(1)
@@ -763,6 +765,7 @@ func cmdSwapDB(c *Ctx) {
 	}
 	if a != b {
 		c.server.keyspace.SwapDB(a, b)
+		c.server.swapModuleStates(a, b)
 		c.server.watches.touchDB(a)
 		c.server.watches.touchDB(b)
 		c.server.blocker.signalAll()

@@ -82,6 +82,9 @@ type Server struct {
 	// registration order (module.go), fixed once registerCommands returns.
 	// Their ACL categories are acl.Categories past the built-in ones.
 	modules []*moduleInfo
+	// moduleStates is the modules' state outside the keyspace
+	// (module_state.go), fixed once New returns.
+	moduleStates []namedModuleState
 
 	lnMu      sync.Mutex // guards listeners
 	listeners []net.Listener
@@ -226,6 +229,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.scripts = newScriptEngine(s)
 	s.authThrottle = newAuthThrottle(time.Now)
 	s.authThrottle.log = log
+	s.initModuleStates()
 	s.registerCommands()
 	cfg.SetUserRewriter(s.aclRewriteUsers)
 	return s

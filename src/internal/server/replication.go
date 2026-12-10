@@ -1032,6 +1032,7 @@ func (r *replication) loadFromMasterFile(path string) error {
 	_, err = s.loadSnapshot(bufio.NewReaderSize(f, fullSyncChunk))
 	if err != nil {
 		s.keyspace.FlushAll()
+		s.resetModuleStates()
 		err = fmt.Errorf("loading full sync payload: %w", err)
 	}
 	return err
