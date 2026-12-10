@@ -7,8 +7,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +56,26 @@ type ModuleStringParam struct {
 	Check func(v string) error
 }
 
+// ModuleBoolParam declares a yes/no module parameter, as
+// RedisModule_RegisterBoolConfig.
+type ModuleBoolParam struct {
+	Name    string
+	Default bool
+	// Immutable: set only at load time; see ModuleIntParam.
+	Immutable bool
+}
+
+// ModuleEnumParam declares a module parameter that takes one of a fixed set
+// of names, as RedisModule_RegisterEnumConfig. Matching ignores case.
+type ModuleEnumParam struct {
+	// Values are the accepted names, in the order the module lists them
+	// (the error reply shows them); Default is one of them.
+	Name, Default string
+	Values        []string
+	// Immutable: set only at load time; see ModuleIntParam.
+	Immutable bool
+}
+
 // ModuleInt is the handle of a registered integer module parameter.
 type ModuleInt struct{ idx int }
 
@@ -63,6 +85,15 @@ type ModuleFloat struct{ idx int }
 // ModuleString is the handle of a registered string module parameter.
 type ModuleString struct{ idx int }
 
+// ModuleBool is the handle of a registered yes/no module parameter.
+type ModuleBool struct{ idx int }
+
+// ModuleEnum is the handle of a registered enum module parameter.
+type ModuleEnum struct {
+	idx    int
+	values []string
+}
+
 // moduleParamKind tells which value slice a registered parameter uses.
 type moduleParamKind int
 
@@ -70,6 +101,8 @@ const (
 	modInt moduleParamKind = iota
 	modFloat
 	modString
+	modBool // kept in the integer slice as 0 or 1
+	modEnum // kept in the integer slice as an index into Values
 )
 
 // moduleParamDef is one registered module parameter.
@@ -79,6 +112,8 @@ type moduleParamDef struct {
 	i    ModuleIntParam
 	f    ModuleFloatParam
 	s    ModuleStringParam
+	b    ModuleBoolParam
+	e    ModuleEnumParam
 }
 
 // moduleDefs lists the registered module parameters. Registration happens
@@ -126,6 +161,28 @@ func RegisterModuleString(p ModuleStringParam) ModuleString {
 	return ModuleString{nModS - 1}
 }
 
+// RegisterModuleBool registers a yes/no module parameter. Call it from an
+// init function; it panics on a duplicate name.
+func RegisterModuleBool(p ModuleBoolParam) ModuleBool {
+	checkModuleName(p.Name)
+	moduleDefs = append(moduleDefs, moduleParamDef{kind: modBool, idx: nModInt, b: p})
+	nModInt++
+	return ModuleBool{nModInt - 1}
+}
+
+// RegisterModuleEnum registers an enum module parameter. Call it from an
+// init function; it panics on a duplicate name or a Default that is not one
+// of Values.
+func RegisterModuleEnum(p ModuleEnumParam) ModuleEnum {
+	checkModuleName(p.Name)
+	if !slices.Contains(p.Values, p.Default) {
+		panic("config: default of enum parameter is not one of its values: " + p.Name)
+	}
+	moduleDefs = append(moduleDefs, moduleParamDef{kind: modEnum, idx: nModInt, e: p})
+	nModInt++
+	return ModuleEnum{nModInt - 1, p.Values}
+}
+
 // coreParamNames returns the names in the core CONFIG table (parameters,
 // legacy aliases and ignored redis.conf directives), built once from a
 // throwaway Config. Registration only creates closures, so a zero Config is
@@ -164,6 +221,10 @@ func (d *moduleParamDef) name() string {
 		return d.i.Name
 	case modFloat:
 		return d.f.Name
+	case modBool:
+		return d.b.Name
+	case modEnum:
+		return d.e.Name
 	}
 	return d.s.Name
 }
@@ -175,6 +236,10 @@ func (d *moduleParamDef) immutable() bool {
 		return d.i.Immutable
 	case modFloat:
 		return d.f.Immutable
+	case modBool:
+		return d.b.Immutable
+	case modEnum:
+		return d.e.Immutable
 	}
 	return d.s.Immutable
 }
@@ -191,6 +256,14 @@ func (h ModuleFloat) Get(c *Config) float64 {
 
 // Get returns the parameter's current value in c. It takes no lock.
 func (h ModuleString) Get(c *Config) string { return *c.mod.strs[h.idx].Load() }
+
+// Get returns the parameter's current value in c. It reads one atomic and
+// takes no lock.
+func (h ModuleBool) Get(c *Config) bool { return c.mod.ints[h.idx].Load() != 0 }
+
+// Get returns the parameter's current value in c, one of its Values. It
+// reads one atomic and takes no lock.
+func (h ModuleEnum) Get(c *Config) string { return h.values[c.mod.ints[h.idx].Load()] }
 
 // registerModuleParams sets the module parameters of c to their defaults and
 // adds them to the CONFIG table. Default calls it after registerParams.
@@ -214,14 +287,28 @@ func (c *Config) registerModuleParams() {
 			v := d.s.Default
 			m.strs[d.idx].Store(&v)
 			m.text[name] = v
+		case modBool:
+			m.ints[d.idx].Store(boolInt(d.b.Default))
+			m.text[name] = yesno(d.b.Default)
+		case modEnum:
+			m.ints[d.idx].Store(int64(slices.Index(d.e.Values, d.e.Default)))
+			m.text[name] = d.e.Default
 		}
 		c.add(name, !d.immutable(), func(c *Config) string { return c.mod.text[name] },
 			func(c *Config, v string) error { return c.setModuleParam(d, v) })
 	}
 }
 
-// setModuleParam validates and stores v for d, with RedisBloom's error
-// texts. The caller holds c.mu.
+// boolInt is the stored form of a boolean parameter.
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// setModuleParam validates and stores v for d, with RedisBloom's error texts
+// for numbers and Redis's own for booleans and enums. The caller holds c.mu.
 func (c *Config) setModuleParam(d *moduleParamDef, v string) error {
 	name := d.name()
 	switch d.kind {
@@ -262,6 +349,20 @@ func (c *Config) setModuleParam(d *moduleParamDef, v string) error {
 		}
 		s := v
 		c.mod.strs[d.idx].Store(&s)
+	case modBool:
+		b, err := parseYesNo(v)
+		if err != nil {
+			return err
+		}
+		c.mod.ints[d.idx].Store(boolInt(b))
+		v = yesno(b)
+	case modEnum:
+		i := slices.IndexFunc(d.e.Values, func(name string) bool { return strings.EqualFold(name, v) })
+		if i < 0 {
+			return errors.New("argument(s) must be one of the following: " + strings.Join(d.e.Values, ", "))
+		}
+		c.mod.ints[d.idx].Store(int64(i))
+		v = d.e.Values[i]
 	}
 	c.mod.text[name] = v
 	return nil
