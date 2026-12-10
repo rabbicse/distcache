@@ -598,6 +598,24 @@ func (db *DB) SetValue(key string, v any, keepTTL bool) *Entry {
 	return e
 }
 
+// Overwrite replaces the value of e, the live entry of key, keeping its TTL
+// when keepTTL is true. The keyspace ends up as after SetValue, without
+// allocating a new entry or writing the map slot, which is what an overwriting
+// SET spends most of its storage time on. Callers must not rely on e's old
+// value afterwards.
+func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
+	if !keepTTL && e.ExpireAt != 0 {
+		db.SetExpire(key, e, 0)
+	}
+	e.Value = v
+	e.lru.Store(db.KS.Clock.Load())
+	e.lfu.Store(db.KS.lfuMinutes()<<8 | lfuInitVal)
+	if m := EntryOverhead + int64(len(key)) + ValueBytes(v); m != e.Mem {
+		db.KS.used.Add(m - e.Mem)
+		e.Mem = m
+	}
+}
+
 // Delete removes key; returns true if it existed (even if expired).
 func (db *DB) Delete(key string) bool {
 	_, p := db.part(key)

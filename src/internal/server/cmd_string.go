@@ -257,7 +257,13 @@ func cmdSet(c *Ctx) {
 		}
 		return
 	}
-	ne := c.DB.SetValue(key, val, exp.keepTTL)
+	ne := e
+	if e != nil {
+		// old still holds the previous bytes for GET.
+		c.DB.Overwrite(key, e, val, exp.keepTTL)
+	} else {
+		ne = c.DB.SetValue(key, val, exp.keepTTL)
+	}
 	if exp.set {
 		c.DB.SetExpire(key, ne, exp.at)
 	}
