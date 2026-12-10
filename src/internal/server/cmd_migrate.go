@@ -401,15 +401,20 @@ func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, 
 }
 
 // migrateWriter sends what is written to it, each chunk under its own
-// deadline, and counts it.
+// deadline, and counts it. It sends at most size bytes, the length announced
+// to the target, which would read anything more as the next command.
 type migrateWriter struct {
 	conn    *migrateConn
 	timeout time.Duration
+	size    int64
 	n       int64
 }
 
-// Write sends p.
+// Write sends p, or nothing when p does not fit in what is left of size.
 func (w *migrateWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.size-w.n {
+		return 0, fmt.Errorf("value encodes to more than the %d bytes measured", w.size)
+	}
 	if err := w.conn.write(p, w.timeout); err != nil {
 		return 0, err
 	}
@@ -427,7 +432,7 @@ func (c *migrateConn) sendRestores(parts []migratePart, timeout time.Duration) e
 		if p.stream == nil {
 			continue
 		}
-		w := &migrateWriter{conn: c, timeout: timeout}
+		w := &migrateWriter{conn: c, timeout: timeout, size: p.size}
 		bw := bufio.NewWriterSize(w, migrateChunk)
 		if err := storage.EncodeValueTo(bw, p.stream); err != nil {
 			return err
