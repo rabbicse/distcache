@@ -496,9 +496,8 @@ func Decode(r *bufio.Reader, fn LoadFunc) error { return DecodeWithAux(r, fn, ni
 // AuxFunc receives auxiliary records.
 type AuxFunc func(name string, data []byte) error
 
-// DecodeWithAux is Decode with an auxiliary record callback.
-func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
-	br := &byteReader{r: r, crc: crc64.New(crcTable)}
+// readHeader reads and checks the magic and version that start a snapshot.
+func readHeader(br *byteReader) error {
 	hdr := br.read(uint64(len(snapMagic) + 1))
 	if br.err != nil {
 		return br.err
@@ -508,6 +507,46 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 	}
 	if hdr[len(snapMagic)] != snapVersion {
 		return fmt.Errorf("snapshot: unsupported version %d", hdr[len(snapMagic)])
+	}
+	return nil
+}
+
+// ScanAux reads a snapshot from r up to its first key, calling aux for every
+// auxiliary record on the way, so a caller can refuse a snapshot before it
+// loads any of it. Records after a key are not reported, and the checksum is
+// not verified.
+func ScanAux(r *bufio.Reader, aux AuxFunc) error {
+	br := &byteReader{r: r, crc: crc64.New(crcTable)}
+	if err := readHeader(br); err != nil {
+		return err
+	}
+	for {
+		switch br.byte1() {
+		case opSelectDB:
+			br.uvarint()
+		case opAux:
+			name := br.str()
+			data := br.bytes()
+			if br.err != nil {
+				return br.err
+			}
+			if err := aux(name, data); err != nil {
+				return err
+			}
+		default:
+			return br.err
+		}
+		if br.err != nil {
+			return br.err
+		}
+	}
+}
+
+// DecodeWithAux is Decode with an auxiliary record callback.
+func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
+	br := &byteReader{r: r, crc: crc64.New(crcTable)}
+	if err := readHeader(br); err != nil {
+		return err
 	}
 	db := 0
 	for {

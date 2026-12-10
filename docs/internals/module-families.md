@@ -156,7 +156,7 @@ an instance of the module's state (`module_state.go`):
   `KeyChanged` calls during a load already see the index definitions.
 - A server that has no module of a record's name fails the load, as Redis 8.4
   does (`rdb.c`): startup stops, and a replica's full sync fails and is
-  retried. Builds from before the records existed ignore them, so their next
+  retried, leaving the replica's own dataset as it was. Builds from before the records existed ignore them, so their next
   save drops the module state.
 - RediSearch 8.4: FLUSHDB of any database and FLUSHALL drop every index
   (`onFlush` in `spec.c`); it does not subscribe to SWAPDB; indexes can only

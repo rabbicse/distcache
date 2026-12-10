@@ -1007,7 +1007,9 @@ func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string,
 // path, decoding it with the validating snapshot decoder, and removes the
 // file when it returns. If decoding fails the replica is left with an empty
 // dataset, as Redis does, and the error is returned so linkLoop logs it and
-// retries.
+// retries. A snapshot with state of a module this server does not have is
+// refused before the dataset is touched: every retry would fail the same way,
+// and a save of the emptied dataset would destroy the replica's own copy.
 func (r *replication) loadFromMasterFile(path string) error {
 	// The file holds a full copy of the dataset: remove it as soon as the
 	// load ends, whether it succeeds, fails or panics (after f is closed).
@@ -1018,6 +1020,12 @@ func (r *replication) loadFromMasterFile(path string) error {
 	}
 	defer func() { _ = f.Close() }() // best-effort: read-only
 	s := r.server
+	if err := s.checkModuleAux(bufio.NewReader(f)); err != nil {
+		return fmt.Errorf("loading full sync payload: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewinding full sync temp file: %w", err)
+	}
 	s.keyspace.HoldSnapshots()
 	defer s.keyspace.ReleaseSnapshots()
 	s.keyspace.LockAll(true)
