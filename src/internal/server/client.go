@@ -117,6 +117,8 @@ type Client struct {
 	combineReq *storage.Request
 	// follow is the reused buffer of a pipeline batch's commands (batch.go).
 	follow [][][]byte
+	// batchSkip is how many commands to run before looking for a batch again.
+	batchSkip int
 
 	// out counts push messages queued and not yet written; see obuf.go.
 	out outputMeter

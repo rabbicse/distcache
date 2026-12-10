@@ -212,6 +212,20 @@ func TestPipelineBatch_Runs(t *testing.T) {
 	if n := run("SADD"); n < 8 {
 		t.Errorf("only %d of 16 pipelined SADDs were batched", n)
 	}
+	// A pipeline over many keys makes the connection look ahead less often,
+	// but a run on one key that follows must still be batched.
+	var mixed [][]string
+	for i := range 64 {
+		mixed = append(mixed, []string{"SADD", fmt.Sprintf("spread:%d", i), "m"})
+	}
+	for i := range 64 {
+		mixed = append(mixed, []string{"SADD", "hot", fmt.Sprint(i)})
+	}
+	before := batched.Load()
+	batchPipeline(t, c, mixed)
+	if n := batched.Load() - before; n < 32 {
+		t.Errorf("only %d of 64 SADDs to one key were batched after a spread pipeline", n)
+	}
 	// SET can reply with the old value, however large, so it is not batched.
 	if n := run("SET"); n != 0 {
 		t.Errorf("%d SETs were batched", n)

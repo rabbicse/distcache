@@ -24,6 +24,10 @@ const (
 	// batch never fills the writer to the point where it writes to the socket
 	// with the lock held.
 	batchReplyRoom = 32 << 10
+	// batchBackoff is how many commands a connection runs without looking
+	// ahead after the next request turned out to be for something else, so
+	// that a pipeline over many keys hardly pays for the looking.
+	batchBackoff = 15
 )
 
 // batchableCommands are the writes that may be batched: single-key commands
@@ -42,12 +46,16 @@ var batchHook func(n int)
 // MONITOR, CLIENT PAUSE, client-side caching, a restricted ACL user, or the
 // replication link.
 func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer) [][][]byte {
+	if c.batchSkip > 0 {
+		c.batchSkip--
+		return nil
+	}
 	if w != c.writer || w.Len() >= batchReplyRoom || c.isMaster || c.trackUsed ||
 		c.perms.Load() != nil || s.monitorN.Load() != 0 || s.pauseEnd.Load() != 0 {
 		return nil
 	}
 	follow := c.follow[:0]
-	for len(follow) < batchMax-1 && c.reader.Repeats(args[0], args[1], cmd.Arity) {
+	for len(follow) < batchMax-1 {
 		// Checked for each, as when they run one by one: memory may run out.
 		// A refused command stays buffered and gets its error in its turn.
 		if s.preExecRejection(c, cmd, args) != "" {
@@ -58,6 +66,11 @@ func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Wri
 			break
 		}
 		follow = append(follow, next)
+	}
+	// With little buffered, the next request may be a repeat that has not
+	// wholly arrived, which says nothing about the pipeline.
+	if len(follow) == 0 && c.reader.Buffered() >= len(args[1])+64 {
+		c.batchSkip = batchBackoff
 	}
 	c.follow = follow
 	return follow
