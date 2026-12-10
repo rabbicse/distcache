@@ -343,6 +343,11 @@ func (s *Server) waitFailoverPause() bool {
 	return true
 }
 
+// pausableFlags mark the commands CLIENT PAUSE WRITE and the failover pause
+// hold back: writes, may-replicate commands and exclusive ones, which change
+// data without being writes (CF.COMPACT).
+const pausableFlags = FlagWrite | FlagMayReplicate | FlagExclusive
+
 // execQueuesWrite reports whether the transaction c has queued holds a write
 // or may-replicate command, which a failover pause holds back at EXEC.
 func execQueuesWrite(c *Client) bool {
@@ -350,7 +355,7 @@ func execQueuesWrite(c *Client) bool {
 		return false
 	}
 	for _, q := range c.multi.cmds {
-		if q.cmd.Has(FlagWrite) || q.cmd.Has(FlagMayReplicate) {
+		if q.cmd.Flags&pausableFlags != 0 {
 			return true
 		}
 	}
@@ -369,10 +374,10 @@ func execQueuesWrite(c *Client) bool {
 // now be a replica. Commands from the master link and non-writes pay one
 // flag test.
 func (s *Server) enterWrite(c *Client, cmd *Command) (tracked, waited bool) {
-	if cmd.Flags&(FlagWrite|FlagMayReplicate|FlagTxControl) == 0 || c.isMaster {
+	if cmd.Flags&(pausableFlags|FlagTxControl) == 0 || c.isMaster {
 		return false, false
 	}
-	if !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) && !(cmd.Name == "exec" && execQueuesWrite(c)) {
+	if cmd.Flags&pausableFlags == 0 && !(cmd.Name == "exec" && execQueuesWrite(c)) {
 		return false, false
 	}
 	if cmd.Has(FlagBlocking) {

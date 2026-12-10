@@ -140,7 +140,7 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	s.waitPause(cmd)
 	// Only commands that can write reach enterWrite: a plain read skips the call.
 	var tracked, waited bool
-	if cmd.Flags&(FlagWrite|FlagMayReplicate|FlagTxControl) != 0 {
+	if cmd.Flags&(pausableFlags|FlagTxControl) != 0 {
 		tracked, waited = s.enterWrite(c, cmd)
 	}
 	if waited {
@@ -203,15 +203,15 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 	return ""
 }
 
-// waitPause holds a command back while CLIENT PAUSE pauses it: writes and
-// may-replicate commands for WRITE, all for ALL. The failover pause is
-// enterWrite's. Without a pause it costs one atomic load.
+// waitPause holds a command back while CLIENT PAUSE pauses it: those with
+// pausableFlags for WRITE, all for ALL. The failover pause is enterWrite's.
+// Without a pause it costs one atomic load.
 func (s *Server) waitPause(cmd *Command) {
 	end := s.pauseEnd.Load()
 	if end == 0 {
 		return
 	}
-	if !s.pauseAll.Load() && !cmd.Has(FlagWrite) && !cmd.Has(FlagMayReplicate) {
+	if !s.pauseAll.Load() && cmd.Flags&pausableFlags == 0 {
 		return
 	}
 	for {
