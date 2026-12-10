@@ -8,6 +8,9 @@
 // A state that also implements moduleKeyObserver (a search index over hash
 // and JSON keys) is told about every key that changes.
 //
+// Loading saved state of a module the server does not have is an error, as in
+// Redis: skipping it would let the next save erase it.
+//
 // A state must guard itself with its own mutex: its read commands (FT.SEARCH)
 // take no shard lock. A command that changes persisted state must have the
 // flags "write lockall", and call Ctx.Dirty so it reaches the AOF and the
@@ -17,11 +20,24 @@
 // Lock order: shard locks, then the state's mutex. A method of the state must
 // never take a shard lock. KeyChanged calls for keys of different shards run
 // concurrently.
+//
+// A handler must not hold the state's mutex while it calls Ctx.Lookup or
+// DB.Lookup on a write view (an FT.CREATE that indexes the existing keys):
+// a lookup that finds an expired key deletes it and calls KeyChanged on the
+// same goroutine, which then waits for that mutex forever. Collect from the
+// keyspace first, or use DB.Peek and DB.IsExpired, then lock.
+//
+// Because a read command takes no shard lock, it can see the state in the
+// middle of a MULTI/EXEC or a script, partly rebuilt during a full sync or
+// DEBUG RELOAD, or holding changes that a Lua debugging session will roll
+// back. A command that must not see those has to lock shards, for instance
+// those of the keys it returns, before it locks the state.
 
 package server
 
 import (
 	"fmt"
+	"runtime/debug"
 	"strings"
 
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -58,9 +74,14 @@ type moduleAuxState interface {
 }
 
 // moduleKeyObserver is a moduleState that follows the keyspace. With it and
-// the methods of moduleState a module sees every change: commands (also from
-// MULTI, scripts, the AOF and the master), expiry, eviction, loads, FLUSHDB,
-// FLUSHALL and SWAPDB.
+// the methods of moduleState a module sees every change of a key: commands
+// (also from MULTI, scripts, the AOF and the master), expiry, eviction,
+// loads, FLUSHDB, FLUSHALL and SWAPDB.
+//
+// The expiry of a hash field is the exception. There is no active field
+// expiry: a field whose TTL passed is removed, and reported, only when a
+// write command next opens the hash, which may be never. A module that
+// indexes hash fields must check their TTLs when it answers a query.
 type moduleKeyObserver interface {
 	moduleState
 	// KeyChanged reports that key of database db may have changed. value is
@@ -71,6 +92,9 @@ type moduleKeyObserver interface {
 	// It says what the key is, not what happened to it: it can be called
 	// when nothing changed (a source key of a STORE command) and more than
 	// once for one command. A hash may still hold fields whose TTL passed.
+	//
+	// A panic is recovered and logged: the change stands, but this state has
+	// missed it. Release the state's mutex with defer, or it stays locked.
 	KeyChanged(db int, key string, value any)
 }
 
@@ -78,8 +102,21 @@ type moduleKeyObserver interface {
 // paths check s.keyObservers != nil before calling it.
 func (s *Server) observeKey(db int, key string, value any) {
 	for _, o := range s.keyObservers {
-		o.KeyChanged(db, key, value)
+		s.callObserver(o, db, key, value)
 	}
+}
+
+// callObserver calls o.KeyChanged and recovers its panic. The callers hold
+// shard locks and have a change to propagate, and some run in goroutines with
+// no other recover, so a panic must not unwind into them.
+func (s *Server) callObserver(o moduleKeyObserver, db int, key string, value any) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.stats.unexpectedErrors.Add(1)
+			s.log.Error("key observer panic", "db", db, "err", r, "stack", string(debug.Stack()))
+		}
+	}()
+	o.KeyChanged(db, key, value)
 }
 
 // observeKeys reports the current state of keys of db. The caller holds
@@ -94,16 +131,20 @@ func (s *Server) observeKeys(db *storage.DB, keys []string) {
 	}
 }
 
-// observeAll reports every key of the dataset. The caller holds every shard
-// lock.
+// observeAll reports every key of the dataset that has not expired. The
+// caller holds every shard lock.
 func (s *Server) observeAll() {
 	if s.keyObservers == nil {
 		return
 	}
+	now := s.keyspace.Now().UnixMilli()
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		for db := 0; db < s.keyspace.NumDB; db++ {
+			view := storage.DB{KS: s.keyspace, Idx: db, Now: now}
 			s.keyspace.ForEachInShard(i, db, func(key string, e *storage.Entry) bool {
-				s.observeKey(db, key, e.Value)
+				if !view.IsExpired(e) {
+					s.observeKey(db, key, e.Value)
+				}
 				return true
 			})
 		}
@@ -200,8 +241,8 @@ func writeModuleAux(enc *storage.Encoder, records []moduleAuxRecord) {
 }
 
 // loadAux restores auxiliary snapshot records: function libraries and module
-// states. A record of a module this server does not have is skipped with a
-// warning.
+// states. A library that fails to load is skipped with a warning; a module
+// record that cannot be loaded fails the whole load.
 func (s *Server) loadAux(name string, data []byte) error {
 	if name == "function" {
 		if _, err := s.scripts.functionLoad(string(data), true); err != nil {
@@ -215,7 +256,9 @@ func (s *Server) loadAux(name string, data []byte) error {
 	return nil
 }
 
-// loadModuleAux hands data to the persisted state called name.
+// loadModuleAux hands data to the persisted state called name. It is an
+// error when the server has none, as Redis's "The RDB file contains AUX
+// module data I can't load" (rdb.c).
 func (s *Server) loadModuleAux(name string, data []byte) error {
 	for _, m := range s.moduleStates {
 		if a, ok := m.state.(moduleAuxState); ok && m.name == name {
@@ -225,8 +268,7 @@ func (s *Server) loadModuleAux(name string, data []byte) error {
 			return nil
 		}
 	}
-	s.log.Warn("skipping the saved state of a module this server does not have", "module", name)
-	return nil
+	return fmt.Errorf("the data holds module state this server cannot load: no matching module '%s'", name)
 }
 
 // resetModuleStates empties every module state before a load.
@@ -252,10 +294,17 @@ func (s *Server) swapModuleStates(a, b int) {
 
 // restoreModuleStates puts the module states back to what saveModuleAux
 // returned, after the keyspace was rolled back (the Lua debugger's YES mode):
-// the observers are rebuilt from the restored keys. The caller holds every
-// shard lock.
+// the observers are rebuilt from the restored keys. A state that is neither
+// persisted nor an observer cannot be rebuilt, so it is left as it is. The
+// caller holds every shard lock.
 func (s *Server) restoreModuleStates(saved []moduleAuxRecord) {
-	s.resetModuleStates()
+	for _, m := range s.moduleStates {
+		_, persisted := m.state.(moduleAuxState)
+		_, observer := m.state.(moduleKeyObserver)
+		if persisted || observer {
+			m.state.Reset()
+		}
+	}
 	for _, r := range saved {
 		if err := s.loadModuleAux(r.name, r.data); err != nil {
 			s.log.Error("restoring module state after a debugging session", "err", err)

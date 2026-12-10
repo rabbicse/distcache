@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rabbicse/distcache/src/internal/ds"
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -27,6 +28,8 @@ type FakeModule struct {
 	docs map[fakeDoc]string
 	// lateAux records that LoadAux ran after keys had been reported.
 	lateAux bool
+	// panicKey, when set, makes KeyChanged panic for that key.
+	panicKey string
 }
 
 // fakeDoc names one key.
@@ -47,7 +50,43 @@ func EnableFakeModule(dir string) *FakeModule {
 	return f
 }
 
+// DisableFakeModule makes later servers with data directory dir come up
+// without the fake, like a build that lacks the module.
+func DisableFakeModule(dir string) { fakeModules.Delete(dir) }
+
+// FakePlain is a module state that is neither persisted nor a key observer.
+type FakePlain struct{ resets atomic.Int32 }
+
+// fakePlains maps a server's data directory to its FakePlain.
+var fakePlains sync.Map
+
+// EnableFakePlain makes a server created with data directory dir use a new
+// FakePlain, which it returns.
+func EnableFakePlain(dir string) *FakePlain {
+	f := &FakePlain{}
+	fakePlains.Store(dir, f)
+	return f
+}
+
+// Reset counts the call.
+func (f *FakePlain) Reset() { f.resets.Add(1) }
+
+// FlushDB does nothing.
+func (*FakePlain) FlushDB(int) {}
+
+// SwapDB does nothing.
+func (*FakePlain) SwapDB(int, int) {}
+
+// Resets returns how often Reset was called.
+func (f *FakePlain) Resets() int { return int(f.resets.Load()) }
+
 func init() {
+	registerModuleState("fakeplain", func(s *Server) moduleState {
+		if f, ok := fakePlains.Load(s.cfg.Dir); ok {
+			return f.(*FakePlain)
+		}
+		return nil
+	})
 	registerModuleState("fake", func(s *Server) moduleState {
 		if f, ok := fakeModules.Load(s.cfg.Dir); ok {
 			return f.(*FakeModule)
@@ -97,6 +136,9 @@ func (f *FakeModule) SwapDB(a, b int) {
 func (f *FakeModule) KeyChanged(db int, key string, value any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.panicKey != "" && key == f.panicKey {
+		panic("fake: KeyChanged of the panic key")
+	}
 	if value == nil {
 		delete(f.docs, fakeDoc{db, key})
 		return
@@ -105,6 +147,13 @@ func (f *FakeModule) KeyChanged(db int, key string, value any) {
 		f.docs = map[fakeDoc]string{}
 	}
 	f.docs[fakeDoc{db, key}] = fingerprint(value)
+}
+
+// SetPanicKey makes KeyChanged panic for key.
+func (f *FakeModule) SetPanicKey(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.panicKey = key
 }
 
 // fingerprint describes a value: the content of strings and hashes, the type
@@ -264,19 +313,25 @@ func fakeMGet(c *Ctx) {
 	}
 }
 
-// fakeFind replies with the sorted keys starting with the prefix that the
-// client may read.
+// fakeFind replies with the sorted keys starting with the prefix. As
+// TS.MGET, it fails as a whole when the client may not read one of them.
 func fakeFind(c *Ctx) {
 	var found []string
+	denied := false
 	c.forEachShard(false, func(i int) bool {
 		c.server.keyspace.ForEachInShard(i, c.DB.Idx, func(k string, _ *storage.Entry) bool {
-			if strings.HasPrefix(k, c.Arg(1)) && c.keyReadable(k) {
+			if strings.HasPrefix(k, c.Arg(1)) {
+				denied = denied || !c.keyReadable(k)
 				found = append(found, k)
 			}
-			return true
+			return !denied
 		})
-		return true
+		return !denied
 	})
+	if denied {
+		c.Err("NOPERM current user doesn't have read permission to one or more keys that match the specified filter")
+		return
+	}
 	slices.Sort(found)
 	c.W.WriteStrings(found)
 }

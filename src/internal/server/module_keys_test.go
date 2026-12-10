@@ -57,10 +57,12 @@ func TestModuleMovableKeysACL(t *testing.T) {
 		testutil.S(":2", "FAKE.MERGE", "ok:d", "2", "ok:1", "ok:2"),
 		// The path is not a key, so no pattern has to match it.
 		testutil.S(`*["x", "y"]`, "FAKE.MGET", "ok:1", "ok:2", "no:path"),
-		// A command that finds keys itself shows only readable ones.
-		testutil.S(`*[]`, "FAKE.FIND", "no:"),
 		testutil.S(`*["ok:1", "ok:2", "ok:d"]`, "FAKE.FIND", "ok:"),
 	})
+	// A command that finds keys itself fails as a whole when one of them
+	// is not readable, as TS.MGET does: no partial reply.
+	denied("FAKE.FIND", "no:")
+	denied("FAKE.FIND", "")
 	testutil.RunScript(t, c, []testutil.Step{testutil.S(`*["no:1"]`, "FAKE.FIND", "no:")})
 }
 

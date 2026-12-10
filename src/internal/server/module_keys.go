@@ -13,8 +13,16 @@
 //     they are what COMMAND INFO shows beside the movablekeys flag.
 //   - A command that selects keys by their content (TS.MRANGE's label
 //     filter) or names none (FT.AGGREGATE's index is not a key) declares no
-//     key. If it reads keys it has the "global" flag, walks the shards with
-//     Ctx.forEachShard or Ctx.withShard, and filters with Ctx.keyReadable.
+//     key. If it reads keys it has the "global" flag and walks the shards
+//     with Ctx.forEachShard or Ctx.withShard. The ACL check before the
+//     handler covers none of those keys, so the handler asks
+//     Ctx.keyReadable. What it does on false is the module's rule:
+//     RedisTimeSeries 8.4's TS.MGET, TS.MRANGE and TS.MREVRANGE do not skip
+//     the key, they fail the whole command with "NOPERM TSDB: current user
+//     doesn't have read permission to one or more keys that match the
+//     specified filter". They check every key of the first matcher's index
+//     entry, also those the other matchers then exclude. TS.QUERYINDEX,
+//     which returns names only, checks nothing.
 
 package server
 

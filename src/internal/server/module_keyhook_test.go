@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/server"
@@ -157,4 +158,65 @@ func TestKeyHookRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMirror(t, s, f, "rollback")
+}
+
+// A panicking observer must not wedge the server: the write completes and is
+// propagated, the locks are released and shutdown still works.
+func TestKeyHookPanic(t *testing.T) {
+	dir := t.TempDir()
+	aof := func(c *config.Config) { c.AppendOnly.Store(true) }
+	s, f, c := startFake(t, dir, aof)
+	f.SetPanicKey("boom")
+	testutil.RunScript(t, c, []testutil.Step{testutil.S("+OK", "MSET", "boom", "1", "other", "2")})
+	c2 := testutil.MustDial(t, s.Addr())
+	testutil.RunScript(t, c2, []testutil.Step{
+		testutil.S(`"1"`, "GET", "boom"),
+		testutil.S("+OK", "SET", "other", "3"),
+		// A single-key write takes the shard combiner's path.
+		testutil.S("+OK", "SET", "boom", "v"),
+		testutil.S(`"v"`, "GET", "boom"),
+		// Expiry reports from a goroutine that has no other recover.
+		testutil.S("+OK", "SET", "boom", "x", "PX", "10"),
+	})
+	waitFor(t, "the key to expire", func() bool { return c2.DoS("DBSIZE") == ":1" })
+	testutil.RunScript(t, c2, []testutil.Step{testutil.S("+OK", "SET", "boom", "last")})
+	if n := s.UnexpectedErrors(); n < 4 {
+		t.Errorf("unexpected errors = %d, want one per panic", n)
+	}
+	if got := f.Docs()["0/other"]; got != "string:3" {
+		t.Errorf("mirror of other = %q, want string:3", got)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Shutdown(false) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown hangs")
+	}
+	_, _, c = startFake(t, dir, aof)
+	testutil.RunScript(t, c, []testutil.Step{
+		testutil.S(`"last"`, "GET", "boom"),
+		testutil.S(`"3"`, "GET", "other"),
+	})
+}
+
+// A rollback rebuilds the observers without the keys whose TTL passed.
+func TestModuleStateRollbackExpiredKey(t *testing.T) {
+	s, f, c := startFake(t, t.TempDir(), nil)
+	testutil.RunScript(t, c, []testutil.Step{
+		testutil.S("+OK", "DEBUG", "SET-ACTIVE-EXPIRE", "0"),
+		testutil.S("+OK", "SET", "live", "v"),
+		testutil.S("+OK", "SET", "dead", "v", "PX", "1"),
+	})
+	time.Sleep(20 * time.Millisecond)
+	if err := s.RollbackModuleStateForTest(func() {}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"0/live": "string:v"}
+	if got := f.Docs(); !maps.Equal(got, want) {
+		t.Fatalf("mirror = %v, want %v", got, want)
+	}
 }

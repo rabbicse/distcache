@@ -154,25 +154,50 @@ an instance of the module's state (`module_state.go`):
 - The state guards itself with a mutex; never take a shard lock under it.
 - The auxiliary records are written before the keys and loaded first, so
   `KeyChanged` calls during a load already see the index definitions.
+- A server that has no module of a record's name fails the load, as Redis 8.4
+  does (`rdb.c`): startup stops, and a replica's full sync fails and is
+  retried. Builds from before the records existed ignore them, so their next
+  save drops the module state.
 - RediSearch 8.4: FLUSHDB of any database and FLUSHALL drop every index
   (`onFlush` in `spec.c`); it does not subscribe to SWAPDB; indexes can only
   be created in database 0 (`Cannot create index on db != 0`). RedisTimeSeries
   handles both FlushDB and SwapDB events for its label index.
 - `KeyChanged(db, key, value)` reports what the key holds now (`nil`: gone),
   not which command ran. Do not keep `value`; copy what the index needs. It is
-  called with the shard lock held, concurrently for different shards. Hash
-  fields past their TTL may still be in the value.
+  called with the shard lock held, concurrently for different shards. A panic
+  in it is recovered and logged; the write stands and the index has missed it.
+- Hash field expiry reaches observers only when a write command next opens the
+  hash, which may be never, and the value may still hold such fields. A query
+  must check field TTLs itself.
 - FT.CREATE indexes keys that already exist itself: walk the shards from the
-  handler.
+  handler. Do not hold the state mutex while calling `Ctx.Lookup` or
+  `DB.Lookup` on a write view: finding an expired key calls `KeyChanged` on
+  the same goroutine, which deadlocks on that mutex.
+- A read command that takes only the state mutex can see the middle of a
+  MULTI/EXEC or script, a half-loaded full sync or DEBUG RELOAD, or changes a
+  Lua debugging session will roll back. Lock shards first where that matters.
 
 ## Keys that move
 
 See the comment at the top of `module_keys.go`. In short: use `First`/`Last`/
 `Step` when they can describe the keys (also with a trailing non-key argument),
 `Keys: keysNumKeys(numIdx, fixed...)` for a key count, and for commands that
-find keys themselves the `readonly global` flags plus `c.keyReadable(key)` on
-every key found. A handler must not touch a key its positions do not name,
-and must reply with an error when `Keys` returned none.
+find keys themselves the `readonly global` flags. A handler must not touch a
+key its positions do not name, and must reply with an error when `Keys`
+returned none.
+
+The ACL check cannot cover keys a command finds itself, so the handler calls
+`c.keyReadable(key)`. RedisTimeSeries v8.4.16 does not filter out the keys a
+user cannot read:
+
+| Command | An unreadable key among the candidates |
+|---|---|
+| TS.MGET, TS.MRANGE, TS.MREVRANGE | the whole command fails: `NOPERM TSDB: current user doesn't have read permission to one or more keys that match the specified filter` |
+| TS.QUERYINDEX | not checked; its name is returned |
+
+The candidates are every key in the index entry of the first matcher (the
+smallest one), checked before the other matchers are applied (`QueryIndex` in
+`indexer.c`), so a key that would not be in the result can fail the command.
 
 ## Configuration
 
