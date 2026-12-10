@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"io"
 
+	"github.com/rabbicse/distcache/src/internal/ds/lazyslice"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
@@ -96,40 +97,26 @@ func DecodeFrom(r io.Reader, n int64) (*Sketch, error) {
 }
 
 // readCells reads n counters. When r reports (Len) that it holds them all,
-// as a DUMP payload in memory does, the array is allocated once. Otherwise
-// the length is only the stream's claim, so memory is allocated a chunk at a
-// time as the data arrives and joined at the end.
+// as a DUMP payload in memory does, the array is allocated once; otherwise
+// the length is only the stream's claim and lazyslice allocates as the data
+// arrives.
 func readCells(r io.Reader, n int) ([]uint32, error) {
-	step := growCells
-	if l, ok := r.(interface{ Len() int }); ok && l.Len()/cellBytes >= n {
-		step = n
-	}
+	l, ok := r.(interface{ Len() int })
+	whole := ok && l.Len()/cellBytes >= n
 	buf := make([]byte, cellBytes*min(n, ioCells))
-	var chunks [][]uint32
-	for got := 0; got < n; {
-		chunk := make([]uint32, min(n-got, step))
-		for i := 0; i < len(chunk); {
-			k := min(len(chunk)-i, ioCells)
+	return lazyslice.Read(n, growCells, whole, func(part []uint32) error {
+		for len(part) > 0 {
+			k := min(len(part), ioCells)
 			if _, err := io.ReadFull(r, buf[:cellBytes*k]); err != nil {
-				return nil, err
+				return err
 			}
 			for j := range k {
-				chunk[i+j] = binary.LittleEndian.Uint32(buf[cellBytes*j:])
+				part[j] = binary.LittleEndian.Uint32(buf[cellBytes*j:])
 			}
-			i += k
+			part = part[k:]
 		}
-		got += len(chunk)
-		chunks = append(chunks, chunk)
-	}
-	if len(chunks) == 1 {
-		return chunks[0], nil
-	}
-	all := make([]uint32, 0, n)
-	for i, c := range chunks {
-		all = append(all, c...)
-		chunks[i] = nil
-	}
-	return all, nil
+		return nil
+	})
 }
 
 // decodeValue adapts DecodeFrom to storage.ModuleType.Decode without turning

@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
-	"strings"
+	"slices"
+	"unsafe"
 
+	"github.com/rabbicse/distcache/src/internal/ds/lazyslice"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
@@ -52,7 +54,8 @@ func (s *TopK) ModuleType() *storage.ModuleType { return Type }
 
 // MemUsage implements storage.ModuleValue.
 func (s *TopK) MemUsage() int64 {
-	return structBytes + bucketBytes*int64(len(s.buckets)) + slotBytes*int64(len(s.heap)) + int64(s.itemBytes)
+	return structBytes + bucketBytes*int64(len(s.buckets)) + heapEntryBytes*int64(len(s.heap)) +
+		nameBytes*int64(len(s.names)) + int64(s.itemBytes)
 }
 
 // CloneModule implements storage.ModuleValue.
@@ -61,7 +64,7 @@ func (s *TopK) CloneModule() storage.ModuleValue { return s.Clone() }
 // EncodedSize implements storage.SizedModuleValue.
 func (s *TopK) EncodedSize() int64 {
 	return headerSize + bucketBytes*int64(len(s.buckets)) + int64(len(s.heap)) +
-		(slotHeader-1)*int64(s.items) + int64(s.itemBytes)
+		(slotHeader-1)*int64(len(s.names)) + int64(s.itemBytes)
 }
 
 // WriteEncoded implements storage.ModuleValue.
@@ -91,14 +94,15 @@ func (s *TopK) WriteEncoded(w io.Writer) error {
 	}
 	for i := range s.heap {
 		h := &s.heap[i]
-		if !h.used {
+		if h.ref == 0 {
 			buf = append(buf, 0)
 		} else {
+			item := s.names[h.ref-1]
 			buf = append(buf, 1)
 			buf = le.AppendUint32(buf, h.count)
-			buf = le.AppendUint32(buf, uint32(len(h.item)))
+			buf = le.AppendUint32(buf, uint32(len(item)))
 			// A long item goes out in pieces, not through one big buffer.
-			for rest := h.item; len(rest) > 0 && err == nil; {
+			for rest := item; len(rest) > 0 && err == nil; {
 				n := min(len(rest), ioBytes)
 				buf = append(buf, rest[:n]...)
 				rest = rest[n:]
@@ -159,55 +163,27 @@ func DecodeFrom(r io.Reader, n int64) (*TopK, error) {
 // readBuckets reads n buckets, allocating as the data arrives unless whole
 // says it is all there.
 func readBuckets(r io.Reader, n int, whole bool, buf []byte) ([]bucket, error) {
-	step := growBuckets
-	if whole {
-		step = n
-	}
-	var chunks [][]bucket
-	for got := 0; got < n; {
-		chunk := make([]bucket, min(n-got, step))
-		for i := 0; i < len(chunk); {
-			k := min(len(chunk)-i, len(buf)/bucketBytes)
+	return lazyslice.Read(n, growBuckets, whole, func(part []bucket) error {
+		for len(part) > 0 {
+			k := min(len(part), len(buf)/bucketBytes)
 			if _, err := io.ReadFull(r, buf[:bucketBytes*k]); err != nil {
-				return nil, err
+				return err
 			}
 			for j := range k {
 				p := buf[bucketBytes*j:]
-				chunk[i+j] = bucket{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
+				part[j] = bucket{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
 			}
-			i += k
+			part = part[k:]
 		}
-		got += len(chunk)
-		chunks = append(chunks, chunk)
-	}
-	return join(chunks, n), nil
-}
-
-// join concatenates chunks into one slice of n elements.
-func join[T any](chunks [][]T, n int) []T {
-	if len(chunks) == 1 {
-		return chunks[0]
-	}
-	all := make([]T, 0, n)
-	for i, c := range chunks {
-		all = append(all, c...)
-		chunks[i] = nil
-	}
-	return all
+		return nil
+	})
 }
 
 // readHeap reads the k heap slots. extra is the number of bytes the used
 // slots may take beyond their marker byte; all of it must be consumed.
 func (s *TopK) readHeap(r io.Reader, extra int64, whole bool, buf []byte) error {
-	k := int(s.k)
-	step := growSlots
-	if whole {
-		step = k
-	}
-	var chunks [][]slot
-	for got := 0; got < k; {
-		chunk := make([]slot, min(k-got, step))
-		for i := range chunk {
+	heap, err := lazyslice.Read(int(s.k), growSlots, whole, func(part []slot) error {
+		for i := range part {
 			if _, err := io.ReadFull(r, buf[:1]); err != nil {
 				return err
 			}
@@ -233,22 +209,34 @@ func (s *TopK) readHeap(r io.Reader, extra int64, whole bool, buf []byte) error 
 			if err != nil {
 				return err
 			}
-			chunk[i] = slot{item: item, fp: fingerprint(item), count: count, used: true}
-			s.items++
-			s.itemBytes += len(item)
+			part[i] = slot{fp: fingerprint(item), count: count, ref: s.addName(item)}
 		}
-		got += len(chunk)
-		chunks = append(chunks, chunk)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if extra != 0 {
 		return ErrBadData
 	}
-	s.heap = join(chunks, k)
+	s.heap = heap
 	return nil
 }
 
-// readItem reads an item of n bytes. One longer than the buffer grows as it
-// arrives.
+// addName appends a decoded item to names and returns its slot reference.
+// Once an eighth of the k slots turned out to be filled, room for all k is
+// made at once, so a full list is not copied over and over as it grows.
+func (s *TopK) addName(item string) uint32 {
+	if n := len(s.names); n == cap(s.names) && n >= max(growSlots, int(s.k)/8) {
+		s.names = slices.Grow(s.names, int(s.k)-n)
+	}
+	s.names = append(s.names, item)
+	s.itemBytes += len(item)
+	return uint32(len(s.names))
+}
+
+// readItem reads an item of n bytes. One longer than the buffer is allocated
+// as it arrives.
 func readItem(r io.Reader, n int, buf []byte) (string, error) {
 	if n <= len(buf) {
 		if _, err := io.ReadFull(r, buf[:n]); err != nil {
@@ -256,15 +244,15 @@ func readItem(r io.Reader, n int, buf []byte) (string, error) {
 		}
 		return string(buf[:n]), nil
 	}
-	var b strings.Builder
-	for b.Len() < n {
-		k := min(n-b.Len(), len(buf))
-		if _, err := io.ReadFull(r, buf[:k]); err != nil {
-			return "", err
-		}
-		b.Write(buf[:k])
+	b, err := lazyslice.Read(n, len(buf), false, func(part []byte) error {
+		_, err := io.ReadFull(r, part)
+		return err
+	})
+	if err != nil {
+		return "", err
 	}
-	return b.String(), nil
+	// b is not used again, so the string can take it over.
+	return unsafe.String(&b[0], len(b)), nil
 }
 
 // decodeValue adapts DecodeFrom to storage.ModuleType.Decode without turning

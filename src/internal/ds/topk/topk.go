@@ -35,9 +35,14 @@ const (
 var MaxBytes uint64 = 1 << 32
 
 const (
-	// bucketBytes and slotBytes are the sizes of a bucket and a heap slot.
+	// bucketBytes is the size of a bucket.
 	bucketBytes = 8
-	slotBytes   = 32
+	// heapEntryBytes is the size of a heap slot, and nameBytes that of the
+	// string header a filled slot adds. slotBytes is what a slot costs once
+	// filled, which is what MaxBytes and SizeFor count.
+	heapEntryBytes = 12
+	nameBytes      = 16
+	slotBytes      = heapEntryBytes + nameBytes
 	// fingerprintSeed seeds the hash that identifies an item (GA).
 	fingerprintSeed = 1919
 	// decayTableSize is the number of precomputed powers of decay.
@@ -55,11 +60,14 @@ var (
 // bucket is one counter of the HeavyKeeper sketch.
 type bucket struct{ fp, count uint32 }
 
-// slot is one position of the heap. A free slot is all zero.
+// slot is one position of the heap. It holds no pointer, so the garbage
+// collector does not scan the heap however large k is. A free slot is all
+// zero.
 type slot struct {
-	item      string
 	fp, count uint32
-	used      bool
+	// ref is 1 plus the index of the slot's item in TopK.names, or 0 for a
+	// free slot.
+	ref uint32
 }
 
 // TopK tracks the k most frequent items of a stream.
@@ -71,9 +79,12 @@ type TopK struct {
 	buckets []bucket
 	// heap is a min-heap by count of k slots.
 	heap []slot
-	// items and itemBytes count the used slots and the length of their
-	// items, so that memory use and encoded size need no walk.
-	items, itemBytes int
+	// names holds the items of the filled slots, in the order the slots were
+	// first filled. A slot keeps its entry when its item is replaced.
+	names []string
+	// itemBytes is the total length of names, so that memory use and encoded
+	// size need no walk.
+	itemBytes int
 	// powers[i] is decay^i.
 	powers [decayTableSize]float64
 }
@@ -101,6 +112,16 @@ func newEmpty(k, width, depth uint32, decay float64) *TopK {
 		s.powers[i] = math.Pow(decay, float64(i))
 	}
 	return s
+}
+
+// SizeFor returns the bytes a sketch with these parameters takes once its
+// list is full, not counting the items' text, or false when New would refuse
+// them.
+func SizeFor(k, width, depth uint32) (uint64, bool) {
+	if !fits(k, width, depth) {
+		return 0, false
+	}
+	return bucketBytes*uint64(width)*uint64(depth) + slotBytes*uint64(k), true
 }
 
 // New returns an empty sketch listing k items, or ErrNoMemory. decay is in
@@ -161,7 +182,7 @@ func (s *TopK) bucketOf(item []byte, row uint32) *bucket {
 // from the leaves, where the large counts are.
 func (s *TopK) find(item []byte, fp uint32) int {
 	for i := len(s.heap) - 1; i >= 0; i-- {
-		if h := &s.heap[i]; h.fp == fp && h.used && h.item == string(item) {
+		if h := &s.heap[i]; h.fp == fp && h.ref != 0 && s.names[h.ref-1] == string(item) {
 			return i
 		}
 	}
@@ -208,14 +229,20 @@ func (s *TopK) Add(item []byte, incr uint32) (expelled string, ok bool) {
 		s.siftDown(i)
 		return "", false
 	}
-	old := s.heap[0]
-	s.heap[0] = slot{item: strings.Clone(string(item)), fp: fp, count: best, used: true}
-	if !old.used {
-		s.items++
+	// The new item takes the root's slot, and its place in names.
+	ref := s.heap[0].ref
+	name := strings.Clone(string(item))
+	if ref == 0 {
+		s.names = append(s.names, name)
+		ref = uint32(len(s.names))
+	} else {
+		expelled, ok = s.names[ref-1], true
+		s.names[ref-1] = name
 	}
-	s.itemBytes += len(item) - len(old.item)
+	s.itemBytes += len(name) - len(expelled)
+	s.heap[0] = slot{fp: fp, count: best, ref: ref}
 	s.siftDown(0)
-	return old.item, old.used
+	return expelled, ok
 }
 
 // siftDown restores the heap below position i, moving a slot whose count grew
@@ -273,10 +300,10 @@ func (s *TopK) Count(item []byte) uint32 {
 
 // List returns the top items with a non-zero count, highest first.
 func (s *TopK) List() []Entry {
-	l := make([]Entry, 0, s.items)
+	l := make([]Entry, 0, len(s.names))
 	for _, h := range s.heap {
-		if h.count != 0 {
-			l = append(l, Entry{h.item, h.count})
+		if h.count != 0 && h.ref != 0 {
+			l = append(l, Entry{s.names[h.ref-1], h.count})
 		}
 	}
 	slices.SortStableFunc(l, func(a, b Entry) int { return cmp.Compare(b.Count, a.Count) })
@@ -289,5 +316,6 @@ func (s *TopK) Clone() *TopK {
 	c := *s
 	c.buckets = slices.Clone(s.buckets)
 	c.heap = slices.Clone(s.heap)
+	c.names = slices.Clone(s.names)
 	return &c
 }

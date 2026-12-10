@@ -51,6 +51,15 @@ func fits(width, depth uint64) bool {
 	return hi == 0 && n <= MaxBytes/cellBytes
 }
 
+// SizeFor returns the bytes the counters of a sketch with these dimensions
+// take, or false when New would refuse them.
+func SizeFor(width, depth uint64) (uint64, bool) {
+	if !fits(width, depth) {
+		return 0, false
+	}
+	return cellBytes * width * depth, true
+}
+
 // New returns an empty sketch of depth rows of width counters, or ErrNoMemory.
 func New(width, depth uint64) (*Sketch, error) {
 	if !fits(width, depth) {

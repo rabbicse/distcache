@@ -226,12 +226,13 @@ func TestDeterministic(t *testing.T) {
 	}
 }
 
-// slowSize recomputes MemUsage and EncodedSize's item totals.
+// slowSize recomputes, from the heap, the number of items and their total
+// length.
 func slowSize(s *TopK) (items, itemBytes int) {
 	for _, h := range s.heap {
-		if h.used {
+		if h.ref != 0 {
 			items++
-			itemBytes += len(h.item)
+			itemBytes += len(s.names[h.ref-1])
 		}
 	}
 	return items, itemBytes
@@ -247,8 +248,8 @@ func TestCountersMatchHeap(t *testing.T) {
 		s.Add([]byte(item), uint32(r.IntN(20)))
 		if i%100 == 0 {
 			n, b := slowSize(s)
-			if n != s.items || b != s.itemBytes {
-				t.Fatalf("step %d: counters %d/%d, heap %d/%d", i, s.items, s.itemBytes, n, b)
+			if n != len(s.names) || b != s.itemBytes {
+				t.Fatalf("step %d: counters %d/%d, heap %d/%d", i, len(s.names), s.itemBytes, n, b)
 			}
 			if int64(len(encoded(t, s))) != s.EncodedSize() {
 				t.Fatalf("step %d: EncodedSize wrong", i)
