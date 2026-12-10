@@ -454,6 +454,8 @@ func TestBloom_CommandFlags(t *testing.T) {
 	}
 }
 
+// TestBloom_CommandIntrospection checks how COMMAND, ACL CAT, MODULE LIST,
+// HELLO and INFO report the Bloom filter commands.
 func TestBloom_CommandIntrospection(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
@@ -466,7 +468,8 @@ func TestBloom_CommandIntrospection(t *testing.T) {
 	})
 	list := func(args ...string) string { return testutil.Render(must(c.Do(args...)), true) }
 	wantBF := `*["bf.add", "bf.card", "bf.debug", "bf.exists", "bf.info", "bf.insert", "bf.loadchunk", "bf.madd", "bf.mexists", "bf.reserve", "bf.scandump"]`
-	// The bf module also has the other RedisBloom types' commands.
+	// Module bf also holds the other RedisBloom types' commands, which sort
+	// after the bf.* ones.
 	if got := list("COMMAND", "LIST", "FILTERBY", "MODULE", "bf"); !strings.HasPrefix(got, strings.TrimSuffix(wantBF, "]")) {
 		t.Errorf("FILTERBY MODULE bf: %s", got)
 	}
