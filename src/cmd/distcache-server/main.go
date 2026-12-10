@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/rabbicse/distcache/src/internal/config"
+	"github.com/rabbicse/distcache/src/internal/gcfloor"
 	"github.com/rabbicse/distcache/src/internal/logger"
 	"github.com/rabbicse/distcache/src/internal/server"
 	"github.com/rabbicse/distcache/src/internal/web"
@@ -53,6 +54,10 @@ func main() {
 	}
 	defer func() { _ = closer.Close() }() // best-effort: read-only or teardown
 	logStartupNotes(log, cfg.StartupNotes())
+	// An explicit GOGC is the operator's own tuning and is left alone.
+	if os.Getenv("GOGC") == "" {
+		defer gcfloor.Start(cfg.GCHeapFloor.Load)()
+	}
 	srv := server.New(cfg, log)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
