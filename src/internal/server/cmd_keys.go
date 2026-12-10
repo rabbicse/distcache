@@ -618,6 +618,10 @@ func cmdDump(c *Ctx) {
 		c.W.WriteNull()
 		return
 	}
+	if streamsDump(e.Value) {
+		c.dumpStreamed(e.Value)
+		return
+	}
 	p, err := storage.DumpValue(e.Value)
 	if err != nil {
 		c.Err("ERR DUMP failed: " + err.Error())
