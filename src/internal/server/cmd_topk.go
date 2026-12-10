@@ -116,6 +116,10 @@ func cmdTopKReserve(c *Ctx) {
 			return
 		}
 	}
+	if size, ok := topk.SizeFor(k, width, depth); !ok || !c.fitsMaxmemory(size) {
+		c.Err(errTopKNoMemory)
+		return
+	}
 	s, err := topk.New(k, width, depth, decay)
 	if err != nil {
 		c.Err(errTopKNoMemory)

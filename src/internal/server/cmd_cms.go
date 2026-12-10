@@ -92,6 +92,10 @@ func (c *Ctx) cmsCreate(key string, width, depth int64) {
 		c.Err(errCMSInitArgs)
 		return
 	}
+	if size, ok := cms.SizeFor(uint64(width), uint64(depth)); !ok || !c.fitsMaxmemory(size) {
+		c.Err(errCMSNoMemory)
+		return
+	}
 	s, err := cms.New(uint64(width), uint64(depth))
 	if err != nil {
 		c.Err(errCMSNoMemory)
