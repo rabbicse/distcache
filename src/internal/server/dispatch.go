@@ -344,8 +344,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		if len(idx) == 1 {
 			// A write to one shard that cannot block may run on that shard's
 			// combiner when the shard is busy; see storage.Keyspace.Combine.
-			// It skips the blocking loop below: handlers call Ctx.Block only
-			// when canBlock is set, which excludes it from this path.
+			// It never reaches callBlocking: handlers call Ctx.Block only when
+			// canBlock is set, which excludes it from this path.
 			s.keyspace.CountOps(idx)
 			ctx.keysLocked = true
 			if c.combineReq == nil {
@@ -370,88 +370,17 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			hasLocks = true
 			ctx.keysLocked = true
 		}
-		// waiter is registered on the first block and kept across retries so
-		// the client keeps its FIFO position on the keys.
-		var waiter *waiter
-		// timerWoke is set when the last wake-up was a timer, not a write:
-		// the next waiter on the keys has nothing new to look at.
-		timerWoke := false
-		markBlocking := write && ctx.canBlock
-		// Deferred so a recovered handler panic cannot leave a dead waiter
-		// at the head of a key's queue, nor the in-flight mark set.
-		defer func() {
-			if waiter != nil {
-				s.blocker.unregister(waiter)
-			}
-			if markBlocking {
-				c.inflight.Store(false)
-			}
-		}()
-		// unblocked writes the reply of a blocked command that ended without
-		// being served.
-		unblocked := func(outcome int) {
-			switch outcome {
-			case blockUnblockErr:
-				w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
-			case blockStateChange:
-				w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
-				c.closeAfterReply = true
-			case blockTimeout, blockUnblockTimeout:
-				if ctx.timeoutReply != nil {
-					ctx.timeoutReply(w)
-				}
-			}
-		}
-		// A blocking write is marked in flight (see enterWrite) around each
-		// run of its handler, from the pause check to the flush of what it
-		// propagates, but not while it waits for data. A run that finds the
-		// pause holds back like a held write.
-		for !combined {
-			if markBlocking {
-				c.inflight.Store(true)
-				if s.failoverPaused.Load() {
-					c.inflight.Store(false)
-					if hasLocks {
-						if lockAll {
-							s.keyspace.UnlockAll(lockWrite)
-						} else {
-							s.keyspace.Unlock(idx, lockWrite)
-						}
-					}
-					if outcome := s.holdForFailover(c, ctx); outcome != blockWoken {
-						unblocked(outcome)
-						hasLocks = false
-						break
-					}
-					if hasLocks {
-						if lockAll {
-							s.keyspace.LockAll(lockWrite)
-						} else {
-							s.keyspace.Lock(idx, lockWrite)
-						}
-					}
-					if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
-						w.WriteError(errReadonly) // the node was demoted meanwhile
-						ctx.errored = true
-						break
-					}
-					continue
-				}
-			}
-			s.runHandler(ctx)
-			if !ctx.blocked {
-				break
-			}
-			if waiter == nil {
-				// Register while still holding the locks so no wake-up is lost.
-				waiter = s.blocker.register(c, ctx.DB.Idx, ctx.blockKeys)
-			} else if !timerWoke {
-				// Woken but still blocked: let the next waiter try.
-				s.blocker.passOn(waiter)
-			}
-			s.flushUnit(ctx)
-			if markBlocking {
-				c.inflight.Store(false)
+		if ctx.canBlock {
+			// Runs the handler until it is served or gives up, and releases
+			// the locks.
+			s.callBlocking(c, cmd, args, w, ctx, idx, lockWrite, lockAll, hasLocks)
+		} else {
+			// Only a command that can block calls Ctx.Block, so one run of
+			// the handler is all there is. The combiner has already run and
+			// flushed a combined one.
+			if !combined {
+				s.runHandler(ctx)
+				s.flushUnit(ctx)
 			}
 			if hasLocks {
 				if lockAll {
@@ -459,54 +388,6 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				} else {
 					s.keyspace.Unlock(idx, lockWrite)
 				}
-			}
-			outcome := s.waitBlocked(c, waiter, ctx)
-			timerWoke = outcome == blockTimerWake
-			if timerWoke {
-				outcome = blockWoken
-			}
-			if c.trackUsed {
-				// waitBlocked's flush ended the busy period; the reply
-				// still to come must again precede the pushes.
-				c.trackBusy()
-			}
-			if outcome != blockWoken {
-				unblocked(outcome)
-				hasLocks = false
-				break
-			}
-			// Redis re-runs a woken command through processCommand, so the
-			// user's permissions, changed or revoked while it waited, are
-			// checked again. The default user has no perms: no extra work.
-			if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
-				ctx.errored = true
-				hasLocks = false
-				break
-			}
-			if lockAll {
-				s.keyspace.LockAll(lockWrite)
-			} else {
-				s.keyspace.Lock(idx, lockWrite)
-			}
-			// Time passed while the client was blocked.
-			ctx.DB.Now = s.Now().UnixMilli()
-			ctx.blocked = false
-			ctx.dirty = 0
-			ctx.prop = nil
-			ctx.propSet = false
-			ctx.unit = &executionUnit{db: -1}
-		}
-		if !combined {
-			s.flushUnit(ctx)
-		}
-		if markBlocking {
-			c.inflight.Store(false)
-		}
-		if hasLocks {
-			if lockAll {
-				s.keyspace.UnlockAll(lockWrite)
-			} else {
-				s.keyspace.Unlock(idx, lockWrite)
 			}
 		}
 		if barrier {
@@ -544,6 +425,154 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 	}
 	return ctx
+}
+
+// callBlocking is the part of a top-level call for a command that can block
+// (ctx.canBlock, so c is not nil): it runs the handler, and while the handler
+// asks to block it releases the locks, waits and runs it again. The caller
+// holds the locks that idx, lockWrite and lockAll describe when hasLocks is
+// set; callBlocking has released them when it returns.
+//
+// It is a method of its own so that commands that cannot block do not pay for
+// its defer, closure and larger stack frame.
+func (s *Server) callBlocking(c *Client, cmd *Command, args [][]byte, w *resp.Writer, ctx *Ctx, idx []int, lockWrite, lockAll, hasLocks bool) {
+	// waiter is registered on the first block and kept across retries so
+	// the client keeps its FIFO position on the keys.
+	var waiter *waiter
+	// timerWoke is set when the last wake-up was a timer, not a write:
+	// the next waiter on the keys has nothing new to look at.
+	timerWoke := false
+	markBlocking := cmd.Has(FlagWrite)
+	// Deferred so a recovered handler panic cannot leave a dead waiter
+	// at the head of a key's queue, nor the in-flight mark set.
+	defer func() {
+		if waiter != nil {
+			s.blocker.unregister(waiter)
+		}
+		if markBlocking {
+			c.inflight.Store(false)
+		}
+	}()
+	// unblocked writes the reply of a blocked command that ended without
+	// being served.
+	unblocked := func(outcome int) {
+		switch outcome {
+		case blockUnblockErr:
+			w.WriteError("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+		case blockStateChange:
+			w.WriteError("UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)")
+			c.closeAfterReply = true
+		case blockTimeout, blockUnblockTimeout:
+			if ctx.timeoutReply != nil {
+				ctx.timeoutReply(w)
+			}
+		}
+	}
+	// A blocking write is marked in flight (see enterWrite) around each
+	// run of its handler, from the pause check to the flush of what it
+	// propagates, but not while it waits for data. A run that finds the
+	// pause holds back like a held write.
+	for {
+		if markBlocking {
+			c.inflight.Store(true)
+			if s.failoverPaused.Load() {
+				c.inflight.Store(false)
+				if hasLocks {
+					if lockAll {
+						s.keyspace.UnlockAll(lockWrite)
+					} else {
+						s.keyspace.Unlock(idx, lockWrite)
+					}
+				}
+				if outcome := s.holdForFailover(c, ctx); outcome != blockWoken {
+					unblocked(outcome)
+					hasLocks = false
+					break
+				}
+				if hasLocks {
+					if lockAll {
+						s.keyspace.LockAll(lockWrite)
+					} else {
+						s.keyspace.Lock(idx, lockWrite)
+					}
+				}
+				if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+					w.WriteError(errReadonly) // the node was demoted meanwhile
+					ctx.errored = true
+					break
+				}
+				continue
+			}
+		}
+		s.runHandler(ctx)
+		if !ctx.blocked {
+			break
+		}
+		if waiter == nil {
+			// Register while still holding the locks so no wake-up is lost.
+			waiter = s.blocker.register(c, ctx.DB.Idx, ctx.blockKeys)
+		} else if !timerWoke {
+			// Woken but still blocked: let the next waiter try.
+			s.blocker.passOn(waiter)
+		}
+		s.flushUnit(ctx)
+		if markBlocking {
+			c.inflight.Store(false)
+		}
+		if hasLocks {
+			if lockAll {
+				s.keyspace.UnlockAll(lockWrite)
+			} else {
+				s.keyspace.Unlock(idx, lockWrite)
+			}
+		}
+		outcome := s.waitBlocked(c, waiter, ctx)
+		timerWoke = outcome == blockTimerWake
+		if timerWoke {
+			outcome = blockWoken
+		}
+		if c.trackUsed {
+			// waitBlocked's flush ended the busy period; the reply
+			// still to come must again precede the pushes.
+			c.trackBusy()
+		}
+		if outcome != blockWoken {
+			unblocked(outcome)
+			hasLocks = false
+			break
+		}
+		// Redis re-runs a woken command through processCommand, so the
+		// user's permissions, changed or revoked while it waited, are
+		// checked again. The default user has no perms: no extra work.
+		if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
+			ctx.errored = true
+			hasLocks = false
+			break
+		}
+		if lockAll {
+			s.keyspace.LockAll(lockWrite)
+		} else {
+			s.keyspace.Lock(idx, lockWrite)
+		}
+		// Time passed while the client was blocked.
+		ctx.DB.Now = s.Now().UnixMilli()
+		ctx.blocked = false
+		ctx.dirty = 0
+		ctx.prop = nil
+		ctx.propSet = false
+		ctx.unit = &executionUnit{db: -1}
+	}
+	s.flushUnit(ctx)
+	if markBlocking {
+		c.inflight.Store(false)
+	}
+	if hasLocks {
+		if lockAll {
+			s.keyspace.UnlockAll(lockWrite)
+		} else {
+			s.keyspace.Unlock(idx, lockWrite)
+		}
+	}
 }
 
 func (s *Server) newDB(c *Client, write bool, nowMs int64) *storage.DB {
