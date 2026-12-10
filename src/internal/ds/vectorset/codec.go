@@ -22,6 +22,7 @@ import (
 	"hash/maphash"
 	"io"
 	"math"
+	"slices"
 
 	"github.com/rabbicse/distcache/src/internal/ds"
 )
@@ -221,8 +222,16 @@ func (r *reader) str(k uint32) string {
 	if !r.need(int64(k)) {
 		return ""
 	}
-	p := make([]byte, k)
-	r.read(p)
+	// Read in chunks, so a length the stream does not back (a snapshot
+	// declares its own n) costs no more than the bytes that arrive.
+	const chunk = 1 << 20
+	p := make([]byte, 0, min(int(k), chunk))
+	for len(p) < int(k) && r.err == nil {
+		m := min(int(k)-len(p), chunk)
+		p = slices.Grow(p, m)
+		r.read(p[len(p) : len(p)+m])
+		p = p[:len(p)+m]
+	}
 	return string(p)
 }
 
@@ -254,7 +263,7 @@ func Decode(rd io.Reader, n int64) (*Set, error) {
 		return nil, corrupt("M %d", m)
 	case flags&^flagAttrs != 0:
 		return nil, corrupt("flags %#x", flags)
-	case projIn != 0 && (projIn < dim || projIn > MaxDim):
+	case projIn != 0 && (projIn < dim || projIn > MaxDim || !ProjectionAllowed(int(projIn), int(dim))):
 		return nil, corrupt("projection input %d", projIn)
 	case (count == 0) != (entry == noEntry):
 		return nil, corrupt("entry point")
@@ -266,20 +275,15 @@ func Decode(rd io.Reader, n int64) (*Set, error) {
 	if int64(count) > (n-headerSize)/perNode {
 		return nil, corrupt("count %d too large for %d bytes", count, n)
 	}
-	g.nodes = make([]node, count)
-	switch quant {
-	case QuantNone:
-		g.f32 = make([]float32, int(count)*g.stride)
-	case QuantQ8:
-		g.q8 = make([]int8, int(count)*g.stride)
-	case QuantBin:
-		g.bin = make([]uint64, int(count)*g.stride)
-	}
-	s.names = make(map[string]uint32, count)
+	// count is checked against n, but n itself is only what a snapshot
+	// declares: grow the arrays as nodes arrive instead of sizing them
+	// from count.
+	s.names = make(map[string]uint32, min(count, 1024))
 	vec := make([]byte, vb)
 	maxLvl := -1
 	var maxID uint64
-	for slot := range g.nodes {
+	for slot := range int(count) {
+		g.allocSlot()
 		nd := &g.nodes[slot]
 		nd.name = r.str(r.u32())
 		if flags&flagAttrs != 0 {
@@ -431,7 +435,8 @@ func (g *graph) checkLinks() error {
 }
 
 // WriteDigest writes the set's content for DEBUG DIGEST: the parameters,
-// then every element in name order with its stored vector and attribute.
+// then every element in name order with its stored vector, norm, Q8 range
+// and attribute.
 // The graph is left out because a replica builds a different one.
 func (s *Set) WriteDigest(w io.Writer) error {
 	bw := bufio.NewWriter(w)
@@ -452,6 +457,9 @@ func (s *Set) WriteDigest(w io.Writer) error {
 		b = le.AppendUint32(b[:0], uint32(len(name)))
 		b = append(b, name...)
 		b = s.g.appendVector(b, slot)
+		// The norm and Q8 range are part of what VEMB returns.
+		b = le.AppendUint32(b, math.Float32bits(n.l2))
+		b = le.AppendUint32(b, math.Float32bits(n.qrange))
 		if n.hasAttr {
 			b = le.AppendUint32(b, uint32(len(n.attr))+1)
 			b = append(b, n.attr...)

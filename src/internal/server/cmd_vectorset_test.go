@@ -236,6 +236,67 @@ func TestVectorSet_Script(t *testing.T) {
 	testutil.RunScript(t, testutil.MustDial(t, addr), vsScript)
 }
 
+// TestVectorSet_ReduceBound checks a REDUCE projection over
+// vectorset.MaxProjection is refused at once instead of costing seconds of
+// CPU on every VADD and VSIM.
+func TestVectorSet_ReduceBound(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	big := fp32(make([]float32, 65536)...)
+	start := time.Now()
+	testutil.RunScript(t, c, []testutil.Step{
+		testutil.S("-ERR REDUCE projection too large: input dimension times REDUCE dimension must be at most 67108864", "VADD", "k", "REDUCE", "65536", "FP32", big, "a"),
+		testutil.S(":0", "EXISTS", "k"),
+		testutil.S(":1", "VADD", "k", "REDUCE", "1024", "FP32", big, "a"),
+		testutil.S(":1024", "VDIM", "k"),
+	})
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+// TestVectorSet_RemoveTopNodesThenReload removes the highest nodes of a set
+// of low-diversity vectors again and again; the set must keep loading from
+// its own DUMP and snapshot (review C1, C2).
+func TestVectorSet_RemoveTopNodesThenReload(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	r := rand.New(rand.NewPCG(7, 7))
+	const n = 400
+	for i := range n {
+		c.DoS("VADD", "v", "VALUES", "1", strconv.Itoa(r.IntN(5)-2), "e"+strconv.Itoa(i), "Q8", "M", "16")
+	}
+	removed := map[int]bool{}
+	for step := range 60 {
+		top, best := -1, -1
+		for i := range n {
+			if removed[i] {
+				continue
+			}
+			if l := len(must(c.Do("VLINKS", "v", "e"+strconv.Itoa(i))).Elems); l > best {
+				top, best = i, l
+			}
+		}
+		if got := c.DoS("VREM", "v", "e"+strconv.Itoa(top)); got != ":1" {
+			t.Fatalf("step %d: VREM: %s", step, got)
+		}
+		removed[top] = true
+		if step%10 != 9 {
+			continue
+		}
+		d := must(c.Do("DUMP", "v"))
+		if got := c.DoS("RESTORE", "w", "0", string(d.Str), "REPLACE"); got != "+OK" {
+			t.Fatalf("step %d: RESTORE of own DUMP: %s", step, got)
+		}
+		if got := c.DoS("DEBUG", "RELOAD"); got != "+OK" {
+			t.Fatalf("step %d: DEBUG RELOAD: %s", step, got)
+		}
+	}
+	if got := c.DoS("VCARD", "v"); got != ":340" {
+		t.Fatalf("VCARD %s", got)
+	}
+}
+
 func TestVectorSet_RESP3(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)

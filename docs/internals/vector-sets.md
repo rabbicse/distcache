@@ -52,12 +52,15 @@ give identical bytes. `Decode` checks every field: dimensions, M, level
 bounds, link counts against their limits, link targets in range and on a
 node that has the layer, no self or repeated link, reciprocity (a salted
 hash of every directed link must cancel out), unique names, and sizes
-against the payload length before allocating.
+against the payload length; node and vector arrays grow as nodes are read and
+long strings are read in chunks, so a forged snapshot length cannot make it
+allocate more than the stream delivers. A projection over the size bound is
+refused.
 
 Replicas and the AOF receive the commands; a replica builds its own graph
 with its own random levels. DEBUG DIGEST therefore hashes a graph-free form
 (`storage.DigestModuleValue`): elements in name order with their stored
-vector and attribute, so master and replica digests agree.
+vector, norm, Q8 range and attribute, so master and replica digests agree.
 
 `COPY` of a vector set replies `ERR not supported for this module key`, as
 Redis does for a module type without a copy callback
@@ -74,9 +77,23 @@ Redis does for a module type without a copy callback
 - An element added with `SETATTR ""` keeps an empty attribute (counted by
   `attributes-count`, as in Redis); Redis loses it on RDB reload, DistCache
   keeps it.
-- The projection matrix is not stored, so a very large `REDUCE` costs CPU on
-  every `VADD`/`VSIM` instead of memory once.
+- The projection matrix is not stored, so it costs CPU on every
+  `VADD`/`VSIM` instead of memory once. To bound that cost, creating a set
+  whose input dimension times `REDUCE` dimension exceeds 2^26 fails with
+  `ERR REDUCE projection too large: ...` (65536 -> 1024 is allowed); Redis
+  accepts any size and allocates the matrix.
 - Results with exactly equal distances may come in a different order.
 - `VRANDMEMBER` with a count above a fifth of the set walks slots in order
   from a random element, where Redis walks its insertion-ordered node list.
+  With a smaller count the random walks are bounded (10 × count + 100); if
+  they find too few distinct elements the rest come from a slot scan. Redis
+  keeps walking, forever if the graph is split.
+- When the entry point is removed, the new one is always a node of the
+  highest level (Redis may pick a lower one and fix it on load).
+- `FILTER` compilation is linear in the expression length (Redis's lexer is
+  quadratic on long operator runs); results and error positions are the same.
+
+Like Redis, a set of many duplicate vectors builds a fragmented layer-0
+graph: few elements are reachable from the entry point, so `VSIM` recall
+drops (`TRUTH` still scans everything). Keep vectors distinct.
 - The encoded form is DistCache's own (DUMP payloads are not RDB).

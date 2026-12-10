@@ -698,12 +698,13 @@ func (g *graph) unlink(s uint32) {
 	if g.entry != int32(s) {
 		return
 	}
+	// A neighbour at s's top layer has that level, the highest there is.
+	// A neighbour from a lower layer might not (Redis takes one, but its
+	// loader recomputes the entry point), so otherwise scan for the
+	// highest level: the entry point must always be at the top level.
 	g.entry, g.maxLevel = -1, 0
-	for lc := int(n.level); lc >= 0; lc-- {
-		if l := n.layers[lc].links; len(l) > 0 {
-			g.entry = int32(l[0])
-			break
-		}
+	if l := n.layers[n.level].links; len(l) > 0 {
+		g.entry = int32(l[0])
 	}
 	if g.entry < 0 {
 		best := 0
@@ -831,7 +832,8 @@ func (g *graph) reconnect(nodes []uint32, lc int) {
 		if len(local.items) > 0 {
 			g.selectNeighbors(nearestFirst(local.items), s, lc, wanted, 1)
 		}
-		if len(g.nodes[s].layers[lc].links) == wanted || g.entry < 0 {
+		// The broad search needs an entry point that has layer lc.
+		if len(g.nodes[s].layers[lc].links) == wanted || g.entry < 0 || lc > g.maxLevel {
 			continue
 		}
 		st := getSearch(len(g.nodes))

@@ -34,6 +34,9 @@ const (
 	errVSNoKey       = "ERR key does not exist"
 	errVSDimMismatch = "ERR Vector dimension mismatch - got %d but set has %d"
 	errVSProjInput   = "ERR Input dimension mismatch for projection - got %d but projection expects %d"
+	// errVSProjTooLarge is DistCache's own: input dim times REDUCE dim
+	// over vectorset.MaxProjection.
+	errVSProjTooLarge = "ERR REDUCE projection too large: input dimension times REDUCE dimension must be at most 67108864"
 )
 
 func init() {
@@ -228,6 +231,11 @@ func cmdVAdd(c *Ctx) {
 	dim := len(vec)
 	if s == nil {
 		if reduce > 0 {
+			// Divergence: Redis accepts any size and allocates the matrix.
+			if !vectorset.ProjectionAllowed(dim, reduce) {
+				c.Err(errVSProjTooLarge)
+				return
+			}
 			s = vectorset.New(reduce, quant, int(m), dim)
 			vec = s.Project(vec)
 		} else {

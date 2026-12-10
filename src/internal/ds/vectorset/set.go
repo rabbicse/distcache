@@ -91,6 +91,16 @@ func (s *Set) Project(vec []float32) []float32 {
 	return project(vec, s.projIn, s.g.dim)
 }
 
+// MaxProjection bounds the size of a REDUCE projection, input dimension
+// times output dimension: every VADD and VSIM on the set pays that many
+// multiply-adds. Redis has no bound (it allocates the matrix); 1<<26 keeps
+// one projection to tens of milliseconds and allows 65536 -> 1024.
+const MaxProjection = 1 << 26
+
+// ProjectionAllowed reports whether a projection from in to out dimensions
+// is within MaxProjection.
+func ProjectionAllowed(in, out int) bool { return int64(in)*int64(out) <= MaxProjection }
+
 // project applies the in x out Hadamard projection to vec.
 func project(vec []float32, in, out int) []float32 {
 	scale := float32(1.0 / math.Sqrt(float64(in)))
@@ -316,14 +326,27 @@ func (s *Set) RandomMember() string { return s.g.nodes[s.g.randomNode()].name }
 func (s *Set) RandomMembers(count int) []string {
 	out := make([]string, 0, count)
 	if float64(count) <= float64(s.g.count)*0.2 {
+		// The walk may reach fewer than count nodes (a graph of
+		// duplicate vectors falls apart), so the attempts are bounded and
+		// a slot scan from a random node fills what they miss. Redis
+		// loops until it has count names, which can be forever.
 		seen := make(map[uint32]struct{}, count)
-		for len(out) < count {
+		for tries := 10*count + 100; len(out) < count && tries > 0; tries-- {
 			slot := s.g.randomNode()
 			if _, dup := seen[slot]; dup {
 				continue
 			}
 			seen[slot] = struct{}{}
 			out = append(out, s.g.nodes[slot].name)
+		}
+		for slot := s.g.randomNode(); len(out) < count; {
+			if _, dup := seen[slot]; !dup && s.g.nodes[slot].live {
+				seen[slot] = struct{}{}
+				out = append(out, s.g.nodes[slot].name)
+			}
+			if slot++; int(slot) == len(s.g.nodes) {
+				slot = 0
+			}
 		}
 		return out
 	}

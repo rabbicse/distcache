@@ -155,9 +155,14 @@ func (l *lexer) skipSpaces() {
 // operatorOrLiteral reads the longest operator prefix of the following run
 // of letters and operator characters, or the literal null. On failure the
 // position stays after the run, as in Redis.
+// Only the first maxOpName+1 bytes of the run decide the token, so the scan
+// stops there: rescanning a long run of "(" for every operator it holds
+// would make compiling quadratic. The rest of the run is skipped only on
+// failure, which ends the compilation.
 func (l *lexer) operatorOrLiteral() (token, bool) {
 	start := l.p
-	for l.p < len(l.s) && (isAlpha(l.s[l.p]) || strings.IndexByte(opSpecialChars, l.s[l.p]) >= 0) {
+	limit := min(len(l.s), start+maxOpName+1)
+	for l.p < limit && isOpRunChar(l.s[l.p]) {
 		l.p++
 	}
 	word := l.s[start:l.p]
@@ -175,11 +180,28 @@ func (l *lexer) operatorOrLiteral() (token, bool) {
 		}
 	}
 	if best == 0 {
+		for l.p < len(l.s) && isOpRunChar(l.s[l.p]) {
+			l.p++
+		}
 		return token{}, false
 	}
 	l.p = start + best
 	return token{kind: tokOp, op: code}, true
 }
+
+// isOpRunChar reports whether c belongs to a run of letters and operator
+// characters.
+func isOpRunChar(c byte) bool { return isAlpha(c) || strings.IndexByte(opSpecialChars, c) >= 0 }
+
+// maxOpName is the length of the longest operator name, at least that of
+// the literal null.
+var maxOpName = func() int {
+	n := len("null")
+	for _, o := range operators {
+		n = max(n, len(o.name))
+	}
+	return n
+}()
 
 // selector reads a selector after its dot.
 func (l *lexer) selector() token {
