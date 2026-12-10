@@ -28,7 +28,7 @@ from an `init` function in the type's own file:
 | Layer | Registration | File of the type |
 |---|---|---|
 | Value, TYPE, codec | `storage.RegisterModuleType(&storage.ModuleType{...})` | `src/internal/ds/<type>/module.go` |
-| CONFIG parameters | `config.RegisterModuleInt` / `RegisterModuleFloat` / `RegisterModuleString` | `src/internal/server/cmd_<type>.go` |
+| CONFIG parameters | `config.RegisterModuleInt` / `Float` / `String` / `Bool` / `Enum` | `src/internal/server/cmd_<type>.go` |
 | Commands | `registerModuleCommands("<module>", moduleCommand{...}, ...)` | `src/internal/server/cmd_<type>.go` |
 | Web explorer | `registerOps(demoEntry(...), ...)` | `src/internal/web/explore_catalog_<type>.go` |
 
@@ -51,9 +51,11 @@ preambles and DUMP payloads store it.
 | Search | none (indexes are not keys) | none | `search` | `search` |
 
 The five RedisBloom TYPE names were checked against the RedisBloom v8.4.0
-source (`RedisModule_CreateDataType`). The JSON, time series and vector set
-names, and the ACL categories of all types other than Bloom, were not
-checked. Check them against the module source when you implement the type. Tags 0x18–0x3F are free for future types. A module only
+source (`RedisModule_CreateDataType`), and the JSON, time series and vector
+set names against theirs; see [module-families.md](module-families.md), which
+also has their ACL categories (vector set commands have **none**, whatever
+the table's explorer family says). The ACL categories of the other RedisBloom
+types and of search were not checked. Tags 0x18–0x3F are free for future types. A module only
 appears in `MODULE LIST`, `HELLO` and `INFO modules` once at least one of its
 commands is registered.
 
@@ -81,9 +83,12 @@ func (f *Filter) CloneModule() storage.ModuleValue { return f.Clone() }
 The `ModuleValue` contract (see `src/internal/storage/module.go`):
 
 - **`MemUsage`** runs after every write to the key, for maxmemory and
-  eviction. Keep it O(1); never walk the data.
+  eviction. Keep it O(1); never walk the data
+  ([module-families.md](module-families.md) says how).
 - **`CloneModule`** returns a deep copy with no shared mutable memory. COPY
-  uses it, and so does the copy-on-write view of a running BGSAVE.
+  uses it, and so does every snapshot, which copies each value while its
+  shard is locked; see [module-families.md](module-families.md) for the
+  cost.
 - **`WriteEncoded`** streams the value to snapshots, the AOF preamble, DUMP
   and replica full sync. Start it with a format version byte and keep the
   layout stable forever. The output must be deterministic: the same value
@@ -155,6 +160,9 @@ it, but CONFIG SET answers `CONFIG SET failed (possibly related to argument
 parameters. Check the module's `RedisModule_RegisterXxxConfig` flags for each
 parameter. The Bloom parameters are configurable at load and
 by CONFIG SET.
+
+`RegisterModuleBool` takes `yes`/`no`, and `RegisterModuleEnum` one of a list
+of names, ignoring case; both reply to a bad value with Redis's own text.
 
 Float parameters use the open range `(min, max)`. They may take an `Adjust`
 function, which bf-error-rate uses to cap values at 0.25. Integer parameters
@@ -319,5 +327,7 @@ t-digest, JSON, time series, vector sets and search. In order:
 
 For a large value (JSON, vector sets) check the memory cost of SAVE, BGSAVE,
 DUMP and DEBUG DIGEST: they stream through `WriteEncoded`, so the peak above
-the value itself should be a buffer, not a copy. MIGRATE still builds the
-DUMP payload in memory.
+the value itself should be a buffer, not a copy. That holds for SAVE and
+BGSAVE only after the snapshot has cloned the value (see
+[module-families.md](module-families.md)). DUMP and MIGRATE stream values
+that encode to 1 MiB or more when the type implements `EncodedSize`.

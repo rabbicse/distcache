@@ -40,13 +40,13 @@ type moduleInfo struct {
 // is registered.
 var knownModules = []moduleInfo{
 	{Name: "bf", Version: 80400, Path: "/usr/local/lib/redis/modules/redisbloom.so", Options: "handle-io-errors"},
-	{Name: "ReJSON", Version: 80400, Path: "/usr/local/lib/redis/modules/rejson.so"},
-	{Name: "timeseries", Version: 80400, Path: "/usr/local/lib/redis/modules/redistimeseries.so"},
+	{Name: "ReJSON", Version: 80400, Path: "/usr/local/lib/redis/modules/rejson.so", Options: "handle-io-errors"},
+	{Name: "timeseries", Version: 80400, Path: "/usr/local/lib/redis/modules/redistimeseries.so", Options: "handle-io-errors"},
 	{Name: "search", Version: 80400, Path: "/usr/local/lib/redis/modules/redisearch.so"},
-	// Unverified: version and path not yet checked against Redis 8.4,
-	// where vector sets are built in from modules/vector-sets. The paths
-	// above are those of the official images, also still to be confirmed.
-	{Name: "vectorset", Version: 1, Path: ""},
+	// Vector sets are built into redis-server (moduleLoadInternalModules),
+	// so they have no path; name, version and options are from vset.c. The
+	// paths above are those of the official images, still to be confirmed.
+	{Name: "vectorset", Version: 1, Path: "", Options: "handle-io-errors|handle-repl-async-load"},
 }
 
 // moduleCommand is one module command. Its fields mirror what the module
