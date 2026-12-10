@@ -14,9 +14,6 @@ import (
 	"github.com/rabbicse/distcache/src/internal/storage/moduletest"
 )
 
-// anyLimits admits every header the format can hold.
-var anyLimits = Limits{BucketSize: MaxBucketSize, Filters: MaxFilters}
-
 // grown returns a filter holding the numbers below n.
 func grown(t testing.TB, capacity uint64, bucketSize, expansion uint16, n int) *Filter {
 	f := mustNew(t, capacity, bucketSize, 20, expansion)
@@ -182,7 +179,7 @@ func TestFilterAtMaxBytesReloads(t *testing.T) {
 		t.Fatalf("refused %v, %d bytes", refused, f.bytes)
 	}
 	moduletest.CheckEncoding(t, f)
-	if _, err := FromHeader(f.AppendHeader(nil), anyLimits); err != nil {
+	if _, err := FromHeader(f.AppendHeader(nil), MaxBucketSize); err != nil {
 		t.Fatalf("FromHeader of a filter at the cap: %v", err)
 	}
 	if _, err := New(2048, 2, 20, 1); err != ErrNoMemory {
@@ -193,7 +190,7 @@ func TestFilterAtMaxBytesReloads(t *testing.T) {
 // dump copies f through its header and chunks of at most limit bytes.
 func dump(t *testing.T, f *Filter, limit int) *Filter {
 	t.Helper()
-	g, err := FromHeader(f.AppendHeader(nil), anyLimits)
+	g, err := FromHeader(f.AppendHeader(nil), MaxBucketSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,22 +259,54 @@ func TestFromHeaderRejects(t *testing.T) {
 	} {
 		h := bytes.Clone(good)
 		edit(h)
-		if _, err := FromHeader(h, anyLimits); err != ErrBadData {
+		if _, err := FromHeader(h, MaxBucketSize); err != ErrBadData {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	for _, h := range [][]byte{nil, good[:37], append(bytes.Clone(good), 0)} {
-		if _, err := FromHeader(h, anyLimits); err != ErrBadData {
+		if _, err := FromHeader(h, MaxBucketSize); err != ErrBadData {
 			t.Errorf("%d bytes accepted", len(h))
 		}
 	}
 	two := grown(t, 4, 2, 1, 8).AppendHeader(nil)
-	if _, err := FromHeader(two, Limits{BucketSize: 1, Filters: MaxFilters}); err != ErrBadData {
+	if _, err := FromHeader(two, 1); err != ErrBadData {
 		t.Error("bucket size above the limit accepted")
 	}
-	if _, err := FromHeader(two, Limits{BucketSize: MaxBucketSize, Filters: 1}); err != ErrBadData {
-		t.Error("filter count above the limit accepted")
+	if _, err := FromHeader(two, MaxBucketSize, func(uint64) bool { return false }); err != ErrNoMemory {
+		t.Error("the guard was not obeyed")
 	}
+}
+
+// TestGuard checks that every allocation asks the guard for its size, and
+// that a refusal changes nothing.
+func TestGuard(t *testing.T) {
+	var asked []uint64
+	allow := true
+	guard := func(n uint64) bool { asked = append(asked, n); return allow }
+	f, err := New(4, 2, 20, 2, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		f.Insert(num(i), guard)
+	}
+	if len(asked) < 3 || asked[0] != 4 || asked[1] != 8 || asked[2] != 16 {
+		t.Fatalf("asked for %v", asked)
+	}
+	allow = false
+	if _, err := New(4, 2, 20, 2, guard); err != ErrNoMemory {
+		t.Fatalf("New: %v", err)
+	}
+	for i := 100; i < 10000; i++ {
+		before := string(f.AppendEncoded(nil))
+		if r := f.InsertUnique(num(i), guard); r == NoMemory {
+			if string(f.AppendEncoded(nil)) != before {
+				t.Fatal("a refused insert changed the filter")
+			}
+			return
+		}
+	}
+	t.Fatal("no insert needed to grow")
 }
 
 func TestCloneIsDeep(t *testing.T) {

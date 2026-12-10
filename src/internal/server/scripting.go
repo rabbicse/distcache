@@ -761,7 +761,7 @@ func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Val
 		run.rollback.Store(vm.ldb.yes)
 	}
 	vm.readOnly = readOnly
-	c.unit.scriptWriteLocked = c.writeLocked
+	c.unit.scriptWriteLocked = c.writeLocked && !readOnly
 	vm.resp = 2
 	vm.sha = sha
 	rets, err := vm.L.PCall(fn, args...)

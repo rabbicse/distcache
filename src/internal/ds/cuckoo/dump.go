@@ -23,16 +23,6 @@ const (
 	MaxChunk = 16 << 20
 )
 
-// Limits are the configured bounds a SCANDUMP header is checked against, as
-// RedisBloom's CuckooFilter_ValidateIntegrity does.
-type Limits struct {
-	// BucketSize is the largest bucket size accepted (cf-bucket-size's
-	// current upper bound).
-	BucketSize int64
-	// Filters is the most sub-filters accepted (cf-max-expansions).
-	Filters int64
-}
-
 // AppendHeader appends the SCANDUMP header (iterator 1 of CF.SCANDUMP).
 func (f *Filter) AppendHeader(dst []byte) []byte {
 	le := binary.LittleEndian
@@ -78,11 +68,19 @@ func parseHeader(p []byte) (f *Filter, filters int, total uint64, err error) {
 
 // FromHeader returns an empty filter shaped by a SCANDUMP header, whose
 // sub-filters CF.LOADCHUNK then fills. It returns ErrBadData for a header
-// that is malformed, exceeds lim or describes more than MaxBytes.
-func FromHeader(p []byte, lim Limits) (*Filter, error) {
-	f, n, _, err := parseHeader(p)
-	if err != nil || int64(f.bucketSize) > lim.BucketSize || int64(n) > lim.Filters {
+// that is malformed, has buckets larger than maxBucketSize (the configured
+// range) or describes more than MaxBytes, and ErrNoMemory when a guard
+// refuses the allocation. The number of sub-filters is held to the range of
+// cf-max-expansions, not to its current value, as RedisBloom's
+// CuckooFilter_ValidateIntegrity does: a filter that grew past the value must
+// still load.
+func FromHeader(p []byte, maxBucketSize int64, guards ...Guard) (*Filter, error) {
+	f, n, total, err := parseHeader(p)
+	if err != nil || int64(f.bucketSize) > maxBucketSize {
 		return nil, ErrBadData
+	}
+	if !allowed(guards, total) {
+		return nil, ErrNoMemory
 	}
 	f.subs = make([][]byte, 0, n)
 	for range n {

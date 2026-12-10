@@ -393,6 +393,47 @@ func TestCuckoo_FilterAtMaxBytes(t *testing.T) {
 	}
 }
 
+// TestCuckoo_ScanDumpBeyondMaxExpansions copies a filter with more
+// sub-filters than cf-max-expansions through SCANDUMP and LOADCHUNK.
+func TestCuckoo_ScanDumpBeyondMaxExpansions(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	c.DoS("CF.RESERVE", "src", "2", "BUCKETSIZE", "1", "EXPANSION", "1")
+	cfFill(c, "src", 200)
+	if got := c.DoS("CF.DEBUG", "src"); !strings.Contains(got, "filters:100 ") {
+		t.Fatalf("CF.DEBUG: %s", got)
+	}
+	for _, ch := range scanDump(t, c, "src") {
+		if got := c.DoS("CF.LOADCHUNK", "dst", ch[0], ch[1]); got != "+OK" {
+			t.Fatalf("CF.LOADCHUNK %s: %s", ch[0], got)
+		}
+	}
+	if c.DoS("DUMP", "dst") != c.DoS("DUMP", "src") {
+		t.Fatal("copy differs")
+	}
+}
+
+// TestCuckoo_PauseWriteHoldsCompact checks that CLIENT PAUSE WRITE holds
+// CF.COMPACT, which changes data, and lets reads through.
+func TestCuckoo_PauseWriteHoldsCompact(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c, admin := testutil.MustDial(t, addr), testutil.MustDial(t, addr)
+	c.DoS("CF.ADD", "cf", "a")
+	const pause = 600 * time.Millisecond
+	start := time.Now()
+	admin.DoS("CLIENT", "PAUSE", strconv.Itoa(int(pause.Milliseconds())), "WRITE")
+	c.DoS("CF.EXISTS", "cf", "a")
+	if d := time.Since(start); d >= pause {
+		t.Fatalf("a read waited %v", d)
+	}
+	if got := c.DoS("CF.COMPACT", "cf"); got != "+OK" {
+		t.Fatalf("CF.COMPACT: %s", got)
+	}
+	if d := time.Since(start); d < pause-50*time.Millisecond {
+		t.Fatalf("CF.COMPACT ran after %v, during the pause", d)
+	}
+}
+
 // TestCuckoo_FilterBeyondMaxExpansionsReloads checks that a filter commands
 // grew past cf-max-expansions (one CF.INSERT can) still loads: the limit is
 // checked per command, not by the loader.
@@ -451,10 +492,11 @@ func TestCuckoo_Config(t *testing.T) {
 		testutil.S("+OK", "CONFIG", "SET", "cf-max-expansions", "1"),
 		testutil.S("-Maximum expansions reached", "CF.ADD", "one", "a"),
 		testutil.S(":1", "EXISTS", "one"),
-		// A header must fit the configured limits.
+		// A header's bucket size must fit the configured range. Its filter
+		// count is checked against cf-max-expansions' range, not its value.
 		testutil.S("-Couldn't create filter!", "CF.LOADCHUNK", "h", "1", cfHeader(1, 2, 6)),
-		testutil.S("-Couldn't create filter!", "CF.LOADCHUNK", "h", "1", cfHeader(2, 2, 2)),
-		testutil.S("+OK", "CF.LOADCHUNK", "h", "1", cfHeader(1, 2, 2)),
+		testutil.S("-Couldn't create filter!", "CF.LOADCHUNK", "h", "1", cfHeader(0, 2, 2)),
+		testutil.S("+OK", "CF.LOADCHUNK", "h", "1", cfHeader(2, 2, 2)),
 	})
 }
 
@@ -573,6 +615,14 @@ func TestCuckoo_MultiExecAndLua(t *testing.T) {
 		testutil.S("+QUEUED", "EVAL", compact, "1", "lua"),
 		testutil.S(`*[+OK]`, "EXEC"),
 	})
+	// A function flagged no-writes may not change anything either, though
+	// FCALL takes write locks.
+	const lib = "#!lua name=cf\nredis.register_function{function_name='compact', flags={'no-writes'}, " +
+		"callback=function(keys) return redis.call('CF.COMPACT', keys[1]) end}"
+	testutil.RunScript(t, c, []testutil.Step{testutil.S(`"cf"`, "FUNCTION", "LOAD", lib)})
+	if got := c.DoS("FCALL", "compact", "1", "lua"); !strings.Contains(got, "CF.COMPACT is not allowed from read-only scripts") {
+		t.Errorf("no-writes FCALL CF.COMPACT: %s", got)
+	}
 	// A read-only script holds read locks, under which nothing may change.
 	if got := c.DoS("EVAL_RO", compact, "1", "lua"); !strings.Contains(got, "CF.COMPACT is not allowed from read-only scripts") {
 		t.Errorf("EVAL_RO CF.COMPACT: %s", got)

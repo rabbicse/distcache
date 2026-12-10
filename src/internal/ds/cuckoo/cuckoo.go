@@ -47,6 +47,21 @@ var (
 	ErrBadData = errors.New("cuckoo: received bad data")
 )
 
+// Guard is asked before an allocation of that many bytes and refuses it by
+// returning false. The caller's resource limits go here; they come on top of
+// MaxBytes.
+type Guard = func(bytes uint64) bool
+
+// allowed reports whether every guard accepts an allocation of n bytes.
+func allowed(guards []Guard, n uint64) bool {
+	for _, g := range guards {
+		if !g(n) {
+			return false
+		}
+	}
+	return true
+}
+
 // Result is the outcome of an insert, with the values of RedisBloom's
 // CuckooInsertStatus, which are also what CF.INSERTNX replies.
 type Result int8
@@ -80,8 +95,9 @@ type Filter struct {
 // New creates a filter for capacity items, as CuckooFilter_Init does: the
 // bucket count is capacity/bucketSize and the expansion factor is rounded up
 // to a power of two. It returns ErrInvalid for a capacity below two buckets
-// or a parameter out of range, and ErrNoMemory past MaxBytes.
-func New(capacity uint64, bucketSize, maxIterations, expansion uint16) (*Filter, error) {
+// or a parameter out of range, and ErrNoMemory past MaxBytes or when a guard
+// refuses the allocation.
+func New(capacity uint64, bucketSize, maxIterations, expansion uint16, guards ...Guard) (*Filter, error) {
 	if bucketSize == 0 || bucketSize > MaxBucketSize || maxIterations == 0 ||
 		expansion > MaxExpansion || capacity < 2*uint64(bucketSize) {
 		return nil, ErrInvalid
@@ -94,7 +110,7 @@ func New(capacity uint64, bucketSize, maxIterations, expansion uint16) (*Filter,
 		numBuckets: nextPow2(n), bucketSize: bucketSize,
 		maxIterations: maxIterations, expansion: uint16(nextPow2(uint64(expansion))),
 	}
-	if !f.grow() {
+	if !f.grow(guards...) {
 		return nil, ErrNoMemory
 	}
 	return f, nil
@@ -135,12 +151,12 @@ func (f *Filter) subBytes(i int, used uint64) (uint64, bool) {
 }
 
 // grow appends an empty sub-filter and reports whether it could.
-func (f *Filter) grow() bool {
+func (f *Filter) grow(guards ...Guard) bool {
 	if len(f.subs) >= MaxFilters {
 		return false
 	}
 	n, ok := f.subBytes(len(f.subs), f.bytes)
-	if !ok {
+	if !ok || !allowed(guards, n) {
 		return false
 	}
 	f.subs = append(f.subs, make([]byte, n))
@@ -231,21 +247,26 @@ func (f *Filter) Count(item []byte) uint64 {
 	return n
 }
 
-// Insert adds item, whether or not it is already there.
-func (f *Filter) Insert(item []byte) Result { return f.insert(probeFor(item)) }
+// Insert adds item, whether or not it is already there. The guards are asked
+// before a sub-filter is added; a refusal gives NoMemory and leaves the
+// filter unchanged.
+func (f *Filter) Insert(item []byte, guards ...Guard) Result {
+	return f.insert(probeFor(item), guards)
+}
 
-// InsertUnique adds item unless the filter may already hold it.
-func (f *Filter) InsertUnique(item []byte) Result {
+// InsertUnique adds item unless the filter may already hold it. The guards
+// are as for Insert.
+func (f *Filter) InsertUnique(item []byte, guards ...Guard) Result {
 	p := probeFor(item)
 	if f.has(p) {
 		return Exists
 	}
-	return f.insert(p)
+	return f.insert(p, guards)
 }
 
 // insert stores p in the newest sub-filter with a free slot, else makes room
 // in the newest one by moving fingerprints around, else adds a sub-filter.
-func (f *Filter) insert(p probe) Result {
+func (f *Filter) insert(p probe, guards []Guard) Result {
 	for {
 		for i := len(f.subs) - 1; i >= 0; i-- {
 			if f.store(f.subs[i], p) {
@@ -260,7 +281,7 @@ func (f *Filter) insert(p probe) Result {
 		if f.expansion == 0 {
 			return Full
 		}
-		if !f.grow() {
+		if !f.grow(guards...) {
 			return NoMemory
 		}
 	}

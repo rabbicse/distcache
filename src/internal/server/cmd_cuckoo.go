@@ -152,9 +152,9 @@ func init() {
 }
 
 // cfCreate creates a filter at key, replying with the error and returning nil
-// when it cannot.
-func (c *Ctx) cfCreate(key string, capacity, bucketSize, maxIterations, expansion int64) *cuckoo.Filter {
-	f, err := cuckoo.New(uint64(capacity), uint16(bucketSize), uint16(maxIterations), uint16(expansion))
+// when it cannot, for instance because guard refuses the allocation.
+func (c *Ctx) cfCreate(key string, capacity, bucketSize, maxIterations, expansion int64, guard cuckoo.Guard) *cuckoo.Filter {
+	f, err := cuckoo.New(uint64(capacity), uint16(bucketSize), uint16(maxIterations), uint16(expansion), guard)
 	if err != nil {
 		if errors.Is(err, cuckoo.ErrNoMemory) {
 			c.Err(errCFCreateOOM)
@@ -222,7 +222,7 @@ func cmdCFReserve(c *Ctx) {
 		}
 		return
 	}
-	if c.cfCreate(key, capacity, bucketSize, iterations, expansion) == nil {
+	if c.cfCreate(key, capacity, bucketSize, iterations, expansion, c.allocGuard()) == nil {
 		return
 	}
 	c.Dirty(1)
@@ -240,14 +240,16 @@ type cfInsertOptions struct {
 
 // cfInsert is cfInsertCommon: it adds items to the filter at key, creating it
 // when allowed. The command propagates verbatim unless a single-item form
-// fails.
+// fails or an item is refused memory (see propagateApplied). items are the
+// last arguments.
 func (c *Ctx) cfInsert(key string, items [][]byte, o cfInsertOptions) {
 	cfg := c.server.cfg
+	guard := c.allocGuard()
 	f, st := lookupModule[*cuckoo.Filter](c, key)
 	created := st == moduleKeyEmpty && o.autocreate
 	switch {
 	case created:
-		if f = c.cfCreate(key, o.capacity, cfBucketSize.Get(cfg), cfMaxIterations.Get(cfg), cfExpansion.Get(cfg)); f == nil {
+		if f = c.cfCreate(key, o.capacity, cfBucketSize.Get(cfg), cfMaxIterations.Get(cfg), cfExpansion.Get(cfg), guard); f == nil {
 			return
 		}
 	case st != moduleKeyOK:
@@ -272,12 +274,18 @@ func (c *Ctx) cfInsert(key string, items [][]byte, o cfInsertOptions) {
 	// CF.INSERTNX replies with integers in RESP3 too, because it has three
 	// outcomes.
 	integers := o.unique && o.multi
-	for _, item := range items {
+	var applied appliedItems
+	for i, item := range items {
 		var r cuckoo.Result
 		if o.unique {
-			r = f.InsertUnique(item)
+			r = f.InsertUnique(item, guard)
 		} else {
-			r = f.Insert(item)
+			r = f.Insert(item, guard)
+		}
+		if r == cuckoo.NoMemory {
+			applied.refuse(items, i)
+		} else {
+			applied.keep(item)
 		}
 		switch {
 		case r >= 0 && integers:
@@ -296,7 +304,7 @@ func (c *Ctx) cfInsert(key string, items [][]byte, o cfInsertOptions) {
 			c.W.WriteInt(-1)
 		}
 	}
-	c.Dirty(1)
+	c.propagateApplied(items, applied)
 }
 
 // cfAdd implements CF.ADD and CF.ADDNX key item.
@@ -483,8 +491,7 @@ func cmdCFLoadChunk(c *Ctx) {
 		case len(data) != cuckoo.HeaderSize:
 			c.Err("Invalid header")
 		default:
-			cfg := c.server.cfg
-			nf, err := cuckoo.FromHeader(data, cuckoo.Limits{BucketSize: cfBucketSizeMax(cfg), Filters: cfMaxExpansions.Get(cfg)})
+			nf, err := cuckoo.FromHeader(data, cfBucketSizeMax(c.server.cfg), c.allocGuard())
 			if err != nil {
 				c.Err("Couldn't create filter!")
 				return
