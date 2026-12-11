@@ -338,7 +338,7 @@ All nodes in that table share the same cores.
   1.7 times more `GET`s across all the nodes.
 - **One core per master:** when the master was limited to one physical core,
   Redis was ahead in every test.
-- **Redis Cluster:** DistCache has no cluster mode. One DistCache node did
+- **Redis Cluster:** measured before DistCache had a cluster mode. One DistCache node did
   1.09 million pipelined `SET`s per second; Redis Cluster on the same cores
   did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
   did 0.80 million.
@@ -402,7 +402,8 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Probabilistic types: Bloom and cuckoo filters, count-min sketch, top-k, t-digest | Implemented |
 | Redis 8 module types JSON, Query Engine and time series | Planned |
 | [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
-| Cluster mode, TLS, Prometheus metrics | Planned |
+| [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol) | Implemented |
+| TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
 [docs/commands.md](docs/commands.md).
