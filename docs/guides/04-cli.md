@@ -1,5 +1,7 @@
 # Guide 4 — The command-line client, distcache-cli
 
+New to DistCache? The [getting-started guide](../getting-started/README.md) shows the first `distcache-cli` commands.
+
 `distcache-cli` is DistCache's own command-line client. It takes the same
 options as `redis-cli` 8.4 and prints replies the same way, so scripts and
 habits built around `redis-cli` keep working. It is a single static binary

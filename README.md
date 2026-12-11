@@ -22,6 +22,28 @@
   <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (10:16, MP4, 16 MB): Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, the web console, the test machine and benchmarks, and what is still missing.</sub>
 </p>
 
+## Getting started
+
+New to DistCache or to Redis? [The getting-started guide](docs/getting-started/README.md)
+installs the server, runs the first commands, opens the web console and explains
+passwords, with the exact output of each step. DistCache is written in Go and runs
+commands on every CPU core at once, and it also does vector search for AI apps.
+Then pick your language or framework:
+[Go](docs/getting-started/go.md),
+[Python](docs/getting-started/python.md),
+[Node.js](docs/getting-started/node.md),
+[Java](docs/getting-started/java.md),
+[Kotlin](docs/getting-started/kotlin.md),
+[C#](docs/getting-started/csharp.md),
+[PHP](docs/getting-started/php.md),
+[Ruby](docs/getting-started/ruby.md),
+[Rust](docs/getting-started/rust.md),
+[Spring Boot](docs/getting-started/spring-boot.md),
+[ASP.NET Core](docs/getting-started/aspnet-core.md),
+[Laravel](docs/getting-started/laravel.md),
+[Rails](docs/getting-started/rails.md),
+[fullstack demo](docs/getting-started/fullstack.md).
+
 ## Vector search for AI apps
 
 Store embeddings, find the nearest ones, and filter on their attributes,

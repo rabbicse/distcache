@@ -39,3 +39,7 @@ Small apps that use DistCache the way a normal Redis app would (cache, sessions,
 | Fullstack demo | live leaderboard with chat, built as React + Go and as Go + htmx | [fullstack/README.md](fullstack/README.md) |
 
 Start a server first: `make build && ./bin/distcache-server`.
+
+Step-by-step guides for each language and framework, with install steps, a
+walk-through of the basics and the expected output, are in
+[docs/getting-started](../docs/getting-started/README.md).

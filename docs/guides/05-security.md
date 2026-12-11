@@ -1,5 +1,7 @@
 # Guide 5 — Security
 
+For a plain-language start, see [passwords in the getting-started guide](../getting-started/README.md#5-passwords).
+
 This guide shows how to give DistCache its credentials, what the server does
 when you give it none, and what to check before you expose it. The threat
 model is in [../threat-model.md](../threat-model.md). To report a problem, see
