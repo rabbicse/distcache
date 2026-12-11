@@ -297,38 +297,38 @@ func (h clusterHost) BecomePrimary() {
 // returns once every write already past the pause check has finished.
 func (h clusterHost) PauseWrites(until time.Time) {
 	s := h.s
-	p := &s.clusterPause
-	p.mu.Lock()
-	p.gen++
-	gen := p.gen
-	if p.timer != nil {
-		p.timer.Stop()
+	pause := &s.clusterPause
+	pause.mu.Lock()
+	pause.gen++
+	gen := pause.gen
+	if pause.timer != nil {
+		pause.timer.Stop()
 	}
 	s.failoverPaused.Store(true)
-	p.timer = time.AfterFunc(time.Until(until), func() {
-		p.mu.Lock()
-		if p.gen == gen {
-			p.timer = nil
+	pause.timer = time.AfterFunc(time.Until(until), func() {
+		pause.mu.Lock()
+		if pause.gen == gen {
+			pause.timer = nil
 			s.failoverPaused.Store(false)
 		}
-		p.mu.Unlock()
+		pause.mu.Unlock()
 	})
-	p.mu.Unlock()
+	pause.mu.Unlock()
 	s.drainPausedWrites(until)
 }
 
 // ResumeWrites ends the pause PauseWrites started.
 func (h clusterHost) ResumeWrites() {
 	s := h.s
-	p := &s.clusterPause
-	p.mu.Lock()
-	p.gen++
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
+	pause := &s.clusterPause
+	pause.mu.Lock()
+	pause.gen++
+	if pause.timer != nil {
+		pause.timer.Stop()
+		pause.timer = nil
 	}
 	s.failoverPaused.Store(false)
-	p.mu.Unlock()
+	pause.mu.Unlock()
 }
 
 // DeliverPublish delivers a message published on another node to the local
