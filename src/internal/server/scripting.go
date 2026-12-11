@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,7 +96,7 @@ type luaVM struct {
 	sc       *Client
 	run      *scriptRun
 	readOnly bool
-	// crossSlot is the next run's allow-cross-slot-keys (clusterScriptFlags).
+	// crossSlot is the next run's allow-cross-slot-keys (or no shebang line).
 	crossSlot bool
 	resp      int
 	sha       string
@@ -932,12 +931,17 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 			sha = sha1hex(body)
 		}
 	}
+	flags, code, err := parseShebang(body)
+	if err != nil {
+		c.Err(err.Error())
+		return
+	}
 	vm := e.getVM()
 	defer e.putVM(vm)
 	var fn *lua.Closure
 	if dbg != nil {
 		// A debug chunk carries line hooks, so it is never cached.
-		cl, err := vm.L.CompileDebug(body, "user_script")
+		cl, err := vm.L.CompileDebug(code, "user_script")
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
@@ -948,7 +952,7 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		vm.L.LineHook = dbg.onLine
 		defer func() { vm.L.LineHook = nil }()
 	} else if fn = vm.compiled[sha]; fn == nil {
-		cl, err := vm.L.Compile(body, "user_script")
+		cl, err := vm.L.Compile(code, "user_script")
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
@@ -962,56 +966,25 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		e.shas[body] = sha
 	}
 	e.mu.Unlock()
-	if !readOnly && hasShebangNoWrites(body) {
-		readOnly = true
-	}
-	shebang, noCluster := shebangFlag(body, "no-cluster")
-	_, cross := shebangFlag(body, "allow-cross-slot-keys")
-	if !clusterScriptFlags(c, vm, noCluster, cross || !shebang) {
+	if !scriptPrepare(c, flags, readOnly) {
 		return
 	}
+	if flags&scriptNoWrites != 0 {
+		readOnly = true
+	}
+	// A script without a shebang line may use keys of several slots, as in
+	// Redis.
+	vm.crossSlot = flags&(scriptCrossSlot|scriptCompat) != 0
 	vm.L.Globals.RawSet("KEYS", argTable(c.Args[3:3+numkeys]))
 	vm.L.Globals.RawSet("ARGV", argTable(c.Args[3+numkeys:]))
 	e.runScript(c, vm, fn, nil, sha, readOnly)
 }
 
-var shebangRe = regexp.MustCompile(`^#!lua(.*)`)
-
-// shebangFlag reports whether body starts with a "#!lua" line and whether
-// that line names flag.
-func shebangFlag(body, flag string) (shebang, has bool) {
-	if !strings.HasPrefix(body, "#!") {
-		return false, false
-	}
-	line, _, _ := strings.Cut(body, "\n")
-	m := shebangRe.FindStringSubmatch(line)
-	if m == nil {
-		return false, false
-	}
-	return true, strings.Contains(m[1], flag)
-}
-
-// clusterScriptFlags applies the cluster script flags before a script runs:
-// it refuses a no-cluster script in cluster mode, and sets vm.crossSlot for
-// one allowed to use keys of several slots (allow-cross-slot-keys, or an
-// EVAL script without a shebang line, as in Redis). It reports false after
-// replying with the error.
-func clusterScriptFlags(c *Ctx, vm *luaVM, noCluster, crossSlot bool) bool {
-	vm.crossSlot = crossSlot
-	if noCluster && c.server.cluster != nil {
-		c.Err(errNoClusterFlag)
-		return false
-	}
-	return true
-}
-
+// hasShebangNoWrites reports whether body has a valid shebang line with the
+// no-writes flag.
 func hasShebangNoWrites(body string) bool {
-	if !strings.HasPrefix(body, "#!") {
-		return false
-	}
-	line, _, _ := strings.Cut(body, "\n")
-	m := shebangRe.FindStringSubmatch(line)
-	return m != nil && strings.Contains(m[1], "no-writes")
+	flags, _, err := parseShebang(body)
+	return err == nil && flags&scriptNoWrites != 0
 }
 
 func cmdEval(c *Ctx)      { evalGeneric(c, false, false) }
@@ -1081,8 +1054,13 @@ func cmdScript(c *Ctx) {
 			return
 		}
 		body := c.Arg(2)
+		_, code, err := parseShebang(body)
+		if err != nil {
+			c.Err(err.Error())
+			return
+		}
 		vm := e.getVM()
-		_, err := vm.L.Compile(body, "user_script")
+		_, err = vm.L.Compile(code, "user_script")
 		e.putVM(vm)
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
@@ -1355,8 +1333,8 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 		c.Err("ERR Function not found")
 		return
 	}
-	if readOnly && !f.noWrite {
-		c.Err("ERR Can not execute a script with write flag using *_ro command.")
+	flags := functionFlags(f)
+	if !scriptPrepare(c, flags, readOnly) {
 		return
 	}
 	vm := e.getVM()
@@ -1366,9 +1344,7 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 		c.Err(err.Error())
 		return
 	}
-	if !clusterScriptFlags(c, vm, slices.Contains(f.flags, "no-cluster"), slices.Contains(f.flags, "allow-cross-slot-keys")) {
-		return
-	}
+	vm.crossSlot = flags&scriptCrossSlot != 0
 	keys := argTable(c.Args[3 : 3+numkeys])
 	argv := argTable(c.Args[3+numkeys:])
 	e.runScript(c, vm, fn, []lua.Value{keys, argv}, "fcall:"+f.name, readOnly || f.noWrite)
