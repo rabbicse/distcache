@@ -84,6 +84,11 @@ func (g *scriptGate) run(s *Server, ctx *Ctx) {
 // which may be endless, before its client gets the reply: a waiting script's
 // goroutine is woken as soon as it has run, and the leader replies as soon as
 // its own has.
+//
+// The price is that scripts do not run in the order they arrived: a leader's
+// own script runs after up to gateMaxScripts that arrived later. If one of
+// those is endless, the leader's script, however short, does not run until
+// that one is killed.
 func (g *scriptGate) lead(s *Server, own *Ctx) {
 	s.keyspace.HoldSnapshots()
 	s.keyspace.LockAll(true)
