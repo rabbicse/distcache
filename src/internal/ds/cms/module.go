@@ -14,7 +14,6 @@ import (
 // Type is the Count-min sketch's module data type: TYPE reports "CMSk-TYPE",
 // the name RedisBloom registers.
 var Type = &storage.ModuleType{
-	NoCopy:      true,
 	Tag:         storage.TagCMS,
 	Name:        "CMSk-TYPE",
 	Display:     "Count-min sketch",

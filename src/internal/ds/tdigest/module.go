@@ -26,7 +26,6 @@ import (
 // Type is the t-digest's module data type: TYPE reports "TDIS-TYPE", the name
 // RedisBloom registers.
 var Type = &storage.ModuleType{
-	NoCopy:      true,
 	Tag:         storage.TagTDigest,
 	Name:        "TDIS-TYPE",
 	Display:     "t-digest",

@@ -62,9 +62,8 @@ with its own random levels. DEBUG DIGEST therefore hashes a graph-free form
 (`storage.DigestModuleValue`): elements in name order with their stored
 vector, norm, Q8 range and attribute, so master and replica digests agree.
 
-`COPY` of a vector set replies `ERR not supported for this module key`, as
-Redis does for a module type without a copy callback
-(`storage.ModuleType.NoCopy`).
+`COPY` makes an independent deep copy, graph included. This is a DistCache
+extension: Redis replies `ERR not supported for this module key`.
 
 ## Differences from Redis
 

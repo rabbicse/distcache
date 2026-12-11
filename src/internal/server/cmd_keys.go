@@ -433,10 +433,6 @@ func cmdCopy(c *Ctx) {
 			return
 		}
 	}
-	if mv, ok := e.Value.(storage.ModuleValue); ok && mv.ModuleType().NoCopy {
-		c.Err("ERR not supported for this module key")
-		return
-	}
 	if dst.Idx != c.DB.Idx {
 		dst.Preserve(dstKey)
 	}

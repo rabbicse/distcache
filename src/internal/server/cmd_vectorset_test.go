@@ -221,11 +221,17 @@ var vsScript = []testutil.Step{
 	testutil.S(wrongType, "GET", "v"),
 	testutil.S(wrongType, "SADD", "v", "x"),
 
-	// COPY refuses vector sets, after the destination check.
-	testutil.S("-ERR not supported for this module key", "COPY", "v", "v2"),
+	// COPY (which Redis refuses for vector sets) makes an independent set.
+	testutil.S(":1", "COPY", "v", "v2"),
 	testutil.S(":0", "COPY", "v", "s"),
-	testutil.S("-ERR not supported for this module key", "COPY", "v", "s", "REPLACE"),
-	testutil.S(":0", "EXISTS", "v2"),
+	testutil.S(":1", "VADD", "v2", "VALUES", "3", "0", "1", "0", "only-in-copy", "NOQUANT"),
+	testutil.S(":1", "VREM", "v2", "a"),
+	testutil.S(":0", "VISMEMBER", "v", "only-in-copy"),
+	testutil.S(":1", "VISMEMBER", "v", "a"),
+	testutil.S(":4", "VCARD", "v2"),
+	testutil.S(`"{\"n\":1}"`, "VGETATTR", "v2", "b"),
+	testutil.S(":1", "COPY", "v", "s", "REPLACE"),
+	testutil.S(":4", "VCARD", "s"),
 	// RENAME moves the set.
 	testutil.S("+OK", "RENAME", "v", "v3"),
 	testutil.S(":4", "VCARD", "v3"),

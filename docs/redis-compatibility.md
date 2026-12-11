@@ -114,6 +114,9 @@ Subcommands that reply with an error:
 
 ## Differences in commands that exist
 
+- `COPY` works on vector sets, Bloom and Cuckoo filters, count-min
+  sketches, top-k and t-digest keys, and makes an independent copy. Redis
+  replies `ERR not supported for this module key`.
 - `COMMAND DOCS` returns Redis's summary, since, group, complexity, history
   and subcommands for every Redis command, without argument syntax;
   commands of this server that Redis lacks get a summary line and a link.

@@ -415,9 +415,10 @@ func TestReplicaDiffBloom(t *testing.T) {
 		EXPIRE add 100000
 		BF.ADD add after-expire
 		PEXPIRE reserved 100000000
-		BF.ADD renamed-from a
+		COPY grown copied
+		BF.ADD copied only-in-copy
+		COPY add renamed-from
 		RENAME renamed-from renamed
-		BF.ADD renamed only-after-rename
 		MULTI
 		BF.ADD tx a
 		BF.MADD tx b c
@@ -427,7 +428,7 @@ func TestReplicaDiffBloom(t *testing.T) {
 	`)
 	mustOK(t, n.m, "EVAL", "redis.call('BF.RESERVE', KEYS[1], '0.01', '10') return redis.call('BF.MADD', KEYS[1], 'x', 'y')", "1", "lua")
 	wantKeys(t, n.m, "add", "reserved", "fixed", "insert", "partial", "grown", "loaded", "restored", "restored-abs",
-		"renamed", "tx", "lua")
+		"copied", "renamed", "tx", "lua")
 	n.check(t, 0)
 }
 

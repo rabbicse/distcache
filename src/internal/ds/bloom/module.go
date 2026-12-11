@@ -14,7 +14,6 @@ var Type = &storage.ModuleType{
 	Display:      "Bloom filter",
 	InfoCommand:  "BF.INFO",
 	CountCommand: "BF.CARD",
-	NoCopy:       true,
 	Decode:       decodeValue,
 }
 

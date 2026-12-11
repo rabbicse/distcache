@@ -107,9 +107,11 @@ var topKScript = []testutil.Step{
 	testutil.S("+TopK-TYPE", "TYPE", "topk"),
 	testutil.S(`"raw"`, "OBJECT", "ENCODING", "topk"),
 	testutil.S(`*["0", *["topk"]]`, "SCAN", "0", "MATCH", "topk", "TYPE", "topk-type", "COUNT", "1000"),
-	// As in Redis, the key cannot be copied.
-	testutil.S("-ERR not supported for this module key", "COPY", "topk", "tkcopy"),
-	testutil.S(":0", "EXISTS", "tkcopy"),
+	testutil.S(":1", "COPY", "topk", "tkcopy"),
+	testutil.S("*[:0]", "TOPK.QUERY", "tkcopy", "new"),
+	testutil.S(`*["xyzzy"]`, "TOPK.INCRBY", "tkcopy", "new", "100"),
+	testutil.S("*[:0]", "TOPK.QUERY", "topk", "new"),
+	testutil.S(":1", "DEL", "tkcopy"),
 }
 
 // TestTopK_Script runs every TOPK command, with its errors, in RESP2.

@@ -17,7 +17,6 @@ import (
 // Type is the Top-K module data type: TYPE reports "TopK-TYPE", the name
 // RedisBloom registers.
 var Type = &storage.ModuleType{
-	NoCopy:      true,
 	Tag:         storage.TagTopK,
 	Name:        "TopK-TYPE",
 	Display:     "Top-K",

@@ -5,6 +5,7 @@
 package server_test
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -494,8 +495,12 @@ func TestRedisCompareBloom(t *testing.T) {
 	if !p.hasBloom() {
 		t.Skip("this Redis has no Bloom filter module")
 	}
-	// The script of TestBloom_Script, minus SCAN, whose cursor order differs.
+	// The script of TestBloom_Script, minus SCAN, whose cursor order differs,
+	// and minus the steps on copies: Redis cannot COPY a Bloom filter.
 	for _, st := range bfScript {
+		if slices.Contains(st.Cmd, "bfcopy") || slices.Contains(st.Cmd, "bfrenamed") {
+			continue
+		}
 		switch st.Cmd[0] {
 		case "SCAN":
 			p.sorted(st.Cmd...)

@@ -20,7 +20,6 @@ var Type = &storage.ModuleType{
 	CountCommand: "VCARD",
 	Decode:       decodeValue,
 	// Redis registers no copy callback, so COPY refuses vector sets.
-	NoCopy: true,
 }
 
 // decodeValue adapts Decode to storage.ModuleType.Decode without turning a

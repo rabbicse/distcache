@@ -149,12 +149,12 @@ var bfScript = []testutil.Step{
 	testutil.S(`"raw"`, "OBJECT", "ENCODING", "bf"),
 	testutil.S(`*["0", *["bf"]]`, "SCAN", "0", "MATCH", "b*", "TYPE", "mbbloom--", "COUNT", "1000"),
 	testutil.S(`*["0", *[]]`, "SCAN", "0", "MATCH", "b*", "TYPE", "string", "COUNT", "1000"),
-	// As in Redis, a Bloom filter cannot be copied.
-	testutil.S("-ERR not supported for this module key", "COPY", "bf", "bfcopy"),
-	testutil.S(":0", "EXISTS", "bfcopy"),
-	testutil.S("+OK", "RENAME", "bf", "bfrenamed"),
-	testutil.S(":1", "BF.ADD", "bfrenamed", "after-rename"),
-	testutil.S(":1", "BF.EXISTS", "bfrenamed", "after-rename"),
+	testutil.S(":1", "COPY", "bf", "bfcopy"),
+	testutil.S(":1", "BF.ADD", "bfcopy", "only-in-copy"),
+	testutil.S(":0", "BF.EXISTS", "bf", "only-in-copy"),
+	testutil.S("+OK", "RENAME", "bfcopy", "bfrenamed"),
+	testutil.S(":1", "BF.EXISTS", "bfrenamed", "only-in-copy"),
+	testutil.S(":2", "BF.CARD", "bfrenamed"),
 	testutil.S(":1", "EXPIRE", "bfrenamed", "100"),
 	testutil.S(":1", "DEL", "bfrenamed"),
 }
