@@ -298,7 +298,7 @@ func TestCluster_SingleNode(t *testing.T) {
 		{[]string{"SWAPDB", "0", "1"}, "-ERR SWAPDB is not allowed in cluster mode"},
 		{[]string{"COPY", "{t}a", "{t}c", "DB", "1"}, "-ERR Copying to another database is not allowed in cluster mode"},
 		{[]string{"REPLICAOF", "127.0.0.1", "1"}, "-ERR REPLICAOF not allowed in cluster mode."},
-		{[]string{"FAILOVER"}, "-ERR FAILOVER not allowed in cluster mode."},
+		{[]string{"FAILOVER"}, "-ERR FAILOVER not allowed in cluster mode. Use CLUSTER FAILOVER command instead."},
 		{[]string{"READONLY"}, "+OK"},
 		{[]string{"READWRITE"}, "+OK"},
 		{[]string{"ASKING"}, "+OK"},

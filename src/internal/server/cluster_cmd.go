@@ -22,8 +22,9 @@ var clusterSubArity = map[string]int{
 }
 
 // clusterHelp is the reply of CLUSTER HELP between its header and the
-// closing HELP entry: Redis's clusterCommandHelp followed by its extended
-// help.
+// closing HELP entry: Redis 8.4's clusterCommandHelp followed by its
+// extended help, word for word. It lists SLOT-STATS and MIGRATION, which
+// DistCache does not implement, so the reply matches Redis's.
 var clusterHelp = []string{
 	"COUNTKEYSINSLOT <slot>",
 	"    Return the number of keys in <slot>.",
@@ -45,6 +46,8 @@ var clusterHelp = []string{
 	"SLOTS",
 	"    Return information about slots range mappings. Each range is made of:",
 	"    start, end, master and replicas IP addresses, ports and ids",
+	"SLOT-STATS",
+	"    Return an array of slot usage statistics for slots assigned to the current node.",
 	"SHARDS",
 	"    Return information about slot range mappings and the nodes associated with them.",
 	"ADDSLOTS <slot> [<slot> ...]",
@@ -80,6 +83,9 @@ var clusterHelp = []string{
 	"LINKS",
 	"    Return information about all network links between this node and its peers.",
 	"    Output format is an array where each array element is a map containing attributes of a link",
+	"MIGRATION IMPORT <start-slot end-slot [start-slot end-slot ...]> |",
+	"          STATUS [ID <task-id> | ALL] | CANCEL [ID <task-id> | ALL]",
+	"    Start, monitor and cancel slot migration.",
 }
 
 // cmdCluster is CLUSTER <subcommand>. With cluster mode off every

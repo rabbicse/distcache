@@ -15,9 +15,12 @@ var (
 	ErrInvalidSlot = errors.New("ERR Invalid or out of range slot")
 	// ErrSetSlotReplica reports CLUSTER SETSLOT sent to a replica.
 	ErrSetSlotReplica = errors.New("ERR Please use SETSLOT only with masters.")
-	// ErrMigrateToMyself reports SETSLOT MIGRATING naming this node.
+	// ErrMigrateToMyself reports SETSLOT MIGRATING naming this node. Redis
+	// 8.4 accepts that and then redirects the slot's clients to itself;
+	// DistCache refuses it with Valkey's wording.
 	ErrMigrateToMyself = errors.New("ERR Can't MIGRATE hash slot to myself")
-	// ErrImportFromMyself reports SETSLOT IMPORTING naming this node.
+	// ErrImportFromMyself reports SETSLOT IMPORTING naming this node (a
+	// refusal Redis 8.4 lacks; the wording is Valkey's).
 	ErrImportFromMyself = errors.New("ERR Can't IMPORT hash slot from myself")
 	// ErrTargetNotPrimary reports a SETSLOT target that is a replica.
 	ErrTargetNotPrimary = errors.New("ERR Target node is not a master")

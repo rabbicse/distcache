@@ -25,10 +25,11 @@ const (
 	errSwapDBCluster  = "ERR SWAPDB is not allowed in cluster mode"
 	errCopyDBCluster  = "ERR Copying to another database is not allowed in cluster mode"
 	errReplicaOfClust = "ERR REPLICAOF not allowed in cluster mode."
-	errFailoverClust  = "ERR FAILOVER not allowed in cluster mode."
+	errFailoverClust  = "ERR FAILOVER not allowed in cluster mode. Use CLUSTER FAILOVER command instead."
 	errNoClusterFlag  = "ERR Can not run script on cluster, 'no-cluster' flag is set."
 	errScriptNonLocal = "ERR Script attempted to access a non local key in a cluster node"
 	errScriptDown     = "ERR Script attempted to execute a command while the cluster is down"
+	errScriptUnbound  = "ERR Script attempted to access a slot not served"
 	errScriptCrossDec = "ERR Script attempted to access keys that do not hash to the same slot"
 )
 
@@ -310,7 +311,11 @@ func (s *Server) clusterScriptCheck(vm *luaVM, cmd *Command, args [][]byte) stri
 	case redirDown:
 		return errScriptDown
 	case redirCrossSlot:
-		return "ERR Command '" + cmd.Name + "' in script attempted to access keys that do not hash to the same slot"
+		return "ERR Command '" + cmd.Name + "' in script attempted to access keys that don't hash to the same slot"
+	case redirTryAgain:
+		return "ERR Unable to execute command '" + cmd.Name + "' in script because undeclared keys were accessed during rehashing of the slot"
+	case redirUnbound:
+		return errScriptUnbound
 	default:
 		return errScriptNonLocal
 	}
