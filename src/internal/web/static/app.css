@@ -512,6 +512,9 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 .edit-panel:empty { display: none; }
 .edit-panel { margin: 0 0 16px; }
 .edit-confirm, .edit-message { padding: 14px 18px; }
+.edit-ok { border-color: rgba(52, 211, 153, 0.45); }
+.edit-ok > p { color: var(--ok); margin: 0 0 6px; }
+.edit-ok .edit-commands { margin: 0; }
 .edit-commands { margin: 8px 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .edit-warn { color: #fbbf24; }
 .edit-diff { margin: 8px 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24em; }

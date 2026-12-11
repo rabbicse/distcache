@@ -84,6 +84,54 @@
       path.indexOf("/server/action") === 0 || path.indexOf("/settings/action") === 0;
   }
 
+  // A Save on the key page answers with the confirm step in #edit-panel at
+  // the top of the page. Close the menu or add form that sent it, bring the
+  // panel into view and focus Confirm, so the Save visibly does something.
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail.target;
+    if (!(t instanceof Element) || t.id !== "edit-panel") return;
+    var cfg = e.detail.requestConfig;
+    var elt = cfg && cfg.elt instanceof Element ? cfg.elt : null;
+    var menu = elt ? elt.closest("details[open]") : null;
+    if (menu) menu.open = false;
+    if (!t.firstElementChild) return;
+    t.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    var confirm = t.querySelector(".edit-confirm button[type=submit]");
+    if (confirm) confirm.focus({ preventScroll: true });
+  });
+
+  // After a key-page Confirm the server swaps in the fresh key view, which has
+  // an empty #edit-panel; say what ran there, so the change is acknowledged.
+  var lastRan = "";
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    var cfg = e.detail.requestConfig;
+    if (!cfg || cfg.path !== "/key/confirm") return;
+    var form = e.detail.elt instanceof Element ? e.detail.elt.closest(".edit-confirm") : null;
+    var cmds = form ? form.querySelector(".edit-commands") : null;
+    lastRan = cmds ? cmds.textContent.trim() : "";
+  });
+  document.body.addEventListener("htmx:afterSettle", function (e) {
+    var cfg = e.detail.requestConfig;
+    if (!cfg || cfg.path !== "/key/confirm" || e.detail.xhr.status !== 200) return;
+    var panel = document.getElementById("edit-panel");
+    if (!panel || panel.firstElementChild) return;
+    var box = document.createElement("div");
+    box.className = "edit-message edit-ok";
+    box.setAttribute("role", "status");
+    var p = document.createElement("p");
+    p.textContent = "Saved.";
+    box.appendChild(p);
+    if (lastRan) {
+      var pre = document.createElement("pre");
+      pre.className = "mono edit-commands";
+      pre.textContent = lastRan;
+      box.appendChild(pre);
+    }
+    panel.appendChild(box);
+    lastRan = "";
+    setTimeout(function () { if (box.parentNode) box.remove(); }, 6000);
+  });
+
   // htmx does not swap error statuses; the edit routes answer every 4xx and
   // 5xx with a message fragment that must be shown.
   document.body.addEventListener("htmx:beforeSwap", function (e) {
