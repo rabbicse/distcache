@@ -142,6 +142,40 @@ func TestHash_LargeWithTTLs(t *testing.T) {
 	}
 }
 
+// oneFieldSink keeps the hashes of TestHash_OneFieldSharesOneBlock on the
+// heap.
+var oneFieldSink *Hash
+
+// TestHash_OneFieldSharesOneBlock checks that a one-field hash, the common
+// smallest one, takes two allocations: the Hash and one block for its three
+// slices. Growing and emptying it must then behave as any hash.
+func TestHash_OneFieldSharesOneBlock(t *testing.T) {
+	v := []byte("v")
+	allocs := testing.AllocsPerRun(100, func() {
+		h := NewHash()
+		h.Set("field", v, 0)
+		oneFieldSink = h
+	})
+	if allocs != 2 {
+		t.Errorf("creating a one-field hash allocates %v times, want 2", allocs)
+	}
+
+	h := NewHash()
+	h.Set("a", []byte("1"), 0)
+	checkHash(t, h, map[string]string{"a": "1"})
+	h.Set("b", []byte("2"), 0)
+	checkHash(t, h, map[string]string{"a": "1", "b": "2"})
+	h.Del("a", 0)
+	h.Del("b", 0)
+	checkHash(t, h, map[string]string{})
+	h.Set("c", []byte("3"), 0)
+	checkHash(t, h, map[string]string{"c": "3"})
+	h.Del("c", 0)
+	h.Set("d", []byte("4"), 0)
+	h.Set("e", []byte("5"), 0)
+	checkHash(t, h, map[string]string{"d": "4", "e": "5"})
+}
+
 // TestHash_ReplaceDoesNotAllocate guards the allocation-free update HSET
 // relies on for fields a hash already has.
 func TestHash_ReplaceDoesNotAllocate(t *testing.T) {

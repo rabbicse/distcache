@@ -60,8 +60,24 @@ func (h *Hash) find(f string) int {
 	return -1
 }
 
+// firstField is the storage of a hash's first field: one element for each of
+// its three slices.
+type firstField struct {
+	name  [1]string
+	value [1][]byte
+	hash  [1]uint32
+}
+
 // add appends a field the hash does not have.
 func (h *Hash) add(f string, v []byte) {
+	if cap(h.fields) == 0 && h.index == nil {
+		// One block instead of three allocations, and an update of a
+		// one-field hash finds name, value and hash next to each other.
+		// The next field outgrows all three slices at once, which frees
+		// the block.
+		first := new(firstField)
+		h.fields, h.values, h.hashes = first.name[:0], first.value[:0], first.hash[:0]
+	}
 	h.fields = append(h.fields, f)
 	h.values = append(h.values, v)
 	h.bytes += int64(len(f) + len(v))
