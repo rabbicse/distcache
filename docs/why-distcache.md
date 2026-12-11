@@ -111,10 +111,10 @@ operations per second than Redis:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients | `GET` / `SET` | 1.53 / 1.53 |
-| 50 clients, pipeline 16 | `GET` / `SET` | 1.52 / 1.66 |
-| 500 clients, pipeline 16 | `GET` / `SET` | 1.55 / 1.61 |
-| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.31 / 1.30 |
+| 50 clients | `GET` / `SET` | 1.49 / 1.44 |
+| 50 clients, pipeline 16 | `GET` / `SET` | 1.58 / 1.64 |
+| 500 clients, pipeline 16 | `GET` / `SET` | 1.69 / 1.61 |
+| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.29 / 1.34 |
 
 Redis with I/O threads turned on is a closer match; see
 [below](#redis-with-threaded-io). The full table, with operations per
