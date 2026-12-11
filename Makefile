@@ -1,13 +1,29 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
 	go build -o bin/distcache-bench ./src/cmd/distcache-bench
 	go build -o bin/distcache-cli ./src/cmd/distcache-cli
+
+# The HTTP gateway is its own module in gateway/ (its one dependency is
+# quic-go, for HTTP/3); see docs/guides/09-gateway.md. Its end-to-end tests build
+# distcache-server from this repository.
+gateway:
+	cd gateway && go build -o ../bin/distcache-gateway ./cmd/distcache-gateway && go build -o ../bin/gateway-bench ./cmd/gateway-bench
+
+test-gateway:
+	cd gateway && go test -race -count=1 ./...
+
+docker-gateway:
+	docker build -f deploy/docker/gateway/Dockerfile -t distcache-gateway:dev .
+
+# HTTP/3 vs HTTP/2 vs HTTP/1.1 under emulated latency and loss (Linux, Docker).
+gateway-netem:
+	./scripts/gateway-netem.sh
 
 # Test suites (see docs/testing.md):
 #   unit         package tests beside the code, no server

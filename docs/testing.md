@@ -19,6 +19,15 @@ smoke. CI runs `make test`, `make test-e2e` and a short load run on Linux, and
 `make test` and `make test-e2e` on macOS. The Linux package job also runs the
 smoke suite against the container image.
 
+The HTTP gateway ([guide 9](guides/09-gateway.md)) is a module of its own in
+`gateway/` with its own tests: `make test-gateway` (`cd gateway && go test
+-race ./...`). They cover the RESP client against a fake server (cluster
+redirects included), tokens and rate limits, the API over HTTP/2 + TLS
+(including attempts to escape a token's key prefix), the listeners with a
+dev certificate (HTTP/3 over QUIC, HTTP/2 and HTTP/1.1 on one port), and, in `gateway/test`, the gateway in front of real
+`distcache-server` processes built from the repository: one node with ACL
+users and a three-primary cluster with live slot moves.
+
 To run one test:
 
 ```sh

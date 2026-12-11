@@ -28,6 +28,13 @@ Each prints `OK <step>` per check and exits non-zero on the first failure.
 
 For DistCache's protobuf port (typed Set/Get/... requests with the official
 protobuf libraries of Go, Java and Python), see [protobuf/README.md](protobuf/README.md).
+## HTTP gateway examples
+
+Browsers and mobile apps cannot open a RESP connection; they use
+[distcache-gateway](../docs/guides/09-gateway.md) over HTTPS instead. See
+[gateway/README.md](gateway/README.md): a browser page (`fetch` and
+`EventSource`), an iOS Swift package (`URLSession`) and an Android app
+(OkHttp with Cronet for HTTP/3).
 
 ## Framework examples
 

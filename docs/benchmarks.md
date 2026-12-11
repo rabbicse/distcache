@@ -1198,3 +1198,15 @@ compresses to almost nothing), `json` or `random` (incompressible).
   not issue the requests it would have sent during a stall).
 - Redis ran inside the same VM from the official image; DistCache was built
   with Go 1.27.3 for linux/arm64.
+
+## distcache-gateway over HTTP/3, HTTP/2 and HTTP/1.1
+
+Not measured yet. [scripts/gateway-netem.sh](../scripts/gateway-netem.sh)
+measures the gateway's request latency and throughput for each HTTP version
+with `tc netem` adding 0, 50 and 100 ms of round trip and 0, 1 and 3% loss
+([the gateway guide](guides/09-gateway.md#9-benchmark) describes the
+setup). Results will be added here, with their raw files in
+[bench/results](../bench/results/), once it has run on the Linux benchmark
+host. The gateway serves HTTP/3 with quic-go; raise the host's
+`net.core.rmem_max` and `wmem_max` before measuring it (the guide explains
+why).

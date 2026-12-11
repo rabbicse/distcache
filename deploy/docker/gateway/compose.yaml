@@ -1,0 +1,96 @@
+# DistCache and distcache-gateway with Docker Compose: browsers and mobile
+# apps reach the gateway over HTTPS on port 8443; DistCache itself stays on
+# an internal network that only the gateway can reach.
+#
+#   cd deploy/docker
+#   mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+#   cd gateway
+#   cp tokens.example.json tokens.json
+#   docker run --rm distcache-gateway:dev gen-token    # or: go run ./gateway/cmd/distcache-gateway gen-token
+#   # put the printed sha256 into tokens.json, keep the token for the app
+#   mkdir -p tls    # cert.pem and key.pem for the gateway's host name, readable by uid 65532
+#   docker compose up -d
+#   curl https://<host>:8443/healthz
+#
+# For a quick local try without a certificate, replace the --tls-cert and
+# --tls-key lines below with --dev-self-signed (DEV ONLY: clients must skip
+# verification, e.g. curl -k).
+#
+# Both containers read the password from /run/secrets/distcache_password:
+# the server as requirepass, the gateway as its upstream password. The
+# gateway never logs it. SIGHUP (docker compose kill -s HUP gateway) reloads
+# tokens.json and the certificate.
+#
+# HTTP/3 runs on UDP 8443. quic-go wants 7 MiB UDP socket buffers, but
+# net.core.rmem_max/wmem_max are host-wide sysctls that Compose cannot set
+# per container ("sysctls:" only takes namespaced ones), so raise them on the
+# host: sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
+name: distcache-gateway
+
+services:
+  distcache:
+    image: ${DISTCACHE_IMAGE:-distcache:dev}
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/Dockerfile
+    command: ["--dir", "/data", "--appendonly", "yes", "--protected-mode", "no", "--web-port", "0"]
+    secrets:
+      - distcache_password
+    volumes:
+      - distcache-data:/data
+    networks:
+      - backend
+    restart: unless-stopped
+    stop_grace_period: 2m
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-distcache-gateway:dev}
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/gateway/Dockerfile
+      target: gateway
+    depends_on: [distcache]
+    command:
+      - --upstream
+      - distcache:7390
+      - --tls-cert
+      - /etc/distcache-gateway/tls/cert.pem
+      - --tls-key
+      - /etc/distcache-gateway/tls/key.pem
+      # Browser origins allowed to call the API (none by default).
+      - --cors-origins
+      - https://localhost:8080
+    environment:
+      DISTCACHE_GATEWAY_LOG_FORMAT: json
+    secrets:
+      - distcache_password
+    volumes:
+      - ./tokens.json:/etc/distcache-gateway/tokens.json:ro
+      - ./tls:/etc/distcache-gateway/tls:ro
+    ports:
+      - "8443:8443/tcp"
+      # HTTP/3 (QUIC); clients switch to it after the Alt-Svc header.
+      - "8443:8443/udp"
+    networks:
+      - backend
+      - frontend
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  # No route out and no published ports: only the gateway reaches DistCache.
+  backend:
+    internal: true
+  frontend: {}
+
+secrets:
+  distcache_password:
+    file: ../secrets/distcache_password
+
+volumes:
+  distcache-data:

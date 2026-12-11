@@ -1,0 +1,24 @@
+{
+  "tokens": [
+    {
+      "name": "web-alice",
+      "sha256": "5983a60c6bd109ccc9cf66d2b8c8b9527440ca57df8a7392300bd753006f7f11",
+      "subject": "alice",
+      "key_prefix": "app:{sub}:",
+      "channel_prefix": "app:{sub}:",
+      "ops": ["read", "write", "publish", "subscribe"],
+      "rate": 20,
+      "burst": 40,
+      "max_subscriptions": 4
+    },
+    {
+      "name": "dashboard-readonly",
+      "sha256": "be8629f8944eccc2b7dcfa95c23b96ea51a2ceb022ab1df5988da67afe2a3a5e",
+      "key_prefix": "public:",
+      "channel_prefix": "public:",
+      "ops": ["read", "subscribe"],
+      "rate": 5,
+      "burst": 10
+    }
+  ]
+}

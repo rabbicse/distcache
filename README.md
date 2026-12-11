@@ -484,6 +484,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
 | [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol, replicas per shard, automatic failover, resharding) | Implemented |
 | [Value compression](docs/guides/08-compression.md) of large strings (LZ4, DEFLATE) | Implemented, optional, off by default |
+| [HTTP gateway](docs/guides/09-gateway.md) for browsers and mobile apps (JSON API, bearer tokens confined to a key prefix, Server-Sent Events) | Implemented: HTTP/3 (QUIC), HTTP/2 and HTTP/1.1 on one port |
 | TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
@@ -605,6 +606,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/threat-model.md](docs/threat-model.md) | Who the server defends against, and the audit findings |
 | [docs/release-notes.md](docs/release-notes.md) | What changed in each release, and what to do on upgrade (2.0.0: action needed) |
 | [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
+| [docs/guides/09-gateway.md](docs/guides/09-gateway.md) | `distcache-gateway`: HTTPS JSON API for browsers and mobile apps, tokens, security model, examples, HTTP/3 vs HTTP/2 benchmark |
 | [docs/guides/01-manual-testing.md](docs/guides/01-manual-testing.md) | Trying each feature by hand |
 | [docs/code-review-2026-11-23.md](docs/code-review-2026-11-23.md) | The latest full code review and its open items |
 
