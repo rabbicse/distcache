@@ -1,8 +1,8 @@
 // Package transport runs the gateway's listeners: HTTP/1.1 and HTTP/2 over
-// TLS on a TCP port, and HTTP/3 over QUIC on the same port number over UDP
-// when an HTTP/3 implementation is compiled in (see http3.go), advertised
-// to TCP clients with Alt-Svc so they can switch. It also builds clients
-// for each protocol, for the tests and the benchmark.
+// TLS on a TCP port, and HTTP/3 over QUIC (quic-go, see http3.go) on the
+// same port number over UDP, advertised to TCP clients with Alt-Svc so they
+// can switch. It also builds clients for each protocol, for the tests and
+// the benchmark.
 package transport
 
 import (
@@ -68,14 +68,18 @@ func Listen(opts Options) (*Server, error) {
 	handler := opts.Handler
 	if HTTP3Available() && opts.HTTP3 != "off" {
 		h3, err := NewHTTP3Server(ln.Addr().String(), opts.Certs.TLSConfig(), opts.Handler)
-		if err != nil {
+		switch {
+		case err != nil && opts.HTTP3 == "on":
 			_ = ln.Close() // giving up on both listeners
 			return nil, fmt.Errorf("transport: HTTP/3 listener: %w", err)
+		case err != nil:
+			log.Warn("HTTP/3 listener failed; serving HTTP/2 and HTTP/1.1 only", "err", err)
+		default:
+			s.h3 = h3
+			_, port, _ := net.SplitHostPort(h3.Addr().String())
+			s.altSvc = `h3=":` + port + `"; ma=86400`
+			handler = advertise(s.altSvc, handler)
 		}
-		s.h3 = h3
-		_, port, _ := net.SplitHostPort(h3.Addr().String())
-		s.altSvc = `h3=":` + port + `"; ma=86400`
-		handler = advertise(s.altSvc, handler)
 	} else if opts.HTTP3 != "off" {
 		log.Info("HTTP/3 not available in this build; serving HTTP/2 and HTTP/1.1 over TLS")
 	}
