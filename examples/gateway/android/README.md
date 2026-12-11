@@ -29,9 +29,9 @@ the code stays OkHttp-shaped:
   HTTP/2. Streaming a never-ending response through the Cronet interceptor
   was not verified for this example; try it before relying on it.
 
-The gateway must be built with an HTTP/3 implementation for any of this to
-use QUIC (see [docs/guides/09-gateway.md](../../../docs/guides/09-gateway.md));
-until then everything runs over HTTP/2.
+The gateway serves HTTP/3 on UDP 8443 by default (see
+[docs/guides/09-gateway.md](../../../docs/guides/09-gateway.md)); a firewall
+that drops UDP leaves the app on HTTP/2.
 
 ## Run it
 

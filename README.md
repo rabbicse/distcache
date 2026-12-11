@@ -403,7 +403,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Redis 8 module types JSON, Query Engine and time series | Planned |
 | [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
 | [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol) | Implemented |
-| [HTTP gateway](docs/guides/09-gateway.md) for browsers and mobile apps (JSON API, bearer tokens confined to a key prefix, Server-Sent Events) | Implemented over HTTP/2 and HTTP/1.1; HTTP/3 planned |
+| [HTTP gateway](docs/guides/09-gateway.md) for browsers and mobile apps (JSON API, bearer tokens confined to a key prefix, Server-Sent Events) | Implemented: HTTP/3 (QUIC), HTTP/2 and HTTP/1.1 on one port |
 | TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:

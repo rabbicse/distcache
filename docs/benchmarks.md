@@ -1189,4 +1189,6 @@ with `tc netem` adding 0, 50 and 100 ms of round trip and 0, 1 and 3% loss
 ([the gateway guide](guides/09-gateway.md#9-benchmark) describes the
 setup). Results will be added here, with their raw files in
 [bench/results](../bench/results/), once it has run on the Linux benchmark
-host. HTTP/3 rows need a gateway built with an HTTP/3 implementation.
+host. The gateway serves HTTP/3 with quic-go; raise the host's
+`net.core.rmem_max` and `wmem_max` before measuring it (the guide explains
+why).

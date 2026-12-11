@@ -46,6 +46,11 @@ step and no dependencies.
 - The token stays in memory. A real app gets a per-user token from its own
   backend after login, rather than shipping one in the page.
 
-Browsers use HTTP/2 to the gateway, one connection for every request and
-stream. They switch to HTTP/3 by themselves when the gateway is built with
-HTTP/3 and answers with `Alt-Svc`.
+The page has no HTTP/3 code and needs none. The first `fetch` goes over
+HTTP/2; the gateway's answer carries `Alt-Svc: h3=":8443"`, and the browser
+moves the following `fetch` calls and the `EventSource` stream to HTTP/3
+(QUIC) by itself, falling back to HTTP/2 if UDP is blocked. DevTools'
+Network panel shows `h3` in the Protocol column. Browsers use HTTP/3 only
+with a certificate they trust, not one accepted through a warning page, so
+with `--dev-self-signed` they stay on HTTP/2; with a real certificate they
+switch.

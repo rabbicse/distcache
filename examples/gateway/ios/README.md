@@ -42,7 +42,8 @@ for try await message in client.subscribe("inbox") { ... }
   advertises it with `Alt-Svc` and the network lets UDP through, and falls
   back to HTTP/2 otherwise. `assumesHTTP3Capable` (set on every request
   here) lets it try QUIC on the first request. Nothing else is needed in
-  the app; the gateway must be built with HTTP/3 (see the guide).
+  the app; the gateway serves HTTP/3 on UDP 8443 by default, so let UDP
+  through to it.
 - On iOS a subscription ends when the app goes to the background; subscribe
   again in `sceneDidBecomeActive` and re-read what you show.
 - A 429 carries `retryAfter` (seconds).

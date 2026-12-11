@@ -9,8 +9,8 @@ build:
 	go build -o bin/distcache-bench ./src/cmd/distcache-bench
 	go build -o bin/distcache-cli ./src/cmd/distcache-cli
 
-# The HTTP gateway is its own module in gateway/ (stdlib only, like the
-# server); see docs/guides/09-gateway.md. Its end-to-end tests build
+# The HTTP gateway is its own module in gateway/ (its one dependency is
+# quic-go, for HTTP/3); see docs/guides/09-gateway.md. Its end-to-end tests build
 # distcache-server from this repository.
 gateway:
 	cd gateway && go build -o ../bin/distcache-gateway ./cmd/distcache-gateway && go build -o ../bin/gateway-bench ./cmd/gateway-bench

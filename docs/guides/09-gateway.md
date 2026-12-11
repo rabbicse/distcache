@@ -22,30 +22,60 @@ directly: read and write keys, count, and receive live messages.
   a switch from Wi-Fi to cellular. Those are the conditions the
   [benchmark](#9-benchmark) emulates.
 
-The gateway is its own Go module in [gateway/](../../gateway), built only on
-the standard library, like the server.
+The gateway is its own Go module in [gateway/](../../gateway). Unlike the
+server, which uses only the standard library, it has one outside dependency:
+[quic-go](https://github.com/quic-go/quic-go) (v0.66.0), for HTTP/3. The
+root module stays stdlib-only.
 
-## 2. HTTP/3 status
+## 2. HTTP/3, HTTP/2 and HTTP/1.1 on one port
 
-**This build serves HTTP/2 and HTTP/1.1 over TLS; HTTP/3 is not compiled
-in.** The only outside module the gateway may use is `golang.org/x/net`.
-As of v0.65.0 (the latest release, December 2026) it publishes a QUIC
-package, `golang.org/x/net/quic`, marked "not ready for production", but no
-usable HTTP/3 server: the HTTP/3 code lived in
-`golang.org/x/net/internal/http3`, which other modules cannot import; the
-public `golang.org/x/net/http3` package of v0.55 to v0.59 exports nothing
-(it only links test hooks into `net/http`); and both are gone from v0.60 on.
-Go 1.27's `net/http` reaches its own vendored copy only through a hook
-reserved for its tests. No WebTransport exists in either.
+The gateway listens on TCP and UDP with the same port number (8443 by
+default):
 
-HTTP/3 plugs in at one place,
-[gateway/internal/transport/http3.go](../../gateway/internal/transport/http3.go):
-an implementation sets `NewHTTP3Server` and `NewHTTP3Transport`. The rest is
-already wired: the UDP listener on the same port number, the `Alt-Svc:
-h3=":8443"` header that tells browsers, `URLSession` and Cronet to switch,
-the `--http3 auto|on|off` setting, the benchmark's `h3` mode and the HTTP/3
-test. `--http3 on` refuses to start without an implementation; `auto` (the
-default) logs that HTTP/3 is unavailable and serves HTTP/2 and HTTP/1.1.
+- **TCP:** TLS 1.2+ with ALPN `h2` and `http/1.1`, from Go's `net/http`.
+- **UDP:** QUIC with ALPN `h3`, from quic-go's `http3` server. Same
+  certificate (a reload with `SIGHUP` reaches both), same handler and
+  middleware, so tokens, limits, logs and errors are identical.
+- Every TCP response carries `Alt-Svc: h3=":8443"; ma=86400`. Browsers,
+  `URLSession` and Cronet see it on the first answer and move later requests
+  to HTTP/3 by themselves. When UDP is blocked on the way, they stay on
+  HTTP/2. Clients need no code for this.
+- QUIC limits: 250 concurrent request streams per connection (as Go's HTTP/2
+  server), a 60-second idle timeout (event streams send a keep-alive every
+  15 s, so they stay up), a 10-second handshake timeout, 16 KiB of headers
+  and a 10-second header timeout.
+
+`--http3` chooses: `auto` (the default) serves HTTP/3 and, if the UDP socket
+cannot be opened, logs a warning and carries on with HTTP/2 and HTTP/1.1;
+`on` refuses to start without it; `off` serves TCP only and sends no
+`Alt-Svc`.
+
+Why not `golang.org/x/net`: as of v0.65.0 it publishes only a low-level
+QUIC package (`golang.org/x/net/quic`, marked not ready for production) and
+no importable HTTP/3 server; Go 1.27's `net/http` uses its vendored copy
+only in its own tests. HTTP/3 lives in one file,
+[gateway/internal/transport/http3.go](../../gateway/internal/transport/http3.go),
+so it can be swapped once the Go team ships one.
+
+### UDP buffer sizes
+
+quic-go asks the kernel for 7 MiB receive and send buffers on its UDP
+socket. Linux caps them at `net.core.rmem_max` and `net.core.wmem_max`,
+usually about 208 KiB; then quic-go logs once "failed to sufficiently
+increase receive buffer size" and runs with the smaller buffers, which can
+drop packets at high rates. Raise the caps on the host:
+
+```sh
+sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
+# keep across reboots:
+printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' | sudo tee /etc/sysctl.d/90-distcache-gateway.conf
+```
+
+These two sysctls are host-wide, not per network namespace, so Docker's
+`--sysctl` and Compose's `sysctls:` cannot set them for one container; set
+them on the Docker host (or the Kubernetes node). On macOS and BSD the
+defaults are usually enough. `QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true`
+silences the warning without changing anything.
 
 ## 3. Setup
 
@@ -127,7 +157,7 @@ file < environment < flags.
 | `dev-self-signed` | off | DEV ONLY: generate a certificate in memory. |
 | `dev-cert-out` | | DEV ONLY: write the generated certificate (public part) here. |
 | `dev-hosts` | | DEV ONLY: extra names or IPs for the generated certificate. |
-| `http3` | `auto` | `auto`, `on` (fail without HTTP/3) or `off`. See section 2. |
+| `http3` | `auto` | `auto` (HTTP/3 unless UDP cannot be opened), `on` (fail without it) or `off`. See section 2. |
 | `upstream` | `127.0.0.1:7390` | One node, or comma-separated cluster seed nodes; `unix:/path` for a socket. |
 | `upstream-user` | default user | ACL user the gateway authenticates as. |
 | `upstream-password-file` | | File holding the upstream password. |
@@ -358,8 +388,9 @@ It starts DistCache, the gateway (in DistCache's network namespace, so that
 hop stays on loopback) and a client container with `NET_ADMIN` on a
 user-defined bridge network, applies `tc qdisc ... netem` on both sides of
 the client-gateway link, and runs `gateway-bench` for each protocol and
-condition. HTTP/3 rows are skipped while the gateway has no HTTP/3 (section
-2). It creates only `distcache-netem-*` containers and the
+condition. Raise the host's UDP buffer caps first (section 2); the script
+warns when they are below what quic-go wants and records them with the
+results. It creates only `distcache-netem-*` containers and the
 `distcache-netem-net` network, removes only those, and never removes images.
 
 ```sh
