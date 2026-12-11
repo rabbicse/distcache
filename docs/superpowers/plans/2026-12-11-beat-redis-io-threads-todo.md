@@ -46,7 +46,8 @@ Only `GET`, `SET`, `SADD`, `HSET` and `ZADD` have been compared with I/O threads
   | `LPOP` | 0.90x | 0.86x |
   | `RPOP` | 0.97x | 0.76x |
 
-- [ ] Pipelined `RPOP` (0.76x) and `RPUSH` (0.79x), the list tests on one key: profile them. `LPOP`/`RPOP` are not in the batched commands yet.
+- [x] Pipelined `RPOP` and `RPUSH` on one key: pops are now batched, and a repeated request is parsed once. Against I/O threads, `RPOP` went from 0.78x to 1.07x, `LPOP` from 0.86x to 1.10x, `RPUSH` from 0.81x to 0.89x.
+- [ ] Pipelined `RPUSH` (0.89x) and `INCR` (0.84x–0.88x) are still behind. In the `RPUSH` profile, system calls are about a third of the CPU; the rest includes parsing and garbage-collector scanning of the long list. Check whether `default.pgo` needs regenerating for the changed parser functions.
 - [ ] Add generators for `hget`, `hgetall`, `lrange`, `spop`, `sismember`, `zrange`, `zrank`, `mget`, `mset`, `del`, `exists`, `expire`, `xadd`, `eval`.
 - [ ] Add value sizes of 1 KB and 16 KB for `GET`/`SET`.
 - [x] Add loads with AOF on and with 10,000 connections, both against I/O threads.
