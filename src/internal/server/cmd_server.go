@@ -1124,6 +1124,7 @@ func cmdInfo(c *Ctx) {
 			"io_threads_active", 0,
 			"shards", s.keyspace.NumShards(),
 			"gomaxprocs", runtime.GOMAXPROCS(0),
+			"threads", s.cfg.Threads(),
 		)
 	}
 	if want("clients", true) {

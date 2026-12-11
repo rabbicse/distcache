@@ -54,6 +54,9 @@ func main() {
 	}
 	defer func() { _ = closer.Close() }() // best-effort: read-only or teardown
 	logStartupNotes(log, cfg.StartupNotes())
+	// threads 0 leaves Go's automatic sizing (affinity mask, cgroup limit).
+	cfg.ApplyThreads()
+	log.Info(fmt.Sprintf("running with %d threads (threads %d, 0 = automatic)", runtime.GOMAXPROCS(0), cfg.Threads()))
 	// An explicit GOGC is the operator's own tuning and is left alone.
 	if os.Getenv("GOGC") == "" {
 		defer gcfloor.Start(cfg.GCHeapFloor.Load)()

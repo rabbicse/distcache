@@ -155,10 +155,16 @@ Subcommands that reply with an error:
   own snapshot format with DEFLATE, not LZF. A `redis.conf` that says
   `rdbcompression yes` turns it on (earlier DistCache releases ignored the
   line). `DUMP` payloads are never compressed.
-- `CONFIG` knows 112 of Redis's 275 parameters. 64 of those are accepted so
+- `CONFIG` knows 112 of Redis's 275 parameters. 63 of those are accepted so
   that an existing `redis.conf` loads, and then ignored; `CONFIG GET` returns
-  an empty string for them. DistCache adds `shards`,
+  an empty string for them. DistCache adds `shards`, `threads`,
   `pubsub-max-queued-messages` and the `web-*` settings.
+- `io-threads` is an alias of `threads`, the number of threads that run
+  Go code (`GOMAXPROCS`). In Redis it adds threads that only read and write
+  sockets while one thread runs commands; in DistCache every thread runs
+  whole requests. `io-threads 1`, Redis's default, means automatic sizing,
+  not one thread. `CONFIG GET io-threads` answers the threads in use. Both
+  are fixed at startup.
 - `HELLO` and `INFO` report `redis_version:8.4.0`; the DistCache version is
   in `distcache_version`.
 - `OBJECT ENCODING` reports Redis's encoding names, but DistCache does not

@@ -114,6 +114,8 @@ type Config struct {
 
 	// Cluster holds the cluster-* settings (cluster.go).
 	Cluster ClusterSettings
+	// threads is the threads setting (perf.go): GOMAXPROCS, 0 = automatic.
+	threads int
 
 	// Hot values.
 	MaxMemory atomic.Int64
@@ -479,7 +481,7 @@ func (c *Config) add(name string, mutable bool, get func(*Config) string, set fu
 }
 
 // ignoredParams are accepted for redis.conf compatibility but have no effect.
-var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threads",
+var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog",
 	"io-threads-do-reads", "always-show-logo", "set-proc-title", "rdbchecksum",
 	"rdb-del-sync-files", "stop-writes-on-bgsave-error-ignored", "replica-serve-stale-data",
 	"repl-diskless-sync", "repl-diskless-sync-delay", "repl-diskless-load",
@@ -539,6 +541,7 @@ func (c *Config) registerParams() {
 		})
 	c.registerWebParams()
 	c.registerClusterParams()
+	c.registerPerfParams()
 	c.strParam("dir", true, &c.Dir)
 	c.add("dbfilename", true, func(c *Config) string { return c.DBFilename },
 		func(c *Config, v string) error {
@@ -1170,6 +1173,8 @@ func rewriteCanonical(name string) string {
 		return "replicaof"
 	case "lua-time-limit":
 		return "busy-reply-threshold"
+	case "io-threads":
+		return "threads"
 	}
 	return strings.Replace(name, "ziplist", "listpack", 1)
 }
