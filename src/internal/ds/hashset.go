@@ -295,40 +295,41 @@ func (h *Hash) Clone() *Hash {
 
 // Set is an unordered collection of unique strings.
 type Set struct {
-	m     map[string]struct{}
+	m     map[string]int // member -> position in pool, when there is one
 	bytes int64
 	pool  *popPool // nil until Pop needs it
 }
 
 // NewSet returns an empty set.
-func NewSet() *Set { return &Set{m: make(map[string]struct{})} }
+func NewSet() *Set { return &Set{m: make(map[string]int)} }
 
 // Bytes returns the estimated memory usage.
-func (s *Set) Bytes() int64 { return s.bytes + int64(len(s.m))*SetMemberOverhead }
+func (s *Set) Bytes() int64 {
+	return s.bytes + int64(len(s.m))*SetMemberOverhead + s.pool.bytes()
+}
 
 // Add inserts m; returns true if it was new.
 func (s *Set) Add(m string) bool {
 	if _, ok := s.m[m]; ok {
 		return false
 	}
-	s.m[m] = struct{}{}
-	s.bytes += int64(len(m))
+	at := 0
 	if s.pool != nil {
-		s.pool.add(m)
+		at = len(s.pool.members)
+		s.pool.members = append(s.pool.members, m)
 	}
+	s.m[m] = at
+	s.bytes += int64(len(m))
 	return true
 }
 
 // Rem removes m; returns true if it existed.
 func (s *Set) Rem(m string) bool {
-	if _, ok := s.m[m]; !ok {
+	i, ok := s.m[m]
+	if !ok {
 		return false
 	}
-	delete(s.m, m)
-	s.bytes -= int64(len(m))
-	if s.pool != nil {
-		s.pool.remove(m, len(s.m))
-	}
+	s.remove(m, i)
 	return true
 }
 
@@ -358,9 +359,9 @@ func (s *Set) Members() []string {
 
 // Clone returns a copy.
 func (s *Set) Clone() *Set {
-	n := &Set{m: make(map[string]struct{}, len(s.m)), bytes: s.bytes}
+	n := &Set{m: make(map[string]int, len(s.m)), bytes: s.bytes}
 	for m := range s.m {
-		n.m[m] = struct{}{}
+		n.m[m] = 0 // the copy has no pool
 	}
 	return n
 }

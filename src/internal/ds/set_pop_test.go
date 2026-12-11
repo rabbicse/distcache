@@ -39,7 +39,7 @@ func checkUniform(t *testing.T, counts map[string]int, members []string) {
 }
 
 func TestSet_PopDrainsEveryMemberOnce(t *testing.T) {
-	for _, n := range []int{1, 2, 31, 32, 33, 1000, 5000} {
+	for _, n := range []int{1, 2, setScanMax, setScanMax + 1, 33, 1000, 5000} {
 		s := filledSet(n)
 		seen := map[string]bool{}
 		for range n {
@@ -57,6 +57,23 @@ func TestSet_PopDrainsEveryMemberOnce(t *testing.T) {
 		}
 		if s.Bytes() != 0 {
 			t.Errorf("n=%d: Bytes of the drained set got %d, want 0", n, s.Bytes())
+		}
+	}
+}
+
+// checkPool fails t unless the set's pool, if it has one, holds exactly its
+// members, each where the map says.
+func checkPool(t *testing.T, s *Set) {
+	t.Helper()
+	if s.pool == nil {
+		return
+	}
+	if len(s.pool.members) != len(s.m) {
+		t.Fatalf("pool of %d for a set of %d", len(s.pool.members), len(s.m))
+	}
+	for i, m := range s.pool.members {
+		if at, ok := s.m[m]; !ok || at != i {
+			t.Fatalf("pool position %d holds %q, which the map has at %d (member: %v)", i, m, at, ok)
 		}
 	}
 }
@@ -95,13 +112,17 @@ func TestSet_PopMatchesModel(t *testing.T) {
 			if s.Len() != len(model) {
 				t.Fatalf("round %d op %d: Len got %d, want %d", round, op, s.Len(), len(model))
 			}
+			if op%97 == 0 {
+				checkPool(t, s)
+			}
 		}
+		checkPool(t, s)
 		var bytes int64
 		for m := range model {
 			bytes += int64(len(m)) + SetMemberOverhead
 		}
-		if s.Bytes() != bytes {
-			t.Fatalf("round %d: Bytes got %d, want %d", round, s.Bytes(), bytes)
+		if got := s.Bytes() - s.pool.bytes(); got != bytes {
+			t.Fatalf("round %d: Bytes without the pool got %d, want %d", round, got, bytes)
 		}
 		for len(model) > 0 {
 			p, ok := s.Pop()
@@ -118,7 +139,7 @@ func TestSet_PopMatchesModel(t *testing.T) {
 
 func TestSet_PopIsUniform(t *testing.T) {
 	// Sizes on both sides of the one where Pop changes method.
-	for _, n := range []int{2, 8, 20, 33, 100, 1000} {
+	for _, n := range []int{2, setScanMax, setScanMax + 1, 33, 100, 1000} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			s := filledSet(n)
 			members := s.Members()
@@ -182,6 +203,23 @@ func TestSet_PopAfterClone(t *testing.T) {
 		if m, ok := c.Pop(); !ok {
 			t.Fatalf("Pop of the copy got %q,%v", m, ok)
 		}
+	}
+}
+
+// BenchmarkSetPopSparse pops and puts back one of the few members of a set
+// that once had a million, whose map is therefore almost all empty slots.
+func BenchmarkSetPopSparse(b *testing.B) {
+	for _, left := range []int{1, 8, 9, 32} {
+		b.Run(strconv.Itoa(left), func(b *testing.B) {
+			s := filledSet(1_000_000)
+			for i := left; i < 1_000_000; i++ {
+				s.Rem(strconv.Itoa(i))
+			}
+			for b.Loop() {
+				m, _ := s.Pop()
+				s.Add(m)
+			}
+		})
 	}
 }
 

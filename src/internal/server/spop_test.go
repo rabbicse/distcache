@@ -163,6 +163,30 @@ func TestSPop_StopsAtOutputLimit(t *testing.T) {
 	}
 }
 
+// TestSPop_MemoryUsage checks that what popping makes a set allocate reaches
+// the key's accounted memory, which maxmemory goes by.
+func TestSPop_MemoryUsage(t *testing.T) {
+	do := spopSession(t)
+	add := []string{"SADD", "s"}
+	for i := range 1000 {
+		add = append(add, strconv.Itoa(i))
+	}
+	do(add...)
+	usage := func() int {
+		n, err := strconv.Atoi(do("MEMORY", "USAGE", "s")[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := usage()
+	do("SADD", "s", do("SPOP", "s")[0])
+	// A string header, 16 bytes, for each of the 1000 members.
+	if grew := usage() - before; grew < 16000 {
+		t.Errorf("MEMORY USAGE grew by %d after a pop, want at least 16000", grew)
+	}
+}
+
 // TestSPop_Count checks SPOP with a count against sets changed in between.
 func TestSPop_Count(t *testing.T) {
 	do := spopSession(t)
