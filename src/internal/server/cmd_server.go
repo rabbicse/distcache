@@ -975,7 +975,8 @@ func cmdDebug(c *Ctx) {
 // debugReload saves and reloads the dataset (DEBUG RELOAD).
 func (s *Server) debugReload() error {
 	var buf bytesBuf
-	if err := s.writeSnapshot(&buf, nil); err != nil {
+	// Never compressed: the snapshot stays in memory and is read right back.
+	if err := s.writeSnapshot(&buf, false, nil); err != nil {
 		return err
 	}
 	s.keyspace.HoldSnapshots()

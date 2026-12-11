@@ -60,8 +60,19 @@ func (s *Server) UnexpectedErrors() int64 { return s.stats.unexpectedErrors.Load
 
 // SetReplReadTimeout makes the replica drop its master link after d without
 // input instead of the default 60 s. Call it before REPLICAOF; it applies
-// from the next stream the replica starts.
+// from the next handshake or stream the replica starts.
 func (s *Server) SetReplReadTimeout(d time.Duration) { s.replication.readTimeout.Store(int64(d)) }
+
+// SetReplKeepalive makes the master send its full sync keepalives every d
+// instead of the default period.
+func (s *Server) SetReplKeepalive(d time.Duration) { s.replication.keepalive.Store(int64(d)) }
+
+// HoldSnapshots keeps any snapshot from starting until release is called, so
+// a full sync takes as long as a test needs.
+func (s *Server) HoldSnapshots() (release func()) {
+	s.keyspace.HoldSnapshots()
+	return s.keyspace.ReleaseSnapshots
+}
 
 // LockPropagator takes the propagator mutex directly, without draining the
 // units writers have pushed, as a stalled lock holder would. Release it with

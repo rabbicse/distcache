@@ -910,7 +910,7 @@ func (s *Server) rewriteAOF() error {
 		p.lastDB = -1
 		p.unlock()
 	})
-	enc := storage.NewEncoder(f)
+	enc := newSnapshotEncoder(f, s.cfg.RDBCompression.Load())
 	writeModuleAux(enc, aux)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })

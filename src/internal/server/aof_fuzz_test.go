@@ -59,10 +59,15 @@ func FuzzLoadAOF(f *testing.F) {
 	f.Add(zsetNaNSnapshot())
 	f.Add(append(zsetNaNSnapshot(), "*2\r\n$3\r\nDEL\r\n$1\r\nz\r\n"...))
 	var snap bytes.Buffer
-	if err := fuzzServer(dir).writeSnapshot(&snap, nil); err != nil {
+	if err := fuzzServer(dir).writeSnapshot(&snap, false, nil); err != nil {
 		f.Fatal(err)
 	}
 	f.Add(append(snap.Bytes(), "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n"...))
+	var packed bytes.Buffer
+	if err := fuzzServer(dir).writeSnapshot(&packed, true, nil); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(append(packed.Bytes(), "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n"...))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		lower := bytes.ToLower(data)
 		for _, name := range aofFuzzDenied {

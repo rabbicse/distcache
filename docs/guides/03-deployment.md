@@ -51,6 +51,58 @@ arguments win. `deploy/distcache.conf` documents each setting.
 On `SIGTERM` or Ctrl-C the server stops taking commands, writes its data and
 exits. Give it time to finish: a large data set can take tens of seconds.
 
+### Compressed snapshots
+
+`rdbcompression yes` compresses snapshots with DEFLATE at its fastest level:
+the files `SAVE` and `BGSAVE` write, the preamble `BGREWRITEAOF` writes at the
+start of the AOF, and the full sync sent to a replica. It is `no` by default,
+unlike Redis. Set it in the config file, as `--rdbcompression yes`, or with
+`CONFIG SET` while the server runs. Commands appended to the AOF and `DUMP`
+payloads are never compressed.
+
+The trade-off is disk space and replication traffic against CPU and time.
+Measured on one machine (Apple M1, 8 cores, busy with other work, so treat the
+times as rough; best of 10 runs) with 100,000 keys holding 1 KB JSON values:
+
+| | `rdbcompression no` | `rdbcompression yes` |
+|---|---|---|
+| Snapshot file | 104 MB | 29 MB |
+| `SAVE` | 0.31 s | 1.07 s |
+| Load at startup | 0.23 s | 1.46 s |
+
+Your ratio depends on your data: values that are already compressed or random
+do not shrink, and still cost time. Run it yourself with
+`go test ./src/internal/server -run '^$' -bench BenchmarkSnapshot_`.
+
+Compression does not slow down ordinary commands directly: it runs without
+shard locks, and nothing on the command path changes. But a snapshot that takes
+longer makes `FLUSHALL`, `SWAPDB` and writing scripts, which wait for a
+running snapshot to finish, wait longer, and it competes with clients for CPU.
+A replica's full sync and a restart take longer too, unless the network or the
+disk is the slower part.
+
+Compatibility:
+
+- **A `redis.conf` that contains `rdbcompression yes`, as Redis's sample file
+  does, now turns compression on.** Earlier DistCache releases accepted the
+  line and ignored it. Set it to `no` if you do not want compression.
+- A server loads compressed and uncompressed files, whatever its own setting.
+- A master compresses a full sync only for a replica that says it can read it
+  (`REPLCONF capa dcsnap-compression`). An older DistCache replica does not, so
+  it is sent an uncompressed snapshot; upgrade order does not matter.
+- While a master builds a snapshot for such a replica, it sends a blank line
+  every second, so a large data set does not run into the replica's 60 s
+  timeout. This needs both ends upgraded: with an older replica or master, a
+  snapshot that takes more than 60 s to build still fails the sync.
+- Older DistCache releases refuse a compressed `dump.dcs` or AOF at startup
+  (`snapshot: unsupported version 2`). Before you downgrade, run
+  `CONFIG SET rdbcompression no`, then `SAVE`, and `BGREWRITEAOF` if the AOF is
+  on.
+
+An application with large values can also compress or protobuf-encode them
+itself before it sends them. That costs the server nothing, and it saves memory
+and network traffic as well as disk space.
+
 ## 3. Linux
 
 ```sh

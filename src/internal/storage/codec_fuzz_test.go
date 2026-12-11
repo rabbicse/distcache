@@ -65,17 +65,40 @@ func snapshotOf(body []byte) []byte {
 	return binary.LittleEndian.AppendUint64(out, crc64.Checksum(out, crcTable))
 }
 
-// FuzzDecode feeds snapshot bodies with a valid header and checksum through
-// Decode with a no-op LoadFunc; it must return without panicking.
+// compressedSnapshotOf is snapshotOf in the compressed format.
+func compressedSnapshotOf(body []byte) []byte {
+	var out bytes.Buffer
+	e := NewCompressedEncoder(&out)
+	e.raw(body)
+	_ = e.Close() // writing to a buffer cannot fail
+	return out.Bytes()
+}
+
+// FuzzDecode feeds each input through Decode with a no-op LoadFunc three
+// ways: as the records of a snapshot with a valid header and checksum, as the
+// records of a compressed one, and as whatever follows a compressed header
+// (the block framing and trailer). It must return without panicking, and the
+// two formats must agree on whether the records load.
 func FuzzDecode(f *testing.F) {
 	data := encodeAll(f, buildAllTypes())
-	f.Add(data[len(snapMagic)+1 : len(data)-9]) // records only
+	records := data[len(snapMagic)+1 : len(data)-9]
+	f.Add(records) // records only
+	f.Add(compressedSnapshotOf(records)[len(snapMagic)+1:])
+	f.Add(compressedSnapshotOf(bytes.Repeat(records, 50))[len(snapMagic)+1:])
 	for _, tc := range rejectCases() {
 		f.Add(cat([]byte{tc.body[0]}, rawStr("k"), tc.body[1:]))
 	}
 	f.Add(cat([]byte{tStream}, rawStr("k"), []byte(auditStreamBody)[1:]))
 	noop := func(int, string, any, int64) error { return nil }
+	decode := func(p []byte) error { return Decode(bufio.NewReader(bytes.NewReader(p)), noop) }
 	f.Fuzz(func(t *testing.T, body []byte) {
-		_ = Decode(bufio.NewReader(bytes.NewReader(snapshotOf(body))), noop)
+		plain := decode(snapshotOf(body))
+		packed := decode(compressedSnapshotOf(body))
+		// A body with an end record of its own leaves bytes after it, which
+		// only the compressed format can notice.
+		if plain != nil && packed == nil {
+			t.Fatalf("compressed records loaded, uncompressed did not: %v", plain)
+		}
+		_ = decode(cat([]byte(snapMagic), []byte{snapVersionCompressed}, body))
 	})
 }
