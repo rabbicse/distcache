@@ -17,7 +17,7 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, one slow command that stalls nobody, vector search, the web console and benchmarks against Redis." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, vector search, the web console, cluster failover and benchmarks against Redis." width="720"></a>
   <br>
   <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (MP4): running on every core, Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, cluster mode with automatic failover, the web console and its Playground, the test machine and benchmarks.</sub>
 </p>
