@@ -422,7 +422,7 @@ func TestPubSub_PageListsChannels(t *testing.T) {
 		t.Fatalf("got status %d, want 200", code)
 	}
 	for _, want := range []string{`data-channel="orders"`, `data-channel="alerts"`, `data-subs="1"`, `data-numpat="1"`,
-		`hx-post="/pubsub/publish"`, `src="/static/pubsub.js"`} {
+		`hx-post="/pubsub/publish"`, `src="/static/pubsub.js?v=`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("page lacks %s", want)
 		}

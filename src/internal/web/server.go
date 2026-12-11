@@ -164,7 +164,7 @@ func New(o Options) (*Console, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
+	tmpl, err := template.New("").Funcs(template.FuncMap{"asset": assetURL}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -415,7 +415,12 @@ func staticHandler(fsys fs.FS) http.Handler {
 		if ct := staticType(path.Ext(r.URL.Path)); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if r.URL.Query().Get("v") == assetVersion {
+			// The URL changes whenever an asset does, so the browser may keep it.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 }

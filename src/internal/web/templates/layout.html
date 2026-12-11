@@ -6,21 +6,21 @@
 {{if .CSRF}}<meta name="csrf" content="{{.CSRF}}">
 {{end}}<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"]}'>
 <title>{{.Title}} - DistCache</title>
-<link rel="icon" href="/static/logo-mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/htmx.min.js" defer></script>
-<script src="/static/htmx-ext-sse.js" defer></script>
-{{if eq .Active "console"}}<script src="/static/console.js" defer></script>
-{{end}}{{if eq .Active "explore"}}<script src="/static/explore.js" defer></script>
-{{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server") (eq .Active "settings")}}<script src="/static/edit.js" defer></script>
-{{end}}{{if eq .Active "server"}}<script src="/static/monitor.js" defer></script>
-{{end}}{{if eq .Active "pubsub"}}<script src="/static/pubsub.js" defer></script>
-{{end}}{{if eq .Active "dashboard"}}<script src="/static/welcome.js" defer></script>
-<script src="/static/dashboard.js" defer></script>
+<link rel="icon" href=\"{{asset \"logo-mark.svg\"}}\" type="image/svg+xml">
+<link rel="stylesheet" href=\"{{asset \"app.css\"}}\">
+<script src=\"{{asset \"htmx.min.js\"}}\" defer></script>
+<script src=\"{{asset \"htmx-ext-sse.js\"}}\" defer></script>
+{{if eq .Active "console"}}<script src=\"{{asset \"console.js\"}}\" defer></script>
+{{end}}{{if eq .Active "explore"}}<script src=\"{{asset \"explore.js\"}}\" defer></script>
+{{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server") (eq .Active "settings")}}<script src=\"{{asset \"edit.js\"}}\" defer></script>
+{{end}}{{if eq .Active "server"}}<script src=\"{{asset \"monitor.js\"}}\" defer></script>
+{{end}}{{if eq .Active "pubsub"}}<script src=\"{{asset \"pubsub.js\"}}\" defer></script>
+{{end}}{{if eq .Active "dashboard"}}<script src=\"{{asset \"welcome.js\"}}\" defer></script>
+<script src=\"{{asset \"dashboard.js\"}}\" defer></script>
 {{end}}</head>
 <body{{if .HXHeaders}} hx-headers="{{.HXHeaders}}"{{end}}>
 <header class="topbar">
-  <a class="brand" href="/"><img src="/static/logo-mark.svg" alt="" width="28" height="28"><span>DistCache</span></a>
+  <a class="brand" href="/"><img src=\"{{asset \"logo-mark.svg\"}}\" alt="" width="28" height="28"><span>DistCache</span></a>
   <nav aria-label="Main">
     <a href="/"{{if eq .Active "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
     <a href="/playground"{{if eq .Active "playground"}} aria-current="page"{{end}}>Playground</a>

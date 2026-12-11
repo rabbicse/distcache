@@ -304,7 +304,7 @@ func TestConnect_CopyScriptServed(t *testing.T) {
 		t.Error("connect.js lacks the clipboard or storage code")
 	}
 	body := connectBody(t, c, "/connect", "localhost:7380", nil)
-	if !strings.Contains(body, `<script src="/static/connect.js" defer></script>`) {
+	if !strings.Contains(body, `<script src="/static/connect.js?v=`) {
 		t.Error("page does not load connect.js")
 	}
 	if strings.Contains(body, "<script>") {
