@@ -34,8 +34,10 @@ module sets.
   `RedisModule_SetCommandACLCategories`, so no V command is in `@read`,
   `@write`, `@fast`, `@slow` or a category of its own. Register them with an
   empty `ACL`. The web explorer takes its family from the ACL category, so the
-  vector set work has to give the `vectorset` family to its commands some
-  other way; do not invent an ACL category for it.
+  vector set catalogue (`explore_catalog_vectorset.go`) keys its family by
+  the module name, `vectorset`, and its coverage test lists the commands with
+  `COMMAND LIST FILTERBY MODULE vectorset`; no ACL category is invented.
+  [vector-sets.md](vector-sets.md) describes the implementation.
 - **JSON**: every command is `read json` or `write json`. No `fast`.
 - **Time series**: the command's own list plus `timeseries`.
 
