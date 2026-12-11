@@ -339,10 +339,10 @@ same access rules as the other pages, see
 
 ![Slow log page listing the slowest commands with duration and client](../assets/screenshots/server-slowlog.png)
 
-The Server item in the top bar opens five tabs: Slow log, Clients, Config,
-Replication and Monitor. `/server` goes to the first one. The Slow log, Clients and
-Replication tabs refresh every 2 seconds over server-sent events, so you do
-not need to reload them. Config is read when you open it and when you search.
+The Server item in the top bar opens six tabs: Slow log, Clients, Config,
+Replication, Cluster and Monitor. `/server` goes to the first one. The Slow
+log, Clients, Replication and Cluster tabs refresh every 2 seconds over
+server-sent events, so you do not need to reload them. Config is read when you open it and when you search.
 
 **Slow log.** The entries from `SLOWLOG GET 128`, newest first: id, time,
 duration, the command, the client address and the client name. Above the table
@@ -384,6 +384,36 @@ browser would lock that browser out; to remove a password, run
 replicas with address, state, offset and lag, and its replication offset. A
 replica shows its master, the link status and its offset. Both show the
 backlog: size, first byte offset and bytes held. This tab has no actions.
+
+**Cluster.** The state of [cluster mode](07-cluster.md), read with
+`CLUSTER INFO`, `CLUSTER NODES` and `CLUSTER SHARDS`. With cluster mode off
+the tab says so and explains how to turn it on (`cluster-enabled yes`, at
+startup). With it on it shows:
+
+- a summary: `cluster_state`, slots assigned (and the share of the 16384),
+  ok, pfail and fail, known nodes with the count of primaries and replicas,
+  the current epoch, and this node's ID, address and role;
+- a slot coverage bar, one segment per run of slots, coloured by the shard
+  that serves it, with unassigned slots in grey, slots served by a failing
+  primary in red, and a yellow mark over each slot this node is migrating or
+  importing. The legend under it lists each shard's primary and slot count,
+  and the unassigned ranges; the migrating and importing slots are also
+  listed in words;
+- the nodes, grouped by shard (a primary, then its replicas): node ID,
+  address, role, flags (`myself`, `fail?`, `fail`, `handshake`, `noaddr`,
+  `nofailover`), link state, slot count and ranges, replication offset, and
+  how long ago the last ping was sent and the last pong received.
+
+Under it, **Key to slot** takes a key and shows its hash slot, from
+`CLUSTER KEYSLOT` (CRC16 of the key modulo 16384, or of its `{hash tag}`
+when it has one), and the shard and primary that serve that slot. The tab
+has no actions: failover, reset and forget stay in `distcache-cli`. A user
+whose ACL does not allow `CLUSTER INFO` and `CLUSTER NODES` gets a message
+saying so instead of the data.
+
+In cluster mode the Dashboard also shows a cluster tile: the state, the
+number of primaries and replicas, and the share of slots assigned, with a
+link to this tab. It refreshes every 5 seconds.
 
 ![Monitor page running, with command lines whose values are shown as an ellipsis](../assets/screenshots/server-monitor.png)
 
