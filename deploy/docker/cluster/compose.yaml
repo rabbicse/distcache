@@ -1,0 +1,131 @@
+# A DistCache cluster of three primaries and three replicas with Docker
+# Compose.
+#
+#   cd deploy/docker
+#   mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+#   docker compose -f cluster/compose.yaml up -d
+#   docker compose -f cluster/compose.yaml logs distcache-cluster-init
+#
+# The nodes use the host's network and listen on 127.0.0.1, ports 7000 to
+# 7005 (cluster bus on 17000 to 17005), so every node is reachable at the
+# address it tells clients and the other nodes. On Linux only: Docker
+# Desktop's host network is the VM's. For a bridge network instead, give each
+# node --cluster-announce-ip and publish both of its ports.
+#
+# Every node reads the password from /run/secrets/distcache_password (as
+# requirepass, without a flag) and uses it as masterauth through
+# DISTCACHE_MASTERAUTH_FILE. The cluster bus is authenticated with it too.
+#
+# distcache-cluster-init runs once: it waits for the six nodes and builds
+# the cluster with redis-cli --cluster create from the redis:8.4.8 image. It
+# does nothing when the cluster already exists, so "up" after a restart is
+# safe. Then:
+#
+#   docker run --rm --network host redis:8.4.8 redis-cli -a "$(cat secrets/distcache_password)" \
+#     --no-auth-warning --cluster check 127.0.0.1:7000
+name: distcache-cluster
+
+x-node: &node
+  image: ${DISTCACHE_IMAGE:-distcache:dev}
+  network_mode: host
+  environment:
+    DISTCACHE_MASTERAUTH_FILE: /run/secrets/distcache_password
+  secrets:
+    - distcache_password
+  restart: unless-stopped
+  stop_grace_period: 2m
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  ulimits:
+    nofile: 65536
+
+services:
+  distcache-node-1:
+    <<: *node
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/Dockerfile
+    command: [--port, "7000", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-1:/data"]
+  distcache-node-2:
+    <<: *node
+    command: [--port, "7001", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-2:/data"]
+    depends_on: [distcache-node-1]
+  distcache-node-3:
+    <<: *node
+    command: [--port, "7002", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-3:/data"]
+    depends_on: [distcache-node-1]
+  distcache-node-4:
+    <<: *node
+    command: [--port, "7003", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-4:/data"]
+    depends_on: [distcache-node-1]
+  distcache-node-5:
+    <<: *node
+    command: [--port, "7004", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-5:/data"]
+    depends_on: [distcache-node-1]
+  distcache-node-6:
+    <<: *node
+    command: [--port, "7005", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
+              --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
+    volumes: ["node-6:/data"]
+    depends_on: [distcache-node-1]
+
+  distcache-cluster-init:
+    image: redis:8.4.8
+    network_mode: host
+    restart: "no"
+    secrets:
+      - distcache_password
+    depends_on:
+      - distcache-node-1
+      - distcache-node-2
+      - distcache-node-3
+      - distcache-node-4
+      - distcache-node-5
+      - distcache-node-6
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        export REDISCLI_AUTH="$$(cat /run/secrets/distcache_password)"
+        for port in 7000 7001 7002 7003 7004 7005; do
+          i=0
+          until [ "$$(redis-cli -p $$port ping 2>/dev/null)" = PONG ]; do
+            i=$$((i + 1))
+            [ $$i -lt 120 ] || { echo "node on port $$port did not start"; exit 1; }
+            sleep 0.5
+          done
+        done
+        if redis-cli -p 7000 cluster info | grep -q '^cluster_state:ok'; then
+          echo "cluster already built"
+          exit 0
+        fi
+        redis-cli --cluster create \
+          127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \
+          127.0.0.1:7003 127.0.0.1:7004 127.0.0.1:7005 \
+          --cluster-replicas 1 --cluster-yes
+        redis-cli --cluster check 127.0.0.1:7000
+
+# The password file is mounted at /run/secrets/distcache_password, where the
+# server reads it without any flag.
+secrets:
+  distcache_password:
+    file: ../secrets/distcache_password
+
+volumes:
+  node-1:
+  node-2:
+  node-3:
+  node-4:
+  node-5:
+  node-6:

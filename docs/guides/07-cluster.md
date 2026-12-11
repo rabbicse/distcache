@@ -176,38 +176,44 @@ The bus uses `requirepass` to authenticate the nodes to each other.
 
 ## 9. Docker Compose
 
-With host networking every node is reachable at the address it reports:
+[deploy/docker/cluster/compose.yaml](../../deploy/docker/cluster/compose.yaml)
+runs the six nodes of section 2 on the host's network (ports 7000 to 7005),
+with the password from `deploy/docker/secrets/distcache_password`, and a
+one-shot `distcache-cluster-init` service that waits for them and runs
+`redis-cli --cluster create` from the `redis:8.4.8` image:
 
-```yaml
-services:
-  node1: &node
-    image: distcache:latest
-    network_mode: host
-    command: ["distcache-server", "--port", "7000", "--cluster-enabled", "yes",
-              "--dir", "/data", "--web-port", "0", "--requirepass", "s3cret",
-              "--masterauth", "s3cret"]
-    volumes: ["node1:/data"]
-  node2:
-    <<: *node
-    command: ["distcache-server", "--port", "7001", "--cluster-enabled", "yes",
-              "--dir", "/data", "--web-port", "0", "--requirepass", "s3cret",
-              "--masterauth", "s3cret"]
-    volumes: ["node2:/data"]
-  # node3 to node6 likewise, on ports 7002 to 7005
-volumes: {node1: {}, node2: {}}
+```sh
+cd deploy/docker
+mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+docker compose -f cluster/compose.yaml up -d
+docker compose -f cluster/compose.yaml logs distcache-cluster-init   # ends with the --cluster check report
 ```
 
-On a bridge network, give each node `cluster-announce-ip` (its address as
-seen by the clients and the other nodes) and publish both the client and the
-bus port.
+The init service does nothing when the cluster already exists, so the file
+can be brought up again after a restart. With host networking every node is
+reachable at the address it reports. On a bridge network, give each node
+`cluster-announce-ip` (its address as seen by the clients and the other
+nodes) and publish both the client and the bus port.
 
-## 10. Not supported
+## 10. Testing a cluster
+
+`scripts/cluster-e2e.sh` (Linux, needs Docker for redis-cli) runs local
+nodes through `redis-cli --cluster` create, check, reshard while a client
+writes, add-node, rebalance, del-node, a `kill -9` failover and the killed
+node's return, without and with a password. `--compare` also builds a Redis
+8.4.8 cluster and compares the `CLUSTER` replies and error messages of the
+two.
+
+## 11. Not supported
 
 - `CLUSTER SLOT-STATS`, `CLUSTER MIGRATION` (atomic slot migration) and
-  `TRIMSLOTS`.
+  `TRIMSLOTS`. `CLUSTER HELP` still lists the first two, word for word as
+  Redis 8.4 does.
 - `cluster-allow-reads-when-down`, `cluster-allow-replica-migration`,
   `cluster-migration-barrier`, `cluster-replica-validity-factor`,
   `cluster-announce-hostname`, `cluster-preferred-endpoint-type` and the
   other Redis cluster directives not in section 1 are accepted and ignored.
-- Automatic replica migration between primaries.
+- Automatic replica migration between primaries. A replica whose primary
+  has been emptied stays with it: move it with `CLUSTER REPLICATE` before
+  `redis-cli --cluster del-node`.
 - Shard-channel subscribers are not unsubscribed when their slot moves.

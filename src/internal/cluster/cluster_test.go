@@ -675,6 +675,16 @@ func TestNodesTextAndInfoOfSingleNode(t *testing.T) {
 	if !strings.HasPrefix(info, "cluster_state:") {
 		t.Errorf("CLUSTER INFO starts with %q", info[:20])
 	}
+	if !strings.HasSuffix(info, "total_cluster_links_buffer_limit_exceeded:0\r\n"+
+		"cluster_slot_migration_active_tasks:0\r\n"+
+		"cluster_slot_migration_active_trim_running:0\r\n"+
+		"cluster_slot_migration_active_trim_current_job_keys:0\r\n"+
+		"cluster_slot_migration_active_trim_current_job_trimmed:0\r\n"+
+		"cluster_slot_migration_stats_active_trim_started:0\r\n"+
+		"cluster_slot_migration_stats_active_trim_completed:0\r\n"+
+		"cluster_slot_migration_stats_active_trim_cancelled:0\r\n") {
+		t.Errorf("CLUSTER INFO does not end with Redis 8.4's slot migration fields:\n%s", info)
+	}
 	if len(n.c.MyShardID()) != 40 || len(n.id()) != 40 {
 		t.Error("IDs are not 40 characters")
 	}

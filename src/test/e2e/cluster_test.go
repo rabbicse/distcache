@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,6 +55,11 @@ func clusterArgs(busPort int) []string {
 // may be past 65535.
 func startClusterNode(t *testing.T, dir string, port, busPort int) *clusterNode {
 	t.Helper()
+	// The node writes nodes.conf in its dir, which must exist (as for
+	// Redis); the server does not create it.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if busPort == 0 {
 		busPort = freePort(t)
 	}
@@ -433,6 +439,17 @@ func replicaGets(t *testing.T, nodes []*clusterNode) int {
 	return total
 }
 
+// nodeLine returns the line of CLUSTER NODES output out that describes the
+// node id, or "".
+func nodeLine(out, id string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, id+" ") {
+			return line
+		}
+	}
+	return ""
+}
+
 // lineHasSlot reports whether a CLUSTER NODES line lists slot among its
 // slots or ranges.
 func lineHasSlot(line string, slot int) bool {
@@ -510,26 +527,48 @@ func TestClusterProcessFailover(t *testing.T) {
 	_, _ = victim.p.cmd.Process.Wait()
 	killed := time.Now()
 	limit := 2*clusterNodeTimeout*time.Millisecond + 2*time.Second
+
+	// The server side first: a surviving primary sees the replica promoted,
+	// and the replica takes a write for the dead primary's slots.
+	promoted, witness := nodes[3], nodes[1]
+	var promotedAfter time.Duration
+	for {
+		out, _ := witness.p.rc.ClusterNodes(ctx).Result()
+		if line := nodeLine(out, promoted.id); strings.Contains(line, "master") && lineHasSlot(line, clusterRanges[0][0]) &&
+			promoted.p.rc.Set(ctx, keys[0], "after", 0).Err() == nil {
+			promotedAfter = time.Since(killed)
+			break
+		}
+		if time.Since(killed) > limit+10*time.Second {
+			out, _ := witness.p.rc.ClusterNodes(ctx).Result()
+			t.Fatalf("no promotion after %v; CLUSTER NODES on %s:\n%s", time.Since(killed), witness.addr(), out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("FAILOVER_SECONDS=%.2f (replica promoted and writable)", promotedAfter.Seconds())
+	if promotedAfter > limit {
+		t.Errorf("replica took writes after %v, want under %v (2 x node timeout + 2 s)", promotedAfter, limit)
+	}
+
+	// Then the client. go-redis reloads its slot map only on MOVED or ASK,
+	// not when it cannot dial a node, so after a failed write it is told to
+	// reload, as an application would.
 	for {
 		err := cc.Set(ctx, keys[0], "after", 0).Err()
 		if err == nil {
 			break
 		}
 		if time.Since(killed) > limit+10*time.Second {
-			t.Fatalf("writes to the dead primary's slots still fail after %v: %v", time.Since(killed), err)
+			t.Fatalf("ClusterClient writes still fail after %v: %v", time.Since(killed), err)
 		}
+		cc.ReloadState(ctx)
 		time.Sleep(50 * time.Millisecond)
 	}
-	took := time.Since(killed)
-	t.Logf("FAILOVER_SECONDS=%.2f", took.Seconds())
-	if took > limit {
-		t.Errorf("writes resumed after %v, want under %v (2 x node timeout + 2 s)", took, limit)
-	}
+	t.Logf("ClusterClient writes resumed after %.2fs", time.Since(killed).Seconds())
 	close(stop)
 	<-done
 
 	// The replica took over, with every key written before the kill.
-	promoted := nodes[3]
 	if role := infoField(t, promoted.p.rc, "replication", "role"); role != "master" {
 		t.Fatalf("replica's role after the failover: %s", role)
 	}
