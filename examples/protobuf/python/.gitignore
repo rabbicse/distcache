@@ -1,0 +1,4 @@
+# Generated from proto/distcache.proto by main.py.
+distcache_pb2.py
+.venv/
+__pycache__/

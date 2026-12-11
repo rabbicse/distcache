@@ -26,6 +26,9 @@ Each prints `OK <step>` per check and exits non-zero on the first failure.
 | PHP 8.4 | Predis 3.8 | see [php/README.md](php/README.md) |
 | Rust | redis-rs 1.8 (tokio) | see [rust/README.md](rust/README.md) |
 
+For DistCache's protobuf port (typed Set/Get/... requests with the official
+protobuf libraries of Go, Java and Python), see [protobuf/README.md](protobuf/README.md).
+
 ## Framework examples
 
 Small apps that use DistCache the way a normal Redis app would (cache, sessions, queues, rate limits, pub/sub).
