@@ -12,6 +12,7 @@ import (
 
 	"github.com/rabbicse/distcache/src/internal/ds"
 	"github.com/rabbicse/distcache/src/internal/resp"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
 const errNotHLL = "WRONGTYPE Key is not a valid HyperLogLog string value."
@@ -188,7 +189,10 @@ func cmdPFMerge(c *Ctx) {
 	if e := c.Lookup(dst); e == nil {
 		b = ds.NewHLLSparse()
 	} else {
-		b = slices.Clone(e.Value.([]byte)) // validated as an HLL above
+		// Validated as an HLL above. The clone matters only for a plain
+		// value: StringBytes already copies a compressed one.
+		cur, _ := storage.StringBytes(e.Value)
+		b = slices.Clone(cur)
 	}
 	if useDense {
 		var ok bool

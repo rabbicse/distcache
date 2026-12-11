@@ -66,11 +66,7 @@ func cmdSetBit(c *Ctx) {
 	} else {
 		nv[byteIdx] &^= mask
 	}
-	if e == nil {
-		c.DB.Add(key, nv)
-	} else {
-		e.Value = nv
-	}
+	c.storeModified(key, e, nv)
 	c.Dirty(1)
 	c.W.WriteInt(int64(old))
 }
@@ -362,7 +358,7 @@ func cmdBitOp(c *Ctx) {
 		c.W.WriteInt(0)
 		return
 	}
-	c.DB.SetValue(dst, res, false)
+	c.DB.SetValue(dst, c.modifiedString(dst, res), false)
 	c.Dirty(1)
 	c.W.WriteInt(int64(maxLen))
 }
@@ -653,11 +649,7 @@ func bitfieldGeneric(c *Ctx, ro bool) {
 		}
 	}
 	if needWrite && (changes > 0 || len(buf) != len(v)) {
-		if e == nil {
-			c.DB.Add(key, buf)
-		} else {
-			e.Value = buf
-		}
+		c.storeModified(key, e, buf)
 		c.Dirty(int64(changes) + 1)
 	}
 }

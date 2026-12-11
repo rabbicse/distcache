@@ -69,6 +69,7 @@ func cmdReset(c *Ctx) {
 	cl.replyMode = replyOn
 	cl.noEvict = false
 	cl.noTouch = false
+	c.server.setCompressionMode(cl, compressionDefault)
 	cl.asking, cl.askingCmd, cl.readonly = false, false, false
 	c.server.resetAuth(cl)
 	c.W.WriteSimple("RESET")
@@ -391,6 +392,8 @@ func cmdClient(c *Ctx) {
 			return
 		}
 		cmdClientCaching(c)
+	case "compression":
+		cmdClientCompression(c)
 	case "trackinginfo":
 		if len(c.Args) != 2 {
 			c.WrongSubArgs()
@@ -419,6 +422,8 @@ func cmdClient(c *Ctx) {
 			"TRACKINGINFO", "    Report tracking status for the current connection.",
 			"NO-EVICT (ON|OFF)", "    Protect the current client connection from eviction.",
 			"NO-TOUCH (ON|OFF)", "    Will not touch LRU/LFU stats when this mode is on.",
+			"COMPRESSION (ON|OFF|DEFAULT)", "    Compress large string values this connection writes (ON), never (OFF),",
+			"    or as the server settings say (DEFAULT). DistCache value compression.",
 		})
 	default:
 		c.UnknownSub()
@@ -1161,6 +1166,7 @@ func cmdInfo(c *Ctx) {
 		replTotal, outReplica := s.propagator.replBuffers()
 		dataset := s.keyspace.UsedMemory()
 		used := dataset + outNormal + outReplica
+		cs := s.keyspace.CompressionStats()
 		maxm := s.cfg.MaxMemory.Load()
 		add("Memory",
 			"used_memory", used,
@@ -1182,6 +1188,9 @@ func cmdInfo(c *Ctx) {
 			"mem_clients_normal", outNormal,
 			"mem_allocator", "go-"+runtime.Version(),
 			"lazyfree_pending_objects", 0,
+			"compressed_values", cs.Values,
+			"compressed_bytes_original", cs.Original,
+			"compressed_bytes_stored", cs.Stored,
 		)
 	}
 	if want("persistence", true) {
