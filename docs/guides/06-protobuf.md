@@ -213,7 +213,7 @@ to within a few percent.
 Measure it on your hardware:
 
 ```sh
-distcache-bench -p 6379 -t set,get -P 16 -d 1024
+distcache-bench -p 7390 -t set,get -P 16 -d 1024
 distcache-bench --protobuf -p 6390 -t set,get -P 16 -d 1024
 ```
 

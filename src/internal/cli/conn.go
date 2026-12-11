@@ -237,7 +237,7 @@ func (c *Conn) Track(args []string, v resp.Value) {
 var errNotConnected = errors.New("not connected")
 
 // ConnectError is a failed dial, printed as redis-cli prints it:
-// "Could not connect to DistCache at 127.0.0.1:6379: Connection refused".
+// "Could not connect to DistCache at 127.0.0.1:7390: Connection refused".
 type ConnectError struct {
 	Addr string
 	Err  error

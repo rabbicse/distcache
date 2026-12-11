@@ -2,7 +2,7 @@
 // Prints "OK <step>" per check and exits non-zero on the first failure.
 import Redis from "ioredis";
 
-const [host, port] = (process.env.DISTCACHE_ADDR ?? "localhost:6379").split(":");
+const [host, port] = (process.env.DISTCACHE_ADDR ?? "localhost:7390").split(":");
 const r = new Redis({ host, port: Number(port) });
 
 function check(step: string, ok: boolean): void {

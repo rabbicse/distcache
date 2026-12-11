@@ -28,4 +28,4 @@ spec:
                 values: ["replica"]
       ports:
         - protocol: TCP
-          port: 6379
+          port: 7390

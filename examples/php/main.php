@@ -8,8 +8,8 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Predis\Client;
 
-$addr = getenv('DISTCACHE_ADDR') ?: 'localhost:6379';
-[$host, $port] = explode(':', $addr, 2) + [1 => '6379'];
+$addr = getenv('DISTCACHE_ADDR') ?: 'localhost:7390';
+[$host, $port] = explode(':', $addr, 2) + [1 => '7390'];
 $params = ['scheme' => 'tcp', 'host' => $host, 'port' => (int) $port, 'read_write_timeout' => 5];
 
 $redis = new Client($params);

@@ -9,14 +9,14 @@ Keys use the `ex:rs:` prefix and are deleted at the end.
 
 ## Prerequisites
 
-A running DistCache server (default `localhost:6379`). Set `DISTCACHE_ADDR=host:port` to use another.
+A running DistCache server (default `localhost:7390`). Set `DISTCACHE_ADDR=host:port` to use another.
 
 ## Run with Docker (no local Rust)
 
 ```sh
 cd examples/rust
 docker run --rm -v "$PWD":/app -w /app -e CARGO_TARGET_DIR=/tmp/target \
-  -e DISTCACHE_ADDR=host.docker.internal:6379 rust:1 cargo run --locked
+  -e DISTCACHE_ADDR=host.docker.internal:7390 rust:1 cargo run --locked
 ```
 
 `host.docker.internal` reaches a server on the host (Docker Desktop). The server must accept

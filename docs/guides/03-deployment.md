@@ -39,7 +39,7 @@ arguments win. `deploy/distcache.conf` documents each setting.
 
 | Setting | Default | Why you care |
 |---|---|---|
-| `bind`, `port` | `0.0.0.0`, `6379` | Where clients connect. |
+| `bind`, `port` | `0.0.0.0`, `7390` | Where clients connect. |
 | `requirepass`, `requirepass-file` | unset | The password, or the file that holds it (see [the security guide](05-security.md)). Without one, protected mode serves only clients on the same machine, and a server that is reachable from other hosts with protected mode off generates one. |
 | `protected-mode` | `yes` | Leave it on unless the network itself is the access control (a container port, a private subnet). |
 | `dir` | `.` | Where `dump.dcs` and `appendonly.aof` live. Put it on a persistent disk. |
@@ -161,7 +161,7 @@ Desktop or WSL 2 instead.
 
 ```sh
 make docker                                   # builds distcache:dev
-docker run -d --name distcache -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+docker run -d --name distcache -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
 docker logs distcache                         # the generated password is here
 ```
 
@@ -175,7 +175,7 @@ container, and the server refuses to start.
 
 ```sh
 openssl rand -hex 32 > pw && chmod 444 pw
-docker run -d --name distcache -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+docker run -d --name distcache -p 127.0.0.1:7390:7390 -v distcache-data:/data \
   -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev --dir /data --appendonly yes
 ```
 
@@ -199,7 +199,7 @@ reachable from the host by default. To use it, bind it to all container
 addresses, set a password and publish port 7380 on the host's loopback only:
 
 ```sh
-docker run -d --name distcache -p 127.0.0.1:6379:6379 -p 127.0.0.1:7380:7380 \
+docker run -d --name distcache -p 127.0.0.1:7390:7390 -p 127.0.0.1:7380:7380 \
   -v distcache-data:/data -v "$PWD/pw:/run/secrets/distcache_password:ro" \
   distcache:dev --dir /data --appendonly yes --web-bind 0.0.0.0
 ```
@@ -221,7 +221,7 @@ which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
 ```sh
 cd deploy/docker
 mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
-docker compose up -d                      # one node on 127.0.0.1:6379
+docker compose up -d                      # one node on 127.0.0.1:7390
 docker compose --profile replica up -d    # plus a read-only replica on :6380
 ```
 
@@ -234,7 +234,7 @@ filesystem and get two minutes to shut down cleanly.
 ## 7. Kubernetes
 
 `deploy/kubernetes/base` is one DistCache pod in a StatefulSet with a 10 Gi
-volume, a ClusterIP Service `distcache:6379`, and its configuration in a
+volume, a ClusterIP Service `distcache:7390`, and its configuration in a
 ConfigMap.
 
 ```sh
@@ -267,7 +267,7 @@ Try it from inside the cluster:
 
 ```sh
 kubectl -n distcache run cli --rm -it --image=redis:8.4 -- \
-  redis-cli -h distcache -a "$(kubectl -n distcache get secret distcache-auth -o jsonpath='{.data.password}' | base64 -d)" ping
+  redis-cli -h distcache -p 7390 -a "$(kubectl -n distcache get secret distcache-auth -o jsonpath='{.data.password}' | base64 -d)" ping
 ```
 
 ### Primary and replicas
@@ -277,7 +277,7 @@ kubectl apply -k deploy/kubernetes/overlays/replication
 ```
 
 This adds a second StatefulSet with two read-only replicas and a Service
-`distcache-replica:6379` for reads. Writes still go to `distcache:6379`.
+`distcache-replica:7390` for reads. Writes still go to `distcache:7390`.
 
 Replication is asynchronous and DistCache has **no automatic failover**. If
 the primary pod dies, Kubernetes restarts it on the same volume and it
@@ -324,7 +324,7 @@ command at a time, like Redis. A replica with two or more CPUs that falls
 behind its master can apply in parallel:
 
 ```sh
-redis-cli -h distcache-replica CONFIG SET replica-apply-workers 4
+redis-cli -h distcache-replica -p 7390 CONFIG SET replica-apply-workers 4
 ```
 
 or `replica-apply-workers 4` in the replica's config file. The value is 1 to
@@ -359,7 +359,7 @@ readers of the replica:
   and its own replicas may diverge from it: let it resync first.
 
 The base includes a NetworkPolicy: only pods labelled
-`distcache-client: "true"` and the replica pods may reach port 6379. Label
+`distcache-client: "true"` and the replica pods may reach port 7390. Label
 your application pods, and use a network plugin that enforces NetworkPolicy.
 Traffic is cleartext until TLS exists, so use a private network or a mesh.
 The pods do not mount a service-account token.

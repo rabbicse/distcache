@@ -14,7 +14,7 @@ import (
 func main() {
 	addr := os.Getenv("DISTCACHE_ADDR")
 	if addr == "" {
-		addr = "localhost:6379"
+		addr = "localhost:7390"
 	}
 	ctx := context.Background()
 	rdb := redis.NewClient(&redis.Options{Addr: addr})

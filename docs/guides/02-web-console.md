@@ -11,7 +11,7 @@ It is on by default, on port **7380**, and by default it listens on
 `127.0.0.1` only. Start the server and open `http://127.0.0.1:7380`:
 
 ```sh
-distcache-server --port 6379
+distcache-server --port 7390
 # INFO web console at http://127.0.0.1:7380
 ```
 
@@ -186,7 +186,7 @@ publish the port on the host's loopback only:
 
 ```sh
 docker run -d --name distcache \
-  -p 127.0.0.1:6379:6379 -p 127.0.0.1:7380:7380 -v distcache-data:/data \
+  -p 127.0.0.1:7390:7390 -p 127.0.0.1:7380:7380 -v distcache-data:/data \
   -v "$PASSFILE:/run/secrets/distcache_password:ro" \
   distcache:dev --dir /data --appendonly yes --web-bind 0.0.0.0
 ```

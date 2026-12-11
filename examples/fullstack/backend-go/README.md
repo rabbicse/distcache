@@ -14,7 +14,7 @@ The Go API behind the React version of the [fullstack demo](../README.md):
 
 ## Run
 
-Prerequisites: Go 1.27 and a DistCache server on `localhost:6379`
+Prerequisites: Go 1.27 and a DistCache server on `localhost:7390`
 (or set `DISTCACHE_ADDR=host:port`).
 
 ```sh
@@ -26,13 +26,13 @@ Without a React build it serves only `/api/*`; run the Vite dev server in
 
 ```
 no React build in ../frontend-react/dist: API only (run the Vite dev server)
-listening on :8081, DistCache at localhost:6379
+listening on :8081, DistCache at localhost:7390
 ```
 
 ## Test
 
 ```sh
-DISTCACHE_ADDR=127.0.0.1:6379 go test ./...
+DISTCACHE_ADDR=127.0.0.1:7390 go test ./...
 ```
 
 `store_test.go` checks the Redis layer against the real server;

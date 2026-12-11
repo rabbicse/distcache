@@ -15,7 +15,7 @@ embedded in the binary. No JavaScript build step.
 
 ## Run
 
-Prerequisites: Go 1.27 and a DistCache server on `localhost:6379`
+Prerequisites: Go 1.27 and a DistCache server on `localhost:7390`
 (or set `DISTCACHE_ADDR=host:port`).
 
 ```sh
@@ -25,7 +25,7 @@ go run .                 # http://localhost:8082 (PORT to change)
 ## Test
 
 ```sh
-DISTCACHE_ADDR=127.0.0.1:6379 go test ./...
+DISTCACHE_ADDR=127.0.0.1:7390 go test ./...
 ```
 
 `web_test.go` covers login, forms, the 429 fragment, HTML escaping, the

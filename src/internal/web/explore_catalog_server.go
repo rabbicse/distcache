@@ -79,7 +79,7 @@ func init() {
 		opCard("FLUSHALL", "keyspace", con, "Delete every key of every database", "FLUSHALL [ASYNC | SYNC]", "FLUSHALL"),
 		opCard("MIGRATE", "keyspace", con, "Move keys to another DistCache server, deleting them here unless COPY is given",
 			"MIGRATE host port key | \"\" destination-db timeout [COPY] [REPLACE] [AUTH password | AUTH2 username password] [KEYS key [key ...]]",
-			"MIGRATE 10.0.0.2 6379 mykey 0 5000", "MIGRATE 10.0.0.2 6379 \"\" 0 5000 COPY KEYS key1 key2"),
+			"MIGRATE 10.0.0.2 7390 mykey 0 5000", "MIGRATE 10.0.0.2 7390 \"\" 0 5000 COPY KEYS key1 key2"),
 
 		// Pub/Sub.
 		opCard("PUBLISH", "pubsub", ref, "Send a message to every client subscribed to a channel", "PUBLISH channel message", "PUBLISH explorer:demo hello"),

@@ -35,13 +35,13 @@ spec:
             - /run/secrets/distcache/password
             - --replicaof
             - distcache-0.distcache-headless
-            - "6379"
+            - "7390"
           env:
             - name: GOMEMLIMIT
               value: 1800MiB
           ports:
             - name: resp
-              containerPort: 6379
+              containerPort: 7390
           startupProbe:
             tcpSocket:
               port: resp

@@ -109,7 +109,7 @@ stops at the first failure: `resp` (PING, SET, GET, DEL), `console-up`,
 
 ```sh
 make test-smoke    # builds and starts a local server
-SMOKE_ADDR=127.0.0.1:16379 SMOKE_WEB_URL=https://127.0.0.1:17380 \
+SMOKE_ADDR=127.0.0.1:17390 SMOKE_WEB_URL=https://127.0.0.1:17380 \
   SMOKE_PASSWORD=smokepw SMOKE_INSECURE_TLS=1 make test-smoke
 ```
 
@@ -141,7 +141,7 @@ stays correct (no errors, exact counters) and responsive:
 ```sh
 make test-load                                    # in-process server, 5 s per scenario
 make test-load LOAD_DURATION=2s LOAD_CLIENTS=20   # what CI runs
-LOAD_ADDR=10.0.0.5:6379 make test-load            # against a running server
+LOAD_ADDR=10.0.0.5:7390 make test-load            # against a running server
 ```
 
 | Variable | Default | Meaning |

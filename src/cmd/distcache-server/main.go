@@ -2,7 +2,7 @@
 //
 // Usage mirrors redis-server:
 //
-//	distcache-server [/path/to/distcache.conf] [--port 6379] [--appendonly yes] ...
+//	distcache-server [/path/to/distcache.conf] [--port 7390] [--appendonly yes] ...
 package main
 
 import (
