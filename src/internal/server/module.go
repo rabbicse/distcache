@@ -68,6 +68,11 @@ type moduleCommand struct {
 	First, Last, Step int
 	Keys              KeysFunc
 	Handler           Handler
+	// Prepare, when set, runs before a command from a client takes its
+	// locks, for work that needs less than the handler's lock; it takes its
+	// own locks and leaves its result in the context. It does not run inside
+	// MULTI or a script, so the handler must work without it.
+	Prepare func(*Ctx)
 	// ACL is the space-separated ACL categories the module sets, without
 	// '@' ("write bloom"). Redis does not add implicit categories to module
 	// commands: no @slow unless listed. Copy Flags from the module's mode
@@ -159,7 +164,7 @@ func newModuleCommand(module string, mc moduleCommand) *Command {
 	cmd := &Command{
 		Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
 		First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
-		Keys: mc.Keys, Module: module,
+		Keys: mc.Keys, Module: module, prepare: mc.Prepare,
 		Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, Args: mc.Args,
 	}
 	if cmd.Has(FlagWrite) && mc.Notify != 0 {

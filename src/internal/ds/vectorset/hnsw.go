@@ -512,32 +512,44 @@ func (g *graph) insert(vec []float32, ef int) uint32 {
 		g.entry, g.maxLevel = int32(s), level
 		return s
 	}
+	g.link(s, level, g.neighbours(g.view(s), level, ef))
+	return s
+}
+
+// neighbours searches the candidates for a new node of the given level with
+// vector q: ef of them at each layer the node and the graph share, indexed by
+// layer. It only reads the graph, which must not be empty.
+func (g *graph) neighbours(q view, level, ef int) [][]cand {
 	st := getSearch(len(g.nodes))
 	defer putSearch(st)
-	q := g.view(s)
 	cur := g.descend(st, q, level)
-	var queues [maxLevel][]cand
 	top := min(level, g.maxLevel)
+	found := make([][]cand, top+1)
 	for lc := top; lc >= 0; lc-- {
 		c := g.searchLayer(st, q, cur, ef, lc, nil, 0)
 		if len(c) > 0 {
 			cur = c[0].slot
 		}
-		queues[lc] = c
+		found[lc] = c
 	}
-	for lc := top; lc >= 0; lc-- {
-		g.selectNeighbors(queues[lc], s, lc, g.m, 0)
+	return found
+}
+
+// link connects the new node s to the candidates found for it and makes it
+// the entry point if it is the highest.
+func (g *graph) link(s uint32, level int, found [][]cand) {
+	for lc := len(found) - 1; lc >= 0; lc-- {
+		g.selectNeighbors(found[lc], s, lc, g.m, 0)
 		if lc == 0 && len(g.nodes[s].layers[0].links) < g.m/2 {
-			g.selectNeighbors(queues[lc], s, lc, g.m, 1)
+			g.selectNeighbors(found[lc], s, lc, g.m, 1)
 			if len(g.nodes[s].layers[0].links) < g.m/4 {
-				g.selectNeighbors(queues[lc], s, lc, g.m/4, 2)
+				g.selectNeighbors(found[lc], s, lc, g.m/4, 2)
 			}
 		}
 	}
 	if level > g.maxLevel {
 		g.entry, g.maxLevel = int32(s), level
 	}
-	return s
 }
 
 // addLink appends t to s's links at layer lc, updating the worst link

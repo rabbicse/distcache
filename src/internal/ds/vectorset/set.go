@@ -140,16 +140,20 @@ func (s *Set) Add(name string, vec []float32, ef int, attr *string) bool {
 		}
 		return false
 	}
-	ns := s.g.insert(vec, ef)
-	n := &s.g.nodes[ns]
+	s.register(s.g.insert(vec, ef), name, attr)
+	return true
+}
+
+// register names the new node at slot.
+func (s *Set) register(slot uint32, name string, attr *string) {
+	n := &s.g.nodes[slot]
 	n.name = name
-	s.names[name] = ns
+	s.names[name] = slot
 	s.lex.Add(name, 0)
 	s.nameBytes += int64(len(name))
 	if attr != nil {
 		s.storeAttr(n, *attr)
 	}
-	return true
 }
 
 // storeAttr gives n the attribute a.

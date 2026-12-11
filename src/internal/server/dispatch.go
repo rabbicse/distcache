@@ -337,6 +337,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		ctx.writeLocked = lockWrite
 		ctx.ownUnit = executionUnit{db: -1, commands: ctx.unitBuf[:0]}
 		ctx.unit = &ctx.ownUnit
+		if cmd.prepare != nil && c != nil && !c.isMaster {
+			cmd.prepare(ctx)
+		}
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
 		// EVAL, EVALSHA and FCALL (exclusive among these) leave the barrier
 		// and the shard locks to the script gate. A debugged script waits on

@@ -2,27 +2,29 @@
 // implements them: argument parsing, error texts and reply shapes follow
 // that source. The data structure is in src/internal/ds/vectorset.
 //
-// Redis runs VSIM, and VADD with CAS, on threads of their own; here every
-// command runs synchronously under its shard lock (VSIM under the read lock,
-// so searches still run in parallel), and CAS and NOTHREAD are accepted and
-// change nothing.
+// Redis runs VSIM, and VADD with CAS, on threads of their own. Here every
+// command runs on its connection's goroutine: VSIM under the shard read lock,
+// so searches run in parallel, and VADD ... CAS searches for the new
+// element's neighbours under the read lock too (prepareVAdd) before it takes
+// the write lock to link them. NOTHREAD is accepted and changes nothing.
 
 package server
 
 import (
 	"encoding/binary"
 	"math"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/ds"
 	"github.com/rabbicse/distcache/src/internal/ds/vectorset"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
-// vsetForceSingleThread is vset-force-single-threaded-execution. Redis uses
-// it to keep VSIM and VADD CAS off threads; commands here never use
-// threads, so it is accepted for CONFIG compatibility only.
+// vsetForceSingleThread is vset-force-single-threaded-execution: when on,
+// VADD ... CAS does all its work under the write lock.
 var vsetForceSingleThread = config.RegisterModuleBool(config.ModuleBoolParam{
 	Name: "vset-force-single-threaded-execution",
 })
@@ -40,7 +42,6 @@ const (
 )
 
 func init() {
-	_ = vsetForceSingleThread
 	key, ele := argKey("key"), argString("element")
 	registerModuleCommands("vectorset",
 		moduleCommand{Name: "vadd", Arity: -5, Flags: "write denyoom", First: 1, Last: 1, Step: 1,
@@ -53,7 +54,7 @@ func init() {
 				argInt("build-exploration-factor").tok("EF").opt(),
 				argString("attributes").tok("SETATTR").opt(),
 				argInt("numlinks").tok("M").opt()},
-			Handler: cmdVAdd, Since: "8.0.0",
+			Handler: cmdVAdd, Prepare: prepareVAdd, Since: "8.0.0",
 			Summary: "Add one or more elements to a vector set, or update its vector if it already exists"},
 		moduleCommand{Name: "vrem", Arity: 3, Flags: "write", First: 1, Last: 1, Step: 1,
 			Args: []moduleArg{key, ele}, Handler: cmdVRem, Since: "8.0.0",
@@ -175,54 +176,120 @@ func vsParseVector(args [][]byte, at int, allowReduce bool) (vec []float32, redu
 	return vec, reduce, used, true
 }
 
-// cmdVAdd implements VADD key [REDUCE dim] (FP32 blob | VALUES n v...)
-// element [CAS] [NOQUANT | Q8 | BIN] [EF n] [SETATTR json] [M n].
-func cmdVAdd(c *Ctx) {
-	args := c.Args
+// vsAdd is a parsed VADD.
+type vsAdd struct {
+	vec    []float32
+	reduce int
+	name   string
+	ef, m  int64
+	quant  vectorset.Quant
+	attr   *string
+	cas    bool
+}
+
+// errVSWrongArgs stands for the wrong-number-of-arguments reply, whose text
+// depends on the command's name.
+const errVSWrongArgs = "wrong args"
+
+// vsParseAdd parses VADD key [REDUCE dim] (FP32 blob | VALUES n v...)
+// element [CAS] [NOQUANT | Q8 | BIN] [EF n] [SETATTR json] [M n]. It returns
+// the error reply for invalid arguments, "" for valid ones.
+func vsParseAdd(args [][]byte) (a vsAdd, errText string) {
 	vec, reduce, used, ok := vsParseVector(args, 2, true)
 	if !ok {
-		c.Err(errVSVectorSpec)
-		return
+		return a, errVSVectorSpec
 	}
 	if len(args)-2-used < 1 {
-		c.WrongArgs()
-		return
+		return a, errVSWrongArgs
 	}
-	name := string(args[2+used])
-	ef, m, quant := int64(vectorset.DefaultBuildEF), int64(vectorset.DefaultM), vectorset.QuantQ8
-	var attr *string
+	a = vsAdd{vec: vec, reduce: reduce, name: string(args[2+used]),
+		ef: vectorset.DefaultBuildEF, m: vectorset.DefaultM, quant: vectorset.QuantQ8}
 	for j := 3 + used; j < len(args); j++ {
 		more := j+1 < len(args)
 		switch opt := string(args[j]); {
 		case strings.EqualFold(opt, "CAS"):
+			a.cas = true
 		case strings.EqualFold(opt, "EF") && more:
 			v, ok := parseInt(args[j+1])
 			if !ok || v <= 0 || v > vectorset.MaxEF {
-				c.Err("ERR invalid EF")
-				return
+				return a, "ERR invalid EF"
 			}
-			ef, j = v, j+1
+			a.ef, j = v, j+1
 		case strings.EqualFold(opt, "M") && more:
 			v, ok := parseInt(args[j+1])
 			if !ok || v < vectorset.MinM || v > vectorset.MaxM {
-				c.Err("ERR invalid M")
-				return
+				return a, "ERR invalid M"
 			}
-			m, j = v, j+1
+			a.m, j = v, j+1
 		case strings.EqualFold(opt, "SETATTR") && more:
-			a := string(args[j+1])
-			attr, j = &a, j+1
+			attr := string(args[j+1])
+			a.attr, j = &attr, j+1
 		case strings.EqualFold(opt, "NOQUANT"):
-			quant = vectorset.QuantNone
+			a.quant = vectorset.QuantNone
 		case strings.EqualFold(opt, "BIN"):
-			quant = vectorset.QuantBin
+			a.quant = vectorset.QuantBin
 		case strings.EqualFold(opt, "Q8"):
-			quant = vectorset.QuantQ8
+			a.quant = vectorset.QuantQ8
 		default:
-			c.Err("ERR invalid option after element")
-			return
+			return a, "ERR invalid option after element"
 		}
 	}
+	return a, ""
+}
+
+// prepareVAdd runs before VADD ... CAS takes its write lock: under the read
+// lock, next to searches and other VADDs doing the same, it finds the new
+// element's neighbours, which is most of the work of adding it. The handler
+// then only has to link them. Anything unusual is left to the handler.
+func prepareVAdd(ctx *Ctx) {
+	if vsetForceSingleThread.Get(ctx.server.cfg) || len(ctx.keys) != 1 {
+		return
+	}
+	a, errText := vsParseAdd(ctx.Args)
+	if errText != "" || !a.cas || a.reduce != 0 {
+		return
+	}
+	ks := ctx.server.keyspace
+	var db storage.DB
+	ctx.server.initDB(&db, ctx.client, false, ctx.db.Now)
+	db.NoTouch = true
+	var shardBuf [1]int
+	idx := ks.ShardSet(ctx.keys, shardBuf[:0])
+	ks.Lock(idx, false)
+	defer ks.Unlock(idx, false)
+	// This runs outside the handler's panic recovery. The search changes
+	// nothing, so on a panic VADD carries on and inserts the usual way.
+	defer func() {
+		if r := recover(); r != nil {
+			ctx.prepared = nil
+			ctx.server.log.Error("handler panic", "cmd", ctx.Cmd.Name, "err", r, "stack", string(debug.Stack()))
+			ctx.server.stats.unexpectedErrors.Add(1)
+		}
+	}()
+	e := db.Lookup(ctx.keys[0])
+	if e == nil {
+		return
+	}
+	s, ok := e.Value.(*vectorset.Set)
+	if !ok || s.Quant() != a.quant || s.M() != int(a.m) || s.ProjInput() != 0 || s.Dim() != len(a.vec) {
+		return
+	}
+	ctx.prepared = s.PrepareAdd(a.name, a.vec, int(a.ef))
+}
+
+// cmdVAdd implements VADD.
+func cmdVAdd(c *Ctx) {
+	a, errText := vsParseAdd(c.Args)
+	switch errText {
+	case "":
+	case errVSWrongArgs:
+		c.WrongArgs()
+		return
+	default:
+		c.Err(errText)
+		return
+	}
+	vec, reduce, name, ef, m, quant, attr := a.vec, a.reduce, a.name, a.ef, a.m, a.quant, a.attr
 	key := c.Arg(1)
 	s, ok := c.vsLookup(key)
 	if !ok {
@@ -272,7 +339,7 @@ func cmdVAdd(c *Ctx) {
 			vec = s.Project(vec)
 		}
 	}
-	added := s.Add(name, vec, int(ef), attr)
+	added := s.AddPrepared(c.prepared, name, vec, int(ef), attr)
 	c.W.WriteBool(added)
 	// Redis replicates only additions; an update changes the vector too,
 	// so it is propagated as well to keep replicas and the AOF exact.

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -748,5 +749,73 @@ func TestVectorSet_BGSaveCopyOnWrite(t *testing.T) {
 	<-done
 	if got := c.DoS("VCARD", "v"); got != ":300" {
 		t.Fatalf("VCARD %s", got)
+	}
+}
+
+// VADD ... CAS searches before it takes its lock. Many connections adding
+// that way, while another removes and snapshots are taken, must lose nothing
+// and leave a graph that loads again.
+func TestVectorSet_ConcurrentCASAdd(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	const start, writers, each, removed, dim = 1200, 6, 150, 200, 16
+	vsFill(t, c, "v", start, dim)
+	var wg sync.WaitGroup
+	for w := range writers {
+		wc := testutil.MustDial(t, addr)
+		wg.Go(func() {
+			r := rand.New(rand.NewPCG(uint64(w), 99))
+			for i := range each {
+				vec := make([]float64, dim)
+				for j := range vec {
+					vec[j] = r.Float64()*2 - 1
+				}
+				name := fmt.Sprintf("w%d-%d", w, i)
+				if got := wc.DoS(vaddValues("v", name, vec, "CAS")...); got != ":1" {
+					t.Errorf("VADD %s CAS: %s", name, got)
+					return
+				}
+			}
+		})
+	}
+	rc := testutil.MustDial(t, addr)
+	wg.Go(func() {
+		for i := range removed {
+			if got := rc.DoS("VREM", "v", "e"+strconv.Itoa(i*5)); got != ":1" {
+				t.Errorf("VREM: %s", got)
+				return
+			}
+			if i%50 == 0 {
+				rc.DoS("BGSAVE")
+			}
+			rc.DoS("VSIM", "v", "ELE", "e1", "COUNT", "5")
+		}
+	})
+	wg.Wait()
+	want := ":" + strconv.Itoa(start+writers*each-removed)
+	if got := c.DoS("VCARD", "v"); got != want {
+		t.Fatalf("VCARD = %s, want %s", got, want)
+	}
+	got := must(c.Do("VSIM", "v", "ELE", "w0-7", "COUNT", "1"))
+	if len(got.Elems) != 1 || string(got.Elems[0].Str) != "w0-7" {
+		t.Errorf("an added element does not find itself: %s", testutil.Render(got, false))
+	}
+	if got := c.DoS("DEBUG", "RELOAD"); got != "+OK" {
+		t.Fatalf("DEBUG RELOAD: %s", got)
+	}
+	if got := c.DoS("VCARD", "v"); got != want {
+		t.Fatalf("VCARD after reload = %s, want %s", got, want)
+	}
+
+	// CAS inside MULTI, and updating an element with CAS.
+	vec := make([]float64, dim)
+	vec[0] = 1
+	c.DoS("MULTI")
+	c.DoS(vaddValues("v", "in-multi", vec, "CAS")...)
+	if got := c.DoS("EXEC"); !strings.Contains(got, ":1") {
+		t.Errorf("VADD CAS in MULTI: %s", got)
+	}
+	if got := c.DoS(vaddValues("v", "in-multi", vec, "CAS")...); got != ":0" {
+		t.Errorf("VADD CAS of an existing element: %s", got)
 	}
 }

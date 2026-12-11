@@ -50,6 +50,22 @@ Searches only read the set: the visit marks and queues come from a
 `sync.Pool`, so `VSIM` runs under the shared shard read lock and several
 searches on one key proceed in parallel.
 
+## Adding in parallel
+
+Most of an insertion is the search for the new element's neighbours, which
+only reads the set. With `CAS`, `VADD` does that search under the shard read
+lock (`prepare.go`), next to `VSIM` and other `VADD ... CAS`, and takes the
+write lock just to link the element. Inserts that finish searching while
+another holds the lock are linked together by the shard's combiner.
+
+The search is thrown away, and made again under the write lock, if a
+candidate was removed or updated in between, the key was replaced, or the
+element appeared. Elements added by others in between are not considered as
+neighbours, as in Redis, so sets under 1,000 elements are not prepared.
+Without `CAS`, inside `MULTI` or a script, with `REDUCE`, or with
+`vset-force-single-threaded-execution yes`, the whole command runs under the
+write lock.
+
 ## Persistence and replication
 
 The encoded form (version 1) holds the whole graph with links as ordinals in
@@ -73,9 +89,9 @@ extension: Redis replies `ERR not supported for this module key`.
 
 ## Differences from Redis
 
-- Redis runs `VSIM`, and `VADD ... CAS`, on threads. Here every command runs
-  synchronously; `CAS` and `NOTHREAD` are accepted and change nothing, and
-  `vset-force-single-threaded-execution` is accepted for CONFIG only.
+- Redis runs `VSIM`, and `VADD ... CAS`, on threads. Here a command runs on
+  its connection's goroutine; `NOTHREAD` is accepted and changes nothing.
+  `VADD ... CAS` still adds in parallel, see below.
 - Redis replicates `VADD` only when it adds an element, so an update of an
   existing element's vector never reaches replicas or the AOF. DistCache
   propagates updates too.

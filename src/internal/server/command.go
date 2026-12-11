@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/ds/vectorset"
 	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
@@ -112,6 +113,8 @@ type Command struct {
 	// EXEC, but are not reported by COMMAND GETKEYS.
 	LockKeys KeysFunc
 	Handler  Handler
+	// prepare is moduleCommand.Prepare.
+	prepare  func(*Ctx)
 	Subs     []string
 	Calls    atomic.Int64
 	Usec     atomic.Int64
@@ -249,6 +252,8 @@ type Ctx struct {
 	// follow holds the pipelined repeats of this command that run with it
 	// under one lock acquisition (batch.go).
 	follow [][][]byte
+	// prepared is the search VADD ... CAS made before taking its lock.
+	prepared *vectorset.Insertion
 
 	// Storage for values every command needs, kept inside the context so a
 	// command costs one allocation for all of them: the database handle DB
