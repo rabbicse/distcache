@@ -94,3 +94,12 @@ func TestPipelineBatch_AfterPauseExpires(t *testing.T) {
 		t.Errorf("only %d of 16 SADDs were batched after the pause ran out", n)
 	}
 }
+
+// A batch must stop when FAILOVER starts holding back writes.
+func TestPipelineBatch_StopsForFailover(t *testing.T) {
+	srv, _ := testutil.StartServer(t, nil)
+	before, during := srv.BatchAdmitsDuringFailover()
+	if !before || during {
+		t.Errorf("admitted before the failover pause = %v, during = %v; want true, false", before, during)
+	}
+}

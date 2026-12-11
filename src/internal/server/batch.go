@@ -83,6 +83,9 @@ func (s *Server) batchAdmits(c *Client, cmd *Command, now time.Time) bool {
 	if end := s.pauseEnd.Load(); end != 0 && end > now.UnixMilli() {
 		return false
 	}
+	if s.failoverPaused.Load() {
+		return false
+	}
 	if s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
 		return false
 	}
