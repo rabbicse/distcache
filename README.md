@@ -160,14 +160,15 @@ Measured on 2026-12-11 against Redis 8.4.8 on a 4-core, 8-thread Intel Core
 i7-4790 running Ubuntu. The server and the load tool were pinned to separate
 cores (two physical cores each). Every number is the median of three runs.
 
-<p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads. Against Redis with 4 I/O threads it is above on pipelined SET and one-key ZADD, and below on the other four" width="900"></p>
+<p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads. Against Redis with 4 I/O threads it is above on pipelined SET and one-key ZADD, below on the other four" width="900"></p>
 
-- **Against Redis as it ships**, DistCache is 1.2 to 1.9 times faster on
-  every load.
-- **Against Redis with `--io-threads 4`**, it depends on the load: DistCache
-  is ahead on 5 of 12 and Redis on 7.
-- **With 10,000 clients**, DistCache has the highest throughput and the
-  lowest latency of the three, and uses the most memory.
+- **Against Redis as it ships**, DistCache is 1.2 to 1.8 times faster on
+  each of the twelve loads in the first table.
+- **Against Redis with `--io-threads 4`**, it depends on the load: of those
+  twelve, DistCache is ahead on 5, level on 1 and behind on 6.
+- **Lua scripts and `SPOP` are much slower** than in Redis.
+- **With 10,000 clients**, DistCache has the lowest latency of the three and
+  uses the most memory.
 - **One slow command** does not stall DistCache's other clients.
 
 ### One node
@@ -176,37 +177,76 @@ Thousands of operations per second.
 
 | Load | Command | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---|---:|---:|---:|
-| 50 clients | `GET` | 237 | 155 | **259** |
-| 50 clients | `SET` | 223 | 146 | **259** |
-| 50 clients, pipeline 16 | `GET` | 1,572 | 1,036 | **1,642** |
-| 50 clients, pipeline 16 | `SET` | **1,466** | 881 | 1,235 |
-| 500 clients, pipeline 16 | `GET` | 1,493 | 964 | **1,516** |
-| 500 clients, pipeline 16 | `SET` | **1,291** | 800 | 1,149 |
-| Many keys, pipeline 16 | `HSET` | 1,013 | 798 | **1,185** |
-| Many keys, pipeline 16 | `SADD` | **948** | 711 | 925 |
-| Many keys, pipeline 16 | `ZADD` | **741** | 554 | 672 |
-| One key, pipeline 16 | `SADD` | 993 | 807 | **1,150** |
-| One key, pipeline 16 | `ZADD` | **397** | 270 | 307 |
-| One key, no pipelining | `ZADD` | 208 | 110 | **224** |
+| 50 clients | `GET` | 241 | 155 | **263** |
+| 50 clients | `SET` | 215 | 148 | **249** |
+| 50 clients, pipeline 16 | `GET` | 1,588 | 1,038 | **1,652** |
+| 50 clients, pipeline 16 | `SET` | **1,467** | 881 | 1,197 |
+| 500 clients, pipeline 16 | `GET` | **1,511** | 948 | 1,508 |
+| 500 clients, pipeline 16 | `SET` | **1,368** | 824 | 1,128 |
+| Many keys, pipeline 16 | `HSET` | 1,016 | 792 | **1,184** |
+| Many keys, pipeline 16 | `SADD` | **973** | 713 | 941 |
+| Many keys, pipeline 16 | `ZADD` | **773** | 558 | 667 |
+| One key, pipeline 16 | `SADD` | 960 | 803 | **1,200** |
+| One key, pipeline 16 | `ZADD` | **400** | 274 | 310 |
+| One key, no pipelining | `ZADD` | 207 | 112 | **222** |
 
-With the append-only file on (`appendfsync everysec`), DistCache is 1.2 to
-1.8 times faster than default Redis. Against 4 I/O threads it is 1.3 to 1.5
-times faster on pipelined writes spread over many keys, and slower on writes
-without pipelining (down to 0.71 times on `SET`).
+With the append-only file on (`appendfsync everysec`), DistCache is 1.25 to
+1.83 times as fast as default Redis. Against 4 I/O threads it is 1.2 to 1.6
+times faster on pipelined writes, except `SADD` to one key (0.95), and slower
+on writes without pipelining (down to 0.71 times on `SET`).
+
+### Other commands
+
+DistCache's throughput divided by that of Redis with 4 I/O threads, 50
+clients. Above 1.00, DistCache is faster.
+
+| Command | No pipelining | Pipeline 16 |
+|---|---:|---:|
+| `PING` | 1.02 | 0.96 |
+| `INCR` | 0.81 | 0.89 |
+| `LPUSH` | 0.91 | 0.94 |
+| `RPUSH` | 0.84 | 0.84 |
+| `LPOP` | 1.00 | 1.14 |
+| `RPOP` | 0.91 | 1.09 |
+| `EXISTS` | 0.94 | 1.04 |
+| `DEL` | 0.87 | 1.39 |
+| `EXPIRE` | 0.84 | 1.15 |
+| `MGET` | 0.77 | 1.08 |
+| `MSET` | 0.77 | 0.91 |
+| `HGET` | 0.87 | 0.98 |
+| `HGETALL` | 0.98 | 0.95 |
+| `LRANGE` | 0.95 | 1.01 |
+| `SISMEMBER` | 0.92 | 1.02 |
+| `SPOP` | 0.64 | 0.22 |
+| `ZRANK` | 0.88 | 1.10 |
+| `ZRANGE` | 0.93 | 0.98 |
+| `XADD` | 0.83 | 0.76 |
+| `EVAL` | 0.23 | 0.14 |
+
+### Larger values
+
+The same ratio for `GET` and `SET` with larger values.
+
+| Value size | Command | No pipelining | Pipeline 16 |
+|---|---|---:|---:|
+| 1 KB | `GET` | 0.91 | 1.15 |
+| 1 KB | `SET` | 0.77 | 0.91 |
+| 16 KB | `GET` | 1.02 | 1.21 |
+| 16 KB | `SET` | 0.87 | 1.17 |
 
 ### 10,000 clients
 
 | | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---:|---:|---:|
-| `GET`, thousands per second | **178** | 87 | 173 |
-| `SET`, thousands per second | **170** | 86 | 165 |
-| `GET`, pipeline 16 | **1,395** | 820 | 1,220 |
-| `SET`, pipeline 16 | **1,274** | 717 | 871 |
-| `GET` p99 latency | **82 ms** | 164 ms | 124 ms |
-| `SET` p99 latency | **82 ms** | 161 ms | 123 ms |
-| `GET` p99, pipeline 16 | **149 ms** | 330 ms | 162 ms |
-| `SET` p99, pipeline 16 | **165 ms** | 372 ms | 204 ms |
-| Peak server memory | 498 MB | **110 MB** | 184 MB |
+| `GET`, thousands per second | **174** | 87 | 172 |
+| `SET`, thousands per second | 166 | 86 | **168** |
+| `GET`, pipeline 16 | **1,432** | 809 | 1,185 |
+| `SET`, pipeline 16 | **1,281** | 721 | 873 |
+| `GET` p99 latency | **85 ms** | 198 ms | 126 ms |
+| `SET` p99 latency | **81 ms** | 195 ms | 117 ms |
+| `GET` p99, pipeline 16 | **153 ms** | 337 ms | 195 ms |
+| `SET` p99, pipeline 16 | **158 ms** | 371 ms | 206 ms |
+| Peak server memory | 510 MB | **107 MB** | 189 MB |
 
 ### One slow command
 
@@ -247,7 +287,7 @@ All nodes in that table share the same cores.
   did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
   did 0.80 million.
 
-[docs/benchmarks.md](docs/benchmarks.md#one-node-re-measured-2026-12-11)
+[docs/benchmarks.md](docs/benchmarks.md#full-run-2026-12-11)
 has every number and the method. To measure on your own machine:
 
 ```sh

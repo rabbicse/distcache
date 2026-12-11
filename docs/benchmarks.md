@@ -6,16 +6,18 @@ Measured against Redis 8.4.8. The raw result files are in
 ## The short answer
 
 As of 2026-12-11, on a Linux server with the load tool on separate cores
-([one node](#one-node-re-measured-2026-12-11); replicas, clusters and slow
-commands are from [2026-12-10](#everything-re-measured-2026-12-10)):
+([one node](#full-run-2026-12-11); replicas, clusters and slow commands are
+from [2026-12-10](#everything-re-measured-2026-12-10)):
 
-- **One node, against Redis in its default configuration:** DistCache is 1.2
-  to 1.9 times faster on every load.
-- **Against Redis with `--io-threads 4`:** DistCache is ahead on 5 of 12
-  loads and Redis on 7. With the append-only file on, DistCache is ahead on
-  most pipelined writes and behind on writes without pipelining.
-- **With 10,000 clients:** DistCache has the highest throughput and lowest
-  p99 latency, and uses 2.7 times the memory of Redis with I/O threads.
+- **One node, against Redis in its default configuration:** DistCache is
+  1.2 to 1.8 times faster on the twelve `GET`, `SET` and collection-write
+  loads. `EVAL` and pipelined `SPOP` are much slower than Redis.
+- **Against Redis with `--io-threads 4`:** of 60 measurements without
+  persistence, DistCache is ahead on 15, level (within 2%) on 8 and behind
+  on 37.
+- **With 10,000 clients:** DistCache has the lowest p99 latency, is level on
+  throughput without pipelining and ahead with it, and uses 2.7 times the
+  memory of Redis with I/O threads.
 - **With replicas:** Redis is ahead once there are two or more, because a
   DistCache replica applies writes more slowly. Redis also serves more reads
   across replicas.
@@ -980,6 +982,97 @@ second; latency is the p99 of a request, or of a whole batch when pipelined.
 
 DistCache runs a goroutine with its own buffers for each connection, which is
 the likely reason for the memory; it has not been profiled yet.
+
+## Full run (2026-12-11)
+
+DistCache fa9b361, every one-node benchmark in one run. Same machine as
+below: server and load tool on separate cores, median of three. Raw output:
+[2026-12-11-linux-i7-4790.md](../bench/results/2026-12-11-linux-i7-4790.md#full-run-at-fa9b361).
+Throughput is in thousands of operations per second.
+
+### Persistence off
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache | DistCache ÷ I/O threads |
+|---|---|---:|---:|---:|---:|
+| P1, 50 clients | `GET` | 155 | 263 | 241 | 0.92 |
+| P1, 50 clients | `SET` | 148 | 249 | 215 | 0.86 |
+| P16, 50 clients | `GET` | 1,038 | 1,652 | 1,588 | 0.96 |
+| P16, 50 clients | `SET` | 881 | 1,197 | 1,467 | 1.23 |
+| P16, 500 clients | `GET` | 948 | 1,508 | 1,511 | 1.00 |
+| P16, 500 clients | `SET` | 824 | 1,128 | 1,368 | 1.21 |
+| P16, many keys | `HSET` | 792 | 1,184 | 1,016 | 0.86 |
+| P16, many keys | `SADD` | 713 | 941 | 973 | 1.03 |
+| P16, many keys | `ZADD` | 558 | 667 | 773 | 1.16 |
+| P16, one key | `SADD` | 803 | 1,200 | 960 | 0.80 |
+| P16, one key | `ZADD` | 274 | 310 | 400 | 1.29 |
+| P1, one key | `ZADD` | 112 | 222 | 207 | 0.93 |
+
+### Append-only file on (`appendfsync everysec`)
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache | DistCache ÷ I/O threads |
+|---|---|---:|---:|---:|---:|
+| P1, 50 clients | `GET` | 152 | 264 | 223 | 0.84 |
+| P1, 50 clients | `SET` | 132 | 238 | 169 | 0.71 |
+| P16, 50 clients | `GET` | 1,020 | 1,647 | 1,567 | 0.95 |
+| P16, 50 clients | `SET` | 647 | 729 | 1,128 | 1.55 |
+| P16, 500 clients | `GET` | 951 | 1,520 | 1,517 | 1.00 |
+| P16, 500 clients | `SET` | 613 | 719 | 1,119 | 1.56 |
+| P16, many keys | `HSET` | 566 | 661 | 818 | 1.24 |
+| P16, many keys | `SADD` | 533 | 615 | 797 | 1.30 |
+| P16, many keys | `ZADD` | 422 | 464 | 664 | 1.43 |
+| P16, one key | `SADD` | 696 | 914 | 868 | 0.95 |
+| P16, one key | `ZADD` | 228 | 252 | 362 | 1.44 |
+| P1, one key | `ZADD` | 103 | 191 | 171 | 0.90 |
+
+### Other commands, divided by Redis with `--io-threads 4`
+
+| Command | No pipelining | Pipeline 16 |
+|---|---:|---:|
+| `PING` | 1.02 | 0.96 |
+| `INCR` | 0.81 | 0.89 |
+| `LPUSH` | 0.91 | 0.94 |
+| `RPUSH` | 0.84 | 0.84 |
+| `LPOP` | 1.00 | 1.14 |
+| `RPOP` | 0.91 | 1.09 |
+| `EXISTS` | 0.94 | 1.04 |
+| `DEL` | 0.87 | 1.39 |
+| `EXPIRE` | 0.84 | 1.15 |
+| `MGET` | 0.77 | 1.08 |
+| `MSET` | 0.77 | 0.91 |
+| `HGET` | 0.87 | 0.98 |
+| `HGETALL` | 0.98 | 0.95 |
+| `LRANGE` | 0.95 | 1.01 |
+| `SISMEMBER` | 0.92 | 1.02 |
+| `SPOP` | 0.64 | 0.22 |
+| `ZRANK` | 0.88 | 1.10 |
+| `ZRANGE` | 0.93 | 0.98 |
+| `XADD` | 0.83 | 0.76 |
+| `EVAL` | 0.23 | 0.14 |
+
+### Larger values, divided by Redis with `--io-threads 4`
+
+| Value size | Command | No pipelining | Pipeline 16 |
+|---|---|---:|---:|
+| 1 KB | `GET` | 0.91 | 1.15 |
+| 1 KB | `SET` | 0.77 | 0.91 |
+| 16 KB | `GET` | 1.02 | 1.21 |
+| 16 KB | `SET` | 0.87 | 1.17 |
+
+### 10,000 clients
+
+Latency is the p99 of a request, or of a whole batch when pipelined.
+
+| | Redis, default | Redis, `--io-threads 4` | DistCache |
+|---|---:|---:|---:|
+| `GET` | 87 | 172 | 174 |
+| `SET` | 86 | 168 | 166 |
+| `GET`, pipeline 16 | 809 | 1,185 | 1,432 |
+| `SET`, pipeline 16 | 721 | 873 | 1,281 |
+| `GET` p99, ms | 198 | 126 | 85 |
+| `SET` p99, ms | 195 | 117 | 81 |
+| `GET` p99, pipeline 16, ms | 337 | 195 | 153 |
+| `SET` p99, pipeline 16, ms | 371 | 206 | 158 |
+| Peak server memory, MB | 107 | 189 | 510 |
 
 ## Limits of these numbers
 
