@@ -686,6 +686,10 @@ func cmdRestore(c *Ctx) {
 		c.Err("BUSYKEY Target key name already exists.")
 		return
 	}
+	if !c.restoreAllowed(c.Args[3]) {
+		c.Err(errOOM)
+		return
+	}
 	v, err := storage.DecodeValue(c.Args[3])
 	if err != nil {
 		// Redis's two replies: a payload whose checksum holds but whose

@@ -77,11 +77,14 @@ func (f *Filter) Chunk(iter int64, maxLen int) (int64, []byte) {
 // FromHeader is SB_NewChainFromHeader: an empty filter shaped by a SCANDUMP
 // header, whose bit arrays BF.LOADCHUNK then fills. It returns ErrBadData
 // for a header RedisBloom would refuse, and for one whose bit arrays would
-// exceed MaxBytes.
-func FromHeader(p []byte) (*Filter, error) {
+// exceed MaxBytes, and ErrNoMemory when a guard refuses the allocation.
+func FromHeader(p []byte, guards ...Guard) (*Filter, error) {
 	f, err := parseHeader(p)
 	if err != nil {
 		return nil, err
+	}
+	if !allowed(guards, f.bitBytes()) {
+		return nil, ErrNoMemory
 	}
 	for i := range f.links {
 		f.links[i].bf = make([]byte, f.links[i].bytes)

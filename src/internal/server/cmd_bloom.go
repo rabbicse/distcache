@@ -117,13 +117,14 @@ func (c *Ctx) bfStatusError(st moduleKeyStatus) {
 }
 
 // bfCreate creates a filter at key as bfCreateChain does, replying with the
-// error and returning nil when the parameters are refused.
-func (c *Ctx) bfCreate(key string, errRate float64, capacity, expansion int64, nonScaling bool) *bloom.Filter {
+// error and returning nil when the parameters or the allocation, which guard
+// is asked about, are refused.
+func (c *Ctx) bfCreate(key string, errRate float64, capacity, expansion int64, nonScaling bool, guard bloom.Guard) *bloom.Filter {
 	opts := bloom.OptNoRound | bloom.OptForce64
 	if nonScaling {
 		opts |= bloom.OptNoScaling
 	}
-	f, err := bloom.New(uint64(capacity), errRate, opts, uint32(expansion))
+	f, err := bloom.New(uint64(capacity), errRate, opts, uint32(expansion), guard)
 	if err != nil {
 		if errors.Is(err, bloom.ErrNoMemory) {
 			c.Err(errBFNoMemory)
@@ -206,7 +207,7 @@ func cmdBFReserve(c *Ctx) {
 		}
 		return
 	}
-	if c.bfCreate(key, errRate, capacity, expansion, nonScaling) == nil {
+	if c.bfCreate(key, errRate, capacity, expansion, nonScaling, c.allocGuard()) == nil {
 		return
 	}
 	c.Dirty(1)
@@ -234,12 +235,14 @@ func (c *Ctx) bfDefaults() bfInsertOptions {
 // it when allowed, and replies with one boolean per item (an array unless
 // o.multi is false). A full non-scaling filter ends the reply with an error
 // element. The command propagates verbatim once the key was opened, even
-// when nothing was new, as RedisModule_ReplicateVerbatim does.
+// when nothing was new, as RedisModule_ReplicateVerbatim does, unless an item
+// could not be added (see propagateApplied). items are the last arguments.
 func (c *Ctx) bfInsert(key string, items [][]byte, o bfInsertOptions) {
+	guard := c.allocGuard()
 	f, st := lookupModule[*bloom.Filter](c, key)
 	switch {
 	case st == moduleKeyEmpty && o.autocreate:
-		if f = c.bfCreate(key, o.errRate, o.capacity, o.expansion, o.nonScaling); f == nil {
+		if f = c.bfCreate(key, o.errRate, o.capacity, o.expansion, o.nonScaling, guard); f == nil {
 			return
 		}
 	case st != moduleKeyOK:
@@ -251,8 +254,14 @@ func (c *Ctx) bfInsert(key string, items [][]byte, o bfInsertOptions) {
 		err   string
 	}
 	results := make([]result, 0, len(items))
-	for _, it := range items {
-		added, err := f.Add(it)
+	var applied appliedItems
+	for i, it := range items {
+		added, err := f.Add(it, guard)
+		if err != nil && !errors.Is(err, bloom.ErrFull) {
+			applied.refuse(items, i)
+		} else {
+			applied.keep(it)
+		}
 		switch {
 		case errors.Is(err, bloom.ErrFull):
 			results = append(results, result{err: errBFFull})
@@ -275,7 +284,7 @@ func (c *Ctx) bfInsert(key string, items [][]byte, o bfInsertOptions) {
 			c.W.WriteBool(r.added)
 		}
 	}
-	c.Dirty(1)
+	c.propagateApplied(items, applied)
 }
 
 // isMultiCmd is RedisBloom's isMulti: BF.MADD and BF.MEXISTS have an 'm'
@@ -507,7 +516,7 @@ func cmdBFLoadChunk(c *Ctx) {
 	key := c.Arg(1)
 	f, st := lookupModule[*bloom.Filter](c, key)
 	if st == moduleKeyEmpty && iter == 1 {
-		nf, err := bloom.FromHeader(c.Args[3])
+		nf, err := bloom.FromHeader(c.Args[3], c.allocGuard())
 		if err != nil {
 			c.Err(errBFBadData)
 			return

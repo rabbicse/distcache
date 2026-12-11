@@ -65,6 +65,21 @@ var (
 	ErrBadData = errors.New("bloom: received bad data")
 )
 
+// Guard is asked before an allocation of that many bytes and refuses it by
+// returning false. The caller's resource limits go here; they come on top of
+// MaxBytes.
+type Guard = func(bytes uint64) bool
+
+// allowed reports whether every guard accepts an allocation of n bytes.
+func allowed(guards []Guard, n uint64) bool {
+	for _, g := range guards {
+		if !g(n) {
+			return false
+		}
+	}
+	return true
+}
+
 // link is one fixed-size Bloom filter in the chain (struct bloom plus the
 // SBLink item count).
 type link struct {
@@ -123,13 +138,14 @@ func ln(x float64) float64 {
 // newLink is bloom_init: it sizes and allocates one link for entries items
 // at error rate errRate, in a filter whose other links already hold used
 // bytes. It returns ErrNoMemory when the filter's total would exceed
-// MaxBytes, where RedisBloom's TryCalloc would fail.
-func newLink(entries uint64, errRate float64, options uint32, used uint64) (link, error) {
+// MaxBytes or a guard refuses the allocation, where RedisBloom's TryCalloc
+// would fail.
+func newLink(entries uint64, errRate float64, options uint32, used uint64, guards ...Guard) (link, error) {
 	l, err := sizeLink(entries, errRate, options)
 	if err != nil {
 		return link{}, err
 	}
-	if used > MaxBytes || l.bytes > MaxBytes-used {
+	if used > MaxBytes || l.bytes > MaxBytes-used || !allowed(guards, l.bytes) {
 		return link{}, ErrNoMemory
 	}
 	l.bf = make([]byte, l.bytes)
@@ -224,7 +240,7 @@ func (l *link) add(h hashPair) bool {
 // RedisBloom's commands pass OptNoRound|OptForce64, plus OptNoScaling for a
 // non-scaling filter. The first link of a scaling filter gets half the
 // requested error rate, so the chain as a whole stays within it.
-func New(capacity uint64, errRate float64, options, growth uint32) (*Filter, error) {
+func New(capacity uint64, errRate float64, options, growth uint32, guards ...Guard) (*Filter, error) {
 	if capacity == 0 || errRate == 0 || errRate >= 1 {
 		return nil, ErrInvalid
 	}
@@ -233,7 +249,7 @@ func New(capacity uint64, errRate float64, options, growth uint32) (*Filter, err
 	if options&OptNoScaling != 0 {
 		t = 1
 	}
-	l, err := newLink(capacity, errRate*t, options, 0)
+	l, err := newLink(capacity, errRate*t, options, 0, guards...)
 	if err != nil {
 		return nil, err
 	}
@@ -253,8 +269,9 @@ func (f *Filter) hash(item []byte) hashPair {
 // when every link already reports it, false positives included). Adding to
 // a full link appends a link with growth times the capacity and half the
 // error rate; a full non-scaling filter returns ErrFull, and a link that
-// cannot be created returns its creation error.
-func (f *Filter) Add(item []byte) (bool, error) {
+// cannot be created returns its creation error, leaving the filter
+// unchanged. The guards are asked before a link is added.
+func (f *Filter) Add(item []byte, guards ...Guard) (bool, error) {
 	h := f.hash(item)
 	for i := len(f.links) - 1; i >= 0; i-- {
 		if f.links[i].check(h) {
@@ -266,7 +283,7 @@ func (f *Filter) Add(item []byte) (bool, error) {
 		if f.options&OptNoScaling != 0 {
 			return false, ErrFull
 		}
-		l, err := newLink(cur.entries*uint64(f.growth), cur.errRate*tightening, f.options, f.bitBytes())
+		l, err := newLink(cur.entries*uint64(f.growth), cur.errRate*tightening, f.options, f.bitBytes(), guards...)
 		if err != nil {
 			return false, err
 		}
