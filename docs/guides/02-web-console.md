@@ -242,7 +242,7 @@ line on what happened. The tutorials are:
 | Caching with expiry | cache miss, fill with `SET ... EX`, cache hit |
 | Counters and rate limiting | `INCRBY`, `DECR`, a fixed-window limiter with `INCR` and `EXPIRE ... NX` |
 | Hashes for objects | `HSET`, `HGET`, `HINCRBY`, `HGETALL` |
-| Lists as a job queue | `LPUSH`, `RPOP`, `LMOVE` to a processing list, `BRPOP` with a 1-second wait |
+| Lists as a job queue | `LPUSH`, `RPOP`, `LMOVE` to a processing list, `BRPOP` with a 1-second wait, and the emptied queue key disappearing |
 | Sets and tags | `SADD`, `SISMEMBER`, `SINTER`, `SUNION` |
 | Sorted-set leaderboard | `ZADD`, `ZINCRBY`, `ZRANGE ... REV`, `ZREVRANK` |
 | Streams with a consumer group | `XADD`, `XGROUP CREATE`, `XREADGROUP` by two workers, `XACK`, `XPENDING` |

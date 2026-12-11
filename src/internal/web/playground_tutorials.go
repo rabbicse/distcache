@@ -147,6 +147,9 @@ var tutorials = []tutorial{
 			{Say: "BRPOP waits for a job when the queue may be empty; here it waits at most 1 second.",
 				Lines: lines("BRPOP $jobs 1"),
 				Then:  "A job was there, so it returned at once with the list name and the job."},
+			{Say: "Every job has been taken; EXISTS checks whether the queue key is still there.",
+				Lines: lines("LLEN $jobs", "EXISTS $jobs"),
+				Then:  "0 and 0: an empty list is deleted automatically, and the next LPUSH creates it again."},
 		},
 	},
 	{

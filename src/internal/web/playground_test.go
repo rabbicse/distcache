@@ -124,8 +124,17 @@ func TestPlayground_EveryTutorialRuns(t *testing.T) {
 					}
 				}
 			}
-			if pgKeyCount(t, e.s, pgPrefix(e.s.exTag, tu.ID)) == 0 && tu.ID != "pubsub" {
-				t.Error("the tutorial created no keys")
+			// Keys a tutorial touched may be gone by the end (the queue
+			// tutorial empties its lists), so check what the session tracked.
+			prefix, touched := pgPrefix(e.s.exTag, tu.ID), 0
+			for r := range e.s.pgKeys {
+				if !strings.HasPrefix(r.Key, prefix) {
+					t.Errorf("tracked key %s is outside %s", r.Key, prefix)
+				}
+				touched++
+			}
+			if touched == 0 {
+				t.Error("the tutorial touched no keys")
 			}
 			rec := e.post(t, "/playground/run-all", url.Values{"t": {tu.ID}})
 			body := rec.Body.String()
