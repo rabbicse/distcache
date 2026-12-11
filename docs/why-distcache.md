@@ -93,16 +93,16 @@ to that one shard wait, and only while it is being read.
 ### One node uses several cores
 
 Commands on different shards run at the same time, and reads on the same
-shard run at the same time too. On a 4-core Linux machine (2026-12-10,
+shard run at the same time too. On a 4-core Linux machine (2026-12-11,
 Intel Core i7-4790, server and load tool on separate cores, Redis 8.4.8 in
 its default configuration, median of three runs), DistCache served more
 operations per second than Redis:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients | `GET` / `SET` | 1.52 / 1.38 |
-| 50 clients, pipeline 16 | `GET` / `SET` | 1.45 / 1.30 |
-| 500 clients, pipeline 16 | `GET` / `SET` | 1.54 / 1.40 |
+| 50 clients | `GET` / `SET` | 1.53 / 1.53 |
+| 50 clients, pipeline 16 | `GET` / `SET` | 1.52 / 1.66 |
+| 500 clients, pipeline 16 | `GET` / `SET` | 1.55 / 1.61 |
 | 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.31 / 1.30 |
 
 Redis with I/O threads turned on is a closer match; see
@@ -155,23 +155,26 @@ lock, so DistCache gains nothing from its cores. A busy shard runs queued
 single-key writes back to back on whichever client holds the lock
 ([combining](benchmarks.md#combining-writes-on-a-busy-shard-2026-12-03)),
 which keeps the lock from sitting idle between owners, but one key's writes
-still run one at a time. From the same 2026-12-10 run:
+still run one at a time. A pipeline of the same write to one key runs as
+one batch. From the same 2026-12-11 run:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients, pipeline 16, one key | `SADD` | 1.03 |
-| 50 clients, pipeline 16, one key | `ZADD` | 1.48 |
-| 50 clients, no pipelining, one key | `ZADD` | 1.74 |
+| 50 clients, pipeline 16, one key | `SADD` | 1.23 |
+| 50 clients, pipeline 16, one key | `ZADD` | 1.47 |
+| 50 clients, no pipelining, one key | `ZADD` | 1.89 |
 
-So a hot key does not put DistCache behind on `ZADD`, but it removes the
-lead DistCache has elsewhere: `SADD` to one key is level with Redis.
+So a hot key does not put DistCache behind default Redis, though `SADD` to
+one key has one of the smallest leads.
 
 ### Redis with threaded I/O
 
-Started with `--io-threads 4`, Redis was faster than DistCache on most
-loads in the 2026-12-10 run, by up to 1.45 times (`SADD` to one key).
-DistCache stayed ahead on pipelined `ZADD`, by 1.11 times over many keys and
-1.32 times on one.
+Started with `--io-threads 4`, Redis was faster than DistCache on 7 of 12
+loads in the 2026-12-11 run, by up to 1.17 times (`HSET`). DistCache was
+ahead on pipelined `SET` (up to 1.19 times) and `ZADD` (up to 1.29 times).
+With 10,000 clients DistCache was ahead on throughput and latency, using
+more memory
+([numbers](benchmarks.md#one-node-re-measured-2026-12-11)).
 
 ### Replicas and clusters
 

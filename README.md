@@ -156,15 +156,18 @@ The Server pages (slow log, clients, config, replication, monitor) follow the sa
 
 ## Performance
 
-Measured on 2026-12-10 against Redis 8.4.8 on a 4-core, 8-thread Intel Core
+Measured on 2026-12-11 against Redis 8.4.8 on a 4-core, 8-thread Intel Core
 i7-4790 running Ubuntu. The server and the load tool were pinned to separate
 cores (two physical cores each). Every number is the median of three runs.
 
-<p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads, and below Redis with 4 I/O threads on five of them" width="900"></p>
+<p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads. Against Redis with 4 I/O threads it is above on pipelined SET and one-key ZADD, and below on the other four" width="900"></p>
 
-- **Against Redis as it ships**, DistCache is 1.3 to 1.7 times faster,
-  except when every client writes the same set, where the two are level.
-- **Against Redis with `--io-threads 4`**, Redis is faster on most loads.
+- **Against Redis as it ships**, DistCache is 1.2 to 1.9 times faster on
+  every load.
+- **Against Redis with `--io-threads 4`**, it depends on the load: DistCache
+  is ahead on 5 of 12 and Redis on 7.
+- **With 10,000 clients**, DistCache has the highest throughput and the
+  lowest latency of the three, and uses the most memory.
 - **One slow command** does not stall DistCache's other clients.
 
 ### One node
@@ -173,22 +176,37 @@ Thousands of operations per second.
 
 | Load | Command | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---|---:|---:|---:|
-| 50 clients | `GET` | 235 | 155 | **261** |
-| 50 clients | `SET` | 203 | 146 | **247** |
-| 50 clients, pipeline 16 | `GET` | 1,476 | 1,019 | **1,668** |
-| 50 clients, pipeline 16 | `SET` | 1,156 | 886 | **1,256** |
-| 500 clients, pipeline 16 | `GET` | 1,474 | 956 | **1,523** |
-| 500 clients, pipeline 16 | `SET` | 1,155 | 827 | **1,164** |
-| Many keys, pipeline 16 | `HSET` | 1,013 | 794 | **1,193** |
-| Many keys, pipeline 16 | `SADD` | **936** | 713 | 933 |
-| Many keys, pipeline 16 | `ZADD` | **727** | 558 | 654 |
-| One key, pipeline 16 | `SADD` | 842 | 815 | **1,218** |
-| One key, pipeline 16 | `ZADD` | **409** | 276 | 309 |
-| One key, no pipelining | `ZADD` | 200 | 115 | **226** |
+| 50 clients | `GET` | 237 | 155 | **259** |
+| 50 clients | `SET` | 223 | 146 | **259** |
+| 50 clients, pipeline 16 | `GET` | 1,572 | 1,036 | **1,642** |
+| 50 clients, pipeline 16 | `SET` | **1,466** | 881 | 1,235 |
+| 500 clients, pipeline 16 | `GET` | 1,493 | 964 | **1,516** |
+| 500 clients, pipeline 16 | `SET` | **1,291** | 800 | 1,149 |
+| Many keys, pipeline 16 | `HSET` | 1,013 | 798 | **1,185** |
+| Many keys, pipeline 16 | `SADD` | **948** | 711 | 925 |
+| Many keys, pipeline 16 | `ZADD` | **741** | 554 | 672 |
+| One key, pipeline 16 | `SADD` | 993 | 807 | **1,150** |
+| One key, pipeline 16 | `ZADD` | **397** | 270 | 307 |
+| One key, no pipelining | `ZADD` | 208 | 110 | **224** |
 
 With the append-only file on (`appendfsync everysec`), DistCache is 1.2 to
-1.6 times faster than Redis in its default configuration, and level on
-`SADD` to one key. I/O threads were not measured with persistence.
+1.8 times faster than default Redis. Against 4 I/O threads it is 1.3 to 1.5
+times faster on pipelined writes spread over many keys, and slower on writes
+without pipelining (down to 0.71 times on `SET`).
+
+### 10,000 clients
+
+| | DistCache | Redis, default | Redis, 4 I/O threads |
+|---|---:|---:|---:|
+| `GET`, thousands per second | **178** | 87 | 173 |
+| `SET`, thousands per second | **170** | 86 | 165 |
+| `GET`, pipeline 16 | **1,395** | 820 | 1,220 |
+| `SET`, pipeline 16 | **1,274** | 717 | 871 |
+| `GET` p99 latency | **82 ms** | 164 ms | 124 ms |
+| `SET` p99 latency | **82 ms** | 161 ms | 123 ms |
+| `GET` p99, pipeline 16 | **149 ms** | 330 ms | 162 ms |
+| `SET` p99, pipeline 16 | **165 ms** | 372 ms | 204 ms |
+| Peak server memory | 498 MB | **110 MB** | 184 MB |
 
 ### One slow command
 
@@ -205,7 +223,7 @@ some of them wait for the shards the slow command is reading.
 
 ### Replicas and clusters
 
-Redis is ahead in most of these, so check them if you plan to run more than
+These were measured on 2026-12-10, on an earlier build. Redis is ahead in most of these, so check them if you plan to run more than
 one node.
 
 | Pipelined `SET` on the master, thousands per second | DistCache | Redis 8.4.8 |
@@ -229,7 +247,7 @@ All nodes in that table share the same cores.
   did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
   did 0.80 million.
 
-[docs/benchmarks.md](docs/benchmarks.md#everything-re-measured-2026-12-10)
+[docs/benchmarks.md](docs/benchmarks.md#one-node-re-measured-2026-12-11)
 has every number and the method. To measure on your own machine:
 
 ```sh

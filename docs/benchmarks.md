@@ -5,13 +5,17 @@ Measured against Redis 8.4.8. The raw result files are in
 
 ## The short answer
 
-As of 2026-12-10, on a Linux server with the load tool on separate cores
-([details](#everything-re-measured-2026-12-10)):
+As of 2026-12-11, on a Linux server with the load tool on separate cores
+([one node](#one-node-re-measured-2026-12-11); replicas, clusters and slow
+commands are from [2026-12-10](#everything-re-measured-2026-12-10)):
 
-- **One node, against Redis in its default configuration:** DistCache is 1.3
-  to 1.7 times faster, and level on `SADD` when every client writes one set.
-- **Against Redis with `--io-threads 4`:** Redis is faster on most loads.
-  DistCache is ahead on pipelined `ZADD`.
+- **One node, against Redis in its default configuration:** DistCache is 1.2
+  to 1.9 times faster on every load.
+- **Against Redis with `--io-threads 4`:** DistCache is ahead on 5 of 12
+  loads and Redis on 7. With the append-only file on, DistCache is ahead on
+  most pipelined writes and behind on writes without pipelining.
+- **With 10,000 clients:** DistCache has the highest throughput and lowest
+  p99 latency, and uses 2.7 times the memory of Redis with I/O threads.
 - **With replicas:** Redis is ahead once there are two or more, because a
   DistCache replica applies writes more slowly. Redis also serves more reads
   across replicas.
@@ -912,6 +916,70 @@ three runs.
 DistCache's `SET` throughput falls to about a seventh while the loop runs,
 with a low median: most writes are unaffected and the ones aimed at the
 shards being read wait.
+
+## One node re-measured (2026-12-11)
+
+DistCache c285d5b, with the changes since 2026-12-10 aimed at the I/O-threads
+gap: `SET` overwrites in place, less frequent garbage collection on a small
+heap, a profile-guided build, and a pipeline of writes to one key running as
+one batch. Same machine and method as the section above. Raw output:
+[2026-12-11-linux-i7-4790.md](../bench/results/2026-12-11-linux-i7-4790.md).
+
+### Persistence off
+
+Thousands of operations per second.
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache | DistCache ÷ I/O threads |
+|---|---|---:|---:|---:|---:|
+| P1, 50 clients | `GET` | 155 | 259 | 237 | 0.92 |
+| P1, 50 clients | `SET` | 146 | 259 | 223 | 0.86 |
+| P16, 50 clients | `GET` | 1,036 | 1,642 | 1,572 | 0.96 |
+| P16, 50 clients | `SET` | 881 | 1,235 | 1,466 | 1.19 |
+| P16, 500 clients | `GET` | 964 | 1,516 | 1,493 | 0.98 |
+| P16, 500 clients | `SET` | 800 | 1,149 | 1,291 | 1.12 |
+| P16, many keys | `HSET` | 798 | 1,185 | 1,013 | 0.85 |
+| P16, many keys | `SADD` | 711 | 925 | 948 | 1.02 |
+| P16, many keys | `ZADD` | 554 | 672 | 741 | 1.10 |
+| P16, one key | `SADD` | 807 | 1,150 | 993 | 0.86 |
+| P16, one key | `ZADD` | 270 | 307 | 397 | 1.29 |
+| P1, one key | `ZADD` | 110 | 224 | 208 | 0.93 |
+
+### Append-only file on (`appendfsync everysec`)
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache | DistCache ÷ I/O threads |
+|---|---|---:|---:|---:|---:|
+| P1, 50 clients | `GET` | 152 | 249 | 226 | 0.91 |
+| P1, 50 clients | `SET` | 133 | 234 | 166 | 0.71 |
+| P16, 50 clients | `GET` | 1,041 | 1,622 | 1,527 | 0.94 |
+| P16, 50 clients | `SET` | 628 | 753 | 1,112 | 1.48 |
+| P16, 500 clients | `GET` | 941 | 1,489 | 1,490 | 1.00 |
+| P16, 500 clients | `SET` | 596 | 723 | 1,093 | 1.51 |
+| P16, many keys | `HSET` | 569 | 662 | 833 | 1.26 |
+| P16, many keys | `SADD` | 529 | 625 | 794 | 1.27 |
+| P16, many keys | `ZADD` | 425 | 464 | 642 | 1.38 |
+| P16, one key | `SADD` | 690 | 920 | 818 | 0.89 |
+| P16, one key | `ZADD` | 228 | 252 | 358 | 1.42 |
+| P1, one key | `ZADD` | 102 | 197 | 173 | 0.88 |
+
+### 10,000 clients
+
+`CONNS=10000 scripts/bench-compare.sh`. Throughput is in thousands per
+second; latency is the p99 of a request, or of a whole batch when pipelined.
+
+| | Redis, default | Redis, `--io-threads 4` | DistCache |
+|---|---:|---:|---:|
+| `GET` | 87 | 173 | 178 |
+| `SET` | 86 | 165 | 170 |
+| `GET`, pipeline 16 | 820 | 1,220 | 1,395 |
+| `SET`, pipeline 16 | 717 | 871 | 1,274 |
+| `GET` p99, ms | 164 | 124 | 82 |
+| `SET` p99, ms | 161 | 123 | 82 |
+| `GET` p99, pipeline 16, ms | 330 | 162 | 149 |
+| `SET` p99, pipeline 16, ms | 372 | 204 | 165 |
+| Peak server memory, MB | 110 | 184 | 498 |
+
+DistCache runs a goroutine with its own buffers for each connection, which is
+the likely reason for the memory; it has not been profiled yet.
 
 ## Limits of these numbers
 

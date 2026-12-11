@@ -25,9 +25,10 @@ The newest code (a8ff74b, now on master) has not been through this benchmark yet
 
 ## 0. Finish the paused work
 
-- [ ] Re-run the review of the batching fixes (`git diff 7d4efd1 a8ff74b`). It was stopped before reporting. Full race and e2e tests already pass on a8ff74b.
-- [ ] Run the final benchmark, with and without AOF.
-- [ ] Update README, chart and `docs/benchmarks.md` with the measured numbers.
+- [x] Re-run the review of the batching fixes. All three issues fixed, no serious new ones (2026-12-11).
+- [x] Minor from that review: add `s.failoverPaused.Load()` to `batchAdmits`, so a running batch stops when `FAILOVER` starts.
+- [x] Run the final benchmark, with and without AOF, and with 10,000 clients (results: `bench/results/2026-12-11-linux-i7-4790.md`).
+- [x] Update README, chart and `docs/benchmarks.md` with the measured numbers.
 - [x] Merge `perf/hot-key-batch-tune` into master and push (a8ff74b, 2026-12-11).
 
 ## 1. Measure every operation (do this before more tuning)
@@ -37,7 +38,7 @@ Only `GET`, `SET`, `SADD`, `HSET` and `ZADD` have been compared with I/O threads
 - [ ] Add `ping`, `incr`, `lpush`, `rpush`, `lpop`, `rpop` to `scripts/bench-compare.sh` (`distcache-bench` already has them).
 - [ ] Add generators for `hget`, `hgetall`, `lrange`, `spop`, `sismember`, `zrange`, `zrank`, `mget`, `mset`, `del`, `exists`, `expire`, `xadd`, `eval`.
 - [ ] Add value sizes of 1 KB and 16 KB for `GET`/`SET`.
-- [ ] Add loads with AOF on and with 5,000 connections, both against I/O threads.
+- [x] Add loads with AOF on and with 10,000 connections, both against I/O threads.
 - [ ] Cross-check a few rows with `redis-benchmark`, so the result does not depend on our own load tool.
 - [ ] Publish one ratio table. Every row under 0.95x becomes a task below.
 
@@ -81,6 +82,13 @@ These also help every other pipelined command.
 
 - [ ] Two or more replicas: profile the master's fan-out.
 - [ ] Redis Cluster with 3 or 5 masters beats one DistCache node. This needs clustering, which is a feature and not a tuning task.
+
+## 7. Memory with many connections
+
+At 10,000 clients DistCache peaks at 498 MB, Redis with I/O threads at 184 MB.
+
+- [ ] Heap-profile an idle and a busy 10,000-connection server.
+- [ ] Shrink per-connection buffers or release them while idle; check goroutine stack sizes and the heap floor.
 
 ## Rules for every change
 
