@@ -375,6 +375,68 @@ func TestProtobuf_AuthThrottle(t *testing.T) {
 	}
 }
 
+// While an AUTH is paced the server reads ahead to notice a disconnect. What
+// it reads must not be judged by the limits of a client that has yet to
+// authenticate: it runs after the AUTH, as over RESP.
+func TestProtobuf_PipelineBehindPacedAuth(t *testing.T) {
+	mset := []string{"MSET"}
+	for i := range 6 {
+		mset = append(mset, "k"+strconv.Itoa(i), "v")
+	}
+	for name, next := range map[string][]string{
+		"large argument": {"SET", "k", strings.Repeat("v", 20_000)},
+		"many arguments": mset,
+		"large request":  {"SET", "k", strings.Repeat("v", 500_000)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, addr := startProtobuf(t, func(c *config.Config) { c.SetRequirePass("secret", config.SourceConfigFile) })
+			bad := dialPB(t, addr)
+			for range 15 {
+				bad.do("AUTH", "wrong")
+			}
+			c := dialPB(t, addr)
+			req := pbwire.AppendRequestStrings(pbwire.AppendRequestStrings(nil, "AUTH", "secret"), next...)
+			start := time.Now()
+			if _, err := c.conn.Write(req); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := c.next(), c.next(); a != "+OK" || b != "+OK" {
+				t.Fatalf("got %s and %s, want +OK +OK", a, b)
+			}
+			if d := time.Since(start); d < 20*time.Millisecond {
+				t.Fatalf("answered after %v: the AUTH was not paced, so this tested nothing", d)
+			}
+		})
+	}
+}
+
+// A bad request behind a blocking command is answered when its turn comes, as
+// over RESP, not the moment it is read ahead.
+func TestProtobuf_BadRequestBehindBlockingCommand(t *testing.T) {
+	_, respAddr, addr := startProtobuf(t, nil)
+	r := testutil.MustDial(t, respAddr)
+	c := dialPB(t, addr)
+	req := append(pbwire.AppendRequestStrings(nil, "BLPOP", "q", "0"), 2, 0x10, 1)
+	if _, err := c.conn.Write(req); err != nil {
+		t.Fatal(err)
+	}
+	waitInfo(t, r, "clients", "blocked_clients:1")
+	time.Sleep(100 * time.Millisecond)
+	if got := r.DoS("INFO", "clients"); !strings.Contains(got, "blocked_clients:1") {
+		t.Fatal("the client was dropped while still blocked")
+	}
+	r.DoS("RPUSH", "q", "x")
+	if got := c.next(); got != `*["q", "x"]` {
+		t.Fatalf("got %s, want the popped element", got)
+	}
+	if got := c.next(); got != "-ERR Protocol error: invalid protobuf request" {
+		t.Fatalf("got %s, want the protocol error", got)
+	}
+	if !c.closed() {
+		t.Fatal("left open")
+	}
+}
+
 func TestProtobuf_OutputBufferLimit(t *testing.T) {
 	_, respAddr, addr := startProtobuf(t, nil)
 	r := testutil.MustDial(t, respAddr)

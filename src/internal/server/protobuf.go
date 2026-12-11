@@ -6,14 +6,14 @@ package server
 import (
 	"fmt"
 	"net"
-	"sync/atomic"
 
 	"github.com/rabbicse/distcache/src/internal/pbwire"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
-// Everything is translated at the connection: a protoConn reads like a RESP
-// client and takes RESP replies. A protobuf client is therefore an ordinary
+// Everything is translated at the edge of the connection: requests become RESP
+// before the client's reader sees them, and the RESP replies become protobuf
+// on their way to the socket. A protobuf client is therefore an ordinary
 // Client, accepted by the same loop and served by the same code, so
 // authentication, ACLs, protected mode, maxclients, the limits and the rest
 // apply to it without a second copy, and the RESP port pays nothing.
@@ -56,50 +56,44 @@ func (l protoListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	p := &protoConn{Conn: conn, s: l.s}
-	p.requests = pbwire.NewRequestReader(readerFunc(p.readWire), p.limits)
 	p.replies = pbwire.NewReplyWriter(writerFunc(p.writeWire), p.overLimit)
 	return p, nil
 }
 
-// protoConn is a protobuf connection seen as a RESP one: Read returns the
-// client's requests as RESP and Write takes RESP and sends protobuf.
-// Addresses, deadlines and Close are those of the socket.
+// protoConn is a connection of the protobuf port. Write takes RESP and sends
+// protobuf. Read is the socket's: requests are translated above it, between
+// the client's socket source and its RESP reader (see bind). Addresses,
+// deadlines and Close are those of the socket.
 //
-// Read is used by one goroutine at a time, like the client's reader, and
-// Write only under the client's write mutex.
+// Write is used only under the client's write mutex.
 type protoConn struct {
 	net.Conn
-	s        *Server
-	requests *pbwire.RequestReader
-	replies  *pbwire.ReplyWriter
+	s       *Server
+	replies *pbwire.ReplyWriter
 	// client is set by bind. It is nil while the connection is only being
 	// turned away.
 	client *Client
-	// translated absorbs the client's own byte counts, which are of RESP;
-	// INFO reports the bytes on the wire, counted here.
-	translated atomic.Int64
 }
 
-// bind ties the connection to the client created for it. It is called before
-// the client is served.
+// bind ties the connection to the client created for it and makes the
+// client's RESP reader read translated requests. It is called before the
+// client is served.
+//
+// The translator sits above the client's socket source, not below it, because
+// the server reads ahead on that source while a command blocks or an AUTH is
+// paced. What is read ahead stays protobuf, and is decoded and held to the
+// limits only when its turn comes, with the client authenticated or not as it
+// then is.
 func (p *protoConn) bind(c *Client) {
 	p.client = c
-	c.in.n = &p.translated
+	maxBulk := c.reader.MaxBulkLen
+	c.reader = resp.NewReader(pbwire.NewRequestReader(c.in, p.limits), clientReadBuffer)
+	c.reader.MaxBulkLen = maxBulk
 	c.writer.Out = p
 }
 
-// Read implements net.Conn.
-func (p *protoConn) Read(b []byte) (int, error) { return p.requests.Read(b) }
-
 // Write implements net.Conn.
 func (p *protoConn) Write(b []byte) (int, error) { return p.replies.Write(b) }
-
-// readWire reads protobuf from the socket.
-func (p *protoConn) readWire(b []byte) (int, error) {
-	n, err := p.Conn.Read(b)
-	p.s.stats.netInput.Add(int64(n))
-	return n, err
-}
 
 // writeWire writes protobuf to the socket. A large write counts as the
 // client's output while it blocks, as a RESP reply does (see Client.Writing).
@@ -136,12 +130,6 @@ func (c *Client) viaProtobuf() bool {
 	_, ok := c.conn.(*protoConn)
 	return ok
 }
-
-// readerFunc is a function used as an io.Reader.
-type readerFunc func([]byte) (int, error)
-
-// Read calls f.
-func (f readerFunc) Read(b []byte) (int, error) { return f(b) }
 
 // writerFunc is a function used as an io.Writer.
 type writerFunc func([]byte) (int, error)
