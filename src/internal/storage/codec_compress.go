@@ -29,7 +29,7 @@ const (
 // NewCompressedEncoder is NewEncoder for a compressed snapshot. Any server
 // that knows the format loads it, whatever its own settings.
 func NewCompressedEncoder(w io.Writer) *Encoder {
-	e := &Encoder{crc: crc64.New(crcTable), db: -1, blocks: &blockWriter{w: w}}
+	e := &Encoder{crc: crc64.New(crcTable), db: -1, blocks: &blockWriter{w: w}, keepCompressed: true}
 	hdr := append([]byte(snapMagic), snapVersionCompressed)
 	// The header goes out uncompressed, and is checksummed like version 1's.
 	_, e.err = w.Write(hdr)

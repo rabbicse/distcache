@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/rabbicse/distcache/src/internal/compress"
 	"github.com/rabbicse/distcache/src/internal/ds"
 )
 
@@ -33,6 +34,20 @@ import (
 // The blocks, joined after decompression, are { record } 0xFF. In both
 // versions the checksum covers the header and the uncompressed record stream,
 // and a reader consumes nothing past it. DUMP payloads are never compressed.
+//
+// A string stored compressed (value compression, compressed.go) has its own
+// type byte in snapshots, the AOF preamble and full syncs:
+//
+//	type 6 value := algo:u8 origLen:uvarint data:bytes
+//
+// algo is a compress.Algorithm (1 LZ4 block, 2 raw DEFLATE). Files without
+// such values are byte for byte what older versions wrote, and every older
+// file loads; a server that predates value compression refuses a file that
+// holds a compressed value (an invalid value of unknown type 6). DUMP never
+// writes type 6: it emits the original bytes as type 0, so its payload
+// restores on any server, with or without compression. The decoder accepts
+// type 6 in a payload too, checking that it decodes to exactly origLen
+// bytes.
 //
 // A module data type (module.go) has the type byte of its registered Tag,
 // and its value is one bytes field holding the type's WriteEncoded output.
@@ -55,6 +70,9 @@ const (
 	tZSet   = 3
 	tHash   = 4
 	tStream = 5
+	// tCompressedString is a string stored compressed. DUMP payloads never
+	// carry it (see keepCompressed).
+	tCompressedString = 6
 )
 
 var crcTable = crc64.MakeTable(crc64.ECMA)
@@ -70,11 +88,15 @@ type Encoder struct {
 	// blocks compresses what w flushes, for a version 2 snapshot; nil
 	// otherwise.
 	blocks *blockWriter
+	// keepCompressed writes compressed strings as they are stored (type 6).
+	// Snapshot encoders set it; DUMP payloads and digests leave it off and
+	// get the original bytes, which any server reads.
+	keepCompressed bool
 }
 
 // NewEncoder writes the header of an uncompressed snapshot to w.
 func NewEncoder(w io.Writer) *Encoder {
-	e := &Encoder{crc: crc64.New(crcTable), db: -1}
+	e := &Encoder{crc: crc64.New(crcTable), db: -1, keepCompressed: true}
 	e.w = bufio.NewWriterSize(w, 64*1024)
 	e.raw([]byte(snapMagic))
 	e.raw([]byte{snapVersion})
@@ -128,9 +150,23 @@ func (e *Encoder) WriteEntry(db int, key string, ent *Entry) {
 
 func writeValue(e *Encoder, key string, v any, withKey bool) {
 	t := typeCode(v)
+	z, compressed := v.(*Compressed)
+	if compressed && e.keepCompressed {
+		t = tCompressedString
+	}
 	e.byte1(t)
 	if withKey {
 		e.str(key)
+	}
+	if compressed {
+		if e.keepCompressed {
+			e.byte1(byte(z.Algo))
+			e.uvarint(uint64(z.Len))
+			e.bytes(z.Data)
+		} else {
+			e.bytes(z.Bytes())
+		}
+		return
 	}
 	switch x := v.(type) {
 	case []byte:
@@ -647,6 +683,8 @@ func readValue(br *byteReader, t byte) any {
 	switch t {
 	case tString:
 		return br.bytes()
+	case tCompressedString:
+		return readCompressed(br)
 	case tList:
 		l := ds.NewList()
 		n := br.uvarint()
@@ -716,6 +754,26 @@ func readValue(br *byteReader, t byte) any {
 		br.err = ErrInvalidValue
 	}
 	return nil
+}
+
+// readCompressed decodes a compressed string and checks that it decompresses
+// to its declared length, so a corrupt or forged value is refused at load
+// rather than when it is read. The declared length must be one the
+// compressed bytes could produce, which bounds the check's allocation by the
+// input actually read.
+func readCompressed(br *byteReader) any {
+	alg := compress.Algorithm(br.byte1())
+	n := br.uvarint()
+	data := br.bytes()
+	if br.err != nil {
+		return nil
+	}
+	if !alg.Valid() || n > math.MaxInt32 || !compress.PlausibleLen(len(data), int(n)) ||
+		compress.Check(alg, data, int(n)) != nil {
+		br.err = ErrInvalidValue
+		return nil
+	}
+	return &Compressed{Data: data, Len: int(n), Algo: alg}
 }
 
 // readStream decodes a stream. Groups, consumers and PEL entries are first
