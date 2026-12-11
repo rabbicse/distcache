@@ -3,6 +3,7 @@ package resp
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +54,54 @@ func TestNextRepeat(t *testing.T) {
 				t.Fatalf("args = %q", next)
 			}
 		})
+	}
+}
+
+// What NextRepeat returns must be what ReadCommand would have.
+func TestNextRepeatArguments(t *testing.T) {
+	for _, extra := range [][]string{
+		nil,
+		{""},
+		{"a", "bb", "123456789", "1234567890"},
+		{strings.Repeat("x", 5000), "y"},
+		{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"},
+	} {
+		want := append([]string{"RPUSH", "key"}, extra...)
+		in := AppendCommandStrings(AppendCommandStrings(nil, "RPUSH", "key"), want...)
+		r := NewReader(bytes.NewReader(in), 16<<10)
+		first, err := r.ReadCommand()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := r.NextRepeat(first[0], first[1], -2)
+		if !ok || len(got) != len(want) {
+			t.Fatalf("NextRepeat = %d arguments, %v; want %d", len(got), ok, len(want))
+		}
+		for i := range want {
+			if string(got[i]) != want[i] {
+				t.Errorf("argument %d = %q, want %q", i, got[i], want[i])
+			}
+		}
+		if r.Buffered() != 0 || r.Consumed() != int64(len(in)) {
+			t.Errorf("buffered %d, consumed %d of %d", r.Buffered(), r.Consumed(), len(in))
+		}
+	}
+}
+
+func TestLineInt(t *testing.T) {
+	for in, want := range map[string]struct {
+		n    int64
+		next int
+		ok   bool
+	}{
+		"0\r\n": {0, 3, true}, "9\r\nx": {9, 3, true}, "10\r\n": {10, 4, true},
+		"7\n": {7, 2, true}, "-1\r\n": {-1, 4, true},
+		"a\r\n": {0, 3, false}, ":\r\n": {0, 3, false}, "/\r\n": {0, 3, false},
+		"\r\n": {0, 2, false}, "5\r": {0, 0, false}, "5": {0, 0, false}, "": {0, 0, false},
+	} {
+		n, next, ok := lineInt([]byte(in), 0)
+		if ok != want.ok || next != want.next || (ok && n != want.n) {
+			t.Errorf("lineInt(%q) = %d, %d, %v; want %+v", in, n, next, ok, want)
+		}
 	}
 }

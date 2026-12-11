@@ -159,7 +159,13 @@ func (r *Reader) readBuffered() (args [][]byte, ok bool) {
 	if !ok || n <= 0 || n > r.MaxMultiBulk || (r.Unauthenticated && n > unauthMultiBulk) || n > int64(len(buf)-pos)/6 {
 		return nil, false
 	}
-	args = make([][]byte, 0, min(n, maxElemPrealloc))
+	return r.finishBuffered(buf, make([][]byte, 0, min(n, maxElemPrealloc)), pos, n)
+}
+
+// finishBuffered parses the last n arguments of a request from buf, the
+// buffered bytes, starting at pos, appends them to args, which holds the ones
+// before, and consumes the request. On failure it consumes nothing.
+func (r *Reader) finishBuffered(buf []byte, args [][]byte, pos int, n int64) ([][]byte, bool) {
 	for range n {
 		if pos >= len(buf) || buf[pos] != '$' {
 			return args, false
@@ -215,6 +221,12 @@ func shareArgs(args [][]byte) {
 func lineInt(buf []byte, start int) (n int64, next int, ok bool) {
 	if start > len(buf) {
 		return 0, 0, false
+	}
+	// Most lines of a request are a single digit.
+	if start+3 <= len(buf) && buf[start+1] == '\r' && buf[start+2] == '\n' {
+		if d := buf[start] - '0'; d <= 9 {
+			return int64(d), start + 3, true
+		}
 	}
 	i := bytes.IndexByte(buf[start:], '\n')
 	if i < 0 {
