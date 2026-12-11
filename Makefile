@@ -101,4 +101,5 @@ fuzz:
 	go test -run '^$$' -fuzz '^FuzzReadCommand$$' -fuzztime $(FUZZTIME) ./src/internal/resp
 	go test -run '^$$' -fuzz '^FuzzReadCommand_BufferedMatchesStreamed$$' -fuzztime $(FUZZTIME) ./src/internal/resp
 	go test -run '^$$' -fuzz '^FuzzRequestReader$$' -fuzztime $(FUZZTIME) ./src/internal/pbwire
+	go test -run '^$$' -fuzz '^FuzzAppendOp$$' -fuzztime $(FUZZTIME) ./src/internal/pbwire
 	go test -run '^$$' -fuzz '^FuzzReadReply$$' -fuzztime $(FUZZTIME) ./src/internal/pbwire
