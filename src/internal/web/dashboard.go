@@ -1,7 +1,8 @@
 // This file implements the dashboard: a once-per-second statistics sampler
 // with a bounded history ring, the view model behind the live tiles,
 // sparklines and shard heatmap, the SSE stream that pushes the rendered tiles
-// to the browser, and the maxmemory/policy control.
+// to the browser, and the maxmemory/policy control. In cluster mode the page
+// also carries a cluster tile, built in server_cluster.go.
 
 package web
 
@@ -485,6 +486,7 @@ func (c *Console) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		p.setSession(s)
 		mv := c.memoryControl(s)
 		p.Memory = &mv
+		p.Cluster = c.dashboardClusterTile(s)
 	}
 	p.Tiles = c.currentTiles()
 	c.render(w, http.StatusOK, "layout.html", p)

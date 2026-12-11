@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/cluster"
 	"github.com/rabbicse/distcache/src/internal/lua"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -38,6 +39,11 @@ type scriptRun struct {
 	// rollback is set for a YES-mode debugging run: its writes are undone
 	// when the session ends, so SCRIPT KILL may stop it after a write.
 	rollback atomic.Bool
+	// slot is the cluster slot the script's keys are in, -1 until known;
+	// crossSlot is the allow-cross-slot-keys flag, which lifts the one-slot
+	// rule (clusterScriptCheck).
+	slot      int
+	crossSlot bool
 }
 
 type luaFunction struct {
@@ -90,9 +96,11 @@ type luaVM struct {
 	sc       *Client
 	run      *scriptRun
 	readOnly bool
-	resp     int
-	sha      string
-	loading  *luaLibrary
+	// crossSlot is the next run's allow-cross-slot-keys (or no shebang line).
+	crossSlot bool
+	resp      int
+	sha       string
+	loading   *luaLibrary
 	// ldb is the debugging session of this run, nil for ordinary runs.
 	ldb *ldbSession
 	// reply captures what a command run by redis.call replies, and replyIn
@@ -652,6 +660,11 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 			return fail(errOOM)
 		}
 	}
+	if s.cluster != nil {
+		if msg := s.clusterScriptCheck(vm, cmd, args); msg != "" {
+			return fail(msg)
+		}
+	}
 	w := vm.replyWriter()
 	if !vm.sc.monitorHidden.Load() {
 		s.feedMonitorsRaw(vm.sc.db, "", redactArgs(cmd, args), true)
@@ -711,7 +724,7 @@ func (e *scriptEngine) putVM(vm *luaVM) {
 }
 
 func (e *scriptEngine) startRun(isWrite bool) *scriptRun {
-	run := &scriptRun{start: time.Now(), isWrite: isWrite}
+	run := &scriptRun{start: time.Now(), isWrite: isWrite, slot: -1}
 	e.runMu.Lock()
 	e.running[run] = struct{}{}
 	e.runMu.Unlock()
@@ -818,6 +831,11 @@ func (c *Ctx) scriptSelect(n int) {
 func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Value, sha string, readOnly bool) {
 	run := e.startRun(!readOnly)
 	defer e.endRun(run)
+	run.crossSlot = vm.crossSlot
+	if c.server.cluster != nil && len(c.keys) > 0 {
+		// Routing put the declared keys in one slot.
+		run.slot = int(cluster.Slot(c.keys[0]))
+	}
 	vm.ctx = c
 	vm.sc = e.scriptClient(c)
 	vm.run = run
@@ -913,12 +931,17 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 			sha = sha1hex(body)
 		}
 	}
+	flags, code, err := parseShebang(body)
+	if err != nil {
+		c.Err(err.Error())
+		return
+	}
 	vm := e.getVM()
 	defer e.putVM(vm)
 	var fn *lua.Closure
 	if dbg != nil {
 		// A debug chunk carries line hooks, so it is never cached.
-		cl, err := vm.L.CompileDebug(body, "user_script")
+		cl, err := vm.L.CompileDebug(code, "user_script")
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
@@ -929,7 +952,7 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		vm.L.LineHook = dbg.onLine
 		defer func() { vm.L.LineHook = nil }()
 	} else if fn = vm.compiled[sha]; fn == nil {
-		cl, err := vm.L.Compile(body, "user_script")
+		cl, err := vm.L.Compile(code, "user_script")
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
@@ -943,23 +966,25 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		e.shas[body] = sha
 	}
 	e.mu.Unlock()
-	if !readOnly && hasShebangNoWrites(body) {
+	if !scriptPrepare(c, flags, readOnly) {
+		return
+	}
+	if flags&scriptNoWrites != 0 {
 		readOnly = true
 	}
+	// A script without a shebang line may use keys of several slots, as in
+	// Redis.
+	vm.crossSlot = flags&(scriptCrossSlot|scriptCompat) != 0
 	vm.L.Globals.RawSet("KEYS", argTable(c.Args[3:3+numkeys]))
 	vm.L.Globals.RawSet("ARGV", argTable(c.Args[3+numkeys:]))
 	e.runScript(c, vm, fn, nil, sha, readOnly)
 }
 
-var shebangRe = regexp.MustCompile(`^#!lua(.*)`)
-
+// hasShebangNoWrites reports whether body has a valid shebang line with the
+// no-writes flag.
 func hasShebangNoWrites(body string) bool {
-	if !strings.HasPrefix(body, "#!") {
-		return false
-	}
-	line, _, _ := strings.Cut(body, "\n")
-	m := shebangRe.FindStringSubmatch(line)
-	return m != nil && strings.Contains(m[1], "no-writes")
+	flags, _, err := parseShebang(body)
+	return err == nil && flags&scriptNoWrites != 0
 }
 
 func cmdEval(c *Ctx)      { evalGeneric(c, false, false) }
@@ -1029,8 +1054,13 @@ func cmdScript(c *Ctx) {
 			return
 		}
 		body := c.Arg(2)
+		_, code, err := parseShebang(body)
+		if err != nil {
+			c.Err(err.Error())
+			return
+		}
 		vm := e.getVM()
-		_, err := vm.L.Compile(body, "user_script")
+		_, err = vm.L.Compile(code, "user_script")
 		e.putVM(vm)
 		if err != nil {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
@@ -1303,8 +1333,8 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 		c.Err("ERR Function not found")
 		return
 	}
-	if readOnly && !f.noWrite {
-		c.Err("ERR Can not execute a script with write flag using *_ro command.")
+	flags := functionFlags(f)
+	if !scriptPrepare(c, flags, readOnly) {
 		return
 	}
 	vm := e.getVM()
@@ -1314,6 +1344,7 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 		c.Err(err.Error())
 		return
 	}
+	vm.crossSlot = flags&scriptCrossSlot != 0
 	keys := argTable(c.Args[3 : 3+numkeys])
 	argv := argTable(c.Args[3+numkeys:])
 	e.runScript(c, vm, fn, []lua.Value{keys, argv}, "fcall:"+f.name, readOnly || f.noWrite)

@@ -106,16 +106,23 @@ func startProcEnv(t *testing.T, dir string, env []string, password string, args 
 	return launchProc(t, dir, "", env, password, true, args...)
 }
 
-// launchProc starts the server binary on a free port and waits up to 10 s for
+// launchProc starts the server binary on a free port (or the one a --port in
+// args names) and waits up to 10 s for
 // it to be ready: PONG, or also NOAUTH when readyOnNoAuth is set.
 func launchProc(t *testing.T, dir, conf string, env []string, password string, readyOnNoAuth bool, args ...string) *proc {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var port int
+	if i := slices.Index(args, "--port"); i >= 0 && i+1 < len(args) {
+		// The caller's --port comes after ours and wins; connect to it.
+		port, _ = strconv.Atoi(args[i+1])
+	} else {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = l.Addr().(*net.TCPAddr).Port
+		_ = l.Close() // free the port for the server; a tiny reuse race is acceptable in tests
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close() // free the port for the server; a tiny reuse race is acceptable in tests
 	var all []string
 	if conf != "" {
 		all = append(all, conf)

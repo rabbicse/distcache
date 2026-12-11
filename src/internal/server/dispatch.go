@@ -109,6 +109,15 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	if u := c.perms.Load(); u != nil && s.aclDenied(c, u, cmd, args, w) {
 		return
 	}
+	// Cluster routing: one nil check while cluster mode is off. The master
+	// link and AOF loading (isMaster) are never redirected.
+	if s.cluster != nil && !c.isMaster {
+		if msg := s.clusterRedirect(c, cmd, args); msg != "" {
+			s.clusterRejected(c, cmd, msg)
+			w.WriteError(msg)
+			return
+		}
+	}
 	if c.multi != nil && !cmd.Has(FlagTxControl) {
 		if cmd.Has(FlagNoMulti) {
 			w.WriteError("ERR Command not allowed inside a transaction")
@@ -144,8 +153,13 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		tracked, waited = s.enterWrite(c, cmd)
 	}
 	if waited {
-		// A failover pause ended: this node may have become a replica.
-		if rejected := s.preExecRejection(c, cmd, args); rejected != "" {
+		// A failover pause ended: this node may have become a replica, or
+		// (cluster mode) lost the slot.
+		rejected := s.preExecRejection(c, cmd, args)
+		if rejected == "" && s.cluster != nil && !c.isMaster {
+			rejected = s.clusterRoute(c, cmd, args)
+		}
+		if rejected != "" {
 			if tracked {
 				c.inflight.Store(false)
 			}

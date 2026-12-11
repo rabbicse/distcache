@@ -561,3 +561,17 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
 }
 /* Keep the Help link's hidden label inside the scrolling phone nav. */
 .topbar nav .nav-help { position: relative; }
+
+/* Server: Cluster tab. Shards reuse the data-mark palette (.t-*) via --t. */
+.cluster-bar { display: block; width: 100%; height: 36px; }
+.cluster-seg { fill: var(--t, var(--accent-a)); }
+.cluster-gap { fill: var(--surface-3); }
+.cluster-down { fill: var(--danger); }
+.cluster-move { fill: var(--warn); }
+.cluster-gap-badge { --t: var(--faint); }
+.flag-ok { --t: var(--ok); }
+.flag-myself { --t: var(--accent-a); }
+.flag-pfail { --t: var(--warn); }
+.flag-fail { --t: var(--danger); }
+.cluster-moves { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 0.88rem; }
+.cluster-nodes tbody th { text-align: left; padding: 12px 12px 6px; background: none; border-bottom: 1px solid var(--border); text-transform: none; letter-spacing: 0; }

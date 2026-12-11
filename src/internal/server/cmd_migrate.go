@@ -354,7 +354,13 @@ type migratePart struct {
 // buffer, except a large module value (streamsDump), which is only measured
 // here and encoded by sendRestores. It fails, sending nothing, when a value
 // cannot be encoded.
-func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, []migratePart, error) {
+func migrateRestores(keys []migrateKey, now int64, replace, asking bool) ([]migrateKey, []migratePart, error) {
+	restore := []byte("RESTORE")
+	if asking {
+		// In cluster mode the target is importing the slot: RESTORE-ASKING
+		// is served there without a preceding ASKING.
+		restore = []byte("RESTORE-ASKING")
+	}
 	nargs := 4
 	if replace {
 		nargs = 5
@@ -373,7 +379,7 @@ func migrateRestores(keys []migrateKey, now int64, replace bool) ([]migrateKey, 
 		keys[n] = k
 		n++
 		b = appendBulkCount(b, nargs)
-		b = appendBulk(b, []byte("RESTORE"))
+		b = appendBulk(b, restore)
 		b = appendBulk(b, k.arg)
 		b = appendBulk(b, strconv.AppendInt(nil, ttl, 10))
 		if v := k.e.Value; streamsDump(v) {
@@ -575,7 +581,7 @@ func cmdMigrate(c *Ctx) {
 		}
 		if !built {
 			var berr error
-			keys, restores, berr = migrateRestores(keys, c.NowMs(), replace)
+			keys, restores, berr = migrateRestores(keys, c.NowMs(), replace, c.server.cluster != nil)
 			if berr != nil {
 				// Nothing was sent, so the connection is still good.
 				cache.put(conn)

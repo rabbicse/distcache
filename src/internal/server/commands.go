@@ -296,9 +296,9 @@ func (s *Server) registerCommands() {
 		{"wait", 3, "noscript", 0, 0, 0, "server", cmdWait, nil},
 		{"waitaof", 4, "noscript", 0, 0, 0, "server", cmdWaitAOF, nil},
 		{"cluster", -2, "", 0, 0, 0, "server", cmdCluster, nil},
-		{"readonly", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
-		{"readwrite", 1, "fast loading stale", 0, 0, 0, "connection", cmdCluster, nil},
-		{"asking", 1, "fast", 0, 0, 0, "connection", cmdCluster, nil},
+		{"readonly", 1, "fast loading stale", 0, 0, 0, "connection", cmdReadonly, nil},
+		{"readwrite", 1, "fast loading stale", 0, 0, 0, "connection", cmdReadwrite, nil},
+		{"asking", 1, "fast", 0, 0, 0, "connection", cmdAsking, nil},
 		{"restore-asking", -4, "write denyoom asking", 1, 1, 1, "server", cmdRestore, nil},
 		{"trimslots", -5, "write", 0, 0, 0, "server", cmdTrimSlots, nil},
 	}
@@ -327,6 +327,12 @@ func (s *Server) registerCommands() {
 	}
 	for _, name := range batchableCommands {
 		s.commands[name].batch = true
+	}
+	for _, cmd := range s.commands {
+		switch cmd.Name {
+		case "spublish", "ssubscribe", "sunsubscribe":
+			cmd.shardChannels = true
+		}
 	}
 	s.buildACL(specs)
 }

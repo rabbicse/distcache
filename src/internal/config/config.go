@@ -112,6 +112,9 @@ type Config struct {
 	WebInsecure       bool          // web-insecure: allow plain HTTP beyond loopback
 	WebSessionTimeout time.Duration // web-session-timeout: idle session lifetime
 
+	// Cluster holds the cluster-* settings (cluster.go).
+	Cluster ClusterSettings
+
 	// Hot values.
 	MaxMemory atomic.Int64
 	// GCHeapFloor is the heap size below which the server collects garbage
@@ -488,7 +491,10 @@ var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threa
 	"stream-node-max-entries", "activerehashing", "dynamic-hz", "aof-rewrite-incremental-fsync",
 	"rdb-save-incremental-fsync", "jemalloc-bg-thread", "activedefrag", "crash-log-enabled",
 	"crash-memcheck-enabled", "syslog-enabled", "syslog-ident", "syslog-facility", "enable-module-command", "locale-collate", "appenddirname",
-	"cluster-enabled", "active-expire-effort",
+	"active-expire-effort", "cluster-allow-reads-when-down", "cluster-allow-pubsubshard-when-down",
+	"cluster-allow-replica-migration", "cluster-migration-barrier", "cluster-replica-validity-factor",
+	"cluster-link-sendbuf-limit", "cluster-announce-hostname", "cluster-announce-human-nodename",
+	"cluster-preferred-endpoint-type",
 	"close-on-oom", "propagation-error-behavior", "lua-replicate-commands",
 	"client-query-buffer-limit-ignored", "replica-announced", "maxmemory-clients", "maxmemory-eviction-tenacity"}
 
@@ -532,6 +538,7 @@ func (c *Config) registerParams() {
 			return nil
 		})
 	c.registerWebParams()
+	c.registerClusterParams()
 	c.strParam("dir", true, &c.Dir)
 	c.add("dbfilename", true, func(c *Config) string { return c.DBFilename },
 		func(c *Config, v string) error {
