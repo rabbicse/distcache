@@ -754,13 +754,19 @@ func TestCompression_AOFReplay(t *testing.T) {
 	expectValue(t, c, "modified", v+"x")
 
 	// After a rewrite the values come back from the snapshot preamble.
-	okCmd(t, c, "BGREWRITEAOF")
+	// Redis 8.4 answers BGREWRITEAOF with this status, not +OK.
+	if got := c.DoS("BGREWRITEAOF"); got != "+Background append only file rewriting started" {
+		t.Fatalf("BGREWRITEAOF: got %s", got)
+	}
 	waitFor(t, "AOF rewrite", func() bool {
-		v, _ := c.Do("INFO", "persistence")
-		return strings.Contains(string(v.Str), "aof_rewrite_in_progress:0") &&
-			!strings.Contains(string(v.Str), "aof_rewrite_scheduled:1")
+		v, err := c.Do("INFO", "persistence")
+		if err != nil {
+			return false
+		}
+		info := string(v.Str)
+		return strings.Contains(info, "aof_rewrite_in_progress:0\r\n") &&
+			strings.Contains(info, "aof_rewrite_scheduled:0\r\n")
 	})
-	time.Sleep(100 * time.Millisecond)
 	if err := s.Shutdown(false); err != nil {
 		t.Fatal(err)
 	}
