@@ -33,6 +33,22 @@
 #                 latency in ms and the server's peak memory in MB (for
 #                 those rows lower is better)
 #   OPS           set to 1 to run PING, INCR and the list commands instead
+#   CMDS          set to 1 to run HGET, HGETALL, LRANGE, SPOP, SISMEMBER,
+#                 ZRANGE, ZRANK, MGET, MSET, DEL, EXISTS, EXPIRE, XADD and
+#                 EVAL instead, at pipeline 1 and 16. The load tool writes
+#                 the data a test reads before timing it:
+#                   hget, sismember, zrange, zrank, lrange: one hash, set,
+#                     sorted set or list of 1000 elements (ZRANGE and LRANGE
+#                     return the first 100)
+#                   hgetall: one hash of 10 fields
+#                   mget (10 keys), exists, expire: 100000 string keys
+#                   spop, del: one set member or key per request
+#                   mset (10 keys), xadd (one stream), eval (a script that
+#                     runs INCR on one of 100000 keys): start empty
+#   SIZES         set to 1 to run GET and SET with 1 KB values (100000 keys)
+#                 and 16 KB values (10000 keys) instead, at pipeline 1 and
+#                 16; GET reads what the SET run before it wrote
+# CONNS, OPS, CMDS and SIZES each replace the default loads; set only one.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,7 +62,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,37p' "$0" >&2
+  sed -n '2,51p' "$0" >&2
   exit 1
 fi
 
@@ -122,6 +138,28 @@ for rep in $(seq 1 "$REPS"); do
       kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
       continue
     fi
+    if [ -n "${CMDS:-}" ]; then
+      # Two groups per pipeline depth: the second has the commands that do
+      # more work each, so it gets fewer requests.
+      light=hget,hgetall,sismember,zrank,exists,expire,del,spop,xadd
+      heavy=lrange,zrange,mget,mset,eval
+      cell "$label" "1 P1 c50"  -c 50 -P 1  -n 600000  -t "$light" -r 100000
+      cell "$label" "1 P1 c50"  -c 50 -P 1  -n 300000  -t "$heavy" -r 100000
+      cell "$label" "2 P16 c50" -c 50 -P 16 -n 2000000 -t "$light" -r 100000
+      cell "$label" "2 P16 c50" -c 50 -P 16 -n 600000  -t "$heavy" -r 100000
+      kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+      continue
+    fi
+    if [ -n "${SIZES:-}" ]; then
+      # GET runs after SET on the same keys; each key is written many times
+      # over, so nearly every GET finds a value.
+      cell "$label" "1 P1 c50 1KB"   -c 50 -P 1  -n 600000  -d 1024  -t set,get -r 100000
+      cell "$label" "2 P16 c50 1KB"  -c 50 -P 16 -n 2000000 -d 1024  -t set,get -r 100000
+      cell "$label" "3 P1 c50 16KB"  -c 50 -P 1  -n 300000  -d 16384 -t set,get -r 10000
+      cell "$label" "4 P16 c50 16KB" -c 50 -P 16 -n 500000  -d 16384 -t set,get -r 10000
+      kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+      continue
+    fi
     cell "$label" "1 P1 c50"          -c 50  -P 1  -n 600000  -t set,get -r 100000
     cell "$label" "2 P16 c50"         -c 50  -P 16 -n 3000000 -t set,get -r 100000
     cell "$label" "3 P16 c500"        -c 500 -P 16 -n 3000000 -t set,get -r 100000
@@ -133,7 +171,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}")
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}" -e CMDS="${CMDS:-}" -e SIZES="${SIZES:-}")
 [ -n "${CONNS:-}" ] && run_args+=(--ulimit nofile=65536:65536 --sysctl net.core.somaxconn=16384)
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-compare.$$"
@@ -155,7 +193,7 @@ sort -t, -k1,1 -k2,2 -k3,3 -k4,4n "$WORK/raw.csv" | awk -F, '
   END { flush() }' >"$WORK/median.csv"
 
 first="${labels[0]}"
-printf '%-18s %-5s' cell test
+printf '%-18s %-9s' cell test
 for l in "${labels[@]}"; do printf ' | %-26s' "$l"; done
 printf '\n'
 awk -F, -v first="$first" -v order="${labels[*]}" '
@@ -165,7 +203,7 @@ awk -F, -v first="$first" -v order="${labels[*]}" '
   END {
     for (i = 1; i <= nk; i++) {
       split(keys[i], p, FS)
-      printf "%-18s %-5s", substr(p[1], 3), p[2]
+      printf "%-18s %-9s", substr(p[1], 3), p[2]
       for (j = 1; j <= nl; j++) {
         m = med[keys[i], L[j]]; base = med[keys[i], first]
         printf " | %-26s", sprintf("%5d %.2fx (%s)", m / 1000, (base > 0 ? m / base : 0), runs[keys[i], L[j]])
