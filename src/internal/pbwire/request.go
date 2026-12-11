@@ -1,5 +1,6 @@
 // Requests: encoding them for clients, and turning a stream of them back into
-// RESP for the server.
+// RESP for the server. A request holds either args, the words of a command, or
+// one typed operation (typed.go).
 
 // Package pbwire is the protobuf wire format of the protobuf port, described
 // by proto/distcache.proto. Each message is preceded by its length as a
@@ -19,8 +20,7 @@ import (
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
-// argTag is the tag byte of Request.args: field 1, length-delimited. It is
-// the only field a request may contain.
+// argTag is the tag byte of Request.args: field 1, length-delimited.
 const argTag = 1<<3 | 2
 
 const (
@@ -95,6 +95,7 @@ type RequestReader struct {
 	out  []byte // translated RESP; out[off:] is not yet returned
 	off  int
 	args [][]byte // scratch for one request's arguments
+	num  [20]byte // scratch for the number of a typed operation
 	err  error    // protocol error, returned for ever after
 }
 
@@ -172,37 +173,13 @@ func (r *RequestReader) next(l Limits) (bool, error) {
 		r.need = n + int(size)
 		return false, nil
 	}
-	body := buf[n : n+int(size)]
-	args := r.args[:0]
-	for len(body) > 0 {
-		// Unknown fields are refused rather than skipped: skipping would let
-		// bytes of another protocol, such as an HTTP request a browser was
-		// made to send, pass for a request.
-		if body[0] != argTag {
-			return false, &resp.ProtocolError{Msg: "invalid protobuf request"}
-		}
-		length, m := binary.Uvarint(body[1:])
-		if m <= 0 || length > uint64(len(body)-1-m) {
-			return false, &resp.ProtocolError{Msg: "invalid protobuf request"}
-		}
-		if length > uint64(max(l.MaxArg, 0)) {
-			if l.Unauthenticated {
-				return false, &resp.ProtocolError{Msg: "unauthenticated bulk length"}
-			}
-			return false, &resp.ProtocolError{Msg: "invalid bulk length"}
-		}
-		if int64(len(args)) >= l.MaxArgs {
-			if l.Unauthenticated {
-				return false, &resp.ProtocolError{Msg: "unauthenticated multibulk length"}
-			}
-			return false, &resp.ProtocolError{Msg: "invalid multibulk length"}
-		}
-		body = body[1+m:]
-		args = append(args, body[:length])
-		body = body[length:]
+	args, err := r.decode(buf[n:n+int(size)], l)
+	if err != nil {
+		return false, err
 	}
-	// One allocation for a large request instead of several doublings.
-	r.out = slices.Grow(r.out, int(size)+16+8*len(args))
+	// One allocation for a large request instead of several doublings. The
+	// words a typed operation adds are covered by the 64.
+	r.out = slices.Grow(r.out, int(size)+64+8*len(args))
 	r.out = resp.AppendCommand(r.out, args...)
 	r.start += n + int(size)
 	r.need = 0
@@ -244,4 +221,79 @@ func (r *RequestReader) fill() error {
 		return nil
 	}
 	return err
+}
+
+// decode returns the arguments of the request message body: its args, or the
+// command its operation stands for. The arguments point into body and r.num.
+func (r *RequestReader) decode(body []byte, l Limits) ([][]byte, error) {
+	args := r.args[:0]
+	var (
+		op     Op
+		opBody []byte
+	)
+	for len(body) > 0 {
+		tag := body[0]
+		if tag != argTag {
+			// Unknown fields are refused rather than skipped: skipping would
+			// let bytes of another protocol, such as an HTTP request a
+			// browser was made to send, pass for a request.
+			f, rest, err := nextField(body)
+			if err != nil {
+				return nil, err
+			}
+			if o := Op(f.num); o < opFirst || o > opLast || f.wire != wireBytes {
+				return nil, errInvalid()
+			}
+			if op != 0 {
+				return nil, refuse("Request with more than one operation")
+			}
+			op, opBody, body = Op(f.num), f.bytes, rest
+			continue
+		}
+		length, m := binary.Uvarint(body[1:])
+		if m <= 0 || length > uint64(len(body)-1-m) {
+			return nil, errInvalid()
+		}
+		if err := checkArg(int64(length), int64(len(args)), l); err != nil {
+			return nil, err
+		}
+		body = body[1+m:]
+		args = append(args, body[:length])
+		body = body[length:]
+	}
+	if op == 0 {
+		return args, nil
+	}
+	if len(args) > 0 {
+		return nil, refuse("Request with both args and an operation")
+	}
+	args, err := AppendOp(args, op, opBody, &r.num)
+	if err != nil {
+		return nil, err
+	}
+	// The command it stands for is held to the limits of one sent as args.
+	for i, a := range args {
+		if err := checkArg(int64(len(a)), int64(i), l); err != nil {
+			return nil, err
+		}
+	}
+	return args, nil
+}
+
+// checkArg applies the limits to an argument of size bytes that has n
+// arguments before it.
+func checkArg(size, n int64, l Limits) error {
+	if size > max(l.MaxArg, 0) {
+		if l.Unauthenticated {
+			return &resp.ProtocolError{Msg: "unauthenticated bulk length"}
+		}
+		return &resp.ProtocolError{Msg: "invalid bulk length"}
+	}
+	if n >= l.MaxArgs {
+		if l.Unauthenticated {
+			return &resp.ProtocolError{Msg: "unauthenticated multibulk length"}
+		}
+		return &resp.ProtocolError{Msg: "invalid multibulk length"}
+	}
+	return nil
 }

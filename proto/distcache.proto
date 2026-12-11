@@ -12,11 +12,123 @@ syntax = "proto3";
 
 package distcache.v1;
 
-// Request is one command.
+// Request is one command: either args, the words of any command, or one
+// typed operation. A Request holding both, or more than one operation, is
+// refused, as is a field this schema does not have.
+//
+// A typed operation is translated into the command shown beside it and runs
+// exactly as that command does over RESP (ACLs, MULTI, replication, the AOF,
+// cluster redirections, keyspace notifications), and it gets the same Reply.
+// The field numbers never change.
+//
+// A refused Request gets an error Reply starting "ERR Protocol error" and the
+// server closes the connection, as for any malformed input.
 message Request {
   // The command and its arguments, as in a RESP command: "SET", "key",
-  // "value". The server refuses a Request that holds any other field.
+  // "value".
   repeated bytes args = 1;
+
+  oneof op {
+    Get get = 2;           // GET key
+    Set set = 3;           // SET key value [PX ttl_ms] [NX|XX] [GET] [KEEPTTL] [COMPRESS|NOCOMPRESS]
+    Del del = 4;           // DEL key...
+    MGet mget = 5;         // MGET key...
+    MSet mset = 6;         // MSET key value...
+    Incr incr = 7;         // INCR key
+    IncrBy incr_by = 8;    // INCRBY key delta
+    Expire expire = 9;     // PEXPIRE key ttl_ms
+    Exists exists = 10;    // EXISTS key...
+    Ttl ttl = 11;          // PTTL key
+  }
+}
+
+// A key field of a typed operation must not be empty: proto3 does not send an
+// empty field, so an empty key cannot be told from a missing one, and both are
+// refused. Use args for the empty key. In the repeated keys fields every
+// element is sent, so an empty key there is a key.
+
+// Get reads a string. Reply: bulk_string, or null if the key does not exist.
+message Get {
+  bytes key = 1;
+}
+
+// Set writes a string. Reply: simple_string "OK"; null if the condition was
+// not met; with return_old, the old value (bulk_string or null) instead.
+message Set {
+  enum Condition {
+    ALWAYS = 0;
+    IF_NOT_EXISTS = 1;  // NX
+    IF_EXISTS = 2;      // XX
+  }
+  // Needs a server whose SET accepts COMPRESS and NOCOMPRESS; an older one
+  // answers ON and OFF with a syntax error.
+  enum Compression {
+    DEFAULT = 0;  // the server's setting
+    ON = 1;       // COMPRESS
+    OFF = 2;      // NOCOMPRESS
+  }
+  bytes key = 1;
+  bytes value = 2;
+  // Time to live in milliseconds (PX); 0 means none.
+  uint64 ttl_ms = 3;
+  Condition condition = 4;
+  Compression compression = 5;
+  // Reply with the old value (GET).
+  bool return_old = 6;
+  // Keep the key's current time to live (KEEPTTL). Not with ttl_ms.
+  bool keep_ttl = 7;
+}
+
+// Del deletes keys. Reply: integer, the number deleted.
+message Del {
+  repeated bytes keys = 1;
+}
+
+// MGet reads strings. Reply: array of bulk_string or null, one per key.
+message MGet {
+  repeated bytes keys = 1;
+}
+
+// MSet writes strings. Reply: simple_string "OK".
+message MSet {
+  repeated KeyValue pairs = 1;
+}
+
+// KeyValue is one key and its value. The key must not be empty.
+message KeyValue {
+  bytes key = 1;
+  bytes value = 2;
+}
+
+// Incr adds 1 to an integer. Reply: integer, the new value.
+message Incr {
+  bytes key = 1;
+}
+
+// IncrBy adds delta, which may be negative or 0, to an integer. Reply:
+// integer, the new value.
+message IncrBy {
+  bytes key = 1;
+  sint64 delta = 2;
+}
+
+// Expire sets a key's time to live in milliseconds (PEXPIRE); 0 deletes the
+// key. Reply: integer, 1 if the key exists, else 0.
+message Expire {
+  bytes key = 1;
+  uint64 ttl_ms = 2;
+}
+
+// Exists counts the keys that exist, a key named twice counting twice. Reply:
+// integer.
+message Exists {
+  repeated bytes keys = 1;
+}
+
+// Ttl reads a key's time to live in milliseconds (PTTL). Reply: integer; -1
+// if the key has none, -2 if it does not exist.
+message Ttl {
+  bytes key = 1;
 }
 
 // Reply is one reply. Exactly one field is set. The types are those of RESP2

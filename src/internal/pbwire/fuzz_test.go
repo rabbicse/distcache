@@ -13,7 +13,8 @@ import (
 // FuzzRequestReader feeds arbitrary bytes to the request decoder, whole and a
 // byte at a time. It must not panic, must not allocate far beyond what it
 // received, must give the same result however the bytes arrive, and whatever
-// it emits must be RESP the server's reader accepts.
+// it emits must be RESP the server's reader accepts. The seeds include typed
+// operations.
 func FuzzRequestReader(f *testing.F) {
 	f.Add(AppendRequestStrings(nil, "PING"), false)
 	f.Add(AppendRequestStrings(AppendRequestStrings(nil, "AUTH", "pw"), "SET", "k", "v"), true)
@@ -21,6 +22,9 @@ func FuzzRequestReader(f *testing.F) {
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 0x0f, 0x0A}, false)
 	f.Add([]byte{3, 0x0A, 5, 'a'}, true)
 	f.Add([]byte("GET / HTTP/1.1\r\n\r\n"), false)
+	f.Add(AppendOpRequest(nil, OpSet, msg(nil).b(1, "k").b(2, "v").v(3, 100).v(4, 1).v(5, 1).v(6, 1)), false)
+	f.Add(AppendOpRequest(AppendRequestStrings(nil, "PING"), OpMSet, msg(nil).sub(1, kv("a", "b"))), true)
+	f.Add(append(AppendOpRequest(nil, OpIncrBy, msg(nil).b(1, "n").v(2, zigzag(-1))), 4, 0x12, 0, 0x0A, 0), false)
 	f.Fuzz(func(t *testing.T, in []byte, unauth bool) {
 		limits := func() Limits {
 			l := open()
