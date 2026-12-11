@@ -171,8 +171,8 @@ func TestLdbSession(t *testing.T) {
 		}
 	}
 	// --ldb rolls the script's writes back.
-	if got := cl.DoS("EXISTS", "ldbkey"); got != "0" {
-		t.Errorf("EXISTS ldbkey after --ldb = %s, want 0", got)
+	if got := cl.DoS("EXISTS", "ldbkey"); got != ":0" {
+		t.Errorf("EXISTS ldbkey after --ldb = %s, want :0", got)
 	}
 
 	// --ldb-sync-mode keeps them.
@@ -180,8 +180,8 @@ func TestLdbSession(t *testing.T) {
 	if r.status != 0 {
 		t.Fatalf("sync status %d: %+v", r.status, r)
 	}
-	if got := cl.DoS("EXISTS", "ldbkey"); got != "1" {
-		t.Errorf("EXISTS ldbkey after --ldb-sync-mode = %s, want 1", got)
+	if got := cl.DoS("EXISTS", "ldbkey"); got != ":1" {
+		t.Errorf("EXISTS ldbkey after --ldb-sync-mode = %s, want :1", got)
 	}
 }
 
