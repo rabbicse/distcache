@@ -214,20 +214,50 @@ changes nothing until `EXEC` runs it.
 
 ### Dashboard (`/`)
 
-![Dashboard with live tiles, sparklines and the shard heat map](../assets/screenshots/dashboard.png)
+![Dashboard with the status strip, headline tiles, the shard heat map and live charts](../assets/screenshots/dashboard.png)
 
-Live tiles pushed by server-sent events: operations per second, memory
-(against `maxmemory` when set), clients, hit rate, evictions, expired keys,
-key count and the server's role, with five-minute sparklines for operations,
-memory and clients, plus a heat map of shard activity. A latency tile (p50
-and p99) appears only when `INFO latencystats` reports latency percentiles;
-DistCache does not report them yet, so it is normally hidden.
+A dense live view, refreshed once a second by server-sent events. From the
+top:
 
-On your first visit a welcome panel above the tiles points to the
-Playground, the Console and the key browser. "Got it, hide this" hides it
-for good in that browser (the choice is kept in the browser's
-`localStorage`, not on the server). The Keys, Console and Explore pages
-each open with a line on what to do there.
+- **Status strip.** The server's role (and, on a replica, whether the link to
+  its master is up), the number of connected replicas, whether the AOF is on
+  (and rewriting), how long ago the last save was (flagged when the last
+  background save failed or one is running) and the writes since that save.
+  Replication links to the Replication tab.
+- **Window.** 1m, 5m (the default) or 15m: the span of every chart. The
+  choice is in the address (`/?w=15m`), so it can be bookmarked.
+- **Headline tiles.** Operations per second (with the reads and writes of
+  the last second), mean latency per command over the last second, memory
+  (with a meter against `maxmemory` when one is set; it turns amber at 90%),
+  hit rate since start (with a meter, or a dash before the first read),
+  clients (and how many are blocked), keys, CPU (percent of one core, and of
+  all cores) and network in/out per second.
+- **Shard activity.** One cell per shard, brighter the more keyed commands it
+  served in the last second; an amber outline marks a shard that waited on its
+  lock. A line counts the shards that were busy, and a table lists the
+  busiest. This is where DistCache's multi-threading shows: under load most
+  cells light up at once.
+- **Charts.** Throughput (reads and other commands vs writes), latency,
+  CPU (user and system time), memory used (with a `maxmemory` line when the
+  limit is close enough to show), network in and out, clients (connected and
+  blocked), key lookups (hits and misses), keys, and expired vs evicted keys
+  per second. Each shows its newest values above the plot; hover a chart, or
+  focus it and use the arrow keys, to read earlier values. On the 15-minute
+  window each point is the highest value of 6 seconds.
+- **Memory limit** (and, in cluster mode, the cluster tile) below.
+
+Everything comes from counters the server already keeps (the ones `INFO`
+reports), read once a second by the console's sampler, so an open dashboard
+adds nothing to the command path. The history (15 minutes) lives in the
+console process and starts empty when the server starts. CPU time is shown
+on Linux and macOS; on other systems the CPU tile and chart say it is not
+reported.
+
+On your first visit a one-line welcome strip above the dashboard points to
+the Playground, the Vector search tutorial, the Console, the key browser and
+the getting-started guide. "Hide" hides it for good in that browser (the
+choice is kept in the browser's `localStorage`, not on the server). The Keys,
+Console and Explore pages each open with a line on what to do there.
 
 ### Playground (`/playground`)
 
