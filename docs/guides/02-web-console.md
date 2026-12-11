@@ -198,7 +198,7 @@ generated certificate, saved in `/data`. See the
 ## 6. A tour of the pages
 
 The top bar links Dashboard, Playground, Keys, Keyspace, Explore, Console,
-Pub/Sub and Server, and Help, which opens the
+Pub/Sub, Server and Connect, and Help, which opens the
 [getting-started guide](../getting-started/README.md) on GitHub in a new tab.
 A Logout button is shown when a password is set; without one there is no
 login to end.
@@ -684,6 +684,42 @@ idle Pub/Sub tab does not keep your session alive. Notes:
   the patterns second. A message published while that is still in progress
   can be missed; messages published after the page shows the live log
   arrive.
+
+### Connect (`/connect`)
+
+Copy-paste code that connects your application to this server. Pick a
+language on the left: Go, Java, Kotlin, Python, Node.js, PHP, Ruby, Rust and
+C#, the frameworks Spring Boot, Laravel, Rails and ASP.NET Core, or the
+distcache-cli/redis-cli and Docker lines. The page remembers your choice in
+the browser, and `/connect?lang=python` links straight to one language.
+
+Each language shows, in order, the install command, a short program that
+connects and runs `SET` with an expiry and `GET`, the framework configuration
+where there is one (`application.properties`, `.env`, `config/application.rb`,
+`appsettings.json`), a cluster variant and a link to the full runnable project
+in [examples/](../../examples/README.md). Every block has a Copy button. Over
+plain HTTP from another machine the browser does not allow clipboard access,
+so the button selects the code for you to copy with Ctrl+C (Cmd+C on a Mac).
+
+The snippets are filled in for this server:
+
+- **Host:** the address in your browser's address bar, without the console
+  port. When the server is bound to one specific address (`bind 10.0.0.5`),
+  that address. A Host header that is not a plain host name or IP address is
+  ignored and `127.0.0.1` is used.
+- **Port:** the server's client port (`port`, default 7390), not the console
+  port.
+- **User:** when you logged in to the console as an ACL user, that user's
+  name. The default user is not named.
+- **Password:** never shown. Every snippet reads it from the
+  `DISTCACHE_PASSWORD` environment variable, and the page reminds you to set
+  it. On a server without a password the snippets send none.
+
+The snippets use the same client libraries and versions as the example
+projects (go-redis v9, Jedis 5, Lettuce 7.9, redis-py 5, ioredis 5, Predis 3,
+redis-rb 6, redis-rs 1, StackExchange.Redis). The cluster variant is folded
+under "If you run a cluster" and opens by itself when the server runs with
+`cluster-enabled yes`; StackExchange.Redis needs no separate cluster code.
 
 ## 7. Settings
 

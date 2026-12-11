@@ -5,7 +5,7 @@
 // routing and page rendering. Security headers and panic recovery live in
 // middleware.go, authentication in auth.go, TLS material in tls.go, and each
 // page in its own file (dashboard.go, console.go, keys.go, keyspace.go,
-// pubsub.go, playground.go).
+// pubsub.go, playground.go, connect.go).
 package web
 
 import (
@@ -137,6 +137,7 @@ type page struct {
 	Explore    *exploreView     // Explore page
 	Server     *serverView      // Server section page
 	Playground *playgroundView  // Playground page
+	Connect    *connectView     // Connect page
 	Cluster    *clusterTileView // dashboard cluster tile, nil when cluster mode is off
 	Line       string           // console input pre-fill (GET /console?line=)
 }
@@ -219,6 +220,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /playground/run", c.handlePlaygroundRun)
 	c.mux.HandleFunc("POST /playground/run-all", c.handlePlaygroundRunAll)
 	c.mux.HandleFunc("POST /playground/reset", c.handlePlaygroundReset)
+	c.mux.HandleFunc("GET /connect", c.handleConnect)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
