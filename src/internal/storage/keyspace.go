@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/cluster"
 	"github.com/rabbicse/distcache/src/internal/ds"
 )
 
@@ -204,8 +205,12 @@ const lockYields = 16
 
 // Keyspace is the full multi-database dataset.
 type Keyspace struct {
-	shards  []*Shard
-	mask    uint64
+	shards []*Shard
+	mask   uint64
+	// bySlot places keys by cluster hash slot (shard = slot & mask) instead
+	// of maphash, so one slot lives in one shard. Set once by
+	// SetSlotPlacement before the keyspace holds data.
+	bySlot  bool
 	NumDB   int
 	seed    maphash.Seed
 	used    atomic.Int64
@@ -302,14 +307,30 @@ func (ks *Keyspace) NumShards() int { return len(ks.shards) }
 
 // ShardOf returns the shard index for a key.
 func (ks *Keyspace) ShardOf(key string) int {
+	if ks.bySlot {
+		return int(uint64(cluster.Slot(key)) & ks.mask)
+	}
 	return int(maphash.String(ks.seed, key) & ks.mask)
 }
 
 // ShardOfBytes returns the shard index for a key given as bytes; it equals
 // ShardOf(string(key)) without converting the key.
 func (ks *Keyspace) ShardOfBytes(key []byte) int {
+	if ks.bySlot {
+		return int(uint64(cluster.SlotBytes(key)) & ks.mask)
+	}
 	return int(maphash.Bytes(ks.seed, key) & ks.mask)
 }
+
+// SetSlotPlacement makes the keyspace place every key by its cluster hash
+// slot: shard = slot & (shards-1), so all keys of a slot share one shard
+// (ShardOfSlot). Cluster mode calls it once, before any key is stored; it is
+// not safe to call while the keyspace is in use.
+func (ks *Keyspace) SetSlotPlacement() { ks.bySlot = true }
+
+// ShardOfSlot returns the shard holding the keys of a cluster hash slot. It
+// is meaningful only after SetSlotPlacement.
+func (ks *Keyspace) ShardOfSlot(slot int) int { return int(uint64(slot) & ks.mask) }
 
 // ShardSet computes the sorted unique shard indexes for keys.
 func (ks *Keyspace) ShardSet(keys []string, dst []int) []int {
