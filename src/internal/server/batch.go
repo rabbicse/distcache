@@ -32,9 +32,9 @@ const (
 	batchBackoff = 15
 )
 
-// batchableCommands are the writes that may be batched: single-key commands
-// that cannot block, and whose reply is either small whatever the data or, for
-// the pops, bounded by what they remove.
+// batchableCommands are the writes that may be batched: commands whose only
+// key is their first argument, that cannot block, and whose reply is either
+// small whatever the data or, for the pops, bounded by what they remove.
 var batchableCommands = []string{
 	"sadd", "srem", "zadd", "zrem", "zincrby", "hset", "hsetnx", "hincrby",
 	"incr", "incrby", "decr", "decrby", "lpush", "rpush", "lpop", "rpop",
@@ -44,17 +44,18 @@ var batchableCommands = []string{
 var batchHook func(n int)
 
 // gatherBatch takes from c's read buffer the commands following args, which
-// has passed every pre-execution check, that run the same command on the same
-// key. It returns nil whenever something must see commands one at a time:
-// MONITOR, CLIENT PAUSE, CLIENT REPLY, client-side caching, a restricted ACL
-// user, the replication link, or anything else batchAdmits refuses.
-func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer) [][][]byte {
+// has passed every pre-execution check and started at now, that run the same
+// command on the same key. It returns nil whenever something must see commands
+// one at a time: MONITOR, CLIENT PAUSE, CLIENT REPLY, client-side caching, a
+// restricted ACL user, the replication link, or anything else batchAdmits
+// refuses.
+func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer, now time.Time) [][][]byte {
 	if c.batchSkip > 0 {
 		c.batchSkip--
 		return nil
 	}
 	if w != c.writer || c.replyMode != replyOn || w.Len() >= batchReplyRoom ||
-		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, time.Now()) {
+		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, now) {
 		return nil
 	}
 	follow := c.follow[:0]
@@ -129,6 +130,9 @@ func (s *Server) runLeftover(c *Client) {
 // failed; the commands not run are left in c.leftover.
 func (ctx *Ctx) runBatch(follow [][][]byte) int {
 	s, c, cmd, w := ctx.server, ctx.client, ctx.Cmd, ctx.W
+	// Every command of a batch has the same key (NextRepeat compares the
+	// bytes), so one string serves them all.
+	key := ctx.Arg(1)
 	n := 1
 	for i, args := range follow {
 		if c.closeAfterReply {
@@ -146,11 +150,9 @@ func (ctx *Ctx) runBatch(follow [][][]byte) int {
 		s.keyspace.SetTime(now)
 		*ctx = Ctx{server: s, client: c, Cmd: cmd, Args: args, W: w, start: start,
 			writeLocked: true, keysLocked: true}
-		keys, _, ranged := keysInto(cmd, args, ctx.keyBuf[:0])
-		ctx.keys = keys
-		if ranged {
-			ctx.keyFirst, ctx.keyStep = cmd.First, cmd.Step
-		}
+		ctx.keyBuf[0] = key
+		ctx.keys = ctx.keyBuf[:1]
+		ctx.keyFirst, ctx.keyStep = 1, 1
 		s.initDB(&ctx.db, c, true, now.UnixMilli())
 		ctx.DB = &ctx.db
 		ctx.ownUnit = executionUnit{db: -1, commands: ctx.unitBuf[:0]}

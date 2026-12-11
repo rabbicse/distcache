@@ -174,6 +174,33 @@ type Client struct {
 	// luaDebug is the client's SCRIPT DEBUG mode (ldbOff, ldbYes, ldbSync);
 	// only the client's own goroutine touches it.
 	luaDebug uint8
+	// argsDone is set when the command just run is done with its argument
+	// memory (Command.transientArgs); serveClient then hands it back to the
+	// reader.
+	argsDone bool
+	// clockBase is the last full clock reading commandTime took, zero when
+	// the next command must take one; only the goroutine running the
+	// client's commands touches it.
+	clockBase time.Time
+}
+
+// clockMaxAge is how long commandTime derives times from one full clock
+// reading, and so how late a step of the system clock can be seen.
+const clockMaxAge = time.Millisecond
+
+// commandTime returns the current time, for the start of a command. The first
+// command after a wait for input reads the system clock. The commands
+// pipelined behind it add the time elapsed on the monotonic clock to that
+// reading, which costs about half as much and gives the same time unless the
+// system clock was stepped in between.
+func (c *Client) commandTime() time.Time {
+	if !c.clockBase.IsZero() {
+		if d := time.Since(c.clockBase); d < clockMaxAge {
+			return c.clockBase.Add(d)
+		}
+	}
+	c.clockBase = time.Now()
+	return c.clockBase
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -328,6 +355,9 @@ func (s *Server) serveClient(c *Client) {
 			_ = c.conn.SetReadDeadline(time.Time{})
 		}
 		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
+		if c.reader.Buffered() == 0 {
+			c.clockBase = time.Time{} // ReadCommand will wait for input
+		}
 		args, err := c.reader.ReadCommand()
 		if err != nil {
 			var pe *resp.ProtocolError
@@ -374,6 +404,10 @@ func (s *Server) serveClient(c *Client) {
 		s.endCommand()
 		if tracked {
 			s.trackAfterCommand(c, args[0])
+		}
+		if c.argsDone {
+			c.argsDone = false
+			c.reader.Recycle(args) // nothing below uses args
 		}
 		// A sentinel compare: no call while the writer has no error.
 		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {

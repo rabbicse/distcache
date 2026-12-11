@@ -134,6 +134,10 @@ type Command struct {
 	// batch marks a command whose pipelined repeats may run as one batch
 	// (batch.go).
 	batch bool
+	// transientArgs marks a command that keeps no reference to its argument
+	// slice or bytes once call returns, so the connection reads a later
+	// request into the same memory; see transientArgCommands.
+	transientArgs bool
 	// trackWrites says which of a write's keys it changes, for client-side
 	// caching invalidation: all of them, or only its destination.
 	trackWrites uint8
