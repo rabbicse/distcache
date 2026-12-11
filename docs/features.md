@@ -23,14 +23,15 @@ written.
 | HyperLogLog | works | `PFADD`, `PFCOUNT`, `PFMERGE` |
 | Geospatial | works | `GEOADD`, `GEOSEARCH`, `GEORADIUS` families |
 | 16 databases | works | `SELECT`, `MOVE`, `SWAPDB`, `COPY … DB` |
+| `COPY` | works | Every type, including vector sets and probabilistic keys, which Redis 8.4 refuses to copy |
 | Expiry | works | Per key and per hash field; expired keys are removed on access and by a background cycle |
 | Eviction | works | `maxmemory` with eight policies: LRU, LFU, random and TTL, over all keys or only keys with an expiry |
 | Bloom filters | works | `BF.*`, reported as Redis 8's `bf` module |
-| Vector sets | works | `VADD`, `VSIM` and the other `V*` commands |
+| Vector sets | works | `VADD`, `VSIM` and the other `V*` commands, with attribute filters and 8-bit quantisation; `VADD ... CAS` searches for neighbours on several cores at once |
 | Cuckoo filter, count-min sketch, top-k, t-digest | works | `CF.*`, `CMS.*`, `TOPK.*`, `TDIGEST.*` |
 | JSON, search, time series | planned | The remaining Redis 8 module families |
 
-247 commands in all.
+324 commands in all.
 
 ## Concurrency
 

@@ -1,8 +1,9 @@
 <p align="center"><img src="docs/assets/logo.svg" alt="DistCache" width="320"></p>
 
 <p align="center">
-  <b>A Redis-compatible in-memory server that uses every core.</b><br>
-  Written in Go with only the standard library. Speaks RESP2/RESP3, so any Redis client works unchanged.
+  <b>The in-memory vector store for AI that speaks Redis.</b><br>
+  Fast similarity search and a Redis-compatible cache in one server that uses every core.<br>
+  Written in Go with only the standard library. Any Redis client works unchanged.
 </p>
 
 <p align="center">
@@ -16,10 +17,58 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer.mp4"><img src="docs/assets/video/distcache-explainer-preview.gif" alt="Animated preview: how DistCache works. Redis clients connecting unchanged, 256 shards across cores, a hot key, one slow command, measured throughput, and the web console." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, one slow command that stalls nobody, vector search, the web console and benchmarks against Redis." width="720"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer.mp4">▶ Watch the full video with narration</a></b> (1:59, MP4, 6.3 MB): Redis compatibility, 256 shards across cores, hot keys, one slow command, measured throughput, durability you choose (three fsync levels), and the web console with key editing and server pages. Also with a <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@f109ed72bd4b61aee8b8d8b3c28a9b7f78747f90/docs/assets/video/distcache-explainer-male-voice.mp4">male voice</a>.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (10:16, MP4, 16 MB): Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, the web console, the test machine and benchmarks, and what is still missing.</sub>
 </p>
+
+## Vector search for AI apps
+
+Store embeddings, find the nearest ones, and filter on their attributes,
+with the same commands as Redis 8's vector sets:
+
+```sh
+redis-cli -p 6380 VADD docs VALUES 3 0.9 0.1 0.0 reset-password SETATTR '{"lang":"en"}'
+redis-cli -p 6380 VADD docs VALUES 3 0.1 0.9 0.2 shipping-times SETATTR '{"lang":"en"}'
+redis-cli -p 6380 VADD docs VALUES 3 0.8 0.3 0.1 forgot-login SETATTR '{"lang":"en"}'
+
+redis-cli -p 6380 VSIM docs VALUES 3 0.85 0.2 0.0 COUNT 2 FILTER '.lang == "en"'
+# 1) "reset-password"
+# 2) "forgot-login"
+```
+
+Real embeddings have hundreds of dimensions; send them as binary with
+`FP32` instead of `VALUES`. Use it for retrieval (RAG), semantic search,
+recommendations, agent memory or finding duplicates.
+
+### Faster than Redis at search and at loading
+
+100,000 vectors of 384 dimensions, top 10 results:
+
+| | DistCache | Redis 8.4.8 | Redis, 4 I/O threads |
+|---|---:|---:|---:|
+| Searches per second, 1 client | **3,605** | 2,278 | 1,976 |
+| Searches per second, 8 clients | **12,377** | 6,855 | 4,253 |
+| Searches per second, 50 clients | **12,441** | 6,621 | 4,886 |
+| p99 latency, 50 clients | **15.2 ms** | 16.7 ms | 18.8 ms |
+| Vectors loaded per second (`VADD ... CAS`, 8 clients) | **3,492** | 2,295 | 1,866 |
+| Recall | 1.000 | 1.000 | 1.000 |
+
+Measured on 2026-12-11 on a 4-core, 8-thread Intel Core i7-4790, with the
+server and the load tool on separate cores; each figure is the median of
+three runs. The data is synthetic (random vectors around 200 centres), so
+measure with your own sizes:
+
+```sh
+go run ./src/cmd/vectorbench -addr 127.0.0.1:6380 -n 100000 -dim 384
+```
+
+It is fast because searches run in parallel on all cores, and the
+comparison of two vectors is written in AVX2 assembly (on x86-64; other
+processors use Go code). Details and limits:
+[docs/internals/vector-sets.md](docs/internals/vector-sets.md).
+
+## The rest of Redis, too
 
 > **Not single-threaded.** Redis executes every command on one main thread
 > (its `io-threads` only parallelise network I/O). DistCache executes
@@ -28,6 +77,8 @@
 
 Behaviour and replies follow Redis 8.4: 324 commands, Lua scripting,
 functions, transactions, pub/sub, streams, persistence and replication.
+`COPY` also duplicates vector sets and Bloom filters, which Redis refuses
+to do.
 
 ## Why DistCache
 
@@ -39,7 +90,7 @@ functions, transactions, pub/sub, streams, persistence and replication.
   cores, and reads run in parallel even on the same shard. Writes to one hot
   key still take turns, and Lua scripts lock every shard.
 - **One slow command does not stall everyone.** While one client ran a
-  long `SINTERCARD` in a loop, Redis served about 1,000 `GET`s per second
+  long `SINTERCARD` in a loop, Redis served about 700 `GET`s per second
   to the others. DistCache kept serving about 186,000.
 - **No dependencies.** One static Go binary. The Lua 5.1 interpreter is
   built in too.
@@ -162,11 +213,11 @@ cores (two physical cores each). Every number is the median of three runs.
 
 <p align="center"><img src="docs/assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads. Against Redis with 4 I/O threads it is above on pipelined SET and one-key ZADD, below on the other four" width="900"></p>
 
-- **Against Redis as it ships**, DistCache is 1.2 to 1.8 times faster on
+- **Against Redis as it ships**, DistCache is 1.3 to 1.9 times faster on
   each of the twelve loads in the first table.
 - **Against Redis with `--io-threads 4`**, it depends on the load: of those
-  twelve, DistCache is ahead on 5, level on 1 and behind on 6.
-- **Lua scripts and `SPOP` are much slower** than in Redis.
+  twelve, DistCache is ahead on 5, level on 2 and behind on 5.
+- **Lua scripts are much slower** than in Redis.
 - **With 10,000 clients**, DistCache has the lowest latency of the three and
   uses the most memory.
 - **One slow command** does not stall DistCache's other clients.
@@ -177,20 +228,21 @@ Thousands of operations per second.
 
 | Load | Command | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---|---:|---:|---:|
-| 50 clients | `GET` | 241 | 155 | **263** |
-| 50 clients | `SET` | 215 | 148 | **249** |
-| 50 clients, pipeline 16 | `GET` | 1,588 | 1,038 | **1,652** |
-| 50 clients, pipeline 16 | `SET` | **1,467** | 881 | 1,197 |
-| 500 clients, pipeline 16 | `GET` | **1,511** | 948 | 1,508 |
-| 500 clients, pipeline 16 | `SET` | **1,368** | 824 | 1,128 |
-| Many keys, pipeline 16 | `HSET` | 1,016 | 792 | **1,184** |
-| Many keys, pipeline 16 | `SADD` | **973** | 713 | 941 |
-| Many keys, pipeline 16 | `ZADD` | **773** | 558 | 667 |
-| One key, pipeline 16 | `SADD` | 960 | 803 | **1,200** |
-| One key, pipeline 16 | `ZADD` | **400** | 274 | 310 |
-| One key, no pipelining | `ZADD` | 207 | 112 | **222** |
+| 50 clients | `GET` | 229 | 154 | **262** |
+| 50 clients | `SET` | 218 | 151 | **261** |
+| 50 clients, pipeline 16 | `GET` | 1,659 | 1,049 | **1,666** |
+| 50 clients, pipeline 16 | `SET` | **1,459** | 891 | 1,221 |
+| 500 clients, pipeline 16 | `GET` | **1,617** | 956 | 1,505 |
+| 500 clients, pipeline 16 | `SET` | **1,350** | 838 | 1,154 |
+| Many keys, pipeline 16 | `HSET` | 1,036 | 810 | **1,182** |
+| Many keys, pipeline 16 | `SADD` | **932** | 725 | 923 |
+| Many keys, pipeline 16 | `ZADD` | **753** | 563 | 663 |
+| One key, pipeline 16 | `SADD` | 1,082 | 810 | **1,192** |
+| One key, pipeline 16 | `ZADD` | **413** | 278 | 309 |
+| One key, no pipelining | `ZADD` | 210 | 112 | **221** |
 
-With the append-only file on (`appendfsync everysec`), DistCache is 1.25 to
+With the append-only file on (`appendfsync everysec`, measured on an
+earlier build the same day), DistCache is 1.25 to
 1.83 times as fast as default Redis. Against 4 I/O threads it is 1.2 to 1.6
 times faster on pipelined writes, except `SADD` to one key (0.95), and slower
 on writes without pipelining (down to 0.71 times on `SET`).
@@ -202,26 +254,26 @@ clients. Above 1.00, DistCache is faster.
 
 | Command | No pipelining | Pipeline 16 |
 |---|---:|---:|
-| `PING` | 1.02 | 0.96 |
-| `INCR` | 0.81 | 0.89 |
-| `LPUSH` | 0.91 | 0.94 |
-| `RPUSH` | 0.84 | 0.84 |
-| `LPOP` | 1.00 | 1.14 |
-| `RPOP` | 0.91 | 1.09 |
-| `EXISTS` | 0.94 | 1.04 |
-| `DEL` | 0.87 | 1.39 |
-| `EXPIRE` | 0.84 | 1.15 |
-| `MGET` | 0.77 | 1.08 |
-| `MSET` | 0.77 | 0.91 |
-| `HGET` | 0.87 | 0.98 |
-| `HGETALL` | 0.98 | 0.95 |
-| `LRANGE` | 0.95 | 1.01 |
-| `SISMEMBER` | 0.92 | 1.02 |
-| `SPOP` | 0.64 | 0.22 |
-| `ZRANK` | 0.88 | 1.10 |
-| `ZRANGE` | 0.93 | 0.98 |
-| `XADD` | 0.83 | 0.76 |
-| `EVAL` | 0.23 | 0.14 |
+| `PING` | 0.96 | 0.88 |
+| `INCR` | 0.79 | 0.86 |
+| `LPUSH` | 0.84 | 0.98 |
+| `RPUSH` | 0.88 | 0.93 |
+| `LPOP` | 0.98 | 1.29 |
+| `RPOP` | 0.86 | 1.09 |
+| `EXISTS` | 0.90 | 1.04 |
+| `DEL` | 0.80 | 1.47 |
+| `EXPIRE` | 0.87 | 1.11 |
+| `MGET` | 0.75 | 1.04 |
+| `MSET` | 0.75 | 0.90 |
+| `HGET` | 0.92 | 0.98 |
+| `HGETALL` | 0.94 | 0.97 |
+| `LRANGE` | 0.95 | 1.00 |
+| `SISMEMBER` | 0.95 | 0.97 |
+| `SPOP` | 0.83 | 0.96 |
+| `ZRANK` | 0.83 | 1.08 |
+| `ZRANGE` | 0.94 | 0.97 |
+| `XADD` | 0.88 | 0.72 |
+| `EVAL` | 0.50 | 0.35 |
 
 ### Larger values
 
@@ -229,24 +281,24 @@ The same ratio for `GET` and `SET` with larger values.
 
 | Value size | Command | No pipelining | Pipeline 16 |
 |---|---|---:|---:|
-| 1 KB | `GET` | 0.91 | 1.15 |
-| 1 KB | `SET` | 0.77 | 0.91 |
-| 16 KB | `GET` | 1.02 | 1.21 |
-| 16 KB | `SET` | 0.87 | 1.17 |
+| 1 KB | `GET` | 0.92 | 1.20 |
+| 1 KB | `SET` | 0.81 | 0.92 |
+| 16 KB | `GET` | 0.99 | 1.22 |
+| 16 KB | `SET` | 0.92 | 1.12 |
 
 ### 10,000 clients
 
 | | DistCache | Redis, default | Redis, 4 I/O threads |
 |---|---:|---:|---:|
-| `GET`, thousands per second | **174** | 87 | 172 |
-| `SET`, thousands per second | 166 | 86 | **168** |
-| `GET`, pipeline 16 | **1,432** | 809 | 1,185 |
-| `SET`, pipeline 16 | **1,281** | 721 | 873 |
-| `GET` p99 latency | **85 ms** | 198 ms | 126 ms |
-| `SET` p99 latency | **81 ms** | 195 ms | 117 ms |
-| `GET` p99, pipeline 16 | **153 ms** | 337 ms | 195 ms |
-| `SET` p99, pipeline 16 | **158 ms** | 371 ms | 206 ms |
-| Peak server memory | 510 MB | **107 MB** | 189 MB |
+| `GET`, thousands per second | **179** | 88 | 173 |
+| `SET`, thousands per second | 171 | 87 | **173** |
+| `GET`, pipeline 16 | **1,457** | 824 | 1,203 |
+| `SET`, pipeline 16 | **1,261** | 732 | 852 |
+| `GET` p99 latency | **74 ms** | 162 ms | 126 ms |
+| `SET` p99 latency | **75 ms** | 206 ms | 117 ms |
+| `GET` p99, pipeline 16 | **150 ms** | 328 ms | 169 ms |
+| `SET` p99, pipeline 16 | **165 ms** | 358 ms | 304 ms |
+| Peak server memory | 378 MB | **106 MB** | 177 MB |
 
 ### One slow command
 
@@ -287,7 +339,7 @@ All nodes in that table share the same cores.
   did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
   did 0.80 million.
 
-[docs/benchmarks.md](docs/benchmarks.md#full-run-2026-12-11)
+[docs/benchmarks.md](docs/benchmarks.md#full-run-with-vector-search-2026-12-11-557dfe8)
 has every number and the method. To measure on your own machine:
 
 ```sh
@@ -436,7 +488,7 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 ## Project layout
 
 ```
-src/cmd/          distcache-server, distcache-cli, distcache-bench, gencommands (writes docs/commands.md), democapture (records the console demo)
+src/cmd/          distcache-server, distcache-cli, distcache-bench, vectorbench, gencommands (writes docs/commands.md), democapture (records the console demo)
 src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
 examples/         client and framework examples (one project per folder)

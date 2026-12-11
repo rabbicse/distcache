@@ -6,18 +6,22 @@ Measured against Redis 8.4.8. The raw result files are in
 ## The short answer
 
 As of 2026-12-11, on a Linux server with the load tool on separate cores
-([one node](#full-run-2026-12-11); replicas, clusters and slow commands are
-from [2026-12-10](#everything-re-measured-2026-12-10)):
+([one node and vector search](#full-run-with-vector-search-2026-12-11-557dfe8);
+replicas, clusters and slow commands are from
+[2026-12-10](#everything-re-measured-2026-12-10)):
 
+- **Vector search:** on 100,000 vectors DistCache loads 1.5 times as fast as
+  Redis and answers 1.6 to 1.9 times as many searches per second, at the same
+  recall.
 - **One node, against Redis in its default configuration:** DistCache is
-  1.2 to 1.8 times faster on the twelve `GET`, `SET` and collection-write
-  loads. `EVAL` and pipelined `SPOP` are much slower than Redis.
+  1.3 to 1.9 times faster on the twelve `GET`, `SET` and collection-write
+  loads. `EVAL` and pipelined `XADD` are slower than Redis.
 - **Against Redis with `--io-threads 4`:** of 60 measurements without
-  persistence, DistCache is ahead on 15, level (within 2%) on 8 and behind
-  on 37.
-- **With 10,000 clients:** DistCache has the lowest p99 latency, is level on
-  throughput without pipelining and ahead with it, and uses 2.7 times the
-  memory of Redis with I/O threads.
+  persistence, DistCache is ahead on 15, level (within 2%) on 4 and behind
+  on 41.
+- **With 10,000 clients:** DistCache has the lowest p99 latency, is level with
+  Redis with I/O threads on throughput without pipelining and ahead with it,
+  and uses 2.1 times its memory.
 - **With replicas:** Redis is ahead once there are two or more, because a
   DistCache replica applies writes more slowly. Redis also serves more reads
   across replicas.
@@ -1073,6 +1077,96 @@ Latency is the p99 of a request, or of a whole batch when pipelined.
 | `GET` p99, pipeline 16, ms | 337 | 195 | 153 |
 | `SET` p99, pipeline 16, ms | 371 | 206 | 158 |
 | Peak server memory, MB | 107 | 189 | 510 |
+
+## Full run with vector search (2026-12-11, 557dfe8)
+
+DistCache 557dfe8 against Redis 8.4.8 on an Intel Core i7-4790 (4 cores,
+8 threads, 22 GB, Ubuntu 26.04.1), server and load tool on separate cores,
+median of three. Raw output:
+[2026-12-11-linux-i7-4790.md](../bench/results/2026-12-11-linux-i7-4790.md#full-run-at-557dfe8).
+Throughput is in thousands of operations per second. Persistence was off;
+the append-only file was not measured again on this build.
+
+### Persistence off
+
+| Load | Command | Redis, default | Redis, `--io-threads 4` | DistCache | DistCache ÷ I/O threads |
+|---|---|---:|---:|---:|---:|
+| P1, 50 clients | `GET` | 154 | 262 | 229 | 0.87 |
+| P1, 50 clients | `SET` | 151 | 261 | 218 | 0.84 |
+| P16, 50 clients | `GET` | 1,049 | 1,666 | 1,659 | 1.00 |
+| P16, 50 clients | `SET` | 891 | 1,221 | 1,459 | 1.19 |
+| P16, 500 clients | `GET` | 956 | 1,505 | 1,617 | 1.07 |
+| P16, 500 clients | `SET` | 838 | 1,154 | 1,350 | 1.17 |
+| P16, many keys | `HSET` | 810 | 1,182 | 1,036 | 0.88 |
+| P16, many keys | `SADD` | 725 | 923 | 932 | 1.01 |
+| P16, many keys | `ZADD` | 563 | 663 | 753 | 1.14 |
+| P16, one key | `SADD` | 810 | 1,192 | 1,082 | 0.91 |
+| P16, one key | `ZADD` | 278 | 309 | 413 | 1.34 |
+| P1, one key | `ZADD` | 112 | 221 | 210 | 0.95 |
+
+### Other commands, divided by Redis with `--io-threads 4`
+
+| Command | No pipelining | Pipeline 16 |
+|---|---:|---:|
+| `PING` | 0.96 | 0.88 |
+| `INCR` | 0.79 | 0.86 |
+| `LPUSH` | 0.84 | 0.98 |
+| `RPUSH` | 0.88 | 0.93 |
+| `LPOP` | 0.98 | 1.29 |
+| `RPOP` | 0.86 | 1.09 |
+| `EXISTS` | 0.90 | 1.04 |
+| `DEL` | 0.80 | 1.47 |
+| `EXPIRE` | 0.87 | 1.11 |
+| `MGET` | 0.75 | 1.04 |
+| `MSET` | 0.75 | 0.90 |
+| `HGET` | 0.92 | 0.98 |
+| `HGETALL` | 0.94 | 0.97 |
+| `LRANGE` | 0.95 | 1.00 |
+| `SISMEMBER` | 0.95 | 0.97 |
+| `SPOP` | 0.83 | 0.96 |
+| `ZRANK` | 0.83 | 1.08 |
+| `ZRANGE` | 0.94 | 0.97 |
+| `XADD` | 0.88 | 0.72 |
+| `EVAL` | 0.50 | 0.35 |
+
+### Larger values, divided by Redis with `--io-threads 4`
+
+| Value size | Command | No pipelining | Pipeline 16 |
+|---|---|---:|---:|
+| 1 KB | `GET` | 0.92 | 1.20 |
+| 1 KB | `SET` | 0.81 | 0.92 |
+| 16 KB | `GET` | 0.99 | 1.22 |
+| 16 KB | `SET` | 0.92 | 1.12 |
+
+### 10,000 clients
+
+Latency is the p99 of a request, or of a whole batch when pipelined.
+
+| | Redis, default | Redis, `--io-threads 4` | DistCache |
+|---|---:|---:|---:|
+| `GET` | 88 | 173 | 179 |
+| `SET` | 87 | 173 | 171 |
+| `GET`, pipeline 16 | 824 | 1,203 | 1,457 |
+| `SET`, pipeline 16 | 732 | 852 | 1,261 |
+| `GET` p99, ms | 162 | 126 | 74 |
+| `SET` p99, ms | 206 | 117 | 75 |
+| `GET` p99, pipeline 16, ms | 328 | 169 | 150 |
+| `SET` p99, pipeline 16, ms | 358 | 304 | 165 |
+| Peak server memory, MB | 106 | 177 | 378 |
+
+### Vector search
+
+100,000 vectors of 384 dimensions, 10 nearest neighbours, loaded with
+`VADD ... CAS` and searched with `VSIM`, using `src/cmd/vectorbench`.
+
+| | Redis, default | Redis, `--io-threads 4` | DistCache |
+|---|---:|---:|---:|
+| Vectors loaded per second | 2,295 | 1,866 | 3,492 |
+| Searches per second, 1 client | 2,278 | 1,976 | 3,605 |
+| Searches per second, 8 clients | 6,855 | 4,253 | 12,377 |
+| Searches per second, 50 clients | 6,621 | 4,886 | 12,441 |
+| Search p99 at 50 clients, ms | 16.7 | 18.8 | 15.2 |
+| Recall at 10 | 1.000 | 1.000 | 1.000 |
 
 ## Limits of these numbers
 

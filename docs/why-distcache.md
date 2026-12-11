@@ -39,6 +39,10 @@ gains and where it does not help.
 
 Choose DistCache when:
 
+- you search embeddings for an AI app: on 100,000 vectors it answered 1.6
+  to 1.9 times as many searches per second as Redis 8.4's vector sets, and
+  loaded them 1.5 times as fast, at the same recall
+  ([numbers](benchmarks.md#vector-search));
 - some of your commands are slow (large set operations, `SORT`, `LRANGE` over
   long lists, `KEYS`) and you cannot let them hold up every other client;
 - your load spreads over many keys and you want one node to use several
@@ -50,8 +54,8 @@ Choose DistCache when:
 Stay with Redis when:
 
 - most writes go to a few hot keys: they take turns on one shard lock, so
-  the extra cores do not help, and `SADD` to one key is only level with
-  Redis;
+  the extra cores do not help, and `SADD` to one key is behind Redis with
+  `--io-threads 4`;
 - you run replicas and need write throughput on the master: a DistCache
   master slows far more than a Redis master as replicas are added;
 - you can run several Redis processes, for example Redis Cluster, on the
@@ -156,25 +160,26 @@ single-key writes back to back on whichever client holds the lock
 ([combining](benchmarks.md#combining-writes-on-a-busy-shard-2026-12-03)),
 which keeps the lock from sitting idle between owners, but one key's writes
 still run one at a time. A pipeline of the same write to one key runs as
-one batch. From the same 2026-12-11 run:
+one batch. From the 2026-12-11 run at 557dfe8, against Redis in its default
+configuration:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients, pipeline 16, one key | `SADD` | 1.23 |
-| 50 clients, pipeline 16, one key | `ZADD` | 1.47 |
-| 50 clients, no pipelining, one key | `ZADD` | 1.89 |
+| 50 clients, pipeline 16, one key | `SADD` | 1.34 |
+| 50 clients, pipeline 16, one key | `ZADD` | 1.49 |
+| 50 clients, no pipelining, one key | `ZADD` | 1.88 |
 
 So a hot key does not put DistCache behind default Redis, though `SADD` to
 one key has one of the smallest leads.
 
 ### Redis with threaded I/O
 
-Started with `--io-threads 4`, Redis was faster than DistCache on 7 of 12
-loads in the 2026-12-11 run, by up to 1.17 times (`HSET`). DistCache was
-ahead on pipelined `SET` (up to 1.19 times) and `ZADD` (up to 1.29 times).
-With 10,000 clients DistCache was ahead on throughput and latency, using
-more memory
-([numbers](benchmarks.md#one-node-re-measured-2026-12-11)).
+Started with `--io-threads 4`, Redis was faster than DistCache on 5 of 12
+loads in the 2026-12-11 run, by up to 1.20 times (`SET` without pipelining).
+DistCache was ahead on 5, among them pipelined `SET` (up to 1.19 times) and
+`ZADD` to one key (1.34 times), and the other 2 were level. With 10,000
+clients DistCache had the lowest latency and used more memory
+([numbers](benchmarks.md#full-run-with-vector-search-2026-12-11-557dfe8)).
 
 ### Replicas and clusters
 
