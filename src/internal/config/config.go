@@ -114,7 +114,8 @@ type Config struct {
 	// Hot values.
 	MaxMemory atomic.Int64
 	// GCHeapFloor is the heap size below which the server collects garbage
-	// less often (see package gcfloor); 0 leaves Go's default in place.
+	// less often (see package gcfloor), which also leaves room per connection
+	// when there are thousands; 0 leaves Go's default in place.
 	GCHeapFloor      atomic.Int64
 	MaxMemoryPolicy  atomic.Int32
 	MaxMemorySamples atomic.Int64

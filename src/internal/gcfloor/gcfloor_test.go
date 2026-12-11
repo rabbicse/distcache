@@ -38,6 +38,52 @@ func TestPercent(t *testing.T) {
 	}
 }
 
+func TestRaisedForGoroutines(t *testing.T) {
+	const mb = 1 << 20
+	cases := []struct {
+		name                    string
+		floor, live, goroutines int64
+		want                    int64
+	}{
+		{"off stays off", 0, 10 * mb, 10_000, 0},
+		{"few connections", 64 * mb, 10 * mb, 500, 64 * mb},
+		{"many connections", 64 * mb, 80 * mb, 10_000, 80*mb + 10_000*headroomPerGoroutine},
+		{"already above", 1024 * mb, 80 * mb, 10_000, 1024 * mb},
+	}
+	for _, tc := range cases {
+		if got := raisedFor(tc.floor, tc.live, tc.goroutines); got != tc.want {
+			t.Errorf("%s: raisedFor(%d, %d, %d) = %d, want %d", tc.name, tc.floor, tc.live, tc.goroutines, got, tc.want)
+		}
+	}
+}
+
+// TestGoalLeavesRoomPerGoroutine checks that with thousands of connections the
+// collector gets headroom in proportion to them, although their stacks alone
+// would otherwise leave the floor without effect.
+func TestGoalLeavesRoomPerGoroutine(t *testing.T) {
+	const n = 10_000
+	release := make(chan struct{})
+	var ready sync.WaitGroup
+	for range n {
+		ready.Add(1)
+		go func() {
+			ready.Done()
+			<-release
+		}()
+	}
+	ready.Wait()
+	defer close(release)
+
+	stop := Start(func() int64 { return 64 << 20 })
+	defer stop()
+	waitFor(t, "a heap goal with room per goroutine", func() bool {
+		s := []metrics.Sample{{Name: "/gc/heap/goal:bytes"}}
+		metrics.Read(s)
+		// The integer GOGC setting rounds the goal down a little.
+		return s[0].Value.Uint64() >= n*headroomPerGoroutine*9/10
+	})
+}
+
 // gogc returns the runtime's current GOGC setting.
 func gogc() uint64 {
 	s := []metrics.Sample{{Name: "/gc/gogc:percent"}}
