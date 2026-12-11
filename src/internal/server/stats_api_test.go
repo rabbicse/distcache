@@ -86,9 +86,14 @@ func TestServer_CommandstatsMicroseconds(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
 	c.DoS("DEBUG", "SLEEP", "0.01")
-	info := c.DoS("INFO", "commandstats")
+	// Do, not DoS: DoS quotes the bulk reply, which turns its CRLFs into
+	// literal backslash escapes and leaves nothing to split on.
+	v, err := c.Do("INFO", "commandstats")
+	if err != nil {
+		t.Fatal(err)
+	}
 	line := ""
-	for l := range strings.SplitSeq(info, "\n") {
+	for l := range strings.SplitSeq(string(v.Str), "\r\n") {
 		if strings.HasPrefix(l, "cmdstat_debug:") {
 			line = l
 		}
