@@ -1,5 +1,7 @@
 # Guide 1 — Trying DistCache by hand
 
+New to DistCache? Start with the [getting-started guide](../getting-started/README.md).
+
 This guide walks you through building DistCache, starting it, and checking each
 major feature yourself: data types, expiry, transactions, pub/sub, Lua,
 persistence, crash recovery, replication and load. Every step lists the reply
