@@ -16,6 +16,7 @@
 {{end}}{{if eq .Active "server"}}<script src="/static/monitor.js" defer></script>
 {{end}}{{if eq .Active "pubsub"}}<script src="/static/pubsub.js" defer></script>
 {{end}}{{if eq .Active "dashboard"}}<script src="/static/welcome.js" defer></script>
+<script src="/static/dashboard.js" defer></script>
 {{end}}</head>
 <body{{if .HXHeaders}} hx-headers="{{.HXHeaders}}"{{end}}>
 <header class="topbar">
@@ -34,8 +35,8 @@
     {{end}}  </nav>
 </header>
 {{if .Insecure}}<div class="insecure-banner" role="alert" id="insecure-banner">Insecure connection: this console is served over plain HTTP.</div>{{end}}
-<main>
-  <h1>{{.Title}}</h1>
+<main{{if eq .Active "dashboard"}} class="wide"{{end}}>
+  <h1{{if eq .Active "dashboard"}} class="sr-only"{{end}}>{{.Title}}</h1>
   {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
 </main>
 </body>

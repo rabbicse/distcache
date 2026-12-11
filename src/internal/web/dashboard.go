@@ -1,19 +1,17 @@
 // This file implements the dashboard: a once-per-second statistics sampler
-// with a bounded history ring, the view model behind the live tiles,
-// sparklines and shard heatmap, the SSE stream that pushes the rendered tiles
-// to the browser, and the maxmemory/policy control. In cluster mode the page
-// also carries a cluster tile, built in server_cluster.go.
+// with a fifteen-minute history ring, the SSE stream that pushes the rendered
+// panels to the browser, and the maxmemory/policy control. The view model
+// behind the panels (tiles, time-series charts, status strip, shard heatmap)
+// is built in dashboard_view.go. In cluster mode the page also carries a
+// cluster tile, built in server_cluster.go.
 
 package web
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +20,10 @@ import (
 )
 
 const (
-	// ringSize is how many samples the sampler keeps (five minutes at 1 Hz).
-	ringSize = 300
+	// ringSize is how many samples the sampler keeps: fifteen minutes at
+	// 1 Hz, the longest window the dashboard offers. The ring holds only
+	// scalar points (see point), so it stays near 100 KiB.
+	ringSize = 900
 	// sampleEvery is the sampling period.
 	sampleEvery = time.Second
 	// keepaliveEvery is the SSE comment interval that keeps proxies from
@@ -38,13 +38,13 @@ const (
 	// the card surface so idle shards stay visible.
 	idleOpacity = 0.25
 
-	sparkW, sparkH = 240, 36 // sparkline viewBox
+	sparkW, sparkH = 240, 36 // sparkline viewBox (Pub/Sub rate)
 	heatCell       = 14      // heatmap cell edge, in viewBox units
 	heatGap        = 2
-	meterW         = 160 // memory meter viewBox width
+	meterW         = 160 // meter viewBox width
 	noValue        = "—"
 	maxSizeArg     = 32 // longest accepted maxmemory string
-	topShards      = 10 // rows in the busiest-shards table beside the heatmap
+	topShards      = 6  // rows in the busiest-shards table beside the heatmap
 )
 
 // evictionPolicies are the values CONFIG SET maxmemory-policy accepts; the
@@ -54,57 +54,94 @@ var evictionPolicies = []string{
 	"volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl",
 }
 
-// latency is the command latency summary shown on the tiles; empty fields
-// mean the server does not report latency statistics.
-type latency struct{ P50, P99 string }
+// point is the scalar part of one statistics sample: what the time-series
+// charts need. The per-shard slice is kept only for the newest two samples.
+type point struct {
+	T time.Time
+	// Monotonic counters; charts plot their per-second deltas.
+	Commands, Writes, Hits, Misses, Evicted, Expired int64
+	NetIn, NetOut, CmdCalls, CmdNanos                int64
+	CPUUser, CPUSys                                  float64
+	// Gauges; charts plot them as they are.
+	Used, Max, Clients, Blocked, Keys int64
+}
 
-// sampler keeps the last ringSize statistics snapshots. One goroutine per
-// Console feeds it; any number of SSE handlers read it.
+// pointOf extracts the chart values of a snapshot.
+func pointOf(s server.StatsSnapshot) point {
+	var keys int64
+	for _, sh := range s.Shards {
+		keys += sh.Keys
+	}
+	return point{T: s.Time,
+		Commands: s.Commands, Writes: s.Writes, Hits: s.Hits, Misses: s.Misses,
+		Evicted: s.Evicted, Expired: s.Expired, NetIn: s.NetIn, NetOut: s.NetOut,
+		CmdCalls: s.CmdCalls, CmdNanos: s.CmdNanos, CPUUser: s.CPUUser, CPUSys: s.CPUSys,
+		Used: s.UsedMemory, Max: s.MaxMemory, Clients: s.Clients, Blocked: s.Blocked, Keys: keys}
+}
+
+// sampler keeps the last ringSize points plus the newest two full
+// snapshots. One goroutine per Console feeds it; any number of SSE handlers
+// read it. Frames are rendered lazily, once per sample and window, by the
+// first stream that asks, so an unwatched dashboard costs no rendering.
 type sampler struct {
-	mu      sync.Mutex // guards every field below
-	ring    []server.StatsSnapshot
-	lat     latency
-	changed chan struct{}                                // closed and replaced on every add
-	frame   []byte                                       // rendered SSE event for the newest sample; nil without render
-	render  func([]server.StatsSnapshot, latency) []byte // set before the goroutine starts; may be nil
-	stopped bool
-	stop    chan struct{} // closed by shutdown; unblocks waiters
+	mu        sync.Mutex // guards every field below
+	ring      []point    // circular, len ringSize once full
+	head      int        // index of the oldest point once the ring is full
+	cur, prev *server.StatsSnapshot
+	seq       uint64                 // bumped by every add
+	changed   chan struct{}          // closed and replaced on every add
+	frames    map[string][]byte      // rendered SSE event per window key for seq
+	render    func(tilesView) []byte // set before the goroutine starts; may be nil
+	stopped   bool
+	stop      chan struct{} // closed by shutdown; unblocks waiters
 }
 
 func newSampler() *sampler {
-	return &sampler{changed: make(chan struct{}), stop: make(chan struct{})}
+	return &sampler{changed: make(chan struct{}), stop: make(chan struct{}), frames: map[string][]byte{}}
 }
 
-// add appends a snapshot, dropping the oldest beyond ringSize, and wakes
-// everyone waiting for the next sample.
-func (s *sampler) add(snap server.StatsSnapshot, lat latency) {
+// add records a snapshot, dropping the oldest point beyond ringSize, and
+// wakes everyone waiting for the next sample.
+func (s *sampler) add(snap server.StatsSnapshot) {
+	p := pointOf(snap)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.ring) == ringSize {
-		s.ring = append(s.ring[:0], s.ring[1:]...)
+	if len(s.ring) < ringSize {
+		s.ring = append(s.ring, p)
+	} else {
+		s.ring[s.head] = p
+		s.head = (s.head + 1) % ringSize
 	}
-	s.ring = append(s.ring, snap)
-	s.lat = lat
-	if s.render != nil {
-		// Rendered once per sample here, then fanned out to every stream.
-		s.frame = s.render(s.ring, lat)
-	}
+	s.prev, s.cur = s.cur, &snap
+	s.seq++
+	clear(s.frames)
 	close(s.changed)
 	s.changed = make(chan struct{})
 }
 
-// last returns up to n of the newest samples, oldest first.
-func (s *sampler) last(n int) []server.StatsSnapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.ring[max(0, len(s.ring)-n):])
+// lastLocked returns up to n of the newest points, oldest first. The caller
+// holds mu.
+func (s *sampler) lastLocked(n int) []point {
+	n = min(n, len(s.ring))
+	out := make([]point, 0, n)
+	for i := len(s.ring) - n; i < len(s.ring); i++ {
+		out = append(out, s.ring[(s.head+i)%len(s.ring)])
+	}
+	return out
 }
 
-// latest returns the latency summary of the newest sample.
-func (s *sampler) latest() latency {
+// last returns up to n of the newest points, oldest first.
+func (s *sampler) last(n int) []point {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lat
+	return s.lastLocked(n)
+}
+
+// view builds the dashboard view for win from the current history.
+func (s *sampler) view(win window) tilesView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return buildTiles(s.lastLocked(win.Secs+1), s.cur, s.prev, win)
 }
 
 // next returns a channel closed when a sample newer than the current one
@@ -115,11 +152,24 @@ func (s *sampler) next() <-chan struct{} {
 	return s.changed
 }
 
-// currentFrame returns the SSE event bytes for the newest sample, or nil.
-func (s *sampler) currentFrame() []byte {
+// currentFrame returns the SSE event bytes for the newest sample in win,
+// rendering them on first use; nil without a renderer or on a render error.
+func (s *sampler) currentFrame(win window) []byte {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.frame
+	if f, ok := s.frames[win.Key]; ok || s.render == nil {
+		s.mu.Unlock()
+		return f
+	}
+	seq := s.seq
+	v := buildTiles(s.lastLocked(win.Secs+1), s.cur, s.prev, win)
+	s.mu.Unlock()
+	f := s.render(v) // outside mu: a slow render must not hold up add
+	s.mu.Lock()
+	if s.seq == seq {
+		s.frames[win.Key] = f
+	}
+	s.mu.Unlock()
+	return f
 }
 
 // shutdown releases waiters and SSE handlers; it is idempotent.
@@ -134,7 +184,7 @@ func (s *sampler) shutdown() {
 
 // run samples once immediately, then on every tick until done closes. The
 // immediate sample means a freshly opened dashboard never starts empty.
-func (s *sampler) run(ticks <-chan time.Time, done <-chan struct{}, src func() (server.StatsSnapshot, latency)) {
+func (s *sampler) run(ticks <-chan time.Time, done <-chan struct{}, src func() server.StatsSnapshot) {
 	s.add(src())
 	for {
 		select {
@@ -154,19 +204,15 @@ func (c *Console) startSampler() {
 	}
 	s := newSampler()
 	s.render = c.renderFrame
-	db := c.newHiddenSession() // dedicated: INFO must not contend with browser sessions
 	ticks, stopTick := c.sampleTick()
 	done, finished := make(chan struct{}), make(chan struct{})
-	src := func() (server.StatsSnapshot, latency) {
-		return c.srv.Stats(), queryLatency(db)
-	}
 	s.mu.Lock()
 	first := s.changed // closed by the first add
 	s.mu.Unlock()
 	go func() {
 		defer close(finished)
 		defer stopTick()
-		s.run(ticks, done, src)
+		s.run(ticks, done, c.srv.Stats)
 	}()
 	// Wait for run's immediate sample, so a page rendered right after start
 	// already has its tiles and heatmap.
@@ -176,265 +222,15 @@ func (c *Console) startSampler() {
 		close(done)
 		s.shutdown()
 		<-finished
-		db.Close()
 	}
 }
 
-// queryLatency reads INFO latencystats; any failure yields an empty summary.
-func queryLatency(db *server.Session) latency {
-	v, err := db.Exec("INFO", "latencystats")
-	if err != nil || (v.Type != '$' && v.Type != '=') {
-		return latency{}
-	}
-	return parseLatency(string(v.Str))
-}
-
-// parseLatency summarises latency_percentiles_usec_* lines as the worst p50
-// and p99 across commands, the figure an operator watches.
-func parseLatency(info string) latency {
-	var p50, p99 float64
-	found := false
-	for line := range strings.SplitSeq(info, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "latency_percentiles_usec_") {
-			continue
-		}
-		_, fields, _ := strings.Cut(line, ":")
-		for f := range strings.SplitSeq(fields, ",") {
-			k, v, _ := strings.Cut(f, "=")
-			x, err := strconv.ParseFloat(v, 64)
-			if err != nil {
-				continue
-			}
-			switch k {
-			case "p50":
-				p50, found = max(p50, x), true
-			case "p99":
-				p99, found = max(p99, x), true
-			}
-		}
-	}
-	if !found {
-		return latency{}
-	}
-	return latency{P50: fmtMicros(p50), P99: fmtMicros(p99)}
-}
-
-func fmtMicros(us float64) string {
-	if us >= 1000 {
-		return fmt.Sprintf("%.1f ms", us/1000)
-	}
-	return fmt.Sprintf("%.1f µs", us)
-}
-
-// hitRate formats hits/(hits+misses), or a dash when nothing was looked up.
-func hitRate(hits, misses int64) string {
-	if hits+misses == 0 {
-		return noValue
-	}
-	return fmt.Sprintf("%.1f%%", 100*float64(hits)/float64(hits+misses))
-}
-
-// humanBytes formats n with binary units.
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	f, suffix := float64(n), "KMGTPE"
-	i := -1
-	for ; f >= unit && i < len(suffix)-1; i++ {
-		f /= unit
-	}
-	return fmt.Sprintf("%.1f %ciB", f, suffix[i])
-}
-
-// sparkView is one sparkline: polyline points in a sparkW x sparkH box. It
-// is rendered by the "spark" template, shared by the dashboard and Pub/Sub.
-type sparkView struct {
-	Label  string
-	Points string
-	Max    string
-	W, H   int
-	// Span describes the time window for screen readers, e.g. "last 5 minutes".
-	Span string
-	// Chart, when set, becomes the SVG's data-chart attribute.
-	Chart string
-}
-
-// cell is one heatmap rectangle.
-type cell struct {
-	X, Y    int
-	Opacity string
-	Waited  bool // the shard waited on its lock in the last interval
-	Title   string
-}
-
-// topShard is one row of the screen-reader table.
-type topShard struct {
-	Shard, Keys int
-	Ops         int64
-	Waited      bool
-}
-
-type heatView struct {
-	W, H, Size int
-	Cells      []cell
-	Top        []topShard // busiest shards first, for the text alternative
-}
-
-// stat is a tile value; templates mark the "not available" dash for screen
-// readers through Dash.
-type stat string
-
-// Dash reports whether the value is the not-available placeholder.
-func (v stat) Dash() bool { return v == noValue }
-
-// tilesView is the data for tiles.html.
-type tilesView struct {
-	// HasLatency is set when the server reports latency percentiles; without
-	// them the latency tile is left out rather than shown empty.
-	HasLatency                         bool
-	OpsPerSec, P50, P99                stat
-	MemUsed                            stat
-	MemMax, MemPct                     string
-	MeterW, MeterFill, MemPctInt       int
-	Clients, HitRate, Evicted, Expired stat
-	// Keys is the total key count across shards.
-	Keys   stat
-	Role   stat
-	Sparks []sparkView
-	Heat   heatView
-}
-
-// buildTiles derives the tiles from the sampler history; with no samples it
-// returns placeholders.
-func buildTiles(samples []server.StatsSnapshot, lat latency) tilesView {
-	t := tilesView{HasLatency: lat.P50 != "" || lat.P99 != "",
-		OpsPerSec: noValue, P50: stat(orDash(lat.P50)), P99: stat(orDash(lat.P99)),
-		MemUsed: noValue, MemMax: noValue, Clients: noValue, HitRate: noValue,
-		Evicted: noValue, Expired: noValue, Keys: noValue, Role: noValue, MeterW: meterW}
-	if len(samples) == 0 {
-		return t
-	}
-	cur := samples[len(samples)-1]
-	t.OpsPerSec = stat(strconv.FormatInt(cur.OpsPerSec, 10))
-	t.MemUsed = stat(humanBytes(cur.UsedMemory))
-	t.MemMax = "unlimited"
-	if cur.MaxMemory > 0 {
-		t.MemMax = humanBytes(cur.MaxMemory)
-		frac := math.Min(1, float64(cur.UsedMemory)/float64(cur.MaxMemory))
-		t.MemPct = fmt.Sprintf("%.0f%%", 100*frac)
-		t.MeterFill = int(frac * meterW)
-		t.MemPctInt = int(math.Round(100 * frac))
-	}
-	t.Clients = stat(strconv.FormatInt(cur.Clients, 10))
-	t.HitRate = stat(hitRate(cur.Hits, cur.Misses))
-	t.Evicted = stat(strconv.FormatInt(cur.Evicted, 10))
-	t.Expired = stat(strconv.FormatInt(cur.Expired, 10))
-	var keys int64
-	for _, sh := range cur.Shards {
-		keys += sh.Keys
-	}
-	t.Keys = stat(strconv.FormatInt(keys, 10))
-	t.Role = stat(cur.Role)
-	t.Sparks = []sparkView{
-		spark("ops/s", samples, func(s server.StatsSnapshot) float64 { return float64(s.OpsPerSec) }, func(v float64) string { return strconv.FormatInt(int64(v), 10) }),
-		spark("memory", samples, func(s server.StatsSnapshot) float64 { return float64(s.UsedMemory) }, func(v float64) string { return humanBytes(int64(v)) }),
-		spark("clients", samples, func(s server.StatsSnapshot) float64 { return float64(s.Clients) }, func(v float64) string { return strconv.FormatInt(int64(v), 10) }),
-	}
-	var prev *server.StatsSnapshot
-	if len(samples) > 1 {
-		prev = &samples[len(samples)-2]
-	}
-	t.Heat = buildHeat(cur, prev)
-	return t
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return noValue
-	}
-	return s
-}
-
-// spark builds a sparkline over samples, scaled from zero to the series max.
-func spark(label string, samples []server.StatsSnapshot, val func(server.StatsSnapshot) float64, format func(float64) string) sparkView {
-	vals := make([]float64, len(samples))
-	for i, s := range samples {
-		vals[i] = val(s)
-	}
-	return sparkLine(label, "last 5 minutes", vals, ringSize, format)
-}
-
-// sparkLine builds a sparkline over vals placed in slots evenly spaced
-// columns (vals may fill only the first ones), scaled from zero to the max.
-func sparkLine(label, span string, vals []float64, slots int, format func(float64) string) sparkView {
-	hi := 0.0
-	for _, v := range vals {
-		hi = max(hi, v)
-	}
-	var b strings.Builder
-	if len(vals) > 1 && slots > 1 {
-		for i, v := range vals {
-			x := float64(i) * sparkW / float64(slots-1)
-			y := float64(sparkH - 2) // 2px headroom so the stroke is not clipped
-			if hi > 0 {
-				y = float64(sparkH-2) - v/hi*float64(sparkH-4)
-			}
-			fmt.Fprintf(&b, "%.1f,%.1f ", x, y)
-		}
-	}
-	return sparkView{Label: label, Points: strings.TrimSpace(b.String()), Max: format(hi), W: sparkW, H: sparkH, Span: span}
-}
-
-// buildHeat builds the shard grid. Intensity is the ops each shard served
-// since the previous sample; the outline marks shards that spent time waiting
-// for their lock in that interval (a cumulative total would stay lit forever).
-func buildHeat(cur server.StatsSnapshot, prev *server.StatsSnapshot) heatView {
-	n := len(cur.Shards)
-	cols := int(math.Ceil(math.Sqrt(float64(n))))
-	rows := 0
-	if cols > 0 {
-		rows = (n + cols - 1) / cols
-	}
-	step := heatCell + heatGap
-	h := heatView{W: cols * step, H: rows * step, Size: heatCell}
-	ops := make([]int64, n)
-	waited := make([]bool, n)
-	var peak int64
-	for i, sh := range cur.Shards {
-		if prev != nil && i < len(prev.Shards) {
-			ops[i] = max(0, sh.Ops-prev.Shards[i].Ops)
-			waited[i] = sh.LockWait > prev.Shards[i].LockWait
-		}
-		peak = max(peak, ops[i])
-	}
-	for i := range n {
-		op := idleOpacity // idle shards stay visible
-		if peak > 0 {
-			op += (1 - idleOpacity) * float64(ops[i]) / float64(peak)
-		}
-		c := cell{X: i % cols * step, Y: i / cols * step, Opacity: strconv.FormatFloat(op, 'f', 2, 64),
-			Title: fmt.Sprintf("Shard %d: %d ops, %d keys", i, ops[i], cur.Shards[i].Keys)}
-		if waited[i] {
-			c.Waited = true
-			c.Title += ", waited on lock"
-		}
-		h.Cells = append(h.Cells, c)
-		h.Top = append(h.Top, topShard{Shard: i, Keys: int(cur.Shards[i].Keys), Ops: ops[i], Waited: waited[i]})
-	}
-	slices.SortStableFunc(h.Top, func(a, b topShard) int { return cmp.Compare(b.Ops, a.Ops) })
-	h.Top = h.Top[:min(len(h.Top), topShards)]
-	return h
-}
-
-// currentTiles builds the tiles from the sampler, tolerating no sampler.
-func (c *Console) currentTiles() tilesView {
+// currentTiles builds the dashboard view for win, tolerating no sampler.
+func (c *Console) currentTiles(win window) tilesView {
 	if c.sampler == nil {
-		return buildTiles(nil, latency{})
+		return buildTiles(nil, nil, nil, win)
 	}
-	return buildTiles(c.sampler.last(ringSize), c.sampler.latest())
+	return c.sampler.view(win)
 }
 
 // memoryView is the data for the memory-control fragment.
@@ -488,7 +284,7 @@ func (c *Console) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		p.Memory = &mv
 		p.Cluster = c.dashboardClusterTile(s)
 	}
-	p.Tiles = c.currentTiles()
+	p.Tiles = c.currentTiles(windowOf(r.URL.Query().Get("w")))
 	c.render(w, http.StatusOK, "layout.html", p)
 }
 
@@ -568,11 +364,11 @@ func (c *Console) writeMemory(w http.ResponseWriter, s *session, errMsg string) 
 	c.renderFragment(w, "memory", v)
 }
 
-// renderFrame renders the SSE tiles event for samples; it runs in the
-// sampler once per sample. It returns nil if the template fails.
-func (c *Console) renderFrame(samples []server.StatsSnapshot, lat latency) []byte {
+// renderFrame renders the SSE tiles event for v; the sampler calls it at
+// most once per sample and window. It returns nil if the template fails.
+func (c *Console) renderFrame(v tilesView) []byte {
 	var buf bytes.Buffer
-	if err := c.tmpl.ExecuteTemplate(&buf, "tiles", buildTiles(samples, lat)); err != nil {
+	if err := c.tmpl.ExecuteTemplate(&buf, "tiles", v); err != nil {
 		c.log.Error("render tiles", "err", err)
 		return nil
 	}
@@ -617,7 +413,8 @@ func (c *Console) streamWrite(w http.ResponseWriter, rc *http.ResponseController
 	return err == nil
 }
 
-// handleStatsStream is the SSE endpoint: one "tiles" event per sample, a
+// handleStatsStream is the SSE endpoint: one "tiles" event per sample for
+// the window named by the w query parameter (default five minutes), a
 // keepalive comment while idle, and a return when the client leaves, its
 // session ends or the sampler stops. Streams are capped per session.
 func (c *Console) handleStatsStream(w http.ResponseWriter, r *http.Request) {
@@ -632,6 +429,7 @@ func (c *Console) handleStatsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.streams.Add(-1)
+	win := windowOf(r.URL.Query().Get("w"))
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -645,7 +443,7 @@ func (c *Console) handleStatsStream(w http.ResponseWriter, r *http.Request) {
 	defer keepalive.Stop()
 	wake := c.sampler.next()
 	for {
-		if f := c.sampler.currentFrame(); f != nil && !c.streamWrite(w, rc, f) {
+		if f := c.sampler.currentFrame(win); f != nil && !c.streamWrite(w, rc, f) {
 			return
 		}
 		for woke := false; !woke; {

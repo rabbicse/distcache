@@ -1,7 +1,7 @@
-// Tests for the dashboard: the statistics sampler and its ring, the tiles
-// (including the latency tile shown only when the server reports
-// percentiles), the heatmap, the SSE stream and its limits and lifetime, and
-// the maxmemory/policy control.
+// Tests for the dashboard: the statistics sampler and its ring, the page and
+// its live region, the heatmap, the SSE stream and its limits and lifetime,
+// and the maxmemory/policy control. The pure view builders are tested in
+// dashboard_view_test.go.
 
 package web
 
@@ -80,10 +80,10 @@ func snapAt(i int) server.StatsSnapshot { return server.StatsSnapshot{Commands: 
 
 func TestDashboard_SamplerRing(t *testing.T) {
 	s := newSampler()
-	for i := range 305 {
-		s.add(snapAt(i), latency{})
+	for i := range ringSize + 5 {
+		s.add(snapAt(i))
 	}
-	got := s.last(1000)
+	got := s.last(10000)
 	if len(got) != ringSize {
 		t.Fatalf("got %d samples, want %d", len(got), ringSize)
 	}
@@ -92,8 +92,47 @@ func TestDashboard_SamplerRing(t *testing.T) {
 			t.Fatalf("sample %d: got %d, want %d", i, g.Commands, i+5)
 		}
 	}
-	if tail := s.last(2); len(tail) != 2 || tail[1].Commands != 304 {
-		t.Fatalf("got %v, want last two ending at 304", tail)
+	if tail := s.last(2); len(tail) != 2 || tail[1].Commands != ringSize+4 {
+		t.Fatalf("got %v, want last two ending at %d", tail, ringSize+4)
+	}
+	if s.cur.Commands != ringSize+4 || s.prev.Commands != ringSize+3 {
+		t.Fatalf("got cur %d prev %d, want the newest two snapshots", s.cur.Commands, s.prev.Commands)
+	}
+}
+
+func TestDashboard_SamplerRingBeforeFull(t *testing.T) {
+	s := newSampler()
+	if got := s.last(5); len(got) != 0 {
+		t.Fatalf("empty ring: got %d samples", len(got))
+	}
+	for i := range 3 {
+		s.add(snapAt(i))
+	}
+	got := s.last(10)
+	if len(got) != 3 || got[0].Commands != 0 || got[2].Commands != 2 {
+		t.Fatalf("got %+v, want samples 0..2 oldest first", got)
+	}
+}
+
+func TestDashboard_SamplerFramePerWindow(t *testing.T) {
+	s := newSampler()
+	renders := 0
+	s.render = func(v tilesView) []byte { renders++; return []byte(v.Window.Key) }
+	s.add(snapAt(1))
+	if f := s.currentFrame(windowOf("1m")); string(f) != "1m" {
+		t.Fatalf("got frame %q, want the 1m view", f)
+	}
+	s.currentFrame(windowOf("1m"))
+	if renders != 1 {
+		t.Fatalf("got %d renders, want one per sample and window", renders)
+	}
+	if f := s.currentFrame(windowOf("15m")); string(f) != "15m" {
+		t.Fatalf("got frame %q, want the 15m view", f)
+	}
+	s.add(snapAt(2))
+	s.currentFrame(windowOf("1m"))
+	if renders != 3 {
+		t.Fatalf("got %d renders, want a fresh render after a new sample", renders)
 	}
 }
 
@@ -105,7 +144,7 @@ func TestDashboard_SamplerRunTicks(t *testing.T) {
 	n := 0
 	go func() {
 		defer close(finished)
-		s.run(ticks, done, func() (server.StatsSnapshot, latency) { n++; return snapAt(n), latency{} })
+		s.run(ticks, done, func() server.StatsSnapshot { n++; return snapAt(n) })
 	}()
 	ticks <- time.Time{}
 	ticks <- time.Time{}
@@ -116,54 +155,38 @@ func TestDashboard_SamplerRunTicks(t *testing.T) {
 	}
 }
 
-func TestDashboard_HitRateZeroDivision(t *testing.T) {
-	if got := hitRate(0, 0); got != "—" {
-		t.Fatalf("got %q, want em dash", got)
-	}
-	if got := hitRate(3, 1); got != "75.0%" {
-		t.Fatalf("got %q, want 75.0%%", got)
-	}
-}
-
-func TestDashboard_ParseLatency(t *testing.T) {
-	in := "# Latencystats\r\nlatency_percentiles_usec_get:p50=1.003,p99=5.023,p99.9=9.0\r\nlatency_percentiles_usec_set:p50=2.007,p99=3.007\r\n"
-	got := parseLatency(in)
-	if got.P50 != "2.0 µs" || got.P99 != "5.0 µs" {
-		t.Fatalf("got %+v, want p50 2.0 µs p99 5.0 µs", got)
-	}
-	if got := parseLatency("# Latencystats\r\n"); got.P50 != "" || got.P99 != "" {
-		t.Fatalf("got %+v, want empty", got)
-	}
-}
-
 func TestDashboard_PageRendersTiles(t *testing.T) {
 	e := newConsoleEnv(t)
 	rec := authedGet(e.c, "/", e.ck, nil)
 	body := rec.Body.String()
-	for _, want := range []string{"ops/s", "hit rate", `sse-connect="/events/stats"`, `sse-swap="tiles"`, `name="maxmemory"`, `value="volatile-ttl"`, "—"} {
+	for _, want := range []string{"ops/s", "hit rate", "latency", "cpu", "network", `sse-connect="/events/stats?w=5m"`, `sse-swap="tiles"`,
+		`name="maxmemory"`, `value="volatile-ttl"`, "—", `data-chart="throughput"`, `data-chart="memory"`, `href="/?w=15m"`, "AOF off"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
 }
 
-func TestDashboard_LatencyTileOnlyWithPercentiles(t *testing.T) {
+func TestDashboard_PageWindowParam(t *testing.T) {
 	e := newConsoleEnv(t)
-	snap := e.srv.Stats()
-	e.c.sampler.add(snap, latency{})
+	body := authedGet(e.c, "/?w=15m", e.ck, nil).Body.String()
+	if !strings.Contains(body, `sse-connect="/events/stats?w=15m"`) || !strings.Contains(body, `href="/?w=15m" aria-current="true"`) {
+		t.Error("15m window not selected")
+	}
+	body = authedGet(e.c, "/?w=bogus", e.ck, nil).Body.String()
+	if !strings.Contains(body, `sse-connect="/events/stats?w=5m"`) {
+		t.Error("unknown window does not fall back to 5m")
+	}
+}
+
+func TestDashboard_PageHeadingHidden(t *testing.T) {
+	e := newConsoleEnv(t)
 	body := authedGet(e.c, "/", e.ck, nil).Body.String()
-	if strings.Contains(body, "<h2>latency</h2>") {
-		t.Error("page shows a latency tile although the server reports no percentiles")
+	if !strings.Contains(body, `<h1 class="sr-only">Dashboard</h1>`) {
+		t.Error("dashboard heading is not kept for screen readers only")
 	}
-	if frame := string(e.c.renderFrame([]server.StatsSnapshot{snap}, latency{})); strings.Contains(frame, "latency") {
-		t.Errorf("SSE frame shows a latency tile without percentiles: %s", frame)
-	}
-	e.c.sampler.add(snap, latency{P50: "1.0 µs", P99: "4.0 µs"})
-	body = authedGet(e.c, "/", e.ck, nil).Body.String()
-	for _, want := range []string{"<h2>latency</h2>", "1.0 µs", "4.0 µs"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page with percentiles lacks %q", want)
-		}
+	if !strings.Contains(body, "/static/dashboard.js") {
+		t.Error("dashboard script not loaded")
 	}
 }
 
@@ -335,7 +358,7 @@ func TestDashboard_StreamWriteDeadline(t *testing.T) {
 	// Never read; keep producing samples until the stalled write times out.
 	snap := e.srv.Stats()
 	waitFor(t, "handler to give up on the stalled client", func() bool {
-		e.c.sampler.add(snap, latency{})
+		e.c.sampler.add(snap)
 		return e.s.streams.Load() == 0
 	})
 }
@@ -358,7 +381,7 @@ func TestDashboard_Accessibility(t *testing.T) {
 		t.Error("heatmap lacks a text table")
 	}
 	e.exec(t, "CONFIG SET maxmemory 1gb")
-	e.c.sampler.add(e.srv.Stats(), latency{})
+	e.c.sampler.add(e.srv.Stats())
 	body = authedGet(e.c, "/", e.ck, nil).Body.String()
 	for _, want := range []string{`role="meter"`, `aria-valuenow=`, `aria-valuemax="100"`} {
 		if !strings.Contains(body, want) {

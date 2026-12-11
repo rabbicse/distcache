@@ -1,20 +1,10 @@
 {{define "dashboard"}}<div class="dashboard">
-  <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
-    <div class="welcome-head">
-      <h2 id="welcome-title">New to DistCache? Start here</h2>
-      <button type="button" class="secondary" id="welcome-dismiss">Got it, hide this</button>
-    </div>
-    <p class="welcome-lead">Every command runs in parallel across your CPU cores, built on Go goroutines. Try the <a href="/playground?t=vectors">Vector search tutorial</a> for AI workloads.</p>
-    <ul class="welcome-paths">
-      <li><a href="/playground"><b>Playground</b><span>Guided tutorials. Press Run and watch each command work, step by step.</span></a></li>
-      <li><a href="/console"><b>Console</b><span>Type any command and see the reply, as with redis-cli.</span></a></li>
-      <li><a href="/keys"><b>Keys</b><span>Browse the data in the server, open a key, edit its value.</span></a></li>
-    </ul>
-    <p class="muted welcome-foot">The <a href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">getting-started guide<span class="sr-only"> (opens in a new tab)</span></a> explains the basics; Help in the top bar opens it from any page.</p>
+  <section class="welcome" id="welcome" aria-label="Getting started" hidden>
+    <p><b>New to DistCache?</b> Every command runs in parallel across your CPU cores. Start with the <a href="/playground">Playground</a>, the <a href="/playground?t=vectors">Vector search tutorial</a>, the <a href="/console">Console</a>, the <a href="/keys">key browser</a> or the <a href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">getting-started guide<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+    <button type="button" class="secondary" id="welcome-dismiss">Hide</button>
   </section>
-  <div id="live" hx-ext="sse" sse-connect="/events/stats" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
-  {{with .Cluster}}<div class="tiles">{{template "cluster-tile" .}}</div>{{end}}
-  {{with .Memory}}{{template "memory" .}}{{end}}
+  <div id="live" hx-ext="sse" sse-connect="/events/stats?w={{.Tiles.Window.Key}}" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
+  {{if or .Cluster .Memory}}<div class="dash-foot">{{with .Memory}}{{template "memory" .}}{{end}}{{with .Cluster}}{{template "cluster-tile" .}}{{end}}</div>{{end}}
 </div>{{end}}
 
 {{define "memory"}}<section id="memory-control" class="memory-control">
