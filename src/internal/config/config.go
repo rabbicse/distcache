@@ -114,6 +114,10 @@ type Config struct {
 
 	// Cluster holds the cluster-* settings (cluster.go).
 	Cluster ClusterSettings
+	// threads is the threads setting (perf.go): GOMAXPROCS, 0 = automatic.
+	threads int
+	// netMode is net-mode (perf.go): "goroutine" or "epoll".
+	netMode string
 
 	// Hot values.
 	MaxMemory atomic.Int64
@@ -134,11 +138,20 @@ type Config struct {
 	ReplBacklogTTL atomic.Int64
 	// ReplDisableTCPNoDelay turns Nagle's algorithm on for replica links.
 	ReplDisableTCPNoDelay atomic.Bool
-	Hz                    atomic.Int64
-	SlowlogSlowerThan     atomic.Int64
-	SlowlogMaxLen         atomic.Int64
-	NotifyFlags           atomic.Int64
-	ProtoMaxBulkLen       atomic.Int64
+	// ReplWriteCoalesce is repl-write-coalesce: a replica writer under load
+	// holds small batches and lingers after draining the stream instead of
+	// parking, so fewer writes go out and fewer wake-ups land on the
+	// command path. Default yes.
+	ReplWriteCoalesce atomic.Bool
+	// ReplyCoalesce is reply-coalesce: before writing a pipelining client's
+	// replies, read without waiting any input that arrived meanwhile and run
+	// it first, so a split pipeline gets one write. Default no.
+	ReplyCoalesce     atomic.Bool
+	Hz                atomic.Int64
+	SlowlogSlowerThan atomic.Int64
+	SlowlogMaxLen     atomic.Int64
+	NotifyFlags       atomic.Int64
+	ProtoMaxBulkLen   atomic.Int64
 	// ReplicaApplyWorkers is how many goroutines a replica applies its
 	// master's stream with (replica-apply-workers, 1 to 64). 1, the
 	// default, applies every command in the master's order. Above 1,
@@ -357,6 +370,7 @@ func Default() *Config {
 	c.ReplicaReadOnly.Store(true)
 	c.ReplBacklogSize.Store(1 << 20)
 	c.ReplBacklogTTL.Store(3600)
+	c.ReplWriteCoalesce.Store(true)
 	c.ReplicaApplyWorkers.Store(1)
 	c.Hz.Store(10)
 	c.SlowlogSlowerThan.Store(10000)
@@ -491,7 +505,7 @@ func (c *Config) add(name string, mutable bool, get func(*Config) string, set fu
 }
 
 // ignoredParams are accepted for redis.conf compatibility but have no effect.
-var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threads",
+var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog",
 	"io-threads-do-reads", "always-show-logo", "set-proc-title", "rdbchecksum",
 	"rdb-del-sync-files", "stop-writes-on-bgsave-error-ignored", "replica-serve-stale-data",
 	"repl-diskless-sync", "repl-diskless-sync-delay", "repl-diskless-load",
@@ -551,6 +565,7 @@ func (c *Config) registerParams() {
 		})
 	c.registerWebParams()
 	c.registerClusterParams()
+	c.registerPerfParams()
 	c.strParam("dir", true, &c.Dir)
 	c.add("dbfilename", true, func(c *Config) string { return c.DBFilename },
 		func(c *Config, v string) error {
@@ -1182,6 +1197,8 @@ func rewriteCanonical(name string) string {
 		return "replicaof"
 	case "lua-time-limit":
 		return "busy-reply-threshold"
+	case "io-threads":
+		return "threads"
 	}
 	return strings.Replace(name, "ziplist", "listpack", 1)
 }

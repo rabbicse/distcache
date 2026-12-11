@@ -66,6 +66,9 @@ type stats struct {
 	lastBgsaveSeconds atomic.Int64
 	aofRewrites       atomic.Int64
 	lastAofRewriteOK  atomic.Bool
+	// replyCoalesced counts reply writes deferred by reply-coalesce
+	// because more input had arrived (INFO reply_coalesced).
+	replyCoalesced atomic.Int64
 }
 
 // Server is a DistCache instance.
@@ -142,6 +145,10 @@ type Server struct {
 	// blocked clients give up.
 	execStopped atomic.Bool
 	shutdownMu  sync.Mutex // serialises shutdown attempts (SHUTDOWN may abort)
+
+	// loops serves TCP connections from event loops when net-mode is epoll
+	// (netloop_linux.go); nil in goroutine mode.
+	loops eventLoops
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -354,6 +361,7 @@ func (s *Server) Start() error {
 			s.replication.startReplica(host, port, true, nil)
 		}
 	}
+	s.startEventLoops()
 	close(s.ready)
 	errCh := make(chan error, len(lns))
 	for _, ln := range lns {
@@ -448,6 +456,9 @@ func (s *Server) acceptLoop(ln net.Listener) error {
 		}
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
+		}
+		if s.loops != nil && s.loops.accept(conn) {
+			continue
 		}
 		cl := s.newClient(conn)
 		if p, ok := conn.(*protoConn); ok {

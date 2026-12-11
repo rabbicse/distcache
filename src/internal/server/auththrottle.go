@@ -214,6 +214,17 @@ func (t *authThrottle) reserveGen(src netip.Prefix) (time.Duration, uint64) {
 	return time.Duration(-e.tokens / authRate * float64(time.Second)), e.gen
 }
 
+// pacedNow reports whether an AUTH from src would be paced now, without
+// taking a token. The event loop uses it to hand a paced client to a
+// goroutine, where the pause does not hold up other clients.
+func (t *authThrottle) pacedNow(src netip.Prefix) bool {
+	now := t.now().UnixNano()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.sources[src]
+	return e != nil && e.paced(now)
+}
+
 // release gives back a token reserved from bucket gen of src whose wait was
 // cancelled. It does nothing when that bucket has since ended.
 func (t *authThrottle) release(src netip.Prefix, gen uint64) {

@@ -56,6 +56,12 @@ for port in 7000 7001 7002 7003 7004 7005; do
 done
 ```
 
+Six servers on one host each size themselves to the whole machine by
+default. On a host with fewer than a dozen or so cores add `--threads N`
+with N = cores ÷ 6 (at least 1), or pin each node to its own cores with
+`taskset`; see "Several servers on one host" in the
+[deployment guide](03-deployment.md).
+
 Each node starts alone, with no slots: key commands answer
 `CLUSTERDOWN Hash slot not served` until the cluster is built.
 

@@ -51,6 +51,12 @@ parses the same fully buffered as byte by byte. `make fuzz` runs each for
   using it must not call `t.Parallel`), otherwise starts `redis-server` from
   `PATH`. The test is skipped if neither is available, or if
   `DISTCACHE_SKIP_REDIS` is set.
+- `DISTCACHE_TEST_NET_MODE=epoll` (or `goroutine`) sets `net-mode` on every
+  server `StartServer` and `StartServerOpts` start, before `mutate` runs, so
+  a test can still override it. Use it to run the integration and
+  functional suites on Linux's event loops, for example
+  `DISTCACHE_TEST_NET_MODE=epoll go test ./src/internal/server ./src/test/functional`.
+  Elsewhere `epoll` falls back to goroutines.
 - `Render` and `DoS` turn replies into strings so the two servers can be
   compared directly.
 

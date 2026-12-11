@@ -47,6 +47,19 @@ arguments win. `deploy/distcache.conf` documents each setting.
 | `save` | `3600 1 300 100 60 10000` | Automatic snapshots. They are also what a server without the AOF restarts from. |
 | `maxmemory`, `maxmemory-policy` | `0`, `noeviction` | Cap the data set, for example `4gb`. Leave room for client buffers and Go's own overhead: about 60% of the machine or container limit is a safe start. |
 | `shards` | `256` | Number of keyspace shards. Fixed at startup; the default suits up to a few dozen cores. |
+| `threads` | `0` (automatic) | Threads that run requests (`GOMAXPROCS`). Automatic uses the CPUs the process may run on (its affinity mask, for example from `taskset`) capped by a container CPU limit. Set it when several servers share a host (see below). Fixed at startup; `io-threads` is accepted as an alias. |
+
+### Several servers on one host
+
+Each server sizes itself to the whole machine by default. Several of them on
+one host (cluster nodes, a primary with its replicas) then run more threads
+than there are CPUs, and they slow each other down through context switches
+and cache misses. Give each one its share: `threads` = CPUs ÷ servers,
+rounded up, for example `--threads 2` for six nodes on twelve cores. Or pin
+each one to its own CPUs with `taskset -c 0,1 distcache-server ...` (or
+`cpuset` in a container): automatic sizing then counts only those CPUs.
+`INFO server` shows the result in `gomaxprocs` (and the setting in
+`threads`).
 
 On `SIGTERM` or Ctrl-C the server stops taking commands, writes its data and
 exits. Give it time to finish: a large data set can take tens of seconds.

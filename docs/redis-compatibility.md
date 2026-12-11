@@ -51,7 +51,7 @@ console stays on 7380.
 | Append-only file | yes | yes | Automatic rewrite is not implemented; run `BGREWRITEAOF`. Starting with `appendonly yes`, no AOF file and a snapshot, DistCache loads the snapshot and writes an AOF from it before serving; Redis 8.4 ignores the RDB file then and starts empty. Acknowledged writes survive a process crash as in Redis, but a read can return a value a few microseconds before its AOF bytes reach the kernel, so a crash in that window loses a value someone saw; Redis writes the AOF before any reply ([deployment guide](guides/03-deployment.md)) |
 | `DUMP` / `RESTORE` | yes | yes | Payloads are not interchangeable with Redis |
 | `MIGRATE` | yes | yes | Between DistCache servers only: it sends DistCache `DUMP` payloads, which a Redis target refuses with a checksum error, and the keys stay on the source |
-| Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works. All replicas read one shared in-memory stream, each through its own cursor and writer. The backlog is the retained window of that stream (`repl-backlog-size`). `repl-backlog-ttl` (default 3600) and `repl-disable-tcp-nodelay` (default no) work as in Redis. `replica-apply-workers` (DistCache only, 1 to 64, default 1) lets a replica apply single-shard writes in parallel; above 1, order is kept per key and at batch boundaries but not across keys within a batch (see the deployment guide). The backlog window is not counted in `used_memory`; only the bytes held for replicas that lag beyond it are |
+| Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works. All replicas read one shared in-memory stream, each through its own cursor and writer. The backlog is the retained window of that stream (`repl-backlog-size`). `repl-backlog-ttl` (default 3600) and `repl-disable-tcp-nodelay` (default no) work as in Redis. `repl-write-coalesce` (DistCache only, default yes) batches the stream to each replica under load, holding a small write for at most 50 µs, never while a `WAIT` is waiting. `replica-apply-workers` (DistCache only, 1 to 64, default 1) lets a replica apply single-shard writes in parallel; above 1, order is kept per key and at batch boundaries but not across keys within a batch (see the deployment guide). The backlog window is not counted in `used_memory`; only the bytes held for replicas that lag beyond it are |
 | Automatic failover (Sentinel) | yes | no | |
 | `FAILOVER` | yes | yes | Coordinated switch to a replica with the Redis 8.4 protocol: writes pause, the target catches up, this node turns replica of it and sends `PSYNC ... FAILOVER`; `TO host port`, `FORCE`, `TIMEOUT`, `ABORT` and `master_failover_state` in `INFO replication` as there. A replica that kept no backlog answers the old primary's resume with a full resync, which Redis allows. Active expiry stops while the failover waits; reads keep working |
 | Cluster mode | yes | yes | `cluster-enabled yes`. Same slots, redirections (`MOVED`, `ASK`, `TRYAGAIN`, `CROSSSLOT`, `CLUSTERDOWN`), `CLUSTER` replies and failover rules as Redis 8.4; database 0 only. Differences: the bus protocol is DistCache's own and is authenticated with `requirepass`; `CLUSTER SLOT-STATS`, `CLUSTER MIGRATION` and `TRIMSLOTS` are missing; replicas do not migrate between primaries; shard-channel subscribers are not unsubscribed when their slot moves. With cluster mode off, `CLUSTER`, `READONLY`, `READWRITE`, `ASKING` and `TRIMSLOTS` reply "cluster support disabled" as a standalone Redis does |
@@ -155,10 +155,28 @@ Subcommands that reply with an error:
   own snapshot format with DEFLATE, not LZF. A `redis.conf` that says
   `rdbcompression yes` turns it on (earlier DistCache releases ignored the
   line). `DUMP` payloads are never compressed.
-- `CONFIG` knows 112 of Redis's 275 parameters. 64 of those are accepted so
+- `CONFIG` knows 112 of Redis's 275 parameters. 63 of those are accepted so
   that an existing `redis.conf` loads, and then ignored; `CONFIG GET` returns
-  an empty string for them. DistCache adds `shards`,
+  an empty string for them. DistCache adds `shards`, `threads`,
   `pubsub-max-queued-messages` and the `web-*` settings.
+- `io-threads` is an alias of `threads`, the number of threads that run
+  Go code (`GOMAXPROCS`). In Redis it adds threads that only read and write
+  sockets while one thread runs commands; in DistCache every thread runs
+  whole requests. `io-threads 1`, Redis's default, means automatic sizing,
+  not one thread. `CONFIG GET io-threads` answers the threads in use. Both
+  are fixed at startup.
+- `reply-coalesce` (DistCache only, default `no`): before writing a
+  pipelining client's replies, read input that already arrived and run it
+  first, so a pipeline split across packets gets one write. Replies and
+  their order are unchanged. `INFO stats` adds `reply_coalesced`.
+- `net-mode` (DistCache only, default `goroutine`, startup only): `epoll`
+  serves TCP clients from one event loop per thread on Linux (elsewhere it
+  falls back to `goroutine`). Replies and semantics are the same: before a
+  request that can wait (blocking commands, `WAIT`, Pub/Sub, `MONITOR`,
+  scripts, `DEBUG`, pauses, replication) or input the loop does not parse
+  (inline commands, requests over 16 KiB), and when its socket is full, a
+  client moves to a goroutine of its own for good. `INFO server` reports
+  `multiplexing_api:epoll`.
 - `HELLO` and `INFO` report `redis_version:8.4.0`; the DistCache version is
   in `distcache_version`.
 - `OBJECT ENCODING` reports Redis's encoding names, but DistCache does not

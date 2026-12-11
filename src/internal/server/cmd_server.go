@@ -662,6 +662,7 @@ func (s *Server) resetStats() {
 	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
+	st.replyCoalesced.Store(0)
 	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
 	s.obufDisconnections.Store(0)
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
@@ -1106,7 +1107,7 @@ func cmdInfo(c *Ctx) {
 			"redis_mode", s.serverMode(),
 			"os", runtime.GOOS+" "+runtime.GOARCH,
 			"arch_bits", strconv.IntSize,
-			"multiplexing_api", "goroutines",
+			"multiplexing_api", s.multiplexingAPI(),
 			"atomicvar_api", "go-atomic",
 			"go_version", runtime.Version(),
 			"process_id", os.Getpid(),
@@ -1124,6 +1125,7 @@ func cmdInfo(c *Ctx) {
 			"io_threads_active", 0,
 			"shards", s.keyspace.NumShards(),
 			"gomaxprocs", runtime.GOMAXPROCS(0),
+			"threads", s.cfg.Threads(),
 		)
 	}
 	if want("clients", true) {
@@ -1244,6 +1246,7 @@ func cmdInfo(c *Ctx) {
 			"acl_access_denied_key", s.acl.deniedKey.Load(),
 			"acl_access_denied_channel", s.acl.deniedChannel.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
+			"reply_coalesced", s.stats.replyCoalesced.Load(),
 		)
 	}
 	if want("replication", true) {

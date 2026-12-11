@@ -62,12 +62,16 @@ type writerFixture struct {
 }
 
 // newWriterFixture starts a stream at pos 0 and a running writer on it.
-func newWriterFixture(t *testing.T) *writerFixture {
+func newWriterFixture(t *testing.T) *writerFixture { return newWriterFixtureOn(t, nil) }
+
+// newWriterFixtureOn is newWriterFixture with the writer's client on server
+// s, whose config the writer then reads; nil means no server.
+func newWriterFixtureOn(t *testing.T, s *Server) *writerFixture {
 	t.Helper()
 	ln := listen(t)
 	local, far := tcpPair(t, ln)
 	f := &writerFixture{stream: newTestStream(0), done: make(chan struct{})}
-	f.rc = newReplicaConn(&Client{conn: local}, f.stream)
+	f.rc = newReplicaConn(&Client{s: s, conn: local}, f.stream)
 	f.rc.cur, _ = f.stream.cursorAt(0)
 	f.rc.sent.Store(0)
 	go func() {
