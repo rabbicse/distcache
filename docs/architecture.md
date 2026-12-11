@@ -148,7 +148,7 @@ flowchart LR
 
 | Mechanism | File | When it is used |
 |---|---|---|
-| Snapshot (`DCSNAP` binary, not RDB) | `dump.dcs` | `SAVE`, `BGSAVE`, the AOF rewrite preamble, replica full sync, `DUMP`/`RESTORE` |
+| Snapshot (`DCSNAP` binary, not RDB) | `dump.dcs` | `SAVE`, `BGSAVE`, the AOF rewrite preamble, replica full sync (all optionally compressed, `rdbcompression`), `DUMP`/`RESTORE` |
 | Append-only file | `appendonly.aof` | Every write, if `appendonly yes` |
 | Startup | — | Load the AOF if it is enabled, otherwise the snapshot. With the AOF enabled but no AOF file, load the snapshot and write the AOF from it (a rewrite with a snapshot preamble) before serving clients; Redis 8.4 starts empty in that case |
 

@@ -136,7 +136,10 @@ Subcommands that reply with an error:
 - `INFO` has 12 of Redis's sections and 94 of its 240 fields. `Latencystats`,
   `Threads` and `Keysizes` are missing. It adds Go runtime fields
   (`goroutines`, `go_heap_alloc`, …) and `shards`.
-- `CONFIG` knows 112 of Redis's 275 parameters. 65 of those are accepted so
+- `rdbcompression` defaults to `no` (Redis: `yes`), and compresses DistCache's
+  own snapshot format with DEFLATE, not LZF. A `redis.conf` that says
+  `rdbcompression yes` turns it on. `DUMP` payloads are never compressed.
+- `CONFIG` knows 112 of Redis's 275 parameters. 64 of those are accepted so
   that an existing `redis.conf` loads, and then ignored; `CONFIG GET` returns
   an empty string for them. DistCache adds `shards`,
   `pubsub-max-queued-messages` and the `web-*` settings.
