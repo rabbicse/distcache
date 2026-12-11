@@ -193,9 +193,9 @@ after 16 redirections for one command and prints the last error. `--pipe`
 does not follow redirections (neither does `redis-cli`): they count as
 errors. `--cluster` (the cluster manager) is not implemented.
 
-DistCache itself has no cluster mode yet, so against a single DistCache node
-`-c` changes nothing; it is for talking to a cluster of Redis nodes or to
-future DistCache clusters.
+Against a single DistCache node `-c` changes nothing; it is for talking to a
+DistCache cluster ([cluster mode](07-cluster.md)) or a cluster of Redis
+nodes. To create, check or reshard a cluster, use `redis-cli --cluster`.
 
 ## 8. TLS
 

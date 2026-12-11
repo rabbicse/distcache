@@ -279,13 +279,15 @@ kubectl apply -k deploy/kubernetes/overlays/replication
 This adds a second StatefulSet with two read-only replicas and a Service
 `distcache-replica:7390` for reads. Writes still go to `distcache:7390`.
 
-Replication is asynchronous and DistCache has **no automatic failover**. If
+Replication is asynchronous and, outside cluster mode, DistCache has **no
+automatic failover**. If
 the primary pod dies, Kubernetes restarts it on the same volume and it
 reloads its own data; the replicas reconnect by themselves. Clients cannot
 write during that time. A replica is not promoted for you, but you can move
 the primary role on purpose with `FAILOVER` (see below). If you need a
 primary that survives the loss of a node without waiting for the restart,
-DistCache is not ready for that yet (cluster mode is planned).
+use [cluster mode](07-cluster.md), where a replica takes over automatically.
+These manifests do not set up a cluster.
 
 `FAILOVER [TO host port [FORCE]] [TIMEOUT ms]` runs a planned switch: the
 primary pauses writes, waits until the replica has acknowledged everything,
@@ -382,5 +384,6 @@ PodDisruptionBudget and backups of the volume.
       directory taken after `BGSAVE` is a consistent backup.
 - [ ] You have restarted the server on a copy of production data and checked
       that it comes back with the same `DBSIZE`.
-- [ ] You know what is not there: failover, cluster mode, ACL users and TLS.
+- [ ] You know what these manifests do not give you: automatic failover
+      (that needs [cluster mode](07-cluster.md)) and TLS.
       [redis-compatibility.md](../redis-compatibility.md) has the full list.

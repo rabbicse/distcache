@@ -271,8 +271,8 @@ master alone on `SERVER_CPUS`; the tables here used the default, shared CPUs.
 Raw output:
 [2026-12-02-linux-i7-4790-multi-node.md](../bench/results/2026-12-02-linux-i7-4790-multi-node.md).
 
-**One DistCache node against Redis Cluster.** DistCache has no cluster mode
-yet. Thousands of operations per second:
+**One DistCache node against Redis Cluster.** DistCache had no cluster mode
+when this was measured. Thousands of operations per second:
 
 | Load | Command | DistCache, 1 node | Redis, 1 node | Redis Cluster, 3 masters | Redis Cluster, 5 masters |
 |---|---|---:|---:|---:|---:|
@@ -892,7 +892,7 @@ With 4 replicas on shared CPUs, DistCache's master did 135,000 pipelined
 
 ### Against Redis Cluster
 
-DistCache has no cluster mode, so this compares one DistCache node with 1
+DistCache had no cluster mode when this was measured, so this compares one DistCache node with 1
 Redis node and with Redis Cluster on the same CPUs. Thousands per second.
 
 | Test | DistCache, 1 node | Redis, 1 node | Cluster, 3 masters | Cluster, 5 masters |
