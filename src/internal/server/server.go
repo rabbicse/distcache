@@ -308,6 +308,9 @@ func (s *Server) Start() error {
 		}
 		lns = append(lns, ln)
 	}
+	if lns, err = s.listenProtobuf(lns); err != nil {
+		return err
+	}
 	if len(lns) == 0 {
 		return errors.New("no listeners configured")
 	}
@@ -350,6 +353,11 @@ func (s *Server) Start() error {
 // is not available on this host (EADDRNOTAVAIL or EAFNOSUPPORT) it is skipped
 // with a log line instead of failing the start.
 func (s *Server) listenTCP() ([]net.Listener, error) {
+	return s.listenPort(s.cfg.Port)
+}
+
+// listenPort is listenTCP for any port.
+func (s *Server) listenPort(port int) ([]net.Listener, error) {
 	var addrs []string
 	for _, b := range s.cfg.Bind {
 		f := strings.Fields(b)
@@ -368,7 +376,7 @@ func (s *Server) listenTCP() ([]net.Listener, error) {
 		case "::*":
 			host = "::"
 		}
-		addr := net.JoinHostPort(host, strconv.Itoa(s.cfg.Port))
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		lc := net.ListenConfig{KeepAlive: time.Duration(s.cfg.TCPKeepAlive.Load()) * time.Second}
 		ln, err := lc.Listen(context.Background(), "tcp", addr)
 		if err != nil {
@@ -419,6 +427,9 @@ func (s *Server) acceptLoop(ln net.Listener) error {
 			_ = tc.SetNoDelay(true)
 		}
 		cl := s.newClient(conn)
+		if p, ok := conn.(*protoConn); ok {
+			p.bind(cl)
+		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()

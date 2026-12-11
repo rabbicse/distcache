@@ -1,0 +1,69 @@
+// The wire format of DistCache's protobuf port (protobuf-port). See
+// docs/guides/06-protobuf.md.
+//
+// On the connection every message is preceded by its length as a varint, in
+// both directions: the framing of Java's writeDelimitedTo and of Go's
+// protodelim. A client sends Request messages and receives Reply messages in
+// the same order as a RESP client would receive replies, so requests may be
+// pipelined. Subscriptions, MONITOR and client-side caching send Reply
+// messages that answer no request, as they do over RESP.
+
+syntax = "proto3";
+
+package distcache.v1;
+
+// Request is one command.
+message Request {
+  // The command and its arguments, as in a RESP command: "SET", "key",
+  // "value". The server refuses a Request that holds any other field.
+  repeated bytes args = 1;
+}
+
+// Reply is one reply. Exactly one field is set. The types are those of RESP2
+// and RESP3; which of them a command uses depends on the protocol version the
+// connection chose with HELLO (2 unless HELLO 3 was sent), as over RESP.
+message Reply {
+  oneof value {
+    // A status such as OK or PONG.
+    bytes simple_string = 1;
+    // An error, starting with its code: "ERR ...", "WRONGTYPE ...".
+    bytes error = 2;
+    sint64 integer = 3;
+    bytes bulk_string = 4;
+    NullKind null = 5;
+    Aggregate array = 6;
+    // RESP3 only. The items are keys and values in turn.
+    Aggregate map_pairs = 7;
+    // RESP3 only.
+    Aggregate set = 8;
+    // RESP3 only.
+    double double_value = 9;
+    // RESP3 only.
+    bool boolean = 10;
+    // RESP3 only.
+    Verbatim verbatim_string = 11;
+    // RESP3 only: a message that answers no request.
+    Aggregate push = 12;
+    // RESP3 only: an integer too large for 64 bits, in decimal.
+    bytes big_number = 13;
+  }
+}
+
+// NullKind says which of RESP's nulls a reply is. Most clients can treat all
+// of them alike.
+enum NullKind {
+  NULL_BULK_STRING = 0;  // RESP2: no value
+  NULL_ARRAY = 1;        // RESP2: no array, e.g. a blocking command timed out
+  NULL = 2;              // RESP3
+}
+
+// Aggregate is the elements of an array, map, set or push.
+message Aggregate {
+  repeated Reply items = 1;
+}
+
+// Verbatim is a string with a format hint.
+message Verbatim {
+  string format = 1;  // three characters: "txt" or "mkd"
+  bytes data = 2;
+}

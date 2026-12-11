@@ -2,9 +2,11 @@
 //
 // It speaks RESP directly over TCP using internal/resp (no third-party
 // client) so the same flags and CSV output can drive DistCache and Redis.
+// With --protobuf it drives DistCache's protobuf port instead.
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/pbwire"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
@@ -40,6 +43,7 @@ type Config struct {
 	KeySpace int           // random keys key:<n> with n < KeySpace; 0 uses one fixed key
 	Spread   bool          // collection tests use one collection per random key
 	Duration time.Duration // run each test for this long instead of Requests
+	Protobuf bool          // speak protobuf to the server's protobuf-port; see protobuf.go
 }
 
 // Result is the outcome of one test. Latencies are per pipeline batch.
@@ -74,6 +78,9 @@ func (c Config) withDefaults() Config {
 	c.Pipeline = max(c.Pipeline, 1)
 	if len(c.Tests) == 0 {
 		c.Tests = DefaultTests
+		if c.Protobuf {
+			c.Tests = protobufTests
+		}
 	}
 	return c
 }
@@ -152,6 +159,11 @@ func newShared(cfg Config, name string) (*shared, error) {
 	gen, ok := generator(name, cfg)
 	if !ok {
 		return nil, fmt.Errorf("unknown test %q", name)
+	}
+	if cfg.Protobuf {
+		if gen, ok = protobufGenerators[name]; !ok {
+			return nil, fmt.Errorf("test %q is not available with --protobuf (only %s)", name, strings.Join(protobufTests, ", "))
+		}
 	}
 	if consumingTests[name] && cfg.Duration > 0 {
 		return nil, fmt.Errorf("test %s uses up its data, so it needs a request count (-n), not -duration", name)
@@ -234,7 +246,13 @@ func (s *shared) client(capN int, dialed *sync.WaitGroup, begin <-chan struct{})
 	defer func() { _ = conn.Close() }() // benchmark connection; close error is irrelevant
 	<-begin
 
-	rd := resp.NewReader(conn, 64*1024)
+	// Both formats are decoded into a resp.Value, so the client does the same
+	// work with a reply either way.
+	read := resp.NewReader(conn, 64*1024).ReadValue
+	if s.cfg.Protobuf {
+		br := bufio.NewReaderSize(conn, 64*1024)
+		read = func() (resp.Value, error) { return pbwire.ReadReply(br) }
+	}
 	rnd := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
 	var (
 		buf     []byte
@@ -255,7 +273,7 @@ func (s *shared) client(capN int, dialed *sync.WaitGroup, begin <-chan struct{})
 			return nil, fmt.Errorf("write: %w", err)
 		}
 		for range n {
-			v, err := rd.ReadValue()
+			v, err := read()
 			if err != nil {
 				return nil, fmt.Errorf("read: %w", err)
 			}

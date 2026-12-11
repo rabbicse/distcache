@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -43,8 +44,22 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	replicaApply := fs.Int("replica-apply", 0, "make the target a replica of a fake master and time how fast it applies N SETs")
 	replicaApplyListen := fs.String("replica-apply-listen", "127.0.0.1:0", "listen address of the fake master for --replica-apply")
 	snapshotFormat := fs.String("snapshot-format", "auto", "full-sync payload for --replica-apply: auto, dcsnap or rdb")
+	protobuf := fs.Bool("protobuf", false, "speak protobuf; -p is the server's protobuf-port (tests: "+strings.Join(protobufTests, ", ")+")")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *protobuf && (*replicaApply > 0 || *nullReplica > 0) {
+		return errors.New("--protobuf cannot be used with --replica-apply or --null-replica: replication is RESP only")
+	}
+	testNames := strings.Split(*tests, ",")
+	if *protobuf {
+		// The default list has tests protobuf cannot run: unless -t chose,
+		// leave the list to Run.
+		chosen := false
+		fs.Visit(func(f *flag.Flag) { chosen = chosen || f.Name == "t" })
+		if !chosen {
+			testNames = nil
+		}
 	}
 
 	if *replicaApply > 0 {
@@ -84,10 +99,11 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 		Requests: *requests,
 		Pipeline: *pipeline,
 		DataSize: *dataSize,
-		Tests:    strings.Split(*tests, ","),
+		Tests:    testNames,
 		KeySpace: *keySpace,
 		Spread:   *spread,
 		Duration: *duration,
+		Protobuf: *protobuf,
 	})
 	if err != nil {
 		return err

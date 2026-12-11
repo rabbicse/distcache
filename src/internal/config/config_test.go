@@ -741,6 +741,36 @@ func TestTLSPortRefused(t *testing.T) {
 	}
 }
 
+// TestConfig_ProtobufPort checks protobuf-port: off by default, set only at
+// startup, and refused when it is a port another listener has.
+func TestConfig_ProtobufPort(t *testing.T) {
+	c := Default()
+	if got := c.Get("protobuf-port"); len(got) != 1 || got[0][1] != "0" {
+		t.Fatalf("default: got %v, want 0", got)
+	}
+	if err := c.ParseArgs([]string{"--protobuf-port", "6390"}); err != nil || c.ProtobufPort != 6390 {
+		t.Fatalf("got %d, %v", c.ProtobufPort, err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("got %v", err)
+	}
+	if err := c.Set("protobuf-port", "1", false); err == nil {
+		t.Error("protobuf-port must not change at run time")
+	}
+	for _, bad := range []string{"-1", "65536", "x"} {
+		if err := Default().Set("protobuf-port", bad, true); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, same := range []int{6379, DefaultWebPort} {
+		c := Default()
+		c.ProtobufPort = same
+		if err := c.Validate(); err == nil {
+			t.Errorf("protobuf-port %d: no error", same)
+		}
+	}
+}
+
 // TestUnixSocketPermParam checks octal parsing, the CONFIG GET string and
 // rejection of values that are not octal permission bits.
 func TestUnixSocketPermParam(t *testing.T) {
