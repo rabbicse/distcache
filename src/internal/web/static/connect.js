@@ -1,14 +1,11 @@
-// Connect page: the language picker and the Copy buttons. The picker shows
-// one panel and remembers the choice in localStorage; links still work
-// without JavaScript (?lang=). Copy uses the async clipboard API and falls
+// Connect page and docs pages: the language picker and the Copy buttons.
+// The picker (Connect only) shows one panel and remembers the choice in
+// localStorage; links still work without JavaScript (?lang=). Copy uses the async clipboard API and falls
 // back to selecting the code so the user can copy it by hand. Loaded as an
 // external file because the CSP forbids inline scripts.
 (function () {
   "use strict";
   var root = document.getElementById("connect");
-  if (!root) {
-    return;
-  }
   var key = "distcache.connect.lang";
 
   function store(id) {
@@ -43,36 +40,38 @@
     return true;
   }
 
-  // A ?lang= in the URL wins; otherwise restore the last choice.
-  var params = new URLSearchParams(window.location.search);
-  if (!params.has("lang")) {
-    var saved = null;
-    try {
-      saved = window.localStorage.getItem(key);
-    } catch (e) {
-      saved = null;
+  if (root) {
+    // A ?lang= in the URL wins; otherwise restore the last choice.
+    var params = new URLSearchParams(window.location.search);
+    if (!params.has("lang")) {
+      var saved = null;
+      try {
+        saved = window.localStorage.getItem(key);
+      } catch (e) {
+        saved = null;
+      }
+      if (saved) {
+        show(saved);
+      }
+    } else {
+      store(params.get("lang"));
     }
-    if (saved) {
-      show(saved);
-    }
-  } else {
-    store(params.get("lang"));
-  }
 
-  root.querySelectorAll(".connect-picker a[data-lang]").forEach(function (a) {
-    a.addEventListener("click", function (ev) {
-      if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) {
-        return; // let the browser open a new tab or window
-      }
-      var id = a.getAttribute("data-lang");
-      if (!show(id)) {
-        return;
-      }
-      ev.preventDefault();
-      store(id);
-      window.history.replaceState(null, "", "/connect?lang=" + encodeURIComponent(id));
+    root.querySelectorAll(".connect-picker a[data-lang]").forEach(function (a) {
+      a.addEventListener("click", function (ev) {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) {
+          return; // let the browser open a new tab or window
+        }
+        var id = a.getAttribute("data-lang");
+        if (!show(id)) {
+          return;
+        }
+        ev.preventDefault();
+        store(id);
+        window.history.replaceState(null, "", "/connect?lang=" + encodeURIComponent(id));
+      });
     });
-  });
+  }
 
   function selectCode(pre) {
     var range = document.createRange();
@@ -95,7 +94,7 @@
     }, 1600);
   }
 
-  root.addEventListener("click", function (ev) {
+  document.addEventListener("click", function (ev) {
     var button = ev.target.closest("button.snippet-copy");
     if (!button) {
       return;

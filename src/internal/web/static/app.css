@@ -797,3 +797,65 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
   .connect-picker { position: static; }
   .connect-picker ul { display: flex; flex-wrap: wrap; gap: 4px; }
 }
+
+/* Docs: the top-bar Docs menu (templates/docs.html, static/nav.js), Getting
+   started, the guide index and guide pages. Snippets reuse .snippet from the
+   Connect block. */
+.nav-menu { position: relative; }
+.nav-menu > summary { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: 0.9rem; font-weight: 500; cursor: pointer; list-style: none; user-select: none; transition: color 150ms ease-out, background-color 150ms ease-out; }
+.nav-menu > summary::-webkit-details-marker { display: none; }
+.nav-menu > summary::after { content: ""; width: 5px; height: 5px; margin-top: -3px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); transition: transform 150ms ease-out; }
+.nav-menu[open] > summary::after { margin-top: 2px; transform: rotate(-135deg); }
+.nav-menu > summary:hover, .nav-menu[open] > summary { color: var(--text); background: var(--surface-2); }
+.nav-menu[data-current] > summary { color: var(--text); background: var(--surface-3); box-shadow: inset 0 -2px 0 var(--accent-a); }
+.nav-menu-list { position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; display: grid; gap: 2px; width: 19rem; padding: 6px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.topbar nav .nav-menu-list a { display: grid; gap: 1px; height: auto; padding: 8px 10px; border-radius: 7px; color: var(--text); }
+.topbar nav .nav-menu-list a:hover { background: var(--surface-3); }
+.topbar nav .nav-menu-list a[aria-current="page"] { background: var(--surface-3); box-shadow: inset 2px 0 0 var(--accent-a); }
+.nav-menu-list b { font-weight: 600; font-size: 0.9rem; }
+.nav-menu-list span { color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+@media (max-width: 640px) {
+  /* The phone nav scrolls sideways, which would clip the menu: anchor it to
+     the top bar instead. */
+  .topbar { position: relative; }
+  .nav-menu { position: static; }
+  .nav-menu-list { top: 100%; left: 12px; right: 12px; width: auto; }
+}
+
+.docs { display: grid; gap: 22px; max-width: 54rem; }
+.docs-lead { margin: -8px 0 0; max-width: 62ch; color: var(--muted); }
+.docs h2 { margin: 0 0 6px; font-size: 1.08rem; }
+.docs p, .docs li { max-width: 68ch; }
+.docs p { margin: 0 0 10px; }
+.docs .snippet { margin: 0 0 12px; max-width: none; }
+.docs-steps { display: grid; gap: 26px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.docs-steps > li { position: relative; padding-left: 46px; max-width: none; counter-increment: step; scroll-margin-top: 80px; }
+.docs-steps > li::before { content: counter(step); position: absolute; left: 0; top: -2px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-a); font-weight: 700; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.docs-steps > li + li::after { content: ""; position: absolute; left: 14px; top: -22px; height: 16px; border-left: 1px solid var(--border-strong); }
+.docs-langs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.docs-langs a { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text); font-size: 0.88rem; text-decoration: none; transition: border-color 150ms ease-out, background-color 150ms ease-out; }
+.docs-langs a:hover { border-color: var(--accent-a); background: var(--surface-2); color: var(--text); }
+.docs-tour { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; color: var(--muted); }
+.docs-tour b { font-weight: 600; }
+.docs-tour a { margin-right: 4px; text-decoration: none; }
+.docs-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.docs-cards li { max-width: none; }
+.docs-cards a { display: grid; align-content: start; gap: 4px; height: 100%; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text); text-decoration: none; transition: border-color 150ms ease-out, background-color 150ms ease-out; }
+.docs-cards a:hover { border-color: var(--accent-a); background: var(--surface-2); color: var(--text); }
+.docs-cards b { color: var(--accent-a); font-weight: 600; }
+.docs-cards span { color: var(--muted); font-size: 0.86rem; }
+.docs-crumbs { margin: -10px 0 0; font-size: 0.88rem; }
+.docs-crumbs a { color: var(--muted); text-decoration: none; }
+.docs-crumbs a::before { content: "‹ "; }
+.docs-crumbs a:hover { color: var(--text); }
+.docs-article h2 { margin-top: 26px; scroll-margin-top: 80px; }
+.docs-article h2:first-child { margin-top: 0; }
+.docs-article ul { margin: 0 0 12px; padding-left: 1.2rem; }
+.docs-article li { margin-bottom: 4px; }
+.docs-more { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 0.9rem; }
+.docs-table { margin: 0 0 12px; border-collapse: collapse; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+.docs-table th, .docs-table td { padding: 6px 14px; border-bottom: 1px solid var(--border); text-align: left; }
+.docs-table thead th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+.docs-table td.num { text-align: right; font-family: var(--mono); }
+.docs-others h2 { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+.docs-others ul { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; list-style: none; font-size: 0.9rem; }

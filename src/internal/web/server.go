@@ -5,7 +5,7 @@
 // routing and page rendering. Security headers and panic recovery live in
 // middleware.go, authentication in auth.go, TLS material in tls.go, and each
 // page in its own file (dashboard.go, console.go, keys.go, keyspace.go,
-// pubsub.go, playground.go, connect.go).
+// pubsub.go, playground.go, connect.go, docs.go).
 package web
 
 import (
@@ -139,6 +139,7 @@ type page struct {
 	Playground *playgroundView  // Playground page
 	Settings   *settingsView    // Settings page
 	Connect    *connectView     // Connect page
+	Docs       *docsView        // Getting started, guide index and guides
 	Cluster    *clusterTileView // dashboard cluster tile, nil when cluster mode is off
 	Line       string           // console input pre-fill (GET /console?line=)
 }
@@ -164,7 +165,7 @@ func New(o Options) (*Console, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	tmpl, err := template.New("").Funcs(template.FuncMap{"asset": assetURL}).ParseFS(templateFS, "templates/*.html")
+	tmpl, err := template.New("").Funcs(template.FuncMap{"asset": assetURL, "snip": docSnip}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -224,6 +225,9 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /playground/run-all", c.handlePlaygroundRunAll)
 	c.mux.HandleFunc("POST /playground/reset", c.handlePlaygroundReset)
 	c.mux.HandleFunc("GET /connect", c.handleConnect)
+	c.mux.HandleFunc("GET /docs", c.handleDocsIndex)
+	c.mux.HandleFunc("GET /docs/start", c.handleDocsStart)
+	c.mux.HandleFunc("GET /docs/{slug}", c.handleDocsGuide)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
