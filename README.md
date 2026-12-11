@@ -403,6 +403,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Redis 8 module types JSON, Query Engine and time series | Planned |
 | [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
 | [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol) | Implemented |
+| [Value compression](docs/guides/08-compression.md) of large strings (LZ4, DEFLATE) | Implemented, optional, off by default |
 | TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:

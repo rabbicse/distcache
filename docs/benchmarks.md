@@ -1168,6 +1168,24 @@ Latency is the p99 of a request, or of a whole batch when pipelined.
 | Search p99 at 50 clients, ms | 16.7 | 18.8 | 15.2 |
 | Recall at 10 | 1.000 | 1.000 | 1.000 |
 
+## Value compression
+
+Not measured yet. [Value compression](guides/08-compression.md) is off by
+default, so none of the numbers above include it. To measure it:
+
+```sh
+# Codec speed, allocations and ratio on 1, 4 and 16 KB JSON-like and random data
+go test ./src/internal/compress -run '^$' -bench . -benchmem
+# SET and GET through the command path: off, lz4 and deflate
+go test ./src/internal/server -run '^$' -bench Compression -benchmem
+# End to end: plain SET against SET ... COMPRESS, then GET of what was written
+distcache-bench -t set,get -d 4096 -payload json -r 100000
+distcache-bench -t set-compress,get -d 4096 -payload json -r 100000
+```
+
+`-payload` is `x` (the default, repeated like redis-benchmark, which
+compresses to almost nothing), `json` or `random` (incompressible).
+
 ## Limits of these numbers
 
 - One machine, one run per cell, load tool and servers sharing CPUs. A
