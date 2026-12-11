@@ -19,7 +19,7 @@ build:
 # `make test` runs unit, integration and functional together.
 UNIT_PKGS = ./src/cmd/... ./src/internal/config/... ./src/internal/logger/... \
 	./src/internal/resp/... ./src/internal/storage/... ./src/internal/ds/... \
-	./src/internal/lua/... ./src/internal/web/edit/... ./src/internal/web/srvview/... ./src/internal/web/monitor/... ./src/internal/term/...
+	./src/internal/lua/... ./src/internal/web/edit/... ./src/internal/web/srvview/... ./src/internal/web/monitor/... ./src/internal/term/... ./src/internal/pbwire/...
 
 test:
 	go test -race -count=1 ./...
@@ -100,3 +100,5 @@ fuzz:
 	go test -run '^$$' -fuzz '^FuzzReadValue$$' -fuzztime $(FUZZTIME) ./src/internal/resp
 	go test -run '^$$' -fuzz '^FuzzReadCommand$$' -fuzztime $(FUZZTIME) ./src/internal/resp
 	go test -run '^$$' -fuzz '^FuzzReadCommand_BufferedMatchesStreamed$$' -fuzztime $(FUZZTIME) ./src/internal/resp
+	go test -run '^$$' -fuzz '^FuzzRequestReader$$' -fuzztime $(FUZZTIME) ./src/internal/pbwire
+	go test -run '^$$' -fuzz '^FuzzReadReply$$' -fuzztime $(FUZZTIME) ./src/internal/pbwire
