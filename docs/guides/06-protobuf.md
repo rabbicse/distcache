@@ -158,6 +158,19 @@ the RESP port, and count the two ports together:
 **There is no TLS**, as on the RESP port. Keep the port on a private network or
 put a TLS proxy in front of it. No Unix socket is opened for protobuf.
 
+**If you expose this port, set an output buffer limit for normal clients.** An
+array, map or set reply is held whole in memory before it is sent (section 6),
+and by default normal clients have no limit, so a few large `LRANGE`, `SMEMBERS`
+or `KEYS` replies can use a great deal of memory. A client over the limit is
+disconnected:
+
+```
+client-output-buffer-limit normal 256mb 128mb 60
+```
+
+Pick numbers above the largest reply your clients need. The setting covers both
+ports.
+
 ## 5. What is refused
 
 - `SYNC` and `PSYNC` reply with an error: what follows them is the replication
