@@ -67,11 +67,11 @@ func (z *Compressed) Bytes() []byte {
 // modify the result in place unless they copied it (as before compression
 // existed). It is small enough to inline: the uncompressed case is a single
 // type assertion.
-func StringBytes(v any) ([]byte, bool) {
-	if b, ok := v.([]byte); ok {
-		return b, true
+func StringBytes(v any) (b []byte, ok bool) {
+	if b, ok = v.([]byte); !ok {
+		b, ok = compressedBytes(v)
 	}
-	return compressedBytes(v)
+	return b, ok
 }
 
 // compressedBytes is the out-of-line half of StringBytes.

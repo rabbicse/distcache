@@ -269,7 +269,12 @@ func cmdSet(c *Ctx) {
 		}
 		return
 	}
-	stored := c.stringValue(key, val, choice)
+	var stored any
+	if choice != choiceNone {
+		stored = c.compressValue(key, val, choice)
+	} else {
+		stored = c.stringValue(key, val)
+	}
 	ne := e
 	if e != nil {
 		// old still holds the previous bytes for GET.
@@ -314,7 +319,7 @@ func cmdSetNX(c *Ctx) {
 		c.W.WriteInt(0)
 		return
 	}
-	c.DB.Add(key, c.stringValue(key, c.Args[2], choiceNone))
+	c.DB.Add(key, c.stringValue(key, c.Args[2]))
 	c.Dirty(1)
 	c.W.WriteInt(1)
 }
@@ -325,7 +330,7 @@ func setexGeneric(c *Ctx, unit string) {
 		return
 	}
 	key := c.Arg(1)
-	stored := c.stringValue(key, c.Args[3], choiceNone)
+	stored := c.stringValue(key, c.Args[3])
 	e := c.DB.SetValue(key, stored, false)
 	c.DB.SetExpire(key, e, at)
 	c.Dirty(1)
@@ -345,7 +350,7 @@ func cmdGetSet(c *Ctx) {
 	if !ok {
 		return
 	}
-	stored := c.stringValue(c.Arg(1), c.Args[2], choiceNone)
+	stored := c.stringValue(c.Arg(1), c.Args[2])
 	c.DB.SetValue(c.Arg(1), stored, false)
 	c.Dirty(1)
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
@@ -445,7 +450,7 @@ func cmdMSet(c *Ctx) {
 	}
 	for i := 1; i < len(c.Args); i += 2 {
 		key := c.Arg(i)
-		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1], choiceNone), false)
+		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
 	}
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteOK()
@@ -464,7 +469,7 @@ func cmdMSetNX(c *Ctx) {
 	}
 	for i := 1; i < len(c.Args); i += 2 {
 		key := c.Arg(i)
-		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1], choiceNone), false)
+		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
 	}
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteInt(1)
@@ -1006,7 +1011,7 @@ func cmdMSetEX(c *Ctx) {
 	// the keys are expired by the next lookup or the active expiry cycle.
 	for i := 2; i < int(n)*2+2; i += 2 {
 		key := c.Arg(i)
-		ne := c.DB.SetValue(key, c.stringValue(key, c.Args[i+1], choiceNone), exp.keepTTL)
+		ne := c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), exp.keepTTL)
 		if exp.set {
 			c.DB.SetExpire(key, ne, exp.at)
 			c.server.notify(config.NotifyGeneric, "expire", key, c.DB.Idx)

@@ -286,6 +286,11 @@ func (ss *Session) Close() {
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)
 	s.trackDisable(c)
+	// Give back a CLIENT COMPRESSION ON. The field is only read here: an
+	// Exec still running may read it too.
+	if c.compression == compressionOn {
+		s.cfg.AddCompressionClient(-1)
+	}
 	// Release an Exec blocked in waitBlocked (no socket, so no EOF signal).
 	select {
 	case c.unblockCh <- blockClosed:

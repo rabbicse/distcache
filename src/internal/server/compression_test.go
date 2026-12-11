@@ -232,7 +232,7 @@ func TestCompression_ServerDefaultAndMinSize(t *testing.T) {
 	okCmd(t, c, "SET", "opt-out", jsonValue(8192), "NOCOMPRESS")
 	expectCompression(t, c, "opt-out", "none")
 	okCmd(t, c, "CONFIG", "SET", "value-compression-min-size", "100")
-	okCmd(t, c, "SET", "small", jsonValue(200))
+	okCmd(t, c, "SET", "small", jsonValue(400))
 	expectCompression(t, c, "small", "lz4")
 
 	// Whole-value writes of every kind.

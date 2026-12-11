@@ -59,16 +59,19 @@ var (
 	tokenNoCompress = []byte("NOCOMPRESS")
 )
 
-// stringValue returns what a write of val to key stores: val itself, or its
-// compressed form when the layers ask for compression and it pays off.
-func (c *Ctx) stringValue(key string, val []byte, choice compressChoice) any {
-	if choice == choiceNone && !c.server.cfg.ValueCompressionGate.Load() {
-		return val
+// stringValue returns what a write of val to key without a COMPRESS or
+// NOCOMPRESS option stores: val itself, or its compressed form when the
+// layers ask for compression and it pays off. With compression off it is
+// one atomic load, inlined into the caller.
+func (c *Ctx) stringValue(key string, val []byte) any {
+	if c.server.cfg.ValueCompressionGate.Load() {
+		return c.compressValue(key, val, choiceNone)
 	}
-	return c.compressValue(key, val, choice)
+	return val
 }
 
-// compressValue is stringValue past the gate: it applies the layers.
+// compressValue is stringValue past the gate, and SET with COMPRESS or
+// NOCOMPRESS: it applies the layers.
 func (c *Ctx) compressValue(key string, val []byte, choice compressChoice) any {
 	cfg := c.server.cfg
 	minSize := cfg.ValueCompressionMinSize.Load()
@@ -117,10 +120,15 @@ func (c *Ctx) compressionMode() compressionMode {
 // SETRANGE, INCR...) stores for its result val: the server and key pattern
 // layers decide, never the connection or a write option.
 func (c *Ctx) modifiedString(key string, val []byte) any {
-	cfg := c.server.cfg
-	if !cfg.ValueCompressionStored.Load() {
-		return val
+	if c.server.cfg.ValueCompressionStored.Load() {
+		return c.recompress(key, val)
 	}
+	return val
+}
+
+// recompress is modifiedString past its flag check.
+func (c *Ctx) recompress(key string, val []byte) any {
+	cfg := c.server.cfg
 	if int64(len(val)) < cfg.ValueCompressionMinSize.Load() || !serverCompresses(cfg, key) {
 		return val
 	}
