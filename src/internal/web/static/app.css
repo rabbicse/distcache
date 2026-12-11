@@ -753,6 +753,7 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
 @media (max-width: 800px) {
   .setting-row { grid-template-columns: minmax(0, 1fr); }
   .setting-now { padding-top: 0; }
+}
 /* Connect page: server facts, a sticky language list and one panel of
    copyable snippets. Code sits on the page background so it reads as a
    well, not a card. */
