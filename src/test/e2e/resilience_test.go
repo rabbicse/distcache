@@ -151,9 +151,37 @@ func launchProc(t *testing.T, dir, conf string, env []string, password string, r
 			return p
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server did not answer PING within 10s; log:\n%s", p.log)
+			t.Fatalf("server did not answer PING within 10s\ncommand: %s\nlast PING error: %v\n%s\noutput:\n%s",
+				strings.Join(p.cmd.Args, " "), err, p.postMortem(), p.log)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// postMortem ends a process that failed to start and says how it ended. A
+// process that is still running gets SIGQUIT first, so the Go runtime adds
+// the stacks of all its goroutines to its output: where it hangs.
+func (p *proc) postMortem() string {
+	_ = p.cmd.Process.Signal(syscall.SIGQUIT) // no-op if it already exited
+	done := make(chan *os.ProcessState, 1)
+	go func() {
+		st, _ := p.cmd.Process.Wait()
+		done <- st
+	}()
+	var st *os.ProcessState
+	select {
+	case st = <-done:
+	case <-time.After(5 * time.Second):
+		_ = p.cmd.Process.Kill() // best-effort: SIGQUIT did not end it
+		st = <-done
+	}
+	switch {
+	case st == nil:
+		return "process state: unknown"
+	case st.Sys().(syscall.WaitStatus).Signaled() && st.Sys().(syscall.WaitStatus).Signal() == syscall.SIGQUIT:
+		return "process state: still running after 10s (hung; goroutine dump below)"
+	default:
+		return "process state: exited early: " + st.String()
 	}
 }
 

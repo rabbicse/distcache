@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,6 +55,11 @@ func clusterArgs(busPort int) []string {
 // may be past 65535.
 func startClusterNode(t *testing.T, dir string, port, busPort int) *clusterNode {
 	t.Helper()
+	// The node writes nodes.conf in its dir, which must exist (as for
+	// Redis); the server does not create it.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if busPort == 0 {
 		busPort = freePort(t)
 	}
