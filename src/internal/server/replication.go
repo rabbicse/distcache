@@ -95,6 +95,9 @@ type replication struct {
 	// readTimeout overrides replReadTimeout when non-zero (nanoseconds).
 	// Only tests set it, to see the master link time out in seconds.
 	readTimeout atomic.Int64
+	// keepalive overrides replKeepalivePeriod when non-zero (nanoseconds).
+	// Only tests set it.
+	keepalive atomic.Int64
 
 	// master side: WAIT parks on ackCh, which notifyAck closes when a
 	// replica acknowledges while ackWaiters > 0.
@@ -222,10 +225,53 @@ func (r *replication) cron() {
 // ---- master side ----
 
 // capaCompression is the REPLCONF capability of a replica that can load a
-// compressed snapshot. A master with rdbcompression yes sends one only to a
-// replica that announced it; Redis and older DistCache masters ignore
-// capabilities they do not know.
+// compressed snapshot and skips blank lines while it waits for one. A master
+// with rdbcompression yes compresses a full sync, and any master sends
+// keepalives during one, only for a replica that announced it: older
+// replicas take a blank line for a bad reply. Redis and older DistCache
+// masters ignore capabilities they do not know.
 const capaCompression = "dcsnap-compression"
+
+// replKeepalivePeriod is how often a master writes a blank line to a replica
+// while it builds that replica's snapshot, as Redis does, so that the wait
+// does not run into the replica's link timeout however large the dataset is.
+const replKeepalivePeriod = time.Second
+
+// startKeepalive writes a blank line to rc every replKeepalivePeriod, if the
+// replica can take them, until stop is called. stop returns once no more will
+// be written, so the caller may then send the reply.
+func (r *replication) startKeepalive(rc *replicaConn) (stop func()) {
+	if !rc.c.replCompress {
+		return func() {}
+	}
+	period := replKeepalivePeriod
+	if d := r.keepalive.Load(); d > 0 {
+		period = time.Duration(d)
+	}
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(period)
+		defer t.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+			}
+			rc.c.writeMu.Lock()
+			_, err := rc.c.conn.Write([]byte("\n"))
+			rc.c.writeMu.Unlock()
+			if err != nil {
+				return // the write of the snapshot will report it
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
+	}
+}
 
 // cmdReplconf is REPLCONF option value ...: listening-port, ip-address and
 // the compression capability are recorded, other capabilities are ignored,
@@ -368,6 +414,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	var cutErr error
 	var buf bytes.Buffer
 	compress := s.cfg.RDBCompression.Load() && rc.c.replCompress
+	stopKeepalive := r.startKeepalive(rc)
 	err := s.writeSnapshot(&buf, compress, func() {
 		p.lock()
 		p.everActive.Store(true)
@@ -390,6 +437,7 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 		p.addReplicaLocked(rc)
 		p.unlock()
 	})
+	stopKeepalive()
 	if err == nil {
 		err = cutErr
 	}
@@ -730,6 +778,23 @@ func (r *replication) linkLoop(host, port string, stop chan struct{}) {
 	}
 }
 
+// readSyncLine reads the next line a master sends while preparing a full
+// sync, skipping its blank keepalive lines. Each line moves the deadline of
+// conn forward, so the wait is bounded by the master's silence, not by how
+// long its snapshot takes.
+func (r *replication) readSyncLine(conn net.Conn, br *resp.Reader) (string, error) {
+	for {
+		line, err := br.ReadLine()
+		if err != nil {
+			return "", err
+		}
+		_ = conn.SetDeadline(time.Now().Add(r.linkTimeout()))
+		if line != "" {
+			return line, nil
+		}
+	}
+}
+
 // sendCmd writes args as a command on conn and returns the reply line read
 // from br (handshake use only).
 func (r *replication) sendCmd(conn net.Conn, br *resp.Reader, args ...string) (string, error) {
@@ -816,7 +881,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		_ = conn.Close() // best-effort: cleanup after failure or teardown
 	}()
 	r.linkState.Store("handshake")
-	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(r.linkTimeout()))
 	lr := &linkReader{r: conn}
 	br := resp.NewReader(lr, replReadBufSize)
 	br.MaxBulkLen = r.server.cfg.ProtoMaxBulkLen.Load()
@@ -878,9 +943,9 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 			r.abortFailover("Write error to failover target")
 			return err
 		}
-		line, err = br.ReadLine()
-	} else {
-		line, err = r.sendCmd(conn, br, "PSYNC", psyncID, psyncOff)
+		line, err = r.readSyncLine(conn, br)
+	} else if _, err = conn.Write(resp.AppendCommandStrings(nil, "PSYNC", psyncID, psyncOff)); err == nil {
+		line, err = r.readSyncLine(conn, br)
 	}
 	if err != nil {
 		return err
@@ -910,11 +975,15 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 		// From here a failed load retries with PSYNC ? -1 anyway, since
 		// discardHistory reset the offset.
 		r.fullSyncNeeded.Store(false)
-		hdr, err := br.ReadLine()
+		hdr, err := r.readSyncLine(conn, br)
 		if err != nil {
 			return err
 		}
-		path, n, err := r.receiveFullSync(br, hdr)
+		// A large payload takes longer than one timeout: every piece that
+		// arrives moves the deadline forward.
+		path, n, err := r.receiveFullSync(br, hdr, func() {
+			_ = conn.SetDeadline(time.Now().Add(r.linkTimeout()))
+		})
 		if err != nil {
 			return err
 		}
@@ -968,10 +1037,11 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 
 // receiveFullSync reads a full-sync payload announced by the bulk header hdr
 // ("$<n>") from br into <dir>/temp-replsync-<pid>.dcs (mode 0600, dataFileMode), copying in
-// 64 KiB chunks so nothing allocates the announced length. The length must
-// be in [0, maxFullSyncBytes]. It returns the file's path and the payload
-// length; on any error the file is removed.
-func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string, n int64, err error) {
+// chunks of at most 64 KiB so nothing allocates the announced length. The
+// length must be in [0, maxFullSyncBytes]. progress is called before each
+// read. It returns the file's path and the payload length; on any error the
+// file is removed.
+func (r *replication) receiveFullSync(br *resp.Reader, hdr string, progress func()) (path string, n int64, err error) {
 	if !strings.HasPrefix(hdr, "$") {
 		return "", 0, errors.New("bad bulk header: " + hdr)
 	}
@@ -1000,16 +1070,18 @@ func (r *replication) receiveFullSync(br *resp.Reader, hdr string) (path string,
 		if remaining < int64(len(chunk)) {
 			chunk = chunk[:remaining]
 		}
-		if _, err = io.ReadFull(src, chunk); err != nil {
-			if errors.Is(err, io.EOF) {
-				err = io.ErrUnexpectedEOF
-			}
-			return path, n, fmt.Errorf("reading full sync payload: %w", err)
-		}
-		if _, err = f.Write(chunk); err != nil {
+		progress()
+		got, rerr := src.Read(chunk)
+		if _, err = f.Write(chunk[:got]); err != nil {
 			return path, n, fmt.Errorf("writing full sync temp file: %w", err)
 		}
-		remaining -= int64(len(chunk))
+		remaining -= int64(got)
+		if rerr != nil && remaining > 0 {
+			if errors.Is(rerr, io.EOF) {
+				rerr = io.ErrUnexpectedEOF
+			}
+			return path, n, fmt.Errorf("reading full sync payload: %w", rerr)
+		}
 	}
 	return path, n, nil
 }

@@ -138,7 +138,8 @@ Subcommands that reply with an error:
   (`goroutines`, `go_heap_alloc`, …) and `shards`.
 - `rdbcompression` defaults to `no` (Redis: `yes`), and compresses DistCache's
   own snapshot format with DEFLATE, not LZF. A `redis.conf` that says
-  `rdbcompression yes` turns it on. `DUMP` payloads are never compressed.
+  `rdbcompression yes` turns it on (earlier DistCache releases ignored the
+  line). `DUMP` payloads are never compressed.
 - `CONFIG` knows 112 of Redis's 275 parameters. 64 of those are accepted so
   that an existing `redis.conf` loads, and then ignored; `CONFIG GET` returns
   an empty string for them. DistCache adds `shards`,

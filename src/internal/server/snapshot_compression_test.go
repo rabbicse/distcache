@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
@@ -186,7 +187,9 @@ func TestRDBCompression_FullSyncNeedsCapability(t *testing.T) {
 		{true, []string{"DCSNAP-COMPRESSION"}, compressedSnapshot},
 		{false, []string{"eof", "psync2", "dcsnap-compression"}, plainSnapshot},
 	} {
-		_, addr := testutil.StartServer(t, func(c *config.Config) { c.RDBCompression.Store(tc.compress) })
+		m, addr := testutil.StartServer(t, func(c *config.Config) { c.RDBCompression.Store(tc.compress) })
+		// No keepalive line before the reply, however slow the machine.
+		m.SetReplKeepalive(time.Hour)
 		testutil.MustDial(t, addr).DoS("SET", "k", "v")
 		if got := fullSyncVersion(t, addr, tc.capas...); got != tc.want {
 			t.Errorf("rdbcompression %v, capa %v: version %d, want %d", tc.compress, tc.capas, got, tc.want)

@@ -83,10 +83,17 @@ disk is the slower part.
 
 Compatibility:
 
+- **A `redis.conf` that contains `rdbcompression yes`, as Redis's sample file
+  does, now turns compression on.** Earlier DistCache releases accepted the
+  line and ignored it. Set it to `no` if you do not want compression.
 - A server loads compressed and uncompressed files, whatever its own setting.
 - A master compresses a full sync only for a replica that says it can read it
   (`REPLCONF capa dcsnap-compression`). An older DistCache replica does not, so
   it is sent an uncompressed snapshot; upgrade order does not matter.
+- While a master builds a snapshot for such a replica, it sends a blank line
+  every second, so a large data set does not run into the replica's 60 s
+  timeout. This needs both ends upgraded: with an older replica or master, a
+  snapshot that takes more than 60 s to build still fails the sync.
 - Older DistCache releases refuse a compressed `dump.dcs` or AOF at startup
   (`snapshot: unsupported version 2`). Before you downgrade, run
   `CONFIG SET rdbcompression no`, then `SAVE`, and `BGREWRITEAOF` if the AOF is
