@@ -102,6 +102,15 @@ func (c *Cluster) InfoText() string {
 	}
 	line("cluster_stats_messages_received:%d", received)
 	line("total_cluster_links_buffer_limit_exceeded:%d", c.linksOverflow.Load())
+	// Redis 8.4's asmCatInfoString: atomic slot migration, which DistCache
+	// does not have, so always zero. Kept so INFO parsers see Redis's fields.
+	b.WriteString("cluster_slot_migration_active_tasks:0\r\n" +
+		"cluster_slot_migration_active_trim_running:0\r\n" +
+		"cluster_slot_migration_active_trim_current_job_keys:0\r\n" +
+		"cluster_slot_migration_active_trim_current_job_trimmed:0\r\n" +
+		"cluster_slot_migration_stats_active_trim_started:0\r\n" +
+		"cluster_slot_migration_stats_active_trim_completed:0\r\n" +
+		"cluster_slot_migration_stats_active_trim_cancelled:0\r\n")
 	return b.String()
 }
 
