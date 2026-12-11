@@ -3,7 +3,7 @@
 <p align="center">
   <b>A multi-threaded, Redis-compatible in-memory server, built in Go.</b><br>
   Commands run on every CPU core at once, not one at a time on a single thread.<br>
-  Vector search for AI apps and Redis Cluster-compatible cluster mode are built in. Any Redis client works unchanged.
+  Vector search for AI apps, Redis Cluster-compatible cluster mode and a live web console are built in. Any Redis client works unchanged.
 </p>
 
 <p align="center">
@@ -58,6 +58,10 @@ Prefer clicking to typing? The web console's **Playground**
 (<http://localhost:7380/playground>) has 14 guided tutorials, from first
 steps through queues, leaderboards, streams and Lua to vector search. Each
 step explains one idea, shows the exact commands and runs them with one click.
+The console's **Docs** menu has a six-step Getting started page and
+copy-paste connection code for 13 languages and frameworks, both filled in
+with your server's address, plus short guides to persistence, security,
+cluster, compression, vector search and the CLI.
 
 ## Every core, not one thread
 
@@ -150,6 +154,27 @@ The nodes talk over their own bus (client port + 10000), authenticated with
 with Docker Compose from
 [deploy/docker/cluster/compose.yaml](deploy/docker/cluster/compose.yaml).
 The web console's Cluster tab shows slot coverage and the nodes of each shard.
+
+## Browsers and mobile apps: the HTTP gateway
+
+Browsers cannot open a Redis connection, and a mobile app should not hold
+the cache's password. `distcache-gateway` is a separate program that puts a
+small JSON API over HTTPS in front of DistCache: read, write, count, publish
+and subscribe (Server-Sent Events). Each user gets a bearer token that
+reaches only their own key prefix and a fixed set of operations, never a raw
+command. HTTP/3 (QUIC), HTTP/2 and HTTP/1.1 share one port; HTTP/3 is meant
+for slow and lossy mobile networks.
+
+```sh
+distcache-gateway --tokens tokens.json --dev-self-signed --upstream 127.0.0.1:7390
+curl -k -H "Authorization: Bearer $TOKEN" -X PUT --data-binary 'hello' 'https://localhost:8443/v1/kv/greeting?ttl=60'
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/v1/kv/greeting
+```
+
+It works with one node or a cluster. It lives in its own Go module,
+[gateway/](gateway), with one outside dependency (quic-go, for HTTP/3); the
+server itself stays dependency-free. Read [the gateway guide](docs/guides/09-gateway.md);
+browser, iOS and Android examples are in [examples/gateway](examples/gateway/README.md).
 
 ## Why DistCache
 
@@ -286,6 +311,13 @@ The Server pages (slow log, clients, config, replication, monitor) follow the sa
   pages open with a line of beginner help.
 - In cluster mode, the Cluster tab shows slot coverage, the nodes grouped by
   shard and which slot a key hashes to, and the dashboard gets a cluster tile.
+- The Settings page changes the server while it runs: common settings grouped
+  (memory and eviction, persistence, compression, slow log, clients, security,
+  replication, cluster), each with a fitting control. Every change shows its
+  `CONFIG SET` first and can be saved to the config file; settings that need
+  a restart are shown read-only.
+- The Docs menu has Getting started, connection code for 13 languages and
+  frameworks, and short guides, all inside the console.
 - Access rules, HTTPS and reverse-proxy setup are in [the web console guide](docs/guides/02-web-console.md).
 
 ## Performance
@@ -417,11 +449,17 @@ All nodes in that table share the same cores.
   1.7 times more `GET`s across all the nodes.
 - **One core per master:** when the master was limited to one physical core,
   Redis was ahead in every test.
-- **Redis Cluster:** measured before DistCache had a cluster mode. One DistCache node did
-  1.09 million pipelined `SET`s per second; Redis Cluster on the same cores
-  did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
-  did 0.80 million. DistCache's own cluster mode has not been measured
-  against Redis Cluster yet.
+- **Cluster against Redis Cluster** (measured 2026-12-11, medians of three
+  runs): 3 primaries and 3 replicas each, all on the same four threads, driven
+  by `redis-benchmark --cluster` from the other four. Redis Cluster is ahead
+  on most loads. Without pipelining (50 clients), `GET` is level (200,000 per
+  second each) and DistCache does 82 to 88% of Redis's `SET`, `INCR`, `LPUSH`
+  and `HSET`. With 16-command pipelines DistCache does 56 to 90% of Redis's
+  rate, except `HSET`, where it is level with 50 clients and 1.8 times
+  faster with 200. After a primary was killed (`cluster-node-timeout 2000`),
+  writes to its slots succeeded again after a median of 3.5 seconds on
+  DistCache (6 runs, 3.2 to 5.0) and 4.1 seconds on Redis (3 runs, 3.0 to
+  4.4).
 
 [docs/benchmarks.md](docs/benchmarks.md#full-run-with-vector-search-2026-12-11-557dfe8)
 has every number and the method. To measure on your own machine:
@@ -476,12 +514,12 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Client-side caching (`CLIENT TRACKING`), `MIGRATE` between DistCache servers | Implemented |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
-| Web console (dashboard, Playground tutorials, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, cluster, monitor)) | Implemented, on port 7380 by default |
+| Web console (dashboard, Playground tutorials, key browser with editing, keyspace, explorer, command console, pub/sub, live settings, docs and connection code, server pages (slow log, clients, config, replication, cluster, monitor)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Vector sets (`VADD`, `VSIM` and the other `V*` commands): in-memory similarity search | Implemented |
 | Probabilistic types: Bloom and cuckoo filters, count-min sketch, top-k, t-digest | Implemented |
 | Redis 8 module types JSON, Query Engine and time series | Planned |
-| [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
+| [Protobuf port](docs/guides/06-protobuf.md) (raw commands or typed requests) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
 | [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol, replicas per shard, automatic failover, resharding) | Implemented |
 | [Value compression](docs/guides/08-compression.md) of large strings (LZ4, DEFLATE) | Implemented, optional, off by default |
 | [HTTP gateway](docs/guides/09-gateway.md) for browsers and mobile apps (JSON API, bearer tokens confined to a key prefix, Server-Sent Events) | Implemented: HTTP/3 (QUIC), HTTP/2 and HTTP/1.1 on one port |
@@ -515,9 +553,13 @@ Defaults: port 7390, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
 `CONFIG REWRITE` work while the server runs. redis.conf directives that
 DistCache does not support are accepted and ignored.
 
-Two options are off by default:
+Three options are off by default:
 
 ```sh
+# Store large string values compressed (LZ4 by default, or DEFLATE).
+# Clients still read the original bytes; only memory use changes.
+./bin/distcache-server --value-compression yes --value-compression-min-size 4kb
+
 # Compress snapshots, the AOF rewrite preamble and replica full syncs.
 # Smaller files, slower saves and loads.
 ./bin/distcache-server --rdbcompression yes
@@ -527,9 +569,15 @@ Two options are off by default:
 ./bin/distcache-server --protobuf-port 6390
 ```
 
-See [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots)
-and [the protobuf guide](docs/guides/06-protobuf.md). A `redis.conf` that
-already says `rdbcompression yes` turns compression on.
+Value compression can also be chosen per key pattern
+(`value-compression-keys`), per connection (`CLIENT COMPRESSION ON|OFF`) or
+per write (`SET ... COMPRESS|NOCOMPRESS`); see [the compression guide](docs/guides/08-compression.md).
+Protobuf clients send either raw commands or typed requests (`Get`, `Set`,
+`Del`, `MGet`, `MSet`, `Incr`, `Expire`, `Exists`), with Go, Java and Python
+examples; see [the protobuf guide](docs/guides/06-protobuf.md). For
+snapshots see [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots);
+a `redis.conf` that already says `rdbcompression yes` turns snapshot
+compression on.
 
 As in Redis:
 
@@ -579,6 +627,7 @@ it is on `PATH` (set `DISTCACHE_SKIP_REDIS=1` to skip them). See
 src/cmd/          distcache-server, distcache-cli, distcache-bench, vectorbench, gencommands (writes docs/commands.md), democapture (records the console demo)
 src/internal/     server, storage, ds, resp, lua, config, logger, web, cli, term, testutil
 src/test/         functional/, e2e/ (own Go module), load/ (build tag "load")
+gateway/          distcache-gateway, the HTTP/3 JSON gateway (own Go module)
 examples/         client and framework examples (one project per folder)
 deploy/           distcache.conf, docker/, kubernetes/, systemd/
 scripts/          release, benchmarks, diagrams
@@ -602,7 +651,9 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/guides/02-web-console.md](docs/guides/02-web-console.md) | The web console: access rules, TLS, reverse proxy, page tour, including the operation explorer |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
 | [docs/guides/05-security.md](docs/guides/05-security.md) | Passwords, secrets, the generated password, output limits and a hardening checklist |
+| [docs/guides/06-protobuf.md](docs/guides/06-protobuf.md) | The protobuf port: raw commands and typed requests, with Go, Java and Python examples |
 | [docs/guides/07-cluster.md](docs/guides/07-cluster.md) | Cluster mode: settings, building a cluster, failover, resharding, Docker Compose |
+| [docs/guides/08-compression.md](docs/guides/08-compression.md) | Value compression: the four layers, the algorithms, memory accounting |
 | [docs/threat-model.md](docs/threat-model.md) | Who the server defends against, and the audit findings |
 | [docs/release-notes.md](docs/release-notes.md) | What changed in each release, and what to do on upgrade (2.0.0: action needed) |
 | [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
@@ -618,9 +669,9 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 2. Single-node throughput (first round done; next: the AOF's global mutex and allocations in the protocol reader)
 3. Redis Cluster-compatible cluster mode (done: slots, redirects, replicas, automatic failover, resharding, console Cluster tab)
 4. Hardening: protected mode, protected configs, the DEBUG gate and ACL users are done; automatic AOF rewrite and TLS are planned
-5. Client examples (written) and a WebSocket gateway for browsers
-6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
-7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages, the Monitor page, the Cluster tab and the Playground done; console guide and demo recording done; later project (public demo mode) next
+5. Client examples (written) and an HTTP gateway for browsers and mobile apps (done: HTTP/3, HTTP/2 and HTTP/1.1, scoped tokens, Server-Sent Events)
+6. Numbered technical guides (1 to 9 written: manual testing, web console, deployment, CLI, security, protobuf, cluster, compression, gateway)
+7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages, the Monitor page, the Cluster tab, the Playground, live Settings and the Docs menu done; console guide and demo recording done; later project (public demo mode) next
 
 ## Credits
 

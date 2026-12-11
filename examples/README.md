@@ -28,6 +28,7 @@ Each prints `OK <step>` per check and exits non-zero on the first failure.
 
 For DistCache's protobuf port (typed Set/Get/... requests with the official
 protobuf libraries of Go, Java and Python), see [protobuf/README.md](protobuf/README.md).
+
 ## HTTP gateway examples
 
 Browsers and mobile apps cannot open a RESP connection; they use
