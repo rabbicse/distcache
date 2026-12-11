@@ -285,11 +285,14 @@ func keysSlow(cmd *Command, args [][]byte) ([]string, bool) {
 func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, unit *executionUnit, locked, inScript bool) *Ctx {
 	// One clock read serves the whole command: its duration, the keyspace
 	// time for expiry, and the LFU clock.
-	start := time.Now()
+	var start time.Time
 	if c != nil {
+		start = c.commandTime()
 		// Recorded before the handler runs, as Redis does, so CLIENT LIST
 		// shows a blocked client's blocking command.
 		c.lastCmd.Store(&cmd.Name)
+	} else {
+		start = time.Now()
 	}
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
@@ -356,7 +359,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			}
 			var follow [][][]byte
 			if cmd.batch && c.reader != nil && c.reader.Buffered() > 0 {
-				follow = s.gatherBatch(c, cmd, args, w)
+				follow = s.gatherBatch(c, cmd, args, w, start)
 				ctx.follow = follow
 			}
 			s.keyspace.Combine(idx[0], c.combineReq, ctx)

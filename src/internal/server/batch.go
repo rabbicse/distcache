@@ -44,17 +44,17 @@ var batchableCommands = []string{
 var batchHook func(n int)
 
 // gatherBatch takes from c's read buffer the commands following args, which
-// has passed every pre-execution check, that run the same command on the same
-// key. It returns nil whenever something must see commands one at a time:
+// has passed every pre-execution check and started at now, that run the same
+// command on the same key. It returns nil whenever something must see commands one at a time:
 // MONITOR, CLIENT PAUSE, CLIENT REPLY, client-side caching, a restricted ACL
 // user, the replication link, or anything else batchAdmits refuses.
-func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer) [][][]byte {
+func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Writer, now time.Time) [][][]byte {
 	if c.batchSkip > 0 {
 		c.batchSkip--
 		return nil
 	}
 	if w != c.writer || c.replyMode != replyOn || w.Len() >= batchReplyRoom ||
-		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, time.Now()) {
+		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, now) {
 		return nil
 	}
 	follow := c.follow[:0]
