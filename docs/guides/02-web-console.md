@@ -197,8 +197,11 @@ generated certificate, saved in `/data`. See the
 
 ## 6. A tour of the pages
 
-The top bar links Dashboard, Keys, Keyspace, Explore, Console and Pub/Sub. A Logout
-button is shown when a password is set; without one there is no login to end.
+The top bar links Dashboard, Playground, Keys, Keyspace, Explore, Console,
+Pub/Sub and Server, and Help, which opens the
+[getting-started guide](../getting-started/README.md) on GitHub in a new tab.
+A Logout button is shown when a password is set; without one there is no
+login to end.
 
 The console page and the other pages use two separate connections to the
 server for each browser session. A `MULTI` left open, a `WATCH` or a
@@ -219,6 +222,72 @@ key count and the server's role, with five-minute sparklines for operations,
 memory and clients, plus a heat map of shard activity. A latency tile (p50
 and p99) appears only when `INFO latencystats` reports latency percentiles;
 DistCache does not report them yet, so it is normally hidden.
+
+On your first visit a welcome panel above the tiles points to the
+Playground, the Console and the key browser. "Got it, hide this" hides it
+for good in that browser (the choice is kept in the browser's
+`localStorage`, not on the server). The Keys, Console and Explore pages
+each open with a line on what to do there.
+
+### Playground (`/playground`)
+
+Guided tutorials for people new to DistCache. Each tutorial is a handful of
+steps; a step is one sentence of explanation, the exact commands, a **Run**
+button and, once it has run, the replies (formatted as in the Console) and a
+line on what happened. The tutorials are:
+
+| Tutorial | What it shows |
+|---|---|
+| First steps | `SET`, `GET`, `EXPIRE`, `TTL`, `INCR` |
+| Caching with expiry | cache miss, fill with `SET ... EX`, cache hit |
+| Counters and rate limiting | `INCRBY`, `DECR`, a fixed-window limiter with `INCR` and `EXPIRE ... NX` |
+| Hashes for objects | `HSET`, `HGET`, `HINCRBY`, `HGETALL` |
+| Lists as a job queue | `LPUSH`, `RPOP`, `LMOVE` to a processing list, `BRPOP` with a 1-second wait |
+| Sets and tags | `SADD`, `SISMEMBER`, `SINTER`, `SUNION` |
+| Sorted-set leaderboard | `ZADD`, `ZINCRBY`, `ZRANGE ... REV`, `ZREVRANK` |
+| Streams with a consumer group | `XADD`, `XGROUP CREATE`, `XREADGROUP` by two workers, `XACK`, `XPENDING` |
+| Pub/Sub | `PUBLISH` with nobody listening, then a second client subscribes and receives the message |
+| Transactions | `MULTI`/`EXEC`, and `WATCH` with and without another client's change |
+| Lua script | an `EVAL` that takes stock only when some is left |
+| Geo search | `GEOADD`, `GEODIST`, `GEOSEARCH ... BYRADIUS` |
+| Bloom filter and friends | `BF.ADD`, `BF.EXISTS`, `PFADD`, `PFCOUNT` |
+| Vector search | `VADD` of four small vectors, `VSIM` by vector and by element |
+
+Steps build on each other, so run them in order; running a later step first
+simply shows what the keys hold at that moment. **Run all steps** deletes
+the tutorial's keys and then runs every step from the top. **Reset** deletes
+the tutorial's keys and clears the replies. Each command has an **Open in
+Console** link that types it into the Console's command box (not run), so
+you can change it and try your own version. The listening line of the
+Pub/Sub tutorial links to the Pub/Sub page instead.
+
+**Only the tutorial's own commands run.** The page sends a tutorial name and
+a step number, nothing else; the commands come from the server's built-in
+list, and there is no free-form input on this page.
+
+**Where the keys live.** Every key and channel a tutorial uses is named
+`pg:<tag>:<tutorial>:<name>`, where `<tag>` is the same per-session tag the
+explorer uses. Before a step runs, each of its commands is checked: every
+key argument (from the server's command table), the channel of `PUBLISH`
+and `SUBSCRIBE`, and `SORT` patterns must start with the tutorial's prefix;
+commands without keys are limited to a short list (`MULTI`, `EXEC`,
+`DISCARD`, `UNWATCH`, `PUBLISH`, `PING`); blocking waits must be between 0
+and 1 second; and the Console's deny list applies. If anything fails the
+check, nothing runs. Reset therefore removes one tutorial's keys and never
+another tutorial's, the explorer's or yours.
+
+**Clean-up.** A playground key with no expiry of its own gets a one-hour
+expiry after each run (`PEXPIRE ... NX`, so a step's own `EXPIRE` is kept).
+When the browser session ends, its playground keys are deleted, as the
+explorer's are.
+
+**Permissions.** Steps run as the user you logged in as, with that user's
+ACL rules. A step the user may not run stops with a message naming the user
+and the server's `NOPERM` reply; Run all stops at that step. On a read-only
+replica the page refuses to run ("This server is a read-only replica, so the
+playground cannot write here."). The buttons send the session's CSRF token
+like every other form, and each run is logged as a `web playground` line
+with the user, client address, tutorial and step, never the arguments.
 
 ### Keys (`/keys`)
 

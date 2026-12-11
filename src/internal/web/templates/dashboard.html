@@ -1,4 +1,17 @@
 {{define "dashboard"}}<div class="dashboard">
+  <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
+    <div class="welcome-head">
+      <h2 id="welcome-title">New to DistCache? Start here</h2>
+      <button type="button" class="secondary" id="welcome-dismiss">Got it, hide this</button>
+    </div>
+    <p class="welcome-lead">Every command runs in parallel across your CPU cores, built on Go goroutines. Try the <a href="/playground?t=vectors">Vector search tutorial</a> for AI workloads.</p>
+    <ul class="welcome-paths">
+      <li><a href="/playground"><b>Playground</b><span>Guided tutorials. Press Run and watch each command work, step by step.</span></a></li>
+      <li><a href="/console"><b>Console</b><span>Type any command and see the reply, as with redis-cli.</span></a></li>
+      <li><a href="/keys"><b>Keys</b><span>Browse the data in the server, open a key, edit its value.</span></a></li>
+    </ul>
+    <p class="muted welcome-foot">The <a href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">getting-started guide<span class="sr-only"> (opens in a new tab)</span></a> explains the basics; Help in the top bar opens it from any page.</p>
+  </section>
   <div id="live" hx-ext="sse" sse-connect="/events/stats" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
   {{with .Memory}}{{template "memory" .}}{{end}}
 </div>{{end}}

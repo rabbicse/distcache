@@ -1,4 +1,5 @@
-{{define "console"}}<div class="console">
+{{define "console"}}<p class="page-help">Type a command and press Enter, for example <code>SET greeting hello</code> and then <code>GET greeting</code>. Not sure what to type? Pick an example on the right, or follow a guided tutorial in the <a href="/playground">Playground</a>.</p>
+<div class="console">
   <section class="console-main">
     <div id="output" class="console-output mono" role="log" aria-live="polite" tabindex="0"></div>
     <form id="console-form" class="console-form" hx-post="/console/exec" hx-target="#output" hx-swap="beforeend" autocomplete="off">
