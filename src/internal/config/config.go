@@ -116,6 +116,8 @@ type Config struct {
 	Cluster ClusterSettings
 	// threads is the threads setting (perf.go): GOMAXPROCS, 0 = automatic.
 	threads int
+	// netMode is net-mode (perf.go): "goroutine" or "epoll".
+	netMode string
 
 	// Hot values.
 	MaxMemory atomic.Int64

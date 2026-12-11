@@ -66,6 +66,15 @@ arriving from a primary, and commands sent by the web console through an
 in-process session. Those internal clients are already authenticated, and the
 first two also skip the state checks.
 
+With `net-mode epoll` (Linux) the read and flush steps above run on one of
+a few event loops instead of a goroutine per connection: each loop waits on
+an epoll descriptor, reads the sockets that are ready, runs every complete
+request through the same per-request step (`serveCommand`) and writes the
+replies. A client leaves its loop for a goroutine of its own, for good,
+before a request that could wait (blocking commands, `WAIT`, Pub/Sub,
+`MONITOR`, scripts, pauses, replication), on input the non-blocking parser
+leaves to the full one, and when its socket cannot take its replies.
+
 ### One write in detail
 
 ```mermaid

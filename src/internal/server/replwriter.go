@@ -130,9 +130,10 @@ func (r *replicaConn) close() {
 }
 
 // applyReplicaNoDelay sets TCP_NODELAY on a replica link: on unless disable
-// (repl-disable-tcp-nodelay) is set. It does nothing for a non-TCP conn.
+// (repl-disable-tcp-nodelay) is set. It does nothing for a conn without the
+// option (a Unix socket); a TCP conn and an event loop's loopConn have it.
 func applyReplicaNoDelay(conn net.Conn, disable bool) {
-	if tc, ok := conn.(*net.TCPConn); ok {
+	if tc, ok := conn.(interface{ SetNoDelay(bool) error }); ok {
 		_ = tc.SetNoDelay(!disable) // best-effort: a failed tuning must not drop the link
 	}
 }

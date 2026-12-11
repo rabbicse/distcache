@@ -75,6 +75,9 @@ type scriptEngine struct {
 	runMu     sync.Mutex
 	running   map[*scriptRun]struct{}
 	busySince atomic.Int64
+	// active counts the scripts running now; the event loop (net-mode
+	// epoll) reads it without runMu.
+	active atomic.Int32
 
 	// gate is where EVAL, EVALSHA and FCALL take the keyspace locks.
 	gate scriptGate
@@ -727,6 +730,7 @@ func (e *scriptEngine) startRun(isWrite bool) *scriptRun {
 	run := &scriptRun{start: time.Now(), isWrite: isWrite, slot: -1}
 	e.runMu.Lock()
 	e.running[run] = struct{}{}
+	e.active.Add(1)
 	e.runMu.Unlock()
 	return run
 }
@@ -744,6 +748,7 @@ func (e *scriptEngine) killAll() {
 func (e *scriptEngine) endRun(run *scriptRun) {
 	e.runMu.Lock()
 	delete(e.running, run)
+	e.active.Add(-1)
 	e.runMu.Unlock()
 	if run.isWrite {
 		e.busySince.Store(0)

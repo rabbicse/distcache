@@ -1107,7 +1107,7 @@ func cmdInfo(c *Ctx) {
 			"redis_mode", s.serverMode(),
 			"os", runtime.GOOS+" "+runtime.GOARCH,
 			"arch_bits", strconv.IntSize,
-			"multiplexing_api", "goroutines",
+			"multiplexing_api", s.multiplexingAPI(),
 			"atomicvar_api", "go-atomic",
 			"go_version", runtime.Version(),
 			"process_id", os.Getpid(),

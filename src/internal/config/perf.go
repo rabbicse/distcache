@@ -7,7 +7,24 @@ import (
 	"errors"
 	"runtime"
 	"strconv"
+	"strings"
 )
+
+// net-mode values.
+const (
+	// NetModeGoroutine serves each connection on its own goroutine.
+	NetModeGoroutine = "goroutine"
+	// NetModeEpoll serves TCP connections from a few event loops (Linux).
+	NetModeEpoll = "epoll"
+)
+
+// NetMode returns net-mode: NetModeGoroutine or NetModeEpoll. It is fixed
+// at startup; on systems other than Linux epoll falls back to goroutine.
+func (c *Config) NetMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.netMode
+}
 
 // MaxThreads is the largest accepted threads value.
 const MaxThreads = 1024
@@ -76,6 +93,16 @@ func (c *Config) registerPerfParams() {
 			}
 			c.threads = n
 			return nil
+		})
+	c.netMode = NetModeGoroutine
+	c.add("net-mode", false, func(c *Config) string { return c.netMode },
+		func(c *Config, v string) error {
+			switch m := strings.ToLower(v); m {
+			case NetModeGoroutine, NetModeEpoll:
+				c.netMode = m
+				return nil
+			}
+			return errors.New("argument must be one of the following: goroutine, epoll")
 		})
 	c.boolParam("repl-write-coalesce", &c.ReplWriteCoalesce)
 	c.boolParam("reply-coalesce", &c.ReplyCoalesce)

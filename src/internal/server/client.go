@@ -360,7 +360,12 @@ func (s *Server) flushBatch(c *Client, tracked bool) bool {
 // is not expected while shard locks are held (call releases them on the
 // normal path, and handler panics are recovered below it); if one did occur
 // the locks would stay held, so this guard is a last resort, not a proof.
-func (s *Server) serveClient(c *Client) {
+func (s *Server) serveClient(c *Client) { s.serveClientFrom(c, nil) }
+
+// serveClientFrom is serveClient that first runs first, a request already
+// read, when it is not nil: the event loop (net-mode epoll) hands a client
+// over this way with the request that needs a goroutine of its own.
+func (s *Server) serveClientFrom(c *Client, first [][]byte) {
 	defer s.closeClient(c)
 	defer func() {
 		if r := recover(); r != nil {
@@ -368,6 +373,9 @@ func (s *Server) serveClient(c *Client) {
 			s.stats.unexpectedErrors.Add(1)
 		}
 	}()
+	if first != nil && !s.serveCommand(c, first) {
+		return
+	}
 	for {
 		if to := s.cfg.Timeout.Load(); to > 0 && !c.inPubSub() && !c.isMaster && !c.isReplica {
 			_ = c.conn.SetReadDeadline(time.Now().Add(time.Duration(to) * time.Second))
@@ -397,63 +405,73 @@ func (s *Server) serveClient(c *Client) {
 			}
 			continue
 		}
-		// Seconds are enough for idle time, so use the cron's cached clock.
-		c.lastInteraction.Store(s.unixTime.Load())
-		// Pace AUTH after repeated failures before admitting it, outside
-		// execGate and every lock (MULTI queues AUTH instead of running it).
-		// Only a 4- or 5-byte name can be AUTH or HELLO, so every other
-		// command pays one length compare; the config atomic is read last.
-		if n := len(args[0]); (n == 4 || n == 5) && c.multi == nil && !c.isMaster &&
-			isAuthAttempt(args) && s.cfg.AuthThrottle.Load() && !s.paceAuth(c) {
-			_ = c.flush()
-			return
-		}
-		if !s.beginCommand() {
-			// Shutting down: replies to commands already run are sent, this
-			// one gets none.
-			_ = c.flush()
-			return
-		}
-		// The only client-side caching check of a command: one plain
-		// field, read once for the hooks and the flush below.
-		tracked := c.trackUsed
-		if tracked {
-			c.trackBusy()
-		}
-		s.processCommand(c, args)
-		s.endCommand()
-		if tracked {
-			s.trackAfterCommand(c, args[0])
-		}
-		if c.argsDone {
-			c.argsDone = false
-			c.reader.Recycle(args) // nothing below uses args
-		}
-		// A sentinel compare: no call while the writer has no error.
-		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {
-			s.closeForOutputLimit(c)
-			return
-		}
-		if c.shutdownReq {
-			c.shutdownReq = false
-			if err := s.shutdown(c.shutdownSave, true); err == nil {
-				return
-			}
-			c.writer.WriteError("ERR Errors trying to SHUTDOWN. Check logs.")
-		}
-		if c.closeAfterReply {
-			_ = c.flush()
-			return
-		}
-		if !s.flushBatch(c, tracked) {
-			return
-		}
-		if c.isReplica {
-			// Connection handed over to replication streaming.
-			s.replication.serveReplica(c)
+		if !s.serveCommand(c, args) {
 			return
 		}
 	}
+}
+
+// serveCommand runs one request read from c and sends its reply when the
+// batch ends (flushBatch). It reports false when the connection must close
+// or has been handed to replication streaming.
+func (s *Server) serveCommand(c *Client, args [][]byte) bool {
+	// Seconds are enough for idle time, so use the cron's cached clock.
+	c.lastInteraction.Store(s.unixTime.Load())
+	// Pace AUTH after repeated failures before admitting it, outside
+	// execGate and every lock (MULTI queues AUTH instead of running it).
+	// Only a 4- or 5-byte name can be AUTH or HELLO, so every other
+	// command pays one length compare; the config atomic is read last.
+	if n := len(args[0]); (n == 4 || n == 5) && c.multi == nil && !c.isMaster &&
+		isAuthAttempt(args) && s.cfg.AuthThrottle.Load() && !s.paceAuth(c) {
+		_ = c.flush()
+		return false
+	}
+	if !s.beginCommand() {
+		// Shutting down: replies to commands already run are sent, this
+		// one gets none.
+		_ = c.flush()
+		return false
+	}
+	// The only client-side caching check of a command: one plain
+	// field, read once for the hooks and the flush below.
+	tracked := c.trackUsed
+	if tracked {
+		c.trackBusy()
+	}
+	s.processCommand(c, args)
+	s.endCommand()
+	if tracked {
+		s.trackAfterCommand(c, args[0])
+	}
+	if c.argsDone {
+		c.argsDone = false
+		c.reader.Recycle(args) // nothing below uses args
+	}
+	// A sentinel compare: no call while the writer has no error.
+	if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {
+		s.closeForOutputLimit(c)
+		return false
+	}
+	if c.shutdownReq {
+		c.shutdownReq = false
+		if err := s.shutdown(c.shutdownSave, true); err == nil {
+			return false
+		}
+		c.writer.WriteError("ERR Errors trying to SHUTDOWN. Check logs.")
+	}
+	if c.closeAfterReply {
+		_ = c.flush()
+		return false
+	}
+	if !s.flushBatch(c, tracked) {
+		return false
+	}
+	if c.isReplica {
+		// Connection handed over to replication streaming.
+		s.replication.serveReplica(c)
+		return false
+	}
+	return true
 }
 
 // closeClient tears down a connection: socket, subscriptions, watches,

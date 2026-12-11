@@ -169,6 +169,14 @@ Subcommands that reply with an error:
   pipelining client's replies, read input that already arrived and run it
   first, so a pipeline split across packets gets one write. Replies and
   their order are unchanged. `INFO stats` adds `reply_coalesced`.
+- `net-mode` (DistCache only, default `goroutine`, startup only): `epoll`
+  serves TCP clients from one event loop per thread on Linux (elsewhere it
+  falls back to `goroutine`). Replies and semantics are the same: before a
+  request that can wait (blocking commands, `WAIT`, Pub/Sub, `MONITOR`,
+  scripts, `DEBUG`, pauses, replication) or input the loop does not parse
+  (inline commands, requests over 16 KiB), and when its socket is full, a
+  client moves to a goroutine of its own for good. `INFO server` reports
+  `multiplexing_api:epoll`.
 - `HELLO` and `INFO` report `redis_version:8.4.0`; the DistCache version is
   in `distcache_version`.
 - `OBJECT ENCODING` reports Redis's encoding names, but DistCache does not
