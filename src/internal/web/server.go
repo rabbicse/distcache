@@ -122,21 +122,22 @@ type page struct {
 	Insecure  bool   // show the insecure-banner slot
 	Status    int
 	Message   string
-	CSRF      string        // session CSRF token (login form token on the login page)
-	HXHeaders string        // hx-headers JSON carrying CSRF
-	Logout    bool          // show Logout: the session came from a password login
-	Samples   []sampleGroup // console sample panel
-	History   []string      // console history, newest first
-	Tiles     tilesView     // dashboard tiles
-	Memory    *memoryView   // dashboard memory control
-	Keys      *keysView     // key list
-	Key       *keyView      // key page
-	NewKey    *newKeyView   // new-key form
-	Keyspace  *keyspaceView // keyspace overview
-	PubSub    *pubsubView   // Pub/Sub page
-	Explore   *exploreView  // Explore page
-	Server    *serverView   // Server section page
-	Line      string        // console input pre-fill (GET /console?line=)
+	CSRF      string           // session CSRF token (login form token on the login page)
+	HXHeaders string           // hx-headers JSON carrying CSRF
+	Logout    bool             // show Logout: the session came from a password login
+	Samples   []sampleGroup    // console sample panel
+	History   []string         // console history, newest first
+	Tiles     tilesView        // dashboard tiles
+	Memory    *memoryView      // dashboard memory control
+	Keys      *keysView        // key list
+	Key       *keyView         // key page
+	NewKey    *newKeyView      // new-key form
+	Keyspace  *keyspaceView    // keyspace overview
+	PubSub    *pubsubView      // Pub/Sub page
+	Explore   *exploreView     // Explore page
+	Server    *serverView      // Server section page
+	Cluster   *clusterTileView // dashboard cluster tile, nil when cluster mode is off
+	Line      string           // console input pre-fill (GET /console?line=)
 }
 
 // setSession fills the page fields that come from the browser session: the
@@ -199,6 +200,8 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /server/clients", c.handleServerClients)
 	c.mux.HandleFunc("GET /server/config", c.handleServerConfig)
 	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
+	c.mux.HandleFunc("GET /server/cluster", c.handleServerCluster)
+	c.passiveRoute("GET /server/cluster/tile", c.handleClusterTile)
 	c.mux.HandleFunc("GET /server/monitor", c.handleServerMonitor)
 	c.mux.HandleFunc("POST /server/monitor/start", c.handleMonitorStart)
 	c.mux.HandleFunc("POST /server/monitor/reveal", c.handleMonitorReveal)
