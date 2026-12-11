@@ -78,6 +78,9 @@ func encodeAll(t testing.TB, ents map[string]*Entry) []byte {
 
 func normalize(v any) any {
 	switch x := v.(type) {
+	case *Compressed:
+		// DUMP writes a compressed string as its original bytes.
+		return x.Bytes()
 	case *ds.List:
 		out := make([]string, 0, x.Len())
 		for _, b := range x.All() {

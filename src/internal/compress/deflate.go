@@ -49,6 +49,7 @@ var deflaterPool = sync.Pool{New: func() any {
 type inflater struct {
 	r   io.ReadCloser
 	src bytes.Reader
+	one [1]byte // the probe for the end of the stream, kept off the heap
 }
 
 var inflaterPool = sync.Pool{New: func() any {
@@ -93,8 +94,7 @@ func deflateDecode(dst, src []byte) error {
 	}
 	// The stream must end here: one more byte would mean the declared
 	// length is wrong.
-	var one [1]byte
-	if n, err := f.r.Read(one[:]); n != 0 || err != io.EOF {
+	if n, err := f.r.Read(f.one[:]); n != 0 || err != io.EOF {
 		return ErrCorrupt
 	}
 	if f.src.Len() != 0 {

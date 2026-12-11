@@ -37,9 +37,10 @@ func FuzzDecodeValue(f *testing.F) {
 		f.Add(tc.body)
 	}
 	f.Add([]byte(auditStreamBody))
+	f.Add(compressedBody())
 	f.Fuzz(func(t *testing.T, body []byte) {
 		payloads := [][]byte{forgeDump(body)}
-		for typ := byte(tString); typ <= tStream+1; typ++ {
+		for typ := byte(tString); typ <= tCompressedString+1; typ++ {
 			payloads = append(payloads, forgeDump(append([]byte{typ}, body...)))
 		}
 		for _, p := range payloads {
