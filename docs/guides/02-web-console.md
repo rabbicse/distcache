@@ -226,24 +226,27 @@ top:
   Replication links to the Replication tab.
 - **Window.** 1m, 5m (the default) or 15m: the span of every chart. The
   choice is in the address (`/?w=15m`), so it can be bookmarked.
-- **Headline tiles.** Operations per second (with the reads and writes of
-  the last second), mean latency per command over the last second, memory
-  (with a meter against `maxmemory` when one is set; it turns amber at 90%),
-  hit rate since start (with a meter, or a dash before the first read),
-  clients (and how many are blocked), keys, CPU (percent of one core, and of
-  all cores) and network in/out per second.
-- **Shard activity.** One cell per shard, brighter the more keyed commands it
-  served in the last second; an amber outline marks a shard that waited on its
-  lock. A line counts the shards that were busy, and a table lists the
-  busiest. This is where DistCache's multi-threading shows: under load most
-  cells light up at once.
-- **Charts.** Throughput (reads and other commands vs writes), latency,
-  CPU (user and system time), memory used (with a `maxmemory` line when the
-  limit is close enough to show), network in and out, clients (connected and
-  blocked), key lookups (hits and misses), keys, and expired vs evicted keys
-  per second. Each shows its newest values above the plot; hover a chart, or
-  focus it and use the arrow keys, to read earlier values. On the 15-minute
-  window each point is the highest value of 6 seconds.
+- **Key figures.** Four large cards: operations per second (with the reads
+  and writes of the last second as a split bar, and the window's peak), mean
+  latency per command over the last second (with the window's peak), memory
+  (with a gauge against `maxmemory` when one is set; it turns amber at 90%)
+  and hit rate since start (with a gauge, or a dash before the first read).
+- **Stats strip.** Clients (and how many are blocked), keys, CPU (percent of
+  all cores, with a meter, and how many cores' worth is busy) and network
+  in/out per second.
+- **Throughput and shard activity.** The throughput chart (reads and other
+  commands vs writes) runs wide, beside the shard heat map: one cell per
+  shard, brighter the more keyed commands it served in the last second; an
+  amber outline marks a shard that waited on its lock. A line counts the
+  shards that were busy, and a table lists the busiest. This is where
+  DistCache's multi-threading shows: under load most cells light up at once.
+- **Charts.** Latency, CPU (user and system time), memory used (with a
+  `maxmemory` line when the limit is close enough to show), network in and
+  out, clients (connected and blocked), key lookups (hits and misses), keys,
+  and expired vs evicted keys per second. Each shows its newest values above
+  the plot; hover a chart, or focus it and use the arrow keys, to read earlier
+  values. On the 15-minute window each point is the highest value of 6
+  seconds.
 - **Memory limit** (and, in cluster mode, the cluster tile) below.
 
 Everything comes from counters the server already keeps (the ones `INFO`

@@ -180,15 +180,18 @@ func TestDashView_ChartWindowBucketing(t *testing.T) {
 
 func TestDashView_TilesNoSamples(t *testing.T) {
 	v := buildTiles(nil, nil, nil, windowOf("5m"))
-	if len(v.KPIs) != 8 {
-		t.Fatalf("got %d tiles, want 8", len(v.KPIs))
+	if len(v.Hero) != 4 || len(v.Minor) != 4 || len(v.KPIs()) != 8 {
+		t.Fatalf("got %d hero and %d strip figures, want 4 and 4", len(v.Hero), len(v.Minor))
 	}
-	for _, k := range v.KPIs {
+	if v.Main.ID != "throughput" || len(v.Charts) != 8 {
+		t.Fatalf("got main %q and %d secondary charts, want throughput and 8", v.Main.ID, len(v.Charts))
+	}
+	for _, k := range v.KPIs() {
 		if !k.Value.Dash() {
 			t.Errorf("%s: got %q, want the dash", k.Label, k.Value)
 		}
 	}
-	if len(v.Charts) == 0 || v.Charts[0].Empty == "" {
+	if v.Main.Empty == "" || v.Charts[0].Empty == "" {
 		t.Fatal("charts must show their empty state")
 	}
 	if len(v.Windows) != 3 || !v.Windows[1].Current {
@@ -199,7 +202,7 @@ func TestDashView_TilesNoSamples(t *testing.T) {
 // kpiByLabel finds a tile.
 func kpiByLabel(t *testing.T, v tilesView, label string) kpi {
 	t.Helper()
-	for _, k := range v.KPIs {
+	for _, k := range v.KPIs() {
 		if k.Label == label {
 			return k
 		}
@@ -213,11 +216,11 @@ func TestDashView_TilesNoReadsUnlimitedMemory(t *testing.T) {
 	hist := []point{at(0, pointOf(*cur)), at(1, pointOf(*cur))}
 	v := buildTiles(hist, cur, cur, windowOf("1m"))
 	hit := kpiByLabel(t, v, "hit rate")
-	if !hit.Value.Dash() || hit.Meter != nil {
-		t.Fatalf("no reads: got %q with meter %v, want the dash and no meter", hit.Value, hit.Meter)
+	if !hit.Value.Dash() || hit.Gauge != nil {
+		t.Fatalf("no reads: got %q with gauge %v, want the dash and no gauge", hit.Value, hit.Gauge)
 	}
 	mem := kpiByLabel(t, v, "memory")
-	if mem.Meter != nil || mem.Sub != "no maxmemory limit" {
+	if mem.Gauge != nil || mem.Sub != "no maxmemory limit" {
 		t.Fatalf("unlimited: got %+v", mem)
 	}
 	if k := kpiByLabel(t, v, "keys"); k.Value != "12" {
@@ -233,6 +236,9 @@ func TestDashView_TilesNoReadsUnlimitedMemory(t *testing.T) {
 	if !cpu.Value.Dash() || !strings.Contains(cpu.Sub, "not reported") {
 		t.Fatalf("CPU not reported: got %+v", cpu)
 	}
+	if o := kpiByLabel(t, v, "ops/s"); o.Split != nil {
+		t.Fatal("no commands: the reads/writes bar must be left out")
+	}
 	for _, c := range v.Charts {
 		if c.ID == "cpu" && c.Empty == "" {
 			t.Fatal("CPU chart must say CPU time is not reported")
@@ -246,21 +252,25 @@ func TestDashView_TilesMeters(t *testing.T) {
 	hist := []point{at(0, pointOf(*prev)), at(1, pointOf(*cur))}
 	v := buildTiles(hist, cur, prev, windowOf("1m"))
 	mem := kpiByLabel(t, v, "memory")
-	if mem.Meter == nil || mem.Meter.Pct != 95 || mem.Meter.Class != "meter-warn" {
-		t.Fatalf("got meter %+v, want 95%% in warning colour", mem.Meter)
+	if mem.Gauge == nil || mem.Gauge.Pct != 95 || mem.Gauge.Class != "meter-warn" {
+		t.Fatalf("got gauge %+v, want 95%% in warning colour", mem.Gauge)
 	}
 	hit := kpiByLabel(t, v, "hit rate")
-	if hit.Value != "75.0%" || hit.Meter == nil || hit.Meter.Pct != 75 {
-		t.Fatalf("got %q %+v, want 75%%", hit.Value, hit.Meter)
+	if hit.Value != "75.0%" || hit.Gauge == nil || hit.Gauge.Pct != 75 {
+		t.Fatalf("got %q %+v, want 75%%", hit.Value, hit.Gauge)
 	}
 	if l := kpiByLabel(t, v, "latency"); l.Value != "5.0 µs" {
 		t.Fatalf("got latency %q, want 5.0 µs", l.Value)
 	}
-	if c := kpiByLabel(t, v, "cpu"); c.Value != "50%" || !strings.Contains(c.Sub, "25% of 2") {
-		t.Fatalf("got cpu %+v, want 50%% of one core, 25%% of 2", c)
+	if c := kpiByLabel(t, v, "cpu"); c.Value != "25%" || c.Sub != "0.5 of 2 cores" || c.Meter == nil || c.Meter.Pct != 25 {
+		t.Fatalf("got cpu %+v, want 25%% of all cores, 0.5 of 2 cores", c)
 	}
-	if o := kpiByLabel(t, v, "ops/s"); o.Sub != "6 reads · 4 writes" {
-		t.Fatalf("got %q", o.Sub)
+	o := kpiByLabel(t, v, "ops/s")
+	if o.Sub != "6 reads · 4 writes" || o.Split == nil || o.Peak != "peak 10 in 1m" {
+		t.Fatalf("got %+v", o)
+	}
+	if l := kpiByLabel(t, v, "latency"); l.Peak != "peak 5.0 µs in 1m" {
+		t.Fatalf("got latency peak %q", l.Peak)
 	}
 }
 
@@ -306,6 +316,25 @@ func TestDashView_Status(t *testing.T) {
 	}
 	if save.Text != "never saved · saving now · last save failed" || save.Tone != "bad" {
 		t.Errorf("got %+v", save)
+	}
+}
+
+func TestDashView_Split(t *testing.T) {
+	if newSplit(0, 0) != nil {
+		t.Fatal("no commands: want no bar")
+	}
+	if sp := newSplit(5, 0); sp.ReadW != sp.W || sp.WriteW != 0 {
+		t.Fatalf("reads only: got %+v", sp)
+	}
+	if sp := newSplit(0, 5); sp.WriteW != sp.W || sp.ReadW != 0 {
+		t.Fatalf("writes only: got %+v", sp)
+	}
+	sp := newSplit(3, 1)
+	if sp.ReadW != 119 || sp.WriteX != 121 || sp.WriteX+sp.WriteW != sp.W {
+		t.Fatalf("3:1: got %+v, want reads 119, a 2px gap, writes to the end", sp)
+	}
+	if math.IsNaN(float64(sp.ReadW)) || !strings.Contains(sp.Label, "3 reads") {
+		t.Fatalf("label: %q", sp.Label)
 	}
 }
 

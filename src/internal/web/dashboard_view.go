@@ -81,14 +81,49 @@ func newMeter(label string, frac float64) *meterView {
 	return m
 }
 
-// kpi is one headline tile.
+// kpi is one figure: a hero card (the four key figures) or an item of the
+// compact stats strip. At most one of Gauge, Meter and Split is set.
 type kpi struct {
 	Label string
 	Value stat
-	Sub   string // one muted line under the value; may be empty
-	Href  string // optional link under the tile
+	Sub   string // one short muted line under the value; may be empty
+	Peak  string // the window's peak, e.g. "peak 54k"; hero cards only
+	Href  string // optional link
 	Link  string
-	Meter *meterView
+	Gauge *meterView // semicircle gauge beside the value
+	Meter *meterView // thin bar under the value
+	Split *splitView // reads vs writes bar under the value
+}
+
+// splitView is a two-part bar: reads and writes as shares of the last
+// second's commands, with a 2px gap between the parts.
+type splitView struct {
+	W              int // viewBox width
+	ReadW          int
+	WriteX, WriteW int
+	Label          string // accessible description
+	Reads, Writes  string // formatted rates, shown as the bar's legend
+}
+
+// newSplit lays out reads r and writes w on a bar; nil when both are zero.
+func newSplit(r, w float64) *splitView {
+	if !(r+w > 0) {
+		return nil
+	}
+	const width, gap = meterW, 2
+	sp := &splitView{W: width, Reads: fmtCount(r), Writes: fmtCount(w),
+		Label: fmt.Sprintf("%s reads and %s writes per second", fmtCount(r), fmtCount(w))}
+	switch {
+	case w == 0:
+		sp.ReadW = width
+	case r == 0:
+		sp.WriteW = width
+	default:
+		sp.ReadW = max(1, int(math.Round(r/(r+w)*width))-gap/2)
+		sp.WriteX = sp.ReadW + gap
+		sp.WriteW = max(1, width-sp.WriteX)
+	}
+	return sp
 }
 
 // badge is one item of the status strip. Tone is "", "ok", "warn" or "bad";
@@ -146,11 +181,18 @@ func (c tsChart) Names() string {
 type tilesView struct {
 	Window  window
 	Windows []windowLink
-	KPIs    []kpi
-	Status  []badge
-	Charts  []tsChart
-	Heat    heatView
+	// Hero holds the four key figures (ops/s, latency, memory, hit rate);
+	// Minor the compact strip (clients, keys, cpu, network).
+	Hero, Minor []kpi
+	Status      []badge
+	// Main is the large throughput chart; Charts are the secondary ones.
+	Main   tsChart
+	Charts []tsChart
+	Heat   heatView
 }
+
+// KPIs returns every figure, hero first.
+func (t tilesView) KPIs() []kpi { return append(slices.Clone(t.Hero), t.Minor...) }
 
 // buildTiles derives the dashboard from hist (oldest first, at most
 // win.Secs+1 points) and the newest two snapshots. With no samples it
@@ -160,8 +202,10 @@ func buildTiles(hist []point, cur, prev *server.StatsSnapshot, win window) tiles
 	for _, w := range windows {
 		t.Windows = append(t.Windows, windowLink{Key: w.Key, Short: w.Key, Current: w.Key == win.Key})
 	}
-	t.KPIs = buildKPIs(hist, cur)
-	t.Charts = buildCharts(hist, cur, win)
+	k := buildKPIs(hist, cur, win)
+	t.Hero, t.Minor = k[:4], k[4:]
+	charts := buildCharts(hist, cur, win)
+	t.Main, t.Charts = charts[0], charts[1:]
 	if cur == nil {
 		return t
 	}
@@ -522,37 +566,63 @@ func statOf(v float64, format func(float64) string) stat {
 // does not, both stay zero.
 func cpuReported(s *server.StatsSnapshot) bool { return s != nil && s.CPUUser+s.CPUSys > 0 }
 
-// buildKPIs builds the headline tiles. Rates come from the newest two points;
+// peakOf is the highest value f takes over hist, or NaN.
+func peakOf(hist []point, f pairRate) float64 {
+	v := math.NaN()
+	for _, x := range rates(hist, f) {
+		if !math.IsNaN(x) && (math.IsNaN(v) || x > v) {
+			v = x
+		}
+	}
+	return v
+}
+
+// opsRate is all commands per second.
+func opsRate(a, b point) float64 {
+	return float64(counterDelta(a.Commands, b.Commands)) / seconds(a, b)
+}
+
+// buildKPIs builds the figures: four hero cards, then the compact strip.
+// Rates come from the newest two points, peaks from the window's history,
 // totals and gauges from the newest snapshot.
-func buildKPIs(hist []point, cur *server.StatsSnapshot) []kpi {
+func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	ops := kpi{Label: "ops/s", Value: noValue}
 	lat := kpi{Label: "latency", Value: noValue, Sub: "mean per command"}
 	mem := kpi{Label: "memory", Value: noValue}
 	hit := kpi{Label: "hit rate", Value: noValue, Sub: "since start"}
 	cli := kpi{Label: "clients", Value: noValue, Href: "/server/clients", Link: "Clients"}
-	keys := kpi{Label: "keys", Value: noValue, Href: "/keyspace", Link: "Keyspace overview"}
+	keys := kpi{Label: "keys", Value: noValue, Href: "/keyspace", Link: "Keyspace"}
 	cpu := kpi{Label: "cpu", Value: noValue}
-	net := kpi{Label: "network", Value: noValue}
-	out := []kpi{ops, lat, mem, hit, cli, keys, cpu, net}
+	net := kpi{Label: "network in", Value: noValue}
 	if cur == nil {
-		return out
+		return []kpi{ops, lat, mem, hit, cli, keys, cpu, net}
+	}
+	peak := func(v float64, format func(float64) string) string {
+		if math.IsNaN(v) {
+			return ""
+		}
+		return "peak " + format(v) + " in " + win.Key
 	}
 	ops.Value = stat(strconv.FormatInt(cur.OpsPerSec, 10))
 	if r, w := lastRate(hist, readsPerSec), lastRate(hist, perSec(func(p point) int64 { return p.Writes })); !math.IsNaN(r) {
 		ops.Sub = fmt.Sprintf("%s reads · %s writes", fmtCount(r), fmtCount(w))
+		ops.Split = newSplit(r, w)
 	}
+	ops.Peak = peak(peakOf(hist, opsRate), fmtCount)
 	lat.Value = statOf(lastRate(hist, latencyMicros), fmtMicros)
+	lat.Peak = peak(peakOf(hist, latencyMicros), fmtMicros)
 	mem.Value = stat(humanBytes(cur.UsedMemory))
 	mem.Sub = "no maxmemory limit"
 	if cur.MaxMemory > 0 {
 		frac := float64(cur.UsedMemory) / float64(cur.MaxMemory)
-		mem.Meter = newMeter("Memory used, percent of maxmemory", frac)
-		mem.Sub = fmt.Sprintf("%d%% of %s", mem.Meter.Pct, humanBytes(cur.MaxMemory))
+		mem.Gauge = newMeter("Memory used, percent of maxmemory", frac)
+		mem.Sub = "of " + humanBytes(cur.MaxMemory)
 	}
 	hit.Value = stat(hitRate(cur.Hits, cur.Misses))
 	if cur.Hits+cur.Misses > 0 {
-		hit.Meter = newMeter("Keyspace hit rate, percent", float64(cur.Hits)/float64(cur.Hits+cur.Misses))
-		hit.Meter.Class = "" // a high hit rate is good, not a warning
+		hit.Gauge = newMeter("Keyspace hit rate, percent", float64(cur.Hits)/float64(cur.Hits+cur.Misses))
+		hit.Gauge.Class = "" // a high hit rate is good, not a warning
+		hit.Sub = fmt.Sprintf("of %s lookups", fmtCount(float64(cur.Hits+cur.Misses)))
 	} else {
 		hit.Sub = "no reads yet"
 	}
@@ -562,23 +632,26 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot) []kpi {
 	for _, sh := range cur.Shards {
 		k += sh.Keys
 	}
-	keys.Value = stat(strconv.FormatInt(k, 10))
+	keys.Value = stat(fmtCount(float64(k)))
+	keys.Sub = strconv.FormatInt(k, 10)
+	cores := max(1, cur.Cores)
 	if cpuReported(cur) {
 		one := lastRate(hist, func(a, b point) float64 {
 			return cpuPct(func(p point) float64 { return p.CPUUser + p.CPUSys })(a, b)
 		})
-		cpu.Value = statOf(one, fmtPct)
-		cpu.Sub = "of one core"
-		if !math.IsNaN(one) && cur.Cores > 1 {
-			cpu.Sub = fmt.Sprintf("of one core · %s of %d", fmtPct(one/float64(cur.Cores)), cur.Cores)
+		if !math.IsNaN(one) {
+			all := one / float64(cores)
+			cpu.Value = stat(fmtPct(all))
+			cpu.Sub = fmt.Sprintf("%s of %d cores", trimZero(one/100), cores)
+			cpu.Meter = newMeter("CPU used, percent of all cores", all/100)
 		}
 	} else {
-		cpu.Sub = "not reported on this OS"
+		cpu.Sub = "not reported"
 	}
 	in, outB := lastRate(hist, perSec(func(p point) int64 { return p.NetIn })), lastRate(hist, perSec(func(p point) int64 { return p.NetOut }))
 	if !math.IsNaN(in) {
 		net.Value = stat(fmtByteRate(in))
-		net.Sub = "in · " + fmtByteRate(outB) + " out"
+		net.Sub = "out " + fmtByteRate(outB)
 	}
 	return []kpi{ops, lat, mem, hit, cli, keys, cpu, net}
 }
