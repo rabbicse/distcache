@@ -249,7 +249,8 @@ data: {"code":"upstream_closed"}
 
 A keep-alive comment comes every `sse-keepalive`. `event: error` (code
 `upstream_closed` or `shutting_down`) ends the stream; reconnect after a
-pause. A reader that stalls for 10 seconds is dropped.
+pause. A reader that stops reading is dropped once a write has waited 10
+seconds past the keep-alive interval.
 
 A browser's `EventSource` cannot send an `Authorization` header, so a page
 first calls `POST /v1/tickets` with its token and opens

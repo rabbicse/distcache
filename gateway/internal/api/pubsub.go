@@ -165,7 +165,11 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	send := func(chunk string) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second)) // a stalled reader is dropped
+		// The deadline must outlast the quiet time until the next
+		// keep-alive: over HTTP/2 an expired write deadline resets the
+		// stream even when nothing is being written. A reader that stalls a
+		// write for StallTimeout past that is dropped.
+		_ = rc.SetWriteDeadline(time.Now().Add(s.cfg.KeepAlive + s.cfg.StallTimeout))
 		if _, err := fmt.Fprint(w, chunk); err != nil {
 			return false
 		}

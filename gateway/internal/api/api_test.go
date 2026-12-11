@@ -379,6 +379,25 @@ func TestSubscribeAndPublish(t *testing.T) {
 	assertConfined(t, h)
 }
 
+// An idle stream outlives its write deadline margin: over HTTP/2 an expired
+// deadline would reset the stream, so the deadline must reach past the next
+// keep-alive.
+func TestIdleStreamSurvivesWriteDeadline(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.KeepAlive = 600 * time.Millisecond; c.StallTimeout = 200 * time.Millisecond })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s, r := h.openStream(ctx, "/v1/subscribe/quiet", aliceToken)
+	if s == nil {
+		t.Fatalf("subscribe: %d %s", r.status, r.body)
+	}
+	s.next(t)
+	time.Sleep(2 * time.Second) // several keep-alives, each longer than the margin
+	h.do("POST", "/v1/publish/quiet", aliceToken, "still here")
+	if ev := s.next(t); ev.event != "message" || !strings.Contains(ev.data, "still here") {
+		t.Errorf("event after an idle period = %+v", ev)
+	}
+}
+
 func TestSubscribeWithTicket(t *testing.T) {
 	h := newHarness(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

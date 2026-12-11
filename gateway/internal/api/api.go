@@ -47,6 +47,10 @@ type Config struct {
 	// KeepAlive is the interval of SSE comments that keep idle streams
 	// open through proxies (default 15 s).
 	KeepAlive time.Duration
+	// StallTimeout is how long an event stream's reader may stall a write,
+	// beyond the keep-alive interval, before the stream is dropped
+	// (default 10 s).
+	StallTimeout time.Duration
 	// MaxStreams caps event streams across all tokens (default 1000).
 	MaxStreams int
 	// TicketTTL is how long a subscription ticket is valid (default 30 s).
@@ -93,6 +97,9 @@ func New(cfg Config, up Upstream, tokens *auth.Store) *Server {
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 15 * time.Second
+	}
+	if cfg.StallTimeout <= 0 {
+		cfg.StallTimeout = 10 * time.Second
 	}
 	if cfg.MaxStreams <= 0 {
 		cfg.MaxStreams = 1000
