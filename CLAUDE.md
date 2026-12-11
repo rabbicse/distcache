@@ -29,6 +29,8 @@ Credentials come from `requirepass-file`/`masterauth-file` (read by `src/interna
 
 ## Tests
 
+**Run tests, benchmarks and fuzzing on the Linux test host (.50), never on the Mac.** On the Mac only build and vet. This applies to subagents too; one without access to the host reports which tests need running.
+
 Six suites; [docs/testing.md](docs/testing.md) has the details.
 - **Unit**: `_test.go` beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web/edit,web/srvview,web/monitor,term}` and `src/cmd` (`make test-unit`).
 - **Integration**: `src/internal/server` and `src/internal/testutil`, an in-process server over TCP per command family, plus `src/internal/web` (the console's handlers against a live data session) and `src/internal/cli` (distcache-cli against an in-process server, and its redis-cli reply goldens) (`make test-integration`). Use [src/internal/testutil](src/internal/testutil/client.go): `StartServer(t, mutate)` boots a server on a random port with a temp dir; `StartRedis(t)` gives a real Redis (`REDIS_SERVER_ADDR`, else `redis-server` on PATH unless `DISTCACHE_SKIP_REDIS` is set) for side-by-side reply comparison via `Render`/`DoS`. Tests using `REDIS_SERVER_ADDR` must not be parallel.
