@@ -1,9 +1,9 @@
 <p align="center"><img src="docs/assets/logo.svg" alt="DistCache" width="320"></p>
 
 <p align="center">
-  <b>The in-memory vector store for AI that speaks Redis.</b><br>
-  Fast similarity search and a Redis-compatible cache in one server that uses every core.<br>
-  Written in Go with only the standard library. Any Redis client works unchanged.
+  <b>A multi-threaded, Redis-compatible in-memory server, built in Go.</b><br>
+  Commands run on every CPU core at once, not one at a time on a single thread.<br>
+  Vector search for AI apps and Redis Cluster-compatible cluster mode are built in. Any Redis client works unchanged.
 </p>
 
 <p align="center">
@@ -17,10 +17,57 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, one slow command that stalls nobody, vector search, the web console and benchmarks against Redis." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, vector search, the web console, cluster failover and benchmarks against Redis." width="720"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (10:16, MP4, 16 MB): Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, the web console, the test machine and benchmarks, and what is still missing.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (MP4): running on every core, Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, cluster mode with automatic failover, the web console and its Playground, the test machine and benchmarks.</sub>
 </p>
+
+DistCache answers Redis 8.4 commands, but it does not run them one at a time.
+Each connection gets its own goroutine (a lightweight thread managed by Go),
+the data is split into 256 shards with a lock each, and Go's scheduler spreads
+the work over every CPU core. Commands on keys in different shards run in
+parallel, and
+one slow command does not make every other client wait. The same server
+stores embeddings and finds the nearest ones for AI apps, with Redis 8's
+vector-set commands, and it scales out with a cluster mode that Redis Cluster
+clients already understand. It is one Go binary with no dependencies.
+
+## Getting started
+
+New to DistCache or to Redis? [The getting-started guide](docs/getting-started/README.md)
+installs the server, runs the first commands, opens the web console and explains
+passwords, with the exact output of each step. The server listens on port 7390
+and the web console on port 7380. Then pick your language or framework:
+[Go](docs/getting-started/go.md),
+[Python](docs/getting-started/python.md),
+[Node.js](docs/getting-started/node.md),
+[Java](docs/getting-started/java.md),
+[Kotlin](docs/getting-started/kotlin.md),
+[C#](docs/getting-started/csharp.md),
+[PHP](docs/getting-started/php.md),
+[Ruby](docs/getting-started/ruby.md),
+[Rust](docs/getting-started/rust.md),
+[Spring Boot](docs/getting-started/spring-boot.md),
+[ASP.NET Core](docs/getting-started/aspnet-core.md),
+[Laravel](docs/getting-started/laravel.md),
+[Rails](docs/getting-started/rails.md),
+[fullstack demo](docs/getting-started/fullstack.md).
+Each guide is checked step by step against a real server.
+
+Prefer clicking to typing? The web console's **Playground**
+(<http://localhost:7380/playground>) has 14 guided tutorials, from first
+steps through queues, leaderboards, streams and Lua to vector search. Each
+step explains one idea, shows the exact commands and runs them with one click.
+
+## Every core, not one thread
+
+Redis executes every command on one main thread (its `io-threads` only
+parallelise network I/O). DistCache executes commands on all cores at once:
+a command locks only the shards its keys live on, so commands on other
+shards run at the same time, and reads run in parallel even on the same
+shard. While one client ran a long `SINTERCARD` in a loop, Redis served about
+700 `GET`s per second to the others; DistCache kept serving about 186,000.
+Writes to one hot key still take turns, and Lua scripts lock every shard.
 
 ## Vector search for AI apps
 
@@ -28,11 +75,11 @@ Store embeddings, find the nearest ones, and filter on their attributes,
 with the same commands as Redis 8's vector sets:
 
 ```sh
-redis-cli -p 6380 VADD docs VALUES 3 0.9 0.1 0.0 reset-password SETATTR '{"lang":"en"}'
-redis-cli -p 6380 VADD docs VALUES 3 0.1 0.9 0.2 shipping-times SETATTR '{"lang":"en"}'
-redis-cli -p 6380 VADD docs VALUES 3 0.8 0.3 0.1 forgot-login SETATTR '{"lang":"en"}'
+redis-cli -p 7390 VADD docs VALUES 3 0.9 0.1 0.0 reset-password SETATTR '{"lang":"en"}'
+redis-cli -p 7390 VADD docs VALUES 3 0.1 0.9 0.2 shipping-times SETATTR '{"lang":"en"}'
+redis-cli -p 7390 VADD docs VALUES 3 0.8 0.3 0.1 forgot-login SETATTR '{"lang":"en"}'
 
-redis-cli -p 6380 VSIM docs VALUES 3 0.85 0.2 0.0 COUNT 2 FILTER '.lang == "en"'
+redis-cli -p 7390 VSIM docs VALUES 3 0.85 0.2 0.0 COUNT 2 FILTER '.lang == "en"'
 # 1) "reset-password"
 # 2) "forgot-login"
 ```
@@ -60,7 +107,7 @@ three runs. The data is synthetic (random vectors around 200 centres), so
 measure with your own sizes:
 
 ```sh
-go run ./src/cmd/vectorbench -addr 127.0.0.1:6380 -n 100000 -dim 384
+go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -n 100000 -dim 384
 ```
 
 It is fast because searches run in parallel on all cores, and the
@@ -70,21 +117,42 @@ processors use Go code). Details and limits:
 
 ## The rest of Redis, too
 
-> **Not single-threaded.** Redis executes every command on one main thread
-> (its `io-threads` only parallelise network I/O). DistCache executes
-> commands on all cores at once: the keyspace is split into 256 shards, each
-> with its own lock, and commands on different shards run in parallel.
-
 Behaviour and replies follow Redis 8.4: 324 commands, Lua scripting,
-functions, transactions, pub/sub, streams, persistence and replication.
-`COPY` also duplicates vector sets and Bloom filters, which Redis refuses
-to do.
+functions, transactions, pub/sub, streams, persistence, replication and
+cluster mode. `COPY` also duplicates vector sets and Bloom filters, which
+Redis refuses to do.
+
+## Cluster mode
+
+Cluster mode spreads the keys over several primaries, each with replicas.
+To clients it is Redis Cluster: 16384 hash slots, `{hash tags}`, `MOVED` and
+`ASK` redirects, and the same `CLUSTER` replies, so `redis-cli -c` and
+`redis-cli --cluster`, go-redis `ClusterClient`, redis-py `RedisCluster`,
+Jedis, Lettuce and ioredis work unchanged. When a primary dies, a replica
+takes over. On the test machine (3 primaries, 3 replicas,
+`cluster-node-timeout 2000`; the default is 15000), writes to the dead
+primary's slots succeeded again after about 3 seconds, and moving slots while
+clients wrote lost none of 2,613 acknowledged writes. Six nodes on one host:
+
+```sh
+for port in 7390 7391 7392 7393 7394 7395; do
+  mkdir -p /tmp/dc-$port
+  distcache-server --port $port --cluster-enabled yes --dir /tmp/dc-$port --web-port 0 &
+done
+redis-cli --cluster create 127.0.0.1:7390 127.0.0.1:7391 127.0.0.1:7392 \
+  127.0.0.1:7393 127.0.0.1:7394 127.0.0.1:7395 --cluster-replicas 1 --cluster-yes
+redis-cli -c -p 7390 SET user:1 alice
+```
+
+The nodes talk over their own bus (client port + 10000), authenticated with
+`requirepass` when one is set, so a cluster is all DistCache nodes. Read
+[the cluster guide](docs/guides/07-cluster.md), or start a six-node cluster
+with Docker Compose from
+[deploy/docker/cluster/compose.yaml](deploy/docker/cluster/compose.yaml).
+The web console's Cluster tab shows slot coverage and the nodes of each shard.
 
 ## Why DistCache
 
-- **Drop-in.** `redis-cli`, go-redis, Jedis, redis-py and ioredis connect
-  as they would to Redis. Replies are checked against a real Redis 8.4 in
-  differential tests.
 - **Multi-threaded command execution.** A command locks only the shards its
   keys live on, so commands on other keys run at the same time on other
   cores, and reads run in parallel even on the same shard. Writes to one hot
@@ -92,6 +160,13 @@ to do.
 - **One slow command does not stall everyone.** While one client ran a
   long `SINTERCARD` in a loop, Redis served about 700 `GET`s per second
   to the others. DistCache kept serving about 186,000.
+- **Vector search for AI.** Redis 8's vector-set commands, with more
+  searches per second than Redis 8.4.8 in the table above.
+- **Drop-in.** `redis-cli`, go-redis, Jedis, redis-py and ioredis connect
+  as they would to Redis. Replies are checked against a real Redis 8.4 in
+  differential tests.
+- **Scales out.** Cluster mode speaks the Redis Cluster protocol, with
+  replicas per shard and automatic failover.
 - **No dependencies.** One static Go binary. The Lua 5.1 interpreter is
   built in too.
 - **Durable and replicated.** Copy-on-write snapshots that do not block
@@ -111,28 +186,32 @@ Requires Go 1.27.
 
 ```sh
 make build
-./bin/distcache-server --port 6380 --dir /tmp/distcache
+./bin/distcache-server --dir /tmp/distcache
 ```
 
 or, without building:
 
 ```sh
-go run ./src/cmd/distcache-server --port 6380
+go run ./src/cmd/distcache-server
 ```
+
+The default port is 7390, not Redis's 6379, so DistCache and Redis can run
+side by side. Upgrading from an earlier version? Set `port 6379` (or pass
+`--port 6379`) to keep the old behaviour.
 
 Then use any Redis client:
 
 ```sh
-redis-cli -p 6380 PING
-redis-cli -p 6380 SET name mehedi
-redis-cli -p 6380 GET name
+redis-cli -p 7390 PING
+redis-cli -p 7390 SET name mehedi
+redis-cli -p 7390 GET name
 ```
 
-With Docker (port 6379, data in `/data`, unprivileged user):
+With Docker (port 7390, data in `/data`, unprivileged user):
 
 ```sh
 make docker
-docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
 docker logs <container>        # the generated password is printed once at first start
 ```
 
@@ -140,7 +219,7 @@ With no password configured, the container generates one and saves it in
 `/data/distcache.password`. To choose your own, mount a secret file:
 
 ```sh
-docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data \
   -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev
 ```
 
@@ -161,8 +240,8 @@ else installed, runs on Windows, and is in the container image as
 `/distcache-cli`:
 
 ```sh
-./bin/distcache-cli -p 6380 SET name mehedi
-./bin/distcache-cli -p 6380                     # interactive, with help, hints and history
+./bin/distcache-cli SET name mehedi
+./bin/distcache-cli                             # interactive, with help, hints and history
 docker exec -it <container> /distcache-cli      # inside the image
 ```
 
@@ -202,7 +281,11 @@ The Server pages (slow log, clients, config, replication, monitor) follow the sa
   (sorted-set scores, stream timeline, geo map, hash value sizes), a
   keyspace overview (types, memory, prefixes, expiry), an operation
   explorer that shows what a command does to a small sample key before and
-  after it runs, a command console with sample data, live pub/sub with a message-rate chart, and server pages (slow log, clients, config, replication, monitor).
+  after it runs, a command console with sample data, live pub/sub with a message-rate chart, and server pages (slow log, clients, config, replication, cluster, monitor).
+- The Playground has 14 click-to-run tutorials for newcomers, and the main
+  pages open with a line of beginner help.
+- In cluster mode, the Cluster tab shows slot coverage, the nodes grouped by
+  shard and which slot a key hashes to, and the dashboard gets a cluster tile.
 - Access rules, HTTPS and reverse-proxy setup are in [the web console guide](docs/guides/02-web-console.md).
 
 ## Performance
@@ -334,10 +417,11 @@ All nodes in that table share the same cores.
   1.7 times more `GET`s across all the nodes.
 - **One core per master:** when the master was limited to one physical core,
   Redis was ahead in every test.
-- **Redis Cluster:** DistCache has no cluster mode. One DistCache node did
+- **Redis Cluster:** measured before DistCache had a cluster mode. One DistCache node did
   1.09 million pipelined `SET`s per second; Redis Cluster on the same cores
   did 1.33 million with 3 masters and 1.50 million with 5. One Redis node
-  did 0.80 million.
+  did 0.80 million. DistCache's own cluster mode has not been measured
+  against Redis Cluster yet.
 
 [docs/benchmarks.md](docs/benchmarks.md#full-run-with-vector-search-2026-12-11-557dfe8)
 has every number and the method. To measure on your own machine:
@@ -392,13 +476,14 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Client-side caching (`CLIENT TRACKING`), `MIGRATE` between DistCache servers | Implemented |
 | LATENCY, MODULE | Partial: fixed replies |
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
-| Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, monitor)) | Implemented, on port 7380 by default |
+| Web console (dashboard, Playground tutorials, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, cluster, monitor)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
 | Vector sets (`VADD`, `VSIM` and the other `V*` commands): in-memory similarity search | Implemented |
 | Probabilistic types: Bloom and cuckoo filters, count-min sketch, top-k, t-digest | Implemented |
 | Redis 8 module types JSON, Query Engine and time series | Planned |
 | [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
-| Cluster mode, TLS, Prometheus metrics | Planned |
+| [Cluster mode](docs/guides/07-cluster.md) (Redis Cluster protocol, replicas per shard, automatic failover, resharding) | Implemented |
+| TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
 [docs/commands.md](docs/commands.md).
@@ -410,8 +495,9 @@ DistCache implements all 259 of Redis 8.4's core commands and 65 of the
 differential tests; intentional differences are listed in
 [src/internal/testutil/differential.go](src/internal/testutil/differential.go).
 The snapshot format (DCSNAP) is not RDB, so RDB files and `DUMP` payloads
-do not move between DistCache and Redis, and DistCache replicates only with
-DistCache. See [docs/redis-compatibility.md](docs/redis-compatibility.md).
+do not move between DistCache and Redis, DistCache replicates only with
+DistCache, and a cluster is all DistCache nodes (Redis Cluster clients and
+`redis-cli --cluster` work with it). See [docs/redis-compatibility.md](docs/redis-compatibility.md).
 
 ## Configuration and security
 
@@ -422,7 +508,7 @@ Configuration uses redis.conf syntax and redis-server-style flags:
 ```
 
 [deploy/distcache.conf](deploy/distcache.conf) is a commented sample.
-Defaults: port 6379, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
+Defaults: port 7390, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
 (`--shards`, a power of two). `CONFIG GET`, `CONFIG SET` and
 `CONFIG REWRITE` work while the server runs. redis.conf directives that
 DistCache does not support are accepted and ignored.
@@ -502,6 +588,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 
 | Read this | For |
 |---|---|
+| [docs/getting-started/README.md](docs/getting-started/README.md) | From nothing to a running server and a first client, per language and framework |
 | [docs/why-distcache.md](docs/why-distcache.md) | When to choose DistCache over Redis, and when not to |
 | [docs/architecture.md](docs/architecture.md) | How it works, end to end |
 | [docs/diagrams](docs/diagrams/README.md) | C4, sequence, data-flow and state diagrams |
@@ -513,6 +600,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/guides/02-web-console.md](docs/guides/02-web-console.md) | The web console: access rules, TLS, reverse proxy, page tour, including the operation explorer |
 | [docs/guides/03-deployment.md](docs/guides/03-deployment.md) | Installing on Linux, macOS, Windows, Docker and Kubernetes |
 | [docs/guides/05-security.md](docs/guides/05-security.md) | Passwords, secrets, the generated password, output limits and a hardening checklist |
+| [docs/guides/07-cluster.md](docs/guides/07-cluster.md) | Cluster mode: settings, building a cluster, failover, resharding, Docker Compose |
 | [docs/threat-model.md](docs/threat-model.md) | Who the server defends against, and the audit findings |
 | [docs/release-notes.md](docs/release-notes.md) | What changed in each release, and what to do on upgrade (2.0.0: action needed) |
 | [docs/guides/04-cli.md](docs/guides/04-cli.md) | The `distcache-cli` command-line client |
@@ -525,11 +613,11 @@ Seven sub-projects, described in [the roadmap spec](docs/superpowers/specs/2026-
 
 1. Test harness, baseline and README (done)
 2. Single-node throughput (first round done; next: the AOF's global mutex and allocations in the protocol reader)
-3. Redis Cluster-compatible cluster mode
+3. Redis Cluster-compatible cluster mode (done: slots, redirects, replicas, automatic failover, resharding, console Cluster tab)
 4. Hardening: protected mode, protected configs, the DEBUG gate and ACL users are done; automatic AOF rewrite and TLS are planned
 5. Client examples (written) and a WebSocket gateway for browsers
 6. Numbered technical guides (1 to 4 written: manual testing, web console, deployment, CLI)
-7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages and the Monitor page done; console guide and demo recording done; later project (public demo mode) next
+7. Built-in web console (htmx, embedded in the server binary): dashboard, key browser, keyspace, command console, pub/sub, operation explorer, key editing, server pages, the Monitor page, the Cluster tab and the Playground done; console guide and demo recording done; later project (public demo mode) next
 
 ## Credits
 

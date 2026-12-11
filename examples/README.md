@@ -2,7 +2,7 @@
 
 DistCache speaks the Redis protocol, so standard Redis clients work unchanged.
 Each folder holds one small program that runs the same checks against a server
-on `localhost:6379` (override with `DISTCACHE_ADDR=host:port`):
+on `localhost:7390` (override with `DISTCACHE_ADDR=host:port`):
 
 1. PING and server info
 2. Strings with TTL
@@ -39,3 +39,7 @@ Small apps that use DistCache the way a normal Redis app would (cache, sessions,
 | Fullstack demo | live leaderboard with chat, built as React + Go and as Go + htmx | [fullstack/README.md](fullstack/README.md) |
 
 Start a server first: `make build && ./bin/distcache-server`.
+
+Step-by-step guides for each language and framework, with install steps, a
+walk-through of the basics and the expected output, are in
+[docs/getting-started](../docs/getting-started/README.md).

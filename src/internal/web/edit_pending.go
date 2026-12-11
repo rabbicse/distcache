@@ -21,12 +21,20 @@ type pendingPlan struct {
 	plan edit.Plan
 	db   int
 	made time.Time
+	// card is the Settings card a server action came from; "" otherwise.
+	card string
 }
 
 // putPending stores p for database db and returns the single-use id that
 // confirms it. When the session already holds maxPending plans the oldest is
 // dropped.
 func (s *session) putPending(p edit.Plan, db int, now time.Time) string {
+	return s.putPendingFor(p, db, now, "")
+}
+
+// putPendingFor is putPending for a plan made on the Settings card card,
+// which the confirm step refreshes after the plan ran.
+func (s *session) putPendingFor(p edit.Plan, db int, now time.Time, card string) string {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if s.pending == nil {
@@ -37,7 +45,7 @@ func (s *session) putPending(p edit.Plan, db int, now time.Time) string {
 		s.pendingOrder = s.pendingOrder[1:]
 	}
 	id := randomToken()
-	s.pending[id] = pendingPlan{plan: p, db: db, made: now}
+	s.pending[id] = pendingPlan{plan: p, db: db, made: now, card: card}
 	s.pendingOrder = append(s.pendingOrder, id)
 	return id
 }

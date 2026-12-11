@@ -89,6 +89,9 @@ type editConfirmView struct {
 	// Note is an extra line under the commands of a server action; it
 	// replaces the footer the key edits show.
 	Note string
+	// Target is the element Confirm answers into: "" for #edit-panel, or a
+	// Settings card's own panel.
+	Target string
 }
 
 // whereText names database db for the confirm panel.
@@ -281,6 +284,10 @@ func (c *Console) handleEditConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	if renameRefused(pp.plan, res) {
 		c.editMsg(w, http.StatusUnprocessableEntity, "edit-message", editMessage{Text: renameExistsText})
+		return
+	}
+	if pp.card != "" { // a Settings change: refresh its card in place
+		c.settingsApplied(w, s, pp)
 		return
 	}
 	if pp.plan.Key == "" { // a flush or a server action: back to its page

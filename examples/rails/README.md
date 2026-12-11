@@ -11,7 +11,7 @@ limiting, background jobs and Action Cable. There is no database.
 | Sidekiq | database 2 | jobs land in the `queue:default` list and the `schedule` sorted set; a real embedded Sidekiq launcher (fetcher, processor and scheduler threads) runs a job, retries a failing one into the `retry` sorted set, and delivers a scheduled job |
 | Action Cable | `adapter: redis` in `config/cable.yml` | `ActionCable.server.broadcast` reaches a subscriber through the adapter |
 
-`DISTCACHE_ADDR=host:port` (default `localhost:6379`) is the only setting. Sidekiq has no key prefix
+`DISTCACHE_ADDR=host:port` (default `localhost:7390`) is the only setting. Sidekiq has no key prefix
 option, so it gets its own database (2) and the tests flush that database only.
 
 ## Run
@@ -27,7 +27,7 @@ bin/rails test
 This needs Ruby 3.2 or newer (macOS ships 2.6). With Docker instead:
 
 ```sh
-docker run --rm -v $PWD:/work -w /work -e DISTCACHE_ADDR=host.docker.internal:6379 ruby:3.4 \
+docker run --rm -v $PWD:/work -w /work -e DISTCACHE_ADDR=host.docker.internal:7390 ruby:3.4 \
   sh -c 'bundle install && bin/rails test'
 ```
 

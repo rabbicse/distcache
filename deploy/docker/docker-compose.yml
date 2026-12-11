@@ -12,7 +12,7 @@
 #   docker compose --profile replica up -d   # plus a read-only replica
 #
 # The ports are published on 127.0.0.1 only. To reach the server from other
-# machines change "127.0.0.1:6379:6379" to "6379:6379" and keep the password
+# machines change "127.0.0.1:7390:7390" to "7390:7390" and keep the password
 # file.
 name: distcache
 
@@ -30,7 +30,7 @@ services:
     secrets:
       - distcache_password
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:7390:7390"
       # Web console: needs a password (set above), and --web-bind 0.0.0.0 in the command, to be reached from outside the container.
       # - "127.0.0.1:7380:7380"
     volumes:
@@ -55,13 +55,13 @@ services:
       - "yes"
       - --replicaof
       - distcache
-      - "6379"
+      - "7390"
     environment:
       DISTCACHE_MASTERAUTH_FILE: /run/secrets/distcache_password
     secrets:
       - distcache_password
     ports:
-      - "127.0.0.1:6380:6379"
+      - "127.0.0.1:6380:7390"
     volumes:
       - distcache-replica-data:/data
     restart: unless-stopped

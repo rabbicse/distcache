@@ -7,12 +7,12 @@ using Xunit;
 namespace AspNetExample.Tests;
 
 /// <summary>
-/// Runs the app in-process against a real DistCache at DISTCACHE_ADDR (default localhost:6379).
+/// Runs the app in-process against a real DistCache at DISTCACHE_ADDR (default localhost:7390).
 /// If the server is unreachable the factory fails to start and every test fails; nothing is skipped.
 /// </summary>
 public class IntegrationTests : IAsyncLifetime
 {
-    private static string Addr => Environment.GetEnvironmentVariable("DISTCACHE_ADDR") ?? "localhost:6379";
+    private static string Addr => Environment.GetEnvironmentVariable("DISTCACHE_ADDR") ?? "localhost:7390";
 
     private readonly WebApplicationFactory<Program> _factory = new WebApplicationFactory<Program>()
         .WithWebHostBuilder(b => b.UseSetting("DISTCACHE_ADDR", Addr));

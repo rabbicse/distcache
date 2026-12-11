@@ -6,6 +6,7 @@ package web
 
 import (
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -185,4 +186,36 @@ func TestServer_CloseFreesPort(t *testing.T) {
 		t.Fatalf("re-listen %s: %v", addr, err)
 	}
 	_ = ln.Close()
+}
+
+// TestStatic_VersionedAssets checks that pages link to versioned assets and
+// that only the current version is cached long term.
+func TestStatic_VersionedAssets(t *testing.T) {
+	if !strings.HasPrefix(assetURL("app.css"), "/static/app.css?v=") || len(assetVersion) != 12 {
+		t.Fatalf("assetURL = %q", assetURL("app.css"))
+	}
+	if hashStatic(staticFS) != assetVersion {
+		t.Fatal("hashStatic is not stable")
+	}
+	h := staticHandler(mustSub(t))
+	for _, tc := range []struct{ url, want string }{
+		{"/app.css?v=" + assetVersion, "public, max-age=31536000, immutable"},
+		{"/app.css?v=old", "no-cache"},
+		{"/app.css", "no-cache"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != tc.want {
+			t.Errorf("%s: code %d, Cache-Control %q, want %q", tc.url, rec.Code, rec.Header().Get("Cache-Control"), tc.want)
+		}
+	}
+}
+
+func mustSub(t *testing.T) fs.FS {
+	t.Helper()
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sub
 }

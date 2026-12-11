@@ -1,0 +1,44 @@
+{{define "connect"}}<div class="connect" id="connect" data-default="{{.Current}}">
+  <section class="connect-target" aria-label="This server">
+    <dl>
+      <div><dt>Address</dt><dd class="mono">{{.Target.Addr}}</dd></div>
+      {{if .Target.User}}<div><dt>User</dt><dd class="mono">{{.Target.User}}</dd></div>{{end}}
+      <div><dt>Password</dt><dd>{{if .Target.Auth}}required{{else}}none{{end}}</dd></div>
+      <div><dt>Mode</dt><dd>{{if .Target.Cluster}}cluster{{else}}single server{{end}}</dd></div>
+    </dl>
+    {{if .Target.Auth}}<p class="connect-note">Set <code>DISTCACHE_PASSWORD</code> to your password before you run a snippet. The snippets read it from the environment; this page never shows it.</p>
+    {{else}}<p class="muted connect-note">This server has no password, so the snippets send none. Clients on other machines are refused until you set one.</p>{{end}}
+  </section>
+  <div class="connect-layout">
+    <nav class="connect-picker" aria-label="Language">
+      {{range .Groups}}<h2>{{.Name}}</h2>
+      <ul>{{range .Langs}}<li><a href="/connect?lang={{.ID}}" data-lang="{{.ID}}"{{if eq .ID $.Current}} aria-current="true"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+      {{end}}
+    </nav>
+    <div class="connect-panels">
+      {{range .Langs}}<section class="connect-panel" id="lang-{{.ID}}" data-lang="{{.ID}}" aria-labelledby="lang-{{.ID}}-title"{{if ne .ID $.Current}} hidden{{end}}>
+        <header>
+          <h2 id="lang-{{.ID}}-title">{{.Name}}</h2>
+          <p class="muted">{{.Library}}{{if .Example}} · <a href="{{.Example}}" target="_blank" rel="noopener noreferrer">Full runnable example<span class="sr-only"> (opens in a new tab)</span></a>{{end}}</p>
+        </header>
+        {{range .Blocks}}{{template "connect-block" .}}{{end}}
+        {{if .Cluster}}<details class="connect-cluster"{{if $.Target.Cluster}} open{{end}}>
+          <summary>{{if $.Target.Cluster}}Cluster client: this server runs in cluster mode{{else}}If you run a cluster{{end}}</summary>
+          <p class="muted">{{.ClusterNote}}</p>
+          {{template "connect-block" .Cluster}}
+        </details>{{else if .ClusterNote}}<p class="muted connect-cluster-note">Cluster: {{.ClusterNote}}</p>{{end}}
+      </section>
+      {{end}}
+    </div>
+  </div>
+</div>
+<p class="sr-only" role="status" id="connect-status"></p>
+<script src="{{asset "connect.js"}}" defer></script>{{end}}
+
+{{define "connect-block"}}<div class="snippet">
+  <div class="snippet-head">
+    <h3 id="{{.ID}}-title">{{.Title}}{{if .File}} <span class="mono muted">{{.File}}</span>{{end}}</h3>
+    <button type="button" class="secondary snippet-copy" data-copy="{{.ID}}" aria-describedby="{{.ID}}-title">Copy</button>
+  </div>
+  <pre id="{{.ID}}" tabindex="0"><code>{{.Code}}</code></pre>
+</div>{{end}}

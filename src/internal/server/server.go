@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rabbicse/distcache/src/internal/cluster"
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/logger"
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -190,6 +191,14 @@ type Server struct {
 	// sessions holds every open in-process session, so ACL changes reach
 	// them like network connections. clientsMu guards it.
 	sessions map[*Client]struct{}
+	// cluster is this node's cluster membership (cluster.go), nil unless
+	// cluster-enabled is yes. It is set before the listeners accept and never
+	// changes, so the command path tests it without synchronization.
+	cluster *cluster.Cluster
+	// clusterTiming overrides the cluster protocol's delays (tests).
+	clusterTiming cluster.Timing
+	// clusterPause is the write pause of a manual cluster failover.
+	clusterPause clusterPause
 }
 
 // New creates a server from a configuration.
@@ -198,6 +207,10 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		log = logger.Discard()
 	}
 	ks := storage.New(cfg.Shards, cfg.Databases)
+	if cfg.Cluster.Enabled {
+		// Before any data is loaded: a slot's keys must share a shard.
+		ks.SetSlotPlacement()
+	}
 	ks.LFULogFactor.Store(cfg.LFULogFactor.Load())
 	ks.LFUDecayTime.Store(cfg.LFUDecayTime.Load())
 	var id [20]byte
@@ -318,6 +331,16 @@ func (s *Server) Start() error {
 	s.listeners = lns
 	s.lnMu.Unlock()
 	s.addr.Store(lns[0].Addr().String())
+	if s.cfg.Cluster.Enabled {
+		if err := s.startCluster(lns); err != nil {
+			s.lnMu.Lock()
+			for _, l := range lns {
+				_ = l.Close() // best-effort: cleanup after failure
+			}
+			s.lnMu.Unlock()
+			return err
+		}
+	}
 	if s.cfg.PidFile != "" {
 		_ = os.WriteFile(s.cfg.PidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644)
 	}
@@ -325,7 +348,7 @@ func (s *Server) Start() error {
 		"shards", s.keyspace.NumShards(), "databases", s.keyspace.NumDB)
 	s.wg.Add(1)
 	go s.cron()
-	if ro := s.cfg.ReplicaOf; ro != "" {
+	if ro := s.cfg.ReplicaOf; ro != "" && s.cluster == nil {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {
 			s.replication.startReplica(host, port, true, nil)
@@ -474,6 +497,11 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			_ = ln.Close() // best-effort: cleanup after failure or teardown
 		}
 		s.lnMu.Unlock()
+		if s.cluster != nil {
+			if err := s.cluster.Close(); err != nil {
+				s.log.Warn("saving the cluster config on shutdown failed", "err", err)
+			}
+		}
 		s.replication.stop()
 		s.migrate.closeAll()
 		s.propagator.closeAOF()

@@ -45,7 +45,7 @@ chat.
    |                                    |
    +--------- go-redis v9 -------+------+
                                  v
-                         DistCache :6379
+                         DistCache :7390
       session:<id> (hash, TTL)   leaderboard (zset)   chat (stream, MAXLEN ~ 200)
       rate:<action>:<user> (counter, TTL)             events (pub/sub channel)
 ```
@@ -102,7 +102,7 @@ container like `deploy/docker/docker-compose.yml`: the unprivileged user
 volume, the apps get a `/tmp` tmpfs), `cap_drop: ALL` and
 `no-new-privileges`. All ports are published on 127.0.0.1. To reach DistCache
 from the host, use `REDISCLI_AUTH="$DISTCACHE_PASSWORD" distcache-cli PING`.
-Set `DISTCACHE_PORT` to publish it on a host port other than 6379.
+Set `DISTCACHE_PORT` to publish it on a host port other than 7390.
 
 Browsers share cookies between ports of the same host, so on `localhost` both
 apps use the same login.
@@ -112,7 +112,7 @@ apps use the same login.
 Prerequisites: Go 1.27, Node 22.12 or newer (Vitest 5 needs it), and a DistCache server.
 
 ```sh
-make build && ./bin/distcache-server                 # repository root, port 6379
+make build && ./bin/distcache-server                 # repository root, port 7390
 
 # terminal 1: the Go API on :8081
 cd examples/fullstack/backend-go && go run .
@@ -128,14 +128,14 @@ For production mode, `npm run build` in `frontend-react`, then `go run .` in
 `backend-go` serves the built app from `../frontend-react/dist`
 (`STATIC_DIR`) on http://localhost:8081.
 
-Environment for both Go servers: `DISTCACHE_ADDR` (default `localhost:6379`),
+Environment for both Go servers: `DISTCACHE_ADDR` (default `localhost:7390`),
 `DISTCACHE_PASSWORD`, `PORT` (8081 / 8082), `KEY_PREFIX` (default `ex:fs:`),
 `TRUST_PROXY` (`1` behind a reverse proxy, see above).
 
 ## Tests
 
 ```sh
-export DISTCACHE_ADDR=127.0.0.1:6379
+export DISTCACHE_ADDR=127.0.0.1:7390
 export DISTCACHE_PASSWORD=...           # only if the server has one
 (cd backend-go && go test ./...)        # Redis layer + HTTP handlers + SSE
 (cd go-htmx && go test ./...)           # same Redis tests + HTML handlers + SSE fragments
@@ -144,7 +144,7 @@ export DISTCACHE_PASSWORD=...           # only if the server has one
 ```
 
 The Go tests run against a real server; each test uses its own key prefix
-and deletes its keys. Without `DISTCACHE_ADDR` they try `localhost:6379` and
+and deletes its keys. Without `DISTCACHE_ADDR` they try `localhost:7390` and
 skip if nothing answers.
 
 `e2e/run.sh` needs `distcache-cli` (`make build`, or set `DISTCACHE_CLI`) to

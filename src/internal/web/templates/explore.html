@@ -14,7 +14,7 @@
 
 {{define "explore-list"}}{{range .Groups}}<section class="explore-family"><h2>{{.Title}}</h2>
   <ul>{{range .Ops}}<li><a class="mono" href="{{.Href}}" hx-get="{{.Href}}" hx-target="#explore-panel" hx-push-url="true">{{.Name}}</a> <span class="muted">{{.Summary}}</span></li>{{end}}</ul>
-</section>{{else}}<p class="muted">No operations match.</p>{{end}}{{end}}
+</section>{{else}}<p class="muted explore-none">No operations match. Try part of a name such as <code>SET</code> or a word such as <code>score</code>, or clear the filter.</p>{{end}}{{end}}
 
 {{define "explore-panel"}}<article class="explore-op" data-op="{{.Name}}">
   <h2 class="mono">{{.Name}}</h2>
@@ -88,6 +88,7 @@
   <header>
     <h2>Learn a command by running it</h2>
     <p>Examples change only the explorer's own <code>ex:…</code> keys, never your data. You see each reply and the key before and after, side by side.</p>
+    <p class="explore-new">New to DistCache? The <a href="/playground">Playground</a> has short guided tutorials, from your first <code>SET</code> to vector search.</p>
   </header>
   <ol class="explore-how">
     <li><strong>Pick a command</strong>Search the list on the left, or start with one below.</li>

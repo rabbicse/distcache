@@ -29,7 +29,7 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("distcache-bench", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	host := fs.String("h", "127.0.0.1", "server hostname")
-	port := fs.Int("p", 6379, "server port")
+	port := fs.Int("p", 7390, "server port")
 	clients := fs.Int("c", 50, "number of parallel connections")
 	requests := fs.Int("n", 100000, "total number of requests per test")
 	pipeline := fs.Int("P", 1, "pipeline <numreq> requests")

@@ -33,7 +33,7 @@ async fn main() {
     let addr = std::env::var("DISTCACHE_ADDR")
         .ok()
         .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| "localhost:6379".to_string());
+        .unwrap_or_else(|| "localhost:7390".to_string());
     let client = match redis::Client::open(format!("redis://{addr}")) {
         Ok(c) => c,
         Err(e) => {

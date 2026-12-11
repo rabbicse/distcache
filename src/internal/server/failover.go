@@ -111,6 +111,10 @@ func replicaMatches(rc *replicaConn, host string, port int64) bool {
 // Redis' failoverCommand: it pauses writes and starts a goroutine that
 // hands the master role to a caught-up replica.
 func cmdFailover(c *Ctx) {
+	if c.server.cluster != nil {
+		c.Err(errFailoverClust)
+		return
+	}
 	r := c.server.replication
 	if len(c.Args) == 2 && c.Is(1, "abort") {
 		if !r.failoverActive() {

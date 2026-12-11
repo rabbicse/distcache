@@ -1,6 +1,10 @@
 {{define "dashboard"}}<div class="dashboard">
-  <div id="live" hx-ext="sse" sse-connect="/events/stats" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
-  {{with .Memory}}{{template "memory" .}}{{end}}
+  <section class="welcome" id="welcome" aria-label="Getting started" hidden>
+    <p><b>New to DistCache?</b> Every command runs in parallel across your CPU cores. <a href="/docs/start"><b>Getting started</b></a> takes six steps. Or try the <a href="/playground">Playground</a>, the <a href="/playground?t=vectors">Vector search tutorial</a>, the <a href="/console">Console</a>, the <a href="/keys">key browser</a>, <a href="/connect">Connect your app</a> or the <a href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">getting-started guide<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+    <button type="button" class="secondary" id="welcome-dismiss">Hide</button>
+  </section>
+  <div id="live" class="dash-live" hx-ext="sse" sse-connect="/events/stats?w={{.Tiles.Window.Key}}" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
+  {{if or .Cluster .Memory}}<div class="dash-foot">{{with .Memory}}{{template "memory" .}}{{end}}{{with .Cluster}}{{template "cluster-tile" .}}{{end}}</div>{{end}}
 </div>{{end}}
 
 {{define "memory"}}<section id="memory-control" class="memory-control">
@@ -12,4 +16,12 @@
   </form>
   <p class="muted">A size such as 512mb or 4gb; 0 means unlimited.</p>
   {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else if .OK}}<p class="form-ok" role="status">Saved.</p>{{end}}
+</section>{{end}}
+
+{{define "cluster-tile"}}<section class="tile cluster-tile" hx-get="/server/cluster/tile" hx-trigger="every 5s" hx-swap="outerHTML"><h2>cluster</h2>
+  {{if .Denied}}<p class="muted">Not allowed for your user.</p>{{else if .Error}}<p class="big mono"><span role="img" aria-label="not available">—</span></p><p class="muted">{{.Error}}</p>{{else}}<p class="big mono">{{.State}}</p>
+  <p class="muted">{{.Primaries}} primaries, {{.Replicas}} replicas</p>
+  <p class="muted">{{.Coverage}} of slots</p>
+  <svg class="meter" viewBox="0 0 {{.MeterW}} 6" role="meter" aria-valuenow="{{.CoverageInt}}" aria-valuemin="0" aria-valuemax="100" aria-label="Slots assigned, percent"><rect class="meter-bg" width="{{.MeterW}}" height="6" rx="3"/><rect class="meter-fill{{if not .StateOK}} cluster-down{{end}}" width="{{.MeterFill}}" height="6" rx="3"/></svg>{{end}}
+  <p><a href="/server/cluster">Cluster</a></p>
 </section>{{end}}

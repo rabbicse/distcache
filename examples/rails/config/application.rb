@@ -18,7 +18,7 @@ module DistcacheRails
     config.secret_key_base = ENV.fetch("SECRET_KEY_BASE", "distcache-example-not-a-secret") unless Rails.env.production?
 
     # DISTCACHE_ADDR=host:port is the only setting needed to reach the server.
-    config.x.redis_addr = ENV.fetch("DISTCACHE_ADDR", "localhost:6379")
+    config.x.redis_addr = ENV.fetch("DISTCACHE_ADDR", "localhost:7390")
 
     # Rails.cache: Redis cache store in database 1. Every key starts with "ex:rails:cache:".
     config.cache_store = :redis_cache_store,

@@ -364,6 +364,10 @@ func (c *Ctx) parseDBIndex(i int) (int, bool) {
 }
 
 func cmdMove(c *Ctx) {
+	if c.server.cluster != nil {
+		c.Err(errMoveCluster)
+		return
+	}
 	key := c.Arg(1)
 	dbi, ok := c.parseDBIndex(2)
 	if !ok {
@@ -417,6 +421,10 @@ func cmdCopy(c *Ctx) {
 			c.SyntaxErr()
 			return
 		}
+	}
+	if c.server.cluster != nil && (c.DB.Idx != 0 || dst.Idx != 0) {
+		c.Err(errCopyDBCluster)
+		return
 	}
 	if src == dstKey && dst.Idx == c.DB.Idx {
 		c.Err("ERR source and destination objects are the same")
@@ -769,6 +777,10 @@ func cmdFlushAll(c *Ctx) {
 }
 
 func cmdSwapDB(c *Ctx) {
+	if c.server.cluster != nil {
+		c.Err(errSwapDBCluster)
+		return
+	}
 	a, ok := c.parseDBIndexMsg(1, "ERR invalid first DB index")
 	if !ok {
 		return
@@ -805,6 +817,10 @@ func cmdSelect(c *Ctx) {
 	n, ok := parseInt(c.Args[1])
 	if !ok {
 		c.Err(errNotInt)
+		return
+	}
+	if n != 0 && c.server.cluster != nil {
+		c.Err(errSelectCluster)
 		return
 	}
 	if n < 0 || n >= int64(c.server.keyspace.NumDB) {

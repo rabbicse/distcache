@@ -588,6 +588,10 @@ func (r *replication) notifyAck() {
 // link has stopped.
 func cmdReplicaOf(c *Ctx) {
 	s := c.server
+	if s.cluster != nil {
+		c.Err(errReplicaOfClust)
+		return
+	}
 	// Inside EXEC the transaction may hold shard locks the old link's
 	// applier waits for, so the command does not wait for that link to
 	// stop; a new link still waits before its PSYNC. Nor does a REPLICAOF

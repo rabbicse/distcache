@@ -59,6 +59,11 @@ func (s *Server) gatherBatch(c *Client, cmd *Command, args [][]byte, w *resp.Wri
 		c.isMaster || c.trackUsed || c.draining || !s.batchAdmits(c, cmd, now) {
 		return nil
 	}
+	// The repeats skip routing, so in cluster mode the slot must be plainly
+	// this node's.
+	if s.cluster != nil && !s.clusterBatchable(args[1]) {
+		return nil
+	}
 	follow := c.follow[:0]
 	for len(follow) < batchMax-1 {
 		next, ok := c.reader.NextRepeat(args[0], args[1], cmd.Arity)
@@ -172,7 +177,7 @@ func (ctx *Ctx) runBatch(follow [][][]byte) int {
 func (s *Server) recordBatched(ctx *Ctx, took time.Duration) {
 	cmd := ctx.Cmd
 	cmd.Calls.Add(1)
-	cmd.Usec.Add(took.Microseconds())
+	cmd.Nanos.Add(int64(took))
 	s.stats.commands.Add(1)
 	if ctx.errored {
 		cmd.Failed.Add(1)

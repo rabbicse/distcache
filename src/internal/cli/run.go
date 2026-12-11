@@ -85,6 +85,10 @@ func Main(args []string, env Env) int {
 	c.conn = NewConn(opts, env.Stderr)
 
 	switch {
+	case opts.LDB:
+		return c.ldb()
+	case opts.RDBFile != "" || opts.FunctionsRDBFile != "":
+		return c.getRDB()
 	case opts.Latency:
 		return c.withConnection(c.latency)
 	case opts.Pipe:
@@ -95,8 +99,14 @@ func Main(args []string, env Env) int {
 		return c.withConnection(c.keyStats)
 	case opts.Stat:
 		return c.withConnection(c.stat)
+	case opts.HotKeys:
+		return c.withConnection(c.hotKeys)
 	case opts.Scan:
 		return c.withConnection(c.scan)
+	case opts.LRUTest:
+		return c.withConnection(c.lruTest)
+	case opts.Replica:
+		return c.replica()
 	case len(opts.Command) == 0 && opts.EvalFile == "":
 		return c.interactive()
 	}
@@ -253,20 +263,23 @@ func (c *CLI) runOnce(args []string, interactive bool) (int, error) {
 	for i, a := range args {
 		b[i] = []byte(a)
 	}
-	if err := c.conn.Send(b); err != nil {
-		return 0, err
-	}
 	name := strings.ToLower(args[0])
-	for {
-		v, err := c.conn.Read()
+	for redirects := 0; ; {
+		if err := c.conn.Send(b); err != nil {
+			return 0, err
+		}
+		v, err := c.readReply(name)
 		if err != nil {
 			return 0, err
 		}
-		// A RESP3 push that is not this command's reply (a client-tracking
-		// invalidation, say) is shown and the real reply is still awaited.
-		if v.Type == '>' && !pubsubReplies[name] && name != "monitor" {
-			c.print(nil, v)
-			continue
+		if c.opts.Cluster && redirects < maxRedirects {
+			if r, ok := parseRedirect(v); ok {
+				redirects++
+				if err := c.follow(r, interactive); err != nil {
+					return 0, err
+				}
+				continue
+			}
 		}
 		c.conn.Track(args, v)
 		if v.Type == '-' && c.opts.ExitOnError && !interactive {
@@ -278,6 +291,23 @@ func (c *CLI) runOnce(args []string, interactive bool) (int, error) {
 			return 0, c.stream(interactive)
 		}
 		return 0, nil
+	}
+}
+
+// readReply reads the reply to the command called name. A RESP3 push that
+// is not this command's reply (a client-tracking invalidation, say) is shown
+// and the real reply is still awaited.
+func (c *CLI) readReply(name string) (resp.Value, error) {
+	for {
+		v, err := c.conn.Read()
+		if err != nil {
+			return v, err
+		}
+		if v.Type == '>' && !pubsubReplies[name] && name != "monitor" {
+			c.print(nil, v)
+			continue
+		}
+		return v, nil
 	}
 }
 

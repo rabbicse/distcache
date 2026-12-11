@@ -1,5 +1,5 @@
 // The Server section: one page per tab (slow log, clients, config,
-// replication, monitor) under /server, and the SSE stream (GET /events/server)
+// replication, cluster, monitor) under /server, and the SSE stream (GET /events/server)
 // that refreshes the live tabs. A page's body is rendered by serverBody, which
 // both the page handlers and the stream use, so a refresh shows exactly what
 // a reload would. The tabs live in their own files (server_slowlog.go, ...).
@@ -27,7 +27,7 @@ const (
 // serverView is the data for the "server" template: the tab bar, the rendered
 // body of the current tab and, for a live tab, the stream that refreshes it.
 type serverView struct {
-	// Tab is one of slowlog, clients, config, replication or monitor.
+	// Tab is one of slowlog, clients, config, replication, cluster or monitor.
 	Tab string
 	// Body is the tab's rendered body, as produced by serverBody.
 	Body template.HTML
@@ -39,10 +39,16 @@ type serverView struct {
 	// Search is the cleaned filter of the Config tab, for its search box;
 	// "" on the other tabs.
 	Search string
+	// ClusterOn is true on the Cluster tab when cluster mode is on, which
+	// shows the key-to-slot helper; Key is the key typed into it and KeySlot
+	// its result, nil before a key is given.
+	ClusterOn bool
+	Key       string
+	KeySlot   *clusterKeyView
 }
 
 // serverStreamPages are the tabs that refresh over the stream.
-var serverStreamPages = map[string]bool{"slowlog": true, "clients": true, "replication": true}
+var serverStreamPages = map[string]bool{"slowlog": true, "clients": true, "replication": true, "cluster": true}
 
 // handleServer sends /server to the first tab.
 func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +58,7 @@ func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
 // serverTitles are the page titles of the Server tabs.
 var serverTitles = map[string]string{
 	"slowlog": "Slow log", "clients": "Clients", "config": "Config",
-	"replication": "Replication", "monitor": "Monitor",
+	"replication": "Replication", "cluster": "Cluster", "monitor": "Monitor",
 }
 
 // serverPage renders the Server page for tab, reading its body on the
@@ -60,7 +66,12 @@ var serverTitles = map[string]string{
 func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string) {
 	s := sessionOf(r)
 	var body string
+	var keySlot *clusterKeyView
+	key, hasKey := parseKeySlotQuery(r.URL.Query())
 	err := s.withData(func(db *server.Session) (berr error) {
+		if tab == "cluster" && hasKey && c.clusterOn() {
+			keySlot = c.clusterKeySlot(db, key)
+		}
 		body, berr = c.serverBody(tab, r.URL.Query(), db)
 		return berr
 	})
@@ -84,6 +95,15 @@ func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string)
 	if tab == "config" {
 		v.Search = parseConfigQuery(r.URL.Query())
 	}
+	if tab == "cluster" {
+		v.ClusterOn, v.KeySlot = c.clusterOn(), keySlot
+		if keySlot != nil {
+			v.Key = keySlot.Key
+		}
+		if !v.ClusterOn {
+			v.Stream = "" // nothing changes until a restart
+		}
+	}
 	p := page{Title: serverTitles[tab], Active: "server", Insecure: c.insecure(), Server: v}
 	p.setSession(s)
 	c.render(w, http.StatusOK, "layout.html", p)
@@ -102,6 +122,8 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 		view = c.replicationView(d)
 	case "config":
 		view = c.configView(parseConfigQuery(q), d)
+	case "cluster":
+		view = c.clusterView(d)
 	case "monitor":
 		view = c.monitorBodyView()
 	default:

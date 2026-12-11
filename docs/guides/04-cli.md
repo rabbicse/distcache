@@ -1,5 +1,7 @@
 # Guide 4 — The command-line client, distcache-cli
 
+New to DistCache? The [getting-started guide](../getting-started/README.md) shows the first `distcache-cli` commands.
+
 `distcache-cli` is DistCache's own command-line client. It takes the same
 options as `redis-cli` 8.4 and prints replies the same way, so scripts and
 habits built around `redis-cli` keep working. It is a single static binary
@@ -28,7 +30,7 @@ docker exec distcache /distcache-cli INFO server    # one command
 ## 2. Connect
 
 ```sh
-distcache-cli                                  # 127.0.0.1:6379
+distcache-cli                                  # 127.0.0.1:7390
 distcache-cli -h cache.internal -p 6380 -n 2   # host, port, database
 distcache-cli -s /run/distcache.sock           # Unix socket
 distcache-cli -u redis://alice:secret@cache.internal:6380/2   # distcache:// works too
@@ -45,7 +47,8 @@ Passwords, safest first:
    and shell history, so the client prints the same warning as `redis-cli`;
    `--no-auth-warning` silences it. Add `--user name` for ACL users.
 
-`-t 2.5` limits how long connecting may take.
+`-t 2.5` limits how long connecting may take. For TLS (`--tls`, `rediss://`)
+see "TLS" below, for `-c` see "Cluster mode".
 
 ## 3. Run one command
 
@@ -136,6 +139,12 @@ OK
 | `--latency-dist` | Latency as a coloured spectrum (256-colour terminal) |
 | `--intrinsic-latency 10` | How long this machine stalls a busy thread, with no server involved |
 | `--pipe [--pipe-timeout n]` | Send raw RESP from stdin as fast as possible (mass insert) |
+| `--hotkeys` | The most frequently accessed keys, by `OBJECT FREQ` over `SCAN`; needs `maxmemory-policy allkeys-lfu` or `volatile-lfu`. Prints each new hot key as it is found and a summary of the top 16 |
+| `--lru-test <keys>` | Simulate a cache workload (about 80% of requests on 20% of `<keys>` keys) and print the hit and miss rate every second, until Ctrl-C |
+| `--replica` (or `--slave`) | Sync as a replica, then print every propagated command as a CSV line (`"SET","k","v"`) until the link closes. Progress goes to stderr |
+| `--rdb <file>` | Save the full-sync payload to `<file>` (`-` for stdout) and exit |
+| `--functions-rdb <file>` | Like `--rdb`; see the note below |
+| `--ldb`, `--ldb-sync-mode` | Debug the `--eval` script at a `lua debugger>` prompt; see below |
 
 Mass insert:
 
@@ -150,11 +159,79 @@ distcache-cli --pipe < data.resp
 `-i` slows the key tools down (a pause per 100 keys) so they can run against
 a busy production server.
 
-## 7. Where it differs from redis-cli
+`--rdb` and `--functions-rdb` use `SYNC`, the same way a replica does, so the
+file is DistCache's own `DCSNAP` snapshot, written byte for byte. It is **not
+an RDB file** and Redis cannot load it. DistCache has no functions-only
+transfer, so `--functions-rdb` saves the whole dataset and says so on stderr.
+The file is written to a temporary name and renamed when the transfer is
+complete.
+
+`--ldb` runs the script given with `--eval` (keys, `,`, arguments, as usual)
+under `SCRIPT DEBUG YES`: the script's writes are rolled back when the session
+ends. `--ldb-sync-mode` uses `SCRIPT DEBUG SYNC`, which keeps them. Type
+`help` at the prompt for the debugger commands (`step`, `continue`, `break`,
+`print`, `eval`, `redis`, ...). `restart` starts the script again, `quit`
+leaves; when the script finishes its reply is printed and a new session
+starts, as in `redis-cli`. A debugging session holds every shard lock, so the
+server does nothing else until it ends.
+
+## 7. Cluster mode
+
+`-c` makes the client follow redirections the way `redis-cli -c` does, in
+one-shot commands and at the prompt (also when the commands come from a pipe):
+
+- `-MOVED <slot> <host:port>`: connect to that node and run the command
+  again. The client stays on the new node, so the next command goes there.
+- `-ASK <slot> <host:port>`: connect to that node, send `ASKING`, and run the
+  command again there.
+
+At the prompt each redirection prints
+`-> Redirected to slot [3999] located at 127.0.0.1:7391`, and the prompt shows
+the new node. The client keeps no slot map. Unlike `redis-cli`, which would
+follow two nodes that keep redirecting to each other for ever, it gives up
+after 16 redirections for one command and prints the last error. `--pipe`
+does not follow redirections (neither does `redis-cli`): they count as
+errors. `--cluster` (the cluster manager) is not implemented.
+
+Against a single DistCache node `-c` changes nothing; it is for talking to a
+DistCache cluster ([cluster mode](07-cluster.md)) or a cluster of Redis
+nodes. To create, check or reshard a cluster, use `redis-cli --cluster`.
+
+## 8. TLS
+
+DistCache's server does not terminate TLS, but the client can speak it, for
+instance to a TLS proxy such as stunnel in front of DistCache, or to a
+managed Redis.
+
+| Option | Meaning |
+|---|---|
+| `--tls`, or a `rediss://` URI | Wrap the connection in TLS (TLS 1.2 or 1.3) |
+| `--cacert <file>` | Trust the CAs in this PEM file (default: the system roots) |
+| `--cacertdir <dir>` | Trust every PEM certificate file in this directory |
+| `--insecure` | Do not verify the server certificate or name |
+| `--sni <name>` | Server name sent and verified (default: the host given with `-h`) |
+| `--cert <file>`, `--key <file>` | Client certificate and key; `--cert` alone reads the key from the same file |
+| `--tls-ciphers <list>` | Colon-separated TLS 1.2 ciphers, OpenSSL names (`ECDHE-ECDSA-AES128-GCM-SHA256`) or Go's `TLS_...` names |
+| `--tls-ciphersuites <list>` | TLS 1.3 suites. Go cannot restrict them: the names are validated and nothing more happens |
+
+```sh
+stunnel ...                                            # listens on 7391, forwards to 7390
+distcache-cli -p 7391 --tls --cacert ca.pem --sni cache.internal PING
+distcache-cli -u rediss://:secret@cache.internal:7391 --cert c.pem --key c.key
+```
+
+A handshake failure prints `Could not connect to DistCache at host:port: ...`
+and exits with status 1.
+
+## 9. Where it differs from redis-cli
 
 | Difference | Why |
 |---|---|
-| `-c`, `--cluster`, `--tls` and its options, `--rdb`, `--functions-rdb`, `--replica`, `--ldb`, `--lru-test`, `--hotkeys` are refused with "DistCache does not support ..." | DistCache has no cluster mode, TLS, RDB transfer or Lua debugger |
+| `--cluster` (the cluster manager) is refused with "DistCache does not support the cluster manager" | Not implemented yet |
+| `-c` stops after 16 redirections per command and keeps no slot map | `redis-cli` has no limit; see "Cluster mode" |
+| `--rdb`, `--functions-rdb` save a DCSNAP snapshot, not an RDB file; `--functions-rdb` saves everything | DistCache's snapshot format is its own |
+| `--tls-ciphersuites` is validated but cannot restrict the TLS 1.3 suites; `--cacertdir` takes every PEM file in the directory, not only OpenSSL hash-named links | Go's `crypto/tls` |
+| `--lru-test` draws keys from its own power-law generator | Same shape, not the same random sequence |
 | Connection errors say "Could not connect to DistCache at ..." | Branding; the rest of the message is the same |
 | Ctrl-C at the prompt clears the line instead of exiting; Ctrl-C during a blocking command returns to the prompt | Fewer lost sessions; use Ctrl-D or `quit` to leave |
 | `--name` sets the client name | `redis-cli` 8.4 has no such option |
@@ -164,7 +241,7 @@ a busy production server.
 | No `~/.redisclirc` | Use `:set hints` / `:set nohints` per session |
 | Argument hints and `help` syntax need `COMMAND DOCS` to list arguments. DistCache's reply lists only a summary today, so against DistCache the hints are empty and `help` shows the summary and group | A server-side gap, not a client one; against Redis the hints are complete |
 
-## 8. How it is tested
+## 10. How it is tested
 
 - Reply formatting: `src/internal/cli/testdata/format.golden` holds, for 42
   commands, the raw RESP2 and RESP3 replies of `redis-server` 8.4.8
@@ -177,4 +254,8 @@ a busy production server.
   UTF-8), including the exact screen redraws `redis-cli` produces.
 - Integration tests run the client against an in-process server
   (`src/internal/cli/integration_test.go`), and `src/test/e2e/cli_test.go`
-  builds the binary and runs it against a started server.
+  builds the binary and runs it against a started server. Cluster mode is
+  tested against fake nodes that answer `-MOVED` and `-ASK`
+  (`cluster_test.go`), TLS against an in-test TLS listener with generated
+  certificates (`tls_test.go`), and the replication tools and the debugger
+  against an in-process server (`tools_test.go`).

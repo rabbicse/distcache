@@ -1,0 +1,90 @@
+{{/* Guide bodies for /docs/{slug}, condensed by hand from docs/guides/*.md.
+Each define matches a docGuides entry in docs.go. Keep them short: the
+full guide is one link away. */}}
+
+{{define "guide-persistence"}}<h2 id="snapshot">Snapshots</h2>
+<p>A snapshot writes the whole data set to <span class="mono">dump.dcs</span> in <span class="mono">dir</span>. <span class="mono">SAVE</span> blocks while it writes; <span class="mono">BGSAVE</span> takes a point-in-time copy while commands keep running. The <span class="mono">save</span> setting takes them automatically (default <span class="mono">3600 1 300 100 60 10000</span>: after N seconds if at least M keys changed). The format is DistCache's own, not RDB.</p>
+{{template "connect-block" (snip "p-save" "Take one now" "BGSAVE\nLASTSAVE")}}
+<h2 id="aof">Append-only file</h2>
+<p>With <span class="mono">appendonly yes</span> every write is logged to <span class="mono">appendonly.aof</span> and replayed at startup, so an acknowledged write survives a crash of the process. <span class="mono">appendfsync everysec</span> (default) can lose about the last second on a power loss; <span class="mono">always</span> loses nothing and is slower. Turning it on over an existing snapshot keeps the data.</p>
+{{template "connect-block" (snip "p-aof" "distcache.conf" "dir /var/lib/distcache\nappendonly yes\nappendfsync everysec")}}
+<p>The log is not compacted by itself: schedule <span class="mono">BGREWRITEAOF</span>, for example nightly.</p>
+<h2 id="backup">Backups</h2>
+<p>Copy the data directory after <span class="mono">BGSAVE</span> finishes: that copy is consistent. Test a restore on a copy of production data and compare <span class="mono">DBSIZE</span>.</p>
+<h2 id="memory">maxmemory</h2>
+<p>Cap the data set so the machine never swaps. Leave room for client buffers and Go's own overhead: about 60% of the machine or container limit is a safe start. Use <span class="mono">noeviction</span> when DistCache is your database, <span class="mono">allkeys-lru</span> or <span class="mono">allkeys-lfu</span> for a cache. <a href="/settings">Settings</a> changes both while the server runs.</p>
+{{template "connect-block" (snip "p-mem" "distcache.conf" "maxmemory 4gb\nmaxmemory-policy allkeys-lru")}}{{end}}
+
+{{define "guide-security"}}<h2 id="defaults">Defaults</h2>
+<p>With no password, <span class="mono">protected-mode yes</span> serves only clients on this machine. A server reachable from other hosts with protected mode off makes its own password and saves it in <span class="mono">&lt;dir&gt;/distcache.password</span> (mode 0600), unless you set <span class="mono">allow-no-auth yes</span>.</p>
+<h2 id="password">Setting the password</h2>
+<p>Keep it off the command line, where other users can see it in <span class="mono">ps</span>. Safest first:</p>
+{{template "connect-block" (snip "s-file" "From a file (mode 0600 or 0400)" "distcache-server --requirepass-file /etc/distcache/password")}}
+{{template "connect-block" (snip "s-env" "From the environment" "read -rsp 'Password: ' DISTCACHE_PASSWORD; export DISTCACHE_PASSWORD\ndistcache-server")}}
+<p>Docker and Kubernetes secrets mounted at <span class="mono">/run/secrets/distcache_password</span> are read with no setting at all. The server removes these variables from its environment after reading them and never logs the secret.</p>
+<h2 id="acl">ACL users</h2>
+<p>Give each application its own user, limited to its commands and keys, and keep <span class="mono">default</span> for administration. Clients send the user name with the password (<span class="mono">AUTH user password</span>).</p>
+{{template "connect-block" (snip "s-acl" "An application user" "ACL SETUSER app on >app-password ~app:* +@read +@write -@dangerous\nACL LIST")}}
+<h2 id="tls">TLS</h2>
+<p>The web console serves HTTPS: with <span class="mono">web-tls auto</span> (default) it uses a generated certificate as soon as it listens beyond loopback, or your own with <span class="mono">web-tls-cert</span> and <span class="mono">web-tls-key</span>. The client port has no TLS in this release (<span class="mono">tls-port</span> is a startup error): keep it on a private network, or put a TLS-terminating proxy or a service mesh in front.</p>
+{{template "connect-block" (snip "s-tls" "Console on all addresses with your certificate" "distcache-server --requirepass-file /etc/distcache/password \\\n  --web-bind 0.0.0.0 --web-tls-cert /etc/ssl/cache.crt --web-tls-key /etc/ssl/cache.key")}}
+<h2 id="checklist">Checklist</h2>
+<ul>
+  <li>A password from a file or secret, never on the command line.</li>
+  <li>The port reachable only from the hosts that need it.</li>
+  <li><span class="mono">timeout 300</span> and a <span class="mono">maxclients</span> that fits your file-descriptor limit on untrusted networks.</li>
+  <li><span class="mono">enable-debug-command</span> and <span class="mono">enable-protected-configs</span> left at <span class="mono">no</span>.</li>
+</ul>{{end}}
+
+{{define "guide-cluster"}}<p>Cluster mode splits the keys into 16384 slots spread over several primaries, each with replicas, and promotes a replica when its primary fails. Clients see the same protocol, redirections and <span class="mono">CLUSTER</span> commands as Redis.</p>
+<h2 id="start">Start the nodes</h2>
+<p>Every node needs <span class="mono">cluster-enabled yes</span> and its own <span class="mono">dir</span>. The bus port is the client port + 10000; both must be reachable from the other nodes. Six nodes on one host (<span class="mono">--web-port 0</span> because they cannot share the console port):</p>
+{{template "connect-block" (snip "c-nodes" "Three primaries, three replicas" "for port in 7000 7001 7002 7003 7004 7005; do\n  mkdir -p /tmp/dc-$port\n  distcache-server --port $port --cluster-enabled yes --dir /tmp/dc-$port \\\n    --appendonly yes --web-port 0 &\ndone")}}
+<h2 id="create">Create the cluster</h2>
+<p>Use <span class="mono">redis-cli --cluster</span> from Redis 8.4 (distcache-cli has no <span class="mono">--cluster</span> yet). It assigns the slots and pairs replicas with primaries.</p>
+{{template "connect-block" (snip "c-create" "Create and check" "redis-cli --cluster create 127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \\\n  127.0.0.1:7003 127.0.0.1:7004 127.0.0.1:7005 --cluster-replicas 1 --cluster-yes\nredis-cli -p 7000 cluster info")}}
+<h2 id="clients">Clients</h2>
+<p>Give a cluster client one or more nodes; it reads the slot map and follows <span class="mono">MOVED</span> and <span class="mono">ASK</span>. <a href="/connect">Connect your app</a> shows the cluster client for each language. Keys of one command, transaction or script must share a slot: hash tags such as <span class="mono">{user:1}:name</span> and <span class="mono">{user:1}:cart</span> put them together. Only database 0 exists.</p>
+{{template "connect-block" (snip "c-cli" "Try it" "distcache-cli -c -p 7000 SET user:1 alice\ndistcache-cli -c -p 7000 GET user:1")}}
+<p>The Server page's Cluster tab shows slots, nodes and failovers while it runs.</p>{{end}}
+
+{{define "guide-compression"}}<p><span class="mono">rdbcompression yes</span> compresses snapshots with DEFLATE at its fastest level: the files <span class="mono">SAVE</span> and <span class="mono">BGSAVE</span> write, the start of a rewritten AOF and the full sync sent to a replica. It is off by default. Commands appended to the AOF and <span class="mono">DUMP</span> payloads are never compressed.</p>
+{{template "connect-block" (snip "z-on" "Turn it on while running" "CONFIG SET rdbcompression yes\nBGSAVE")}}
+<h2 id="tradeoff">The trade-off</h2>
+<p>Disk space and replication traffic against CPU time. On one test machine, 100,000 keys of 1 KB JSON:</p>
+<table class="docs-table">
+  <thead><tr><th scope="col"></th><th scope="col">off</th><th scope="col">on</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Snapshot file</th><td class="num">104 MB</td><td class="num">29 MB</td></tr>
+    <tr><th scope="row">SAVE</th><td class="num">0.31 s</td><td class="num">1.07 s</td></tr>
+    <tr><th scope="row">Load at startup</th><td class="num">0.23 s</td><td class="num">1.46 s</td></tr>
+  </tbody>
+</table>
+<p>Values that are already compressed or random do not shrink. Ordinary commands are not slowed directly, but a longer snapshot makes <span class="mono">FLUSHALL</span>, <span class="mono">SWAPDB</span> and writing scripts wait longer.</p>
+<h2 id="compat">Compatibility</h2>
+<ul>
+  <li>A server loads compressed and uncompressed files whatever its own setting.</li>
+  <li>A <span class="mono">redis.conf</span> with <span class="mono">rdbcompression yes</span> turns it on.</li>
+  <li>Before downgrading to a release without it: <span class="mono">CONFIG SET rdbcompression no</span>, then <span class="mono">SAVE</span>, and <span class="mono">BGREWRITEAOF</span> if the AOF is on.</li>
+</ul>{{end}}
+
+{{define "guide-vectors"}}<p>A vector set stores items with an embedding and finds the ones closest to a query, with the same commands as Redis 8. Use it for retrieval (RAG), semantic search, recommendations or finding duplicates. Searches run on several cores at once.</p>
+<h2 id="add">Add items</h2>
+<p>Each item here has three numbers; real embeddings have hundreds, sent as binary with <span class="mono">FP32</span> instead of <span class="mono">VALUES</span>. <span class="mono">SETATTR</span> attaches JSON you can filter on.</p>
+{{template "connect-block" (snip "v-add" "VADD" "VADD docs VALUES 3 0.9 0.1 0.0 reset-password SETATTR '{\"lang\":\"en\"}'\nVADD docs VALUES 3 0.1 0.9 0.2 shipping-times SETATTR '{\"lang\":\"en\"}'\nVADD docs VALUES 3 0.8 0.3 0.1 forgot-login SETATTR '{\"lang\":\"en\"}'")}}
+<h2 id="search">Search</h2>
+{{template "connect-block" (snip "v-sim" "Nearest two, English only" "VSIM docs VALUES 3 0.85 0.2 0.0 COUNT 2 FILTER '.lang == \"en\"'")}}
+<p>The reply lists <span class="mono">reset-password</span> and <span class="mono">forgot-login</span>. <span class="mono">WITHSCORES</span> adds the similarity, <span class="mono">VCARD</span> and <span class="mono">VINFO</span> describe the set, and <span class="mono">Q8</span> quantisation on <span class="mono">VADD</span> saves memory.</p>
+<p><a href="/playground?t=vectors">The Vector search tutorial</a> runs these steps for you.</p>{{end}}
+
+{{define "guide-cli"}}<p><span class="mono">distcache-cli</span> is a redis-cli 8.4 clone: the same options, output and interactive mode. redis-cli works against DistCache too.</p>
+<h2 id="get">Get it</h2>
+{{template "connect-block" (snip "l-get" "Install" "go install github.com/rabbicse/distcache/src/cmd/distcache-cli@latest")}}
+<p>It also ships in every release archive and in the container image (<span class="mono">docker exec -it distcache /distcache-cli</span>).</p>
+<h2 id="connect">Connect</h2>
+<p>Pass the password through the environment; <span class="mono">-a</span> shows it in <span class="mono">ps</span>. <span class="mono">--askpass</span> prompts for it instead.</p>
+{{template "connect-block" (snip "l-connect" "This server" (printf "%sdistcache-cli -h %s -p %d%s" (or (and .Target.Auth "export REDISCLI_AUTH=\"$DISTCACHE_PASSWORD\"\n") "") .Target.Host .Target.Port (or (and .Target.User (printf " --user %s" .Target.User)) "")))}}
+<h2 id="run">One command, or many</h2>
+{{template "connect-block" (snip "l-run" "Examples" (printf "distcache-cli -p %d SET greeting hello EX 60\ndistcache-cli -p %d --scan --pattern 'user:*'\ndistcache-cli -p %d -r 5 -i 1 INFO stats   # five times, once a second" .Target.Port .Target.Port .Target.Port))}}
+<h2 id="cluster">Cluster mode</h2>
+<p><span class="mono">-c</span> follows <span class="mono">MOVED</span> and <span class="mono">ASK</span> redirections to the node that owns the key.</p>{{end}}

@@ -71,9 +71,8 @@ const (
 	// goroutine: MIGRATE waits on the network there and would stall that
 	// unrelated client. It is internal and not reported by COMMAND INFO.
 	FlagNoCombine
-	// FlagAsking marks commands a cluster node accepts during slot migration
-	// (RESTORE-ASKING). It is only reported by COMMAND INFO; it has no effect
-	// on dispatch because this server never runs in cluster mode.
+	// FlagAsking marks commands a cluster node serves for a slot it is
+	// importing as if the client had sent ASKING (RESTORE-ASKING).
 	FlagAsking
 	// FlagModule marks a command of a Redis 8 module (BF.ADD, JSON.SET ...);
 	// addModuleCommands sets it. COMMAND INFO reports it as "module".
@@ -114,10 +113,13 @@ type Command struct {
 	LockKeys KeysFunc
 	Handler  Handler
 	// prepare is moduleCommand.Prepare.
-	prepare  func(*Ctx)
-	Subs     []string
-	Calls    atomic.Int64
-	Usec     atomic.Int64
+	prepare func(*Ctx)
+	Subs    []string
+	Calls   atomic.Int64
+	// Nanos is the total run time of the calls, in nanoseconds. INFO
+	// commandstats reports it in microseconds; keeping nanoseconds costs the
+	// same single add and lets sub-microsecond commands count.
+	Nanos    atomic.Int64
 	Rejected atomic.Int64
 	Failed   atomic.Int64
 	// Notification metadata.
@@ -137,6 +139,9 @@ type Command struct {
 	// batch marks a command whose pipelined repeats may run as one batch
 	// (batch.go).
 	batch bool
+	// shardChannels marks SPUBLISH, SSUBSCRIBE and SUNSUBSCRIBE, whose shard
+	// channels cluster mode routes like keys (cluster_route.go).
+	shardChannels bool
 	// transientArgs marks a command that keeps no reference to its argument
 	// slice or bytes once call returns, so the connection reads a later
 	// request into the same memory; see transientArgCommands.

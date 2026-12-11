@@ -2,7 +2,7 @@
 // StackExchange.Redis. Prints "OK <step>" per check and exits 1 on the first failure.
 using StackExchange.Redis;
 
-var addr = Environment.GetEnvironmentVariable("DISTCACHE_ADDR") is { Length: > 0 } a ? a : "localhost:6379";
+var addr = Environment.GetEnvironmentVariable("DISTCACHE_ADDR") is { Length: > 0 } a ? a : "localhost:7390";
 var options = ConfigurationOptions.Parse(addr);
 options.AbortOnConnectFail = false;
 options.ConnectTimeout = 5000;

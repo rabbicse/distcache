@@ -88,6 +88,14 @@ func (c *Conn) Connect() error {
 	if tcp, ok := netc.(*net.TCPConn); ok {
 		_ = tcp.SetKeepAlive(true) // best effort, as redis-cli does
 	}
+	if c.opts.TLS {
+		tc, err := c.opts.startTLS(netc, c.opts.Host)
+		if err != nil {
+			_ = netc.Close()
+			return err
+		}
+		netc = tc
+	}
 	c.netc = netc
 	c.reader = resp.NewReader(netc, 64*1024)
 	c.reader.MaxBulkLen = resp.Unlimited
@@ -182,6 +190,10 @@ func (c *Conn) SetReadDeadline(t time.Time) {
 	}
 }
 
+// Raw exposes the buffered reader under the RESP reader, for the SYNC
+// transfer, which is not RESP.
+func (c *Conn) Raw() *bufio.Reader { return c.reader.Underlying() }
+
 // Writer exposes the buffered writer for --pipe, which streams raw bytes.
 func (c *Conn) Writer() *bufio.Writer { return c.writer }
 
@@ -237,7 +249,7 @@ func (c *Conn) Track(args []string, v resp.Value) {
 var errNotConnected = errors.New("not connected")
 
 // ConnectError is a failed dial, printed as redis-cli prints it:
-// "Could not connect to DistCache at 127.0.0.1:6379: Connection refused".
+// "Could not connect to DistCache at 127.0.0.1:7390: Connection refused".
 type ConnectError struct {
 	Addr string
 	Err  error

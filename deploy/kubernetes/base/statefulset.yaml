@@ -39,7 +39,7 @@ spec:
               value: 1800MiB
           ports:
             - name: resp
-              containerPort: 6379
+              containerPort: 7390
             # Web console: a password is required (it refuses remote browsers without one).
             # - name: web
             #   containerPort: 7380

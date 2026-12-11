@@ -112,6 +112,9 @@ type session struct {
 	closed bool
 	// exKeys are the explorer keys this session's runs touched; guarded by dataMu.
 	exKeys map[exKeyRef]struct{}
+	// pgKeys are the playground keys this session's tutorial runs touched
+	// (all under pg:<exTag>:); guarded by dataMu.
+	pgKeys map[exKeyRef]struct{}
 	// newDB opens a temporary server session for cleanup; nil without a server.
 	newDB func() *server.Session
 	// log is the console's logger, for data session problems no request
@@ -500,9 +503,10 @@ func closeSession(s *session) {
 		s.data.Close()
 		s.dataMu.Lock()
 		s.closed = true
-		if s.newDB != nil && len(s.exKeys) > 0 {
+		if s.newDB != nil && (len(s.exKeys) > 0 || len(s.pgKeys) > 0) {
 			tmp := s.newDB()
 			unlinkTracked(s, tmp)
+			unlinkPlayground(s, tmp, "")
 			tmp.Close()
 		}
 		s.dataMu.Unlock()

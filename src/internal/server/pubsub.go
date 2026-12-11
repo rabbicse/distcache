@@ -346,6 +346,17 @@ func cmdSUnsubscribe(c *Ctx) { c.unsubscribe(kindShard) }
 // received it, and propagates the command so replicas deliver it too.
 func cmdPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], false))
+	c.publishOut(false)
+}
+
+// publishOut sends a published message on: in cluster mode to the other
+// nodes over the bus (which reaches the replicas too), otherwise through
+// the replication stream to the replicas.
+func (c *Ctx) publishOut(sharded bool) {
+	if cl := c.server.cluster; cl != nil {
+		cl.Publish(c.Args[1], c.Args[2], sharded)
+		return
+	}
 	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
 }
 
@@ -353,7 +364,7 @@ func cmdPublish(c *Ctx) {
 // shard channel's subscribers only.
 func cmdSPublish(c *Ctx) {
 	c.W.WriteInt(c.server.publish(c.Args[1], c.Args[2], true))
-	c.client.noteAckTarget(c.server.propagator.propagate([]propagatedCommand{{db: c.DB.Idx, args: c.Args}}, false))
+	c.publishOut(true)
 }
 
 // cmdPubsub is PUBSUB CHANNELS, SHARDCHANNELS, NUMSUB, SHARDNUMSUB and

@@ -106,16 +106,23 @@ func startProcEnv(t *testing.T, dir string, env []string, password string, args 
 	return launchProc(t, dir, "", env, password, true, args...)
 }
 
-// launchProc starts the server binary on a free port and waits up to 10 s for
+// launchProc starts the server binary on a free port (or the one a --port in
+// args names) and waits up to 10 s for
 // it to be ready: PONG, or also NOAUTH when readyOnNoAuth is set.
 func launchProc(t *testing.T, dir, conf string, env []string, password string, readyOnNoAuth bool, args ...string) *proc {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var port int
+	if i := slices.Index(args, "--port"); i >= 0 && i+1 < len(args) {
+		// The caller's --port comes after ours and wins; connect to it.
+		port, _ = strconv.Atoi(args[i+1])
+	} else {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = l.Addr().(*net.TCPAddr).Port
+		_ = l.Close() // free the port for the server; a tiny reuse race is acceptable in tests
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close() // free the port for the server; a tiny reuse race is acceptable in tests
 	var all []string
 	if conf != "" {
 		all = append(all, conf)
@@ -144,9 +151,37 @@ func launchProc(t *testing.T, dir, conf string, env []string, password string, r
 			return p
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server did not answer PING within 10s; log:\n%s", p.log)
+			t.Fatalf("server did not answer PING within 10s\ncommand: %s\nlast PING error: %v\n%s\noutput:\n%s",
+				strings.Join(p.cmd.Args, " "), err, p.postMortem(), p.log)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// postMortem ends a process that failed to start and says how it ended. A
+// process that is still running gets SIGQUIT first, so the Go runtime adds
+// the stacks of all its goroutines to its output: where it hangs.
+func (p *proc) postMortem() string {
+	_ = p.cmd.Process.Signal(syscall.SIGQUIT) // no-op if it already exited
+	done := make(chan *os.ProcessState, 1)
+	go func() {
+		st, _ := p.cmd.Process.Wait()
+		done <- st
+	}()
+	var st *os.ProcessState
+	select {
+	case st = <-done:
+	case <-time.After(5 * time.Second):
+		_ = p.cmd.Process.Kill() // best-effort: SIGQUIT did not end it
+		st = <-done
+	}
+	switch {
+	case st == nil:
+		return "process state: unknown"
+	case st.Sys().(syscall.WaitStatus).Signaled() && st.Sys().(syscall.WaitStatus).Signal() == syscall.SIGQUIT:
+		return "process state: still running after 10s (hung; goroutine dump below)"
+	default:
+		return "process state: exited early: " + st.String()
 	}
 }
 

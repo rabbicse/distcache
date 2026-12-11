@@ -205,7 +205,7 @@ func TestImmutableParamRejectedAtRuntime(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "can't set immutable config") {
 		t.Fatalf("got %v, want immutable error", err)
 	}
-	if c.Port != 6379 {
+	if c.Port != 7390 {
 		t.Errorf("port changed to %d", c.Port)
 	}
 	if err := c.Set("port", "1234", true); err != nil || c.Port != 1234 {
@@ -389,7 +389,7 @@ func TestGet_PatternAndHelpers(t *testing.T) {
 	if g := c.Get("rename-command"); len(g) != 0 {
 		t.Errorf("rename-command should be hidden, got %v", g)
 	}
-	if v := c.Get("port"); len(v) != 1 || v[0][1] != "6379" {
+	if v := c.Get("port"); len(v) != 1 || v[0][1] != "7390" {
 		t.Errorf("port got %v", v)
 	}
 	if !c.Has("Port") || c.Has("nope") {
@@ -475,7 +475,7 @@ func TestPolicyName(t *testing.T) {
 
 func TestDefault_Values(t *testing.T) {
 	c := Default()
-	if c.Port != 6379 || c.Databases != 16 || c.LogLevel != "notice" || !c.ReplicaReadOnly.Load() {
+	if c.Port != 7390 || c.Databases != 16 || c.LogLevel != "notice" || !c.ReplicaReadOnly.Load() {
 		t.Errorf("unexpected defaults: %d %d %q", c.Port, c.Databases, c.LogLevel)
 	}
 	if c.Get("client-output-buffer-limit")[0][1] == "" {
@@ -648,7 +648,7 @@ func TestConfig_IsSet(t *testing.T) {
 		t.Errorf("IsSet(port)=%v IsSet(web-port)=%v, want true false", c.IsSet("port"), c.IsSet("web-port"))
 	}
 
-	path := writeFile(t, t.TempDir(), "redis.conf", "web-port 7390\n")
+	path := writeFile(t, t.TempDir(), "redis.conf", "web-port 7400\n")
 	c2 := Default()
 	if err := c2.ParseArgs([]string{path}); err != nil {
 		t.Fatal(err)
@@ -762,7 +762,7 @@ func TestConfig_ProtobufPort(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	for _, same := range []int{6379, DefaultWebPort} {
+	for _, same := range []int{7390, DefaultWebPort} {
 		c := Default()
 		c.ProtobufPort = same
 		if err := c.Validate(); err == nil {

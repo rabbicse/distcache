@@ -111,8 +111,13 @@ type Client struct {
 	// while a batch runs (see tracking.go); trackCaching is CLIENT CACHING,
 	// which lasts for one command.
 	trackOn, trackUsed, trackCaching bool
-	addr, laddr                      string
-	closeAfterReply                  bool
+	// Cluster mode flags, owned by the client's goroutine (cluster_route.go):
+	// asking is set by ASKING until the next command but one (or the end of
+	// a transaction), askingCmd is the ASKING state the current command runs
+	// with, and readonly is READONLY.
+	asking, askingCmd, readonly bool
+	addr, laddr                 string
+	closeAfterReply             bool
 	// inflight is set while a write that may have passed the failover pause
 	// check executes; FAILOVER waits for it to clear (see enterWrite).
 	inflight atomic.Bool

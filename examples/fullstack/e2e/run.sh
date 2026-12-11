@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the end-to-end check against both apps. Needs a DistCache (or Redis)
-# already listening on DISTCACHE_ADDR (default localhost:6379), with
+# already listening on DISTCACHE_ADDR (default localhost:7390), with
 # DISTCACHE_PASSWORD if it has one, plus go, node and distcache-cli (make
 # build; DISTCACHE_CLI to point elsewhere). Builds the React app, starts
 # backend-go on :8081 and go-htmx on :8082 with a throwaway key prefix, runs
@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export DISTCACHE_ADDR="${DISTCACHE_ADDR:-localhost:6379}"
+export DISTCACHE_ADDR="${DISTCACHE_ADDR:-localhost:7390}"
 export KEY_PREFIX="ex:fs:e2e:$$:"
 host="${DISTCACHE_ADDR%:*}"
 port="${DISTCACHE_ADDR##*:}"

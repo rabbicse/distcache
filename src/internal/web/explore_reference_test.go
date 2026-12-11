@@ -117,7 +117,7 @@ func TestExplore_PubSubCard(t *testing.T) {
 func TestExplore_RefErrorSwap(t *testing.T) {
 	e := newConsoleEnv(t)
 	body := e.getRec("/explore", nil).Body.String()
-	if !strings.Contains(body, `src="/static/explore.js"`) {
+	if !strings.Contains(body, `src="/static/explore.js?v=`) {
 		t.Errorf("explore page does not load explore.js")
 	}
 }

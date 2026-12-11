@@ -16,7 +16,16 @@ by one, and running the comparison tests.
 | Clients | Any Redis client should work. go-redis is exercised by the end-to-end tests. `examples/` has programs for go-redis, Jedis, redis-py and ioredis; only the Go one has been run so far. |
 | Data files | Not compatible. DistCache cannot read `dump.rdb`, and Redis cannot read `dump.dcs`. |
 | Replication with Redis | Not possible in either direction. DistCache replicates only with DistCache. |
-| Cluster, Sentinel, TLS on the Redis port | Not implemented. |
+| Cluster | Implemented: Redis Cluster clients and `redis-cli --cluster` work; the node-to-node bus is DistCache's own, so DistCache and Redis nodes cannot share a cluster. See [guides/07-cluster.md](guides/07-cluster.md). |
+| Sentinel, TLS on the Redis port | Not implemented. |
+
+## Default port
+
+DistCache listens on port **7390** by default, not Redis's 6379, so that both
+can run on one host. Clients that rely on their library's default port must
+name 7390 (for example `redis-cli -p 7390`). To keep the old port, start the
+server with `--port 6379` or put `port 6379` in the config file. The web
+console stays on 7380.
 
 ## Features
 
@@ -45,7 +54,7 @@ by one, and running the comparison tests.
 | Replication | yes | yes | Primary to replicas, partial resync from the backlog; `WAIT` works. All replicas read one shared in-memory stream, each through its own cursor and writer. The backlog is the retained window of that stream (`repl-backlog-size`). `repl-backlog-ttl` (default 3600) and `repl-disable-tcp-nodelay` (default no) work as in Redis. `replica-apply-workers` (DistCache only, 1 to 64, default 1) lets a replica apply single-shard writes in parallel; above 1, order is kept per key and at batch boundaries but not across keys within a batch (see the deployment guide). The backlog window is not counted in `used_memory`; only the bytes held for replicas that lag beyond it are |
 | Automatic failover (Sentinel) | yes | no | |
 | `FAILOVER` | yes | yes | Coordinated switch to a replica with the Redis 8.4 protocol: writes pause, the target catches up, this node turns replica of it and sends `PSYNC ... FAILOVER`; `TO host port`, `FORCE`, `TIMEOUT`, `ABORT` and `master_failover_state` in `INFO replication` as there. A replica that kept no backlog answers the old primary's resume with a full resync, which Redis allows. Active expiry stops while the failover waits; reads keep working |
-| Cluster mode | yes | no | `CLUSTER` and `TRIMSLOTS` reply "cluster support disabled", as a standalone Redis does; `ASKING` and `RESTORE-ASKING` behave as there |
+| Cluster mode | yes | yes | `cluster-enabled yes`. Same slots, redirections (`MOVED`, `ASK`, `TRYAGAIN`, `CROSSSLOT`, `CLUSTERDOWN`), `CLUSTER` replies and failover rules as Redis 8.4; database 0 only. Differences: the bus protocol is DistCache's own and is authenticated with `requirepass`; `CLUSTER SLOT-STATS`, `CLUSTER MIGRATION` and `TRIMSLOTS` are missing; replicas do not migrate between primaries; shard-channel subscribers are not unsubscribed when their slot moves. With cluster mode off, `CLUSTER`, `READONLY`, `READWRITE`, `ASKING` and `TRIMSLOTS` reply "cluster support disabled" as a standalone Redis does |
 | Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
 | `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked on the server cron, so the interval depends on `hz`: 100 ms at the default `hz 10` (never more than 100 ms apart at `hz` 10 or more), `1/hz` seconds below that. A stalled replica can pass its limit by up to the stream rate times that interval |
 | ACL users and permissions | yes | yes | Users, selectors, command, key (`%R~`, `%W~`) and channel permissions, `ACL LOG`, `ACL DRYRUN`, the aclfile and `user` lines; differences are in the [security guide](guides/05-security.md#8-known-differences-from-redis) |
@@ -89,8 +98,9 @@ by one, and running the comparison tests.
 
 Core commands: none.
 
-`ASKING`, `RESTORE-ASKING` and `TRIMSLOTS` exist only for clients that send
-them: without cluster mode they behave as in a standalone Redis.
+`TRIMSLOTS` always replies "cluster support disabled". `ASKING` and
+`RESTORE-ASKING` work in cluster mode and, without it, behave as in a
+standalone Redis.
 
 Module commands (143):
 
@@ -109,7 +119,7 @@ Subcommands that reply with an error:
 
 | Command | Missing subcommands |
 |---|---|
-| `CLUSTER` | all, as in a standalone Redis |
+| `CLUSTER` | `SLOT-STATS`, `MIGRATION`, `SYNCSLOTS`; all of them with cluster mode off, as in a standalone Redis |
 | `MODULE` | `LOAD`, `LOADEX` |
 
 ## Differences in commands that exist

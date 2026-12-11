@@ -4,6 +4,7 @@
     <a href="/server/clients"{{if eq .Tab "clients"}} aria-current="page"{{end}}>Clients</a>
     <a href="/server/config"{{if eq .Tab "config"}} aria-current="page"{{end}}>Config</a>
     <a href="/server/replication"{{if eq .Tab "replication"}} aria-current="page"{{end}}>Replication</a>
+    <a href="/server/cluster"{{if eq .Tab "cluster"}} aria-current="page"{{end}}>Cluster</a>
     <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
   </nav>
   <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
@@ -27,7 +28,49 @@
     </form>
   </div>
   {{end}}<div class="server-body"{{if .Stream}} hx-ext="sse" sse-connect="{{.Stream}}" sse-swap="update"{{end}}>{{.Body}}</div>
+  {{if and (eq .Tab "cluster") .ClusterOn}}<section class="panel cluster-keyslot" aria-labelledby="cluster-keyslot-h">
+    <h2 id="cluster-keyslot-h">Key to slot</h2>
+    <form class="key-filter" action="/server/cluster" method="get" hx-get="/server/cluster" hx-target="#cluster-keyslot" hx-select="#cluster-keyslot" hx-swap="outerHTML">
+      <label class="grow">Key <input class="mono" type="text" name="key" value="{{.Key}}" maxlength="1024" placeholder="user:{42}:profile" spellcheck="false" autocomplete="off"></label>
+      <button type="submit">Find slot</button>
+    </form>
+    <p class="muted">The slot is CRC16 of the key modulo 16384, computed by CLUSTER KEYSLOT. When the key holds a non-empty <code>{hash tag}</code>, only the tag is hashed, so keys with the same tag share a slot.</p>
+    <div id="cluster-keyslot" aria-live="polite">{{with .KeySlot}}{{template "server-cluster-keyslot" .}}{{end}}</div>
+  </section>{{end}}
 </section>{{end}}
+
+{{define "server-cluster-keyslot"}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<p><span class="mono">{{.Key}}</span> hashes to slot <strong class="mono">{{.Slot}}</strong>, {{if .Owner}}served by <span class="badge {{.Class}}">{{.Shard}}</span> <span class="mono">{{.Owner}}</span>.{{else}}which no node serves.{{end}}</p>
+{{if .Move}}<p class="muted">{{.Move}}</p>{{end}}{{end}}{{end}}
+
+{{define "server-cluster-body"}}{{if .Off}}<div class="empty-state">
+  <strong>Cluster mode is off.</strong>
+  <p>In cluster mode several DistCache servers share the 16384 hash slots. Each primary serves some of the slots and has its own replicas, and a replica takes over when its primary fails. Redis Cluster clients work unchanged.</p>
+  <p>To turn it on, start every server with <code>--cluster-enabled yes</code> (or <code>cluster-enabled yes</code> in its config file) and a <code>dir</code> of its own, then give the servers their slots and introduce them to each other. The setting applies at startup only.</p>
+  <p><a href="{{.DocsURL}}" rel="noopener noreferrer">Read the cluster guide</a></p>
+</div>{{else if .Denied}}<p class="form-error" role="alert">{{.Denied}}</p>{{else if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<div class="key-card cluster-health">
+  <dl>
+    <div><dt>State</dt><dd>{{if .StateOK}}<span class="badge flag-ok">ok</span>{{else}}<span class="badge flag-fail">{{or .Info.State "unknown"}}</span>{{end}}</dd></div>
+    <div><dt>Slots assigned</dt><dd class="mono">{{.Info.SlotsAssigned}} ({{.Coverage}})</dd></div>
+    <div><dt>Slots ok</dt><dd class="mono">{{.Info.SlotsOK}}</dd></div>
+    <div><dt>Slots pfail</dt><dd class="mono">{{.Info.SlotsPFail}}</dd></div>
+    <div><dt>Slots fail</dt><dd class="mono">{{.Info.SlotsFail}}</dd></div>
+    <div><dt>Known nodes</dt><dd class="mono">{{.Info.KnownNodes}} ({{.Primaries}} primaries, {{.Replicas}} replicas)</dd></div>
+    <div><dt>Current epoch</dt><dd class="mono">{{.Info.CurrentEpoch}}</dd></div>
+    <div><dt>This node</dt><dd><span class="mono">{{.MyID}}</span><br>{{.MyAddr}}, {{.MyRole}}</dd></div>
+  </dl>
+</div>
+<h2>Slot coverage</h2>
+<svg class="cluster-bar" viewBox="0 0 {{.Bar.W}} {{.Bar.H}}" preserveAspectRatio="none" role="img" aria-label="{{.Bar.Label}}">{{range .Bar.Segs}}<rect class="{{.Class}}" x="{{.X}}" y="8" width="{{.W}}" height="20"><title>{{.Title}}</title></rect>{{end}}{{range .Bar.Marks}}<rect class="{{.Class}}" x="{{.X}}" y="0" width="{{.W}}" height="6"><title>{{.Title}}</title></rect>{{end}}</svg>
+<ul class="legend">{{range .Legend}}<li><span class="badge {{.Class}}">{{.Label}}</span> <span class="mono">{{.Text}}</span></li>{{end}}{{if .Unassigned}}<li><span class="badge cluster-gap-badge">unassigned</span> <span class="mono">{{.Unassigned}}</span></li>{{end}}</ul>
+{{if .Moves}}<ul class="cluster-moves">{{range .Moves}}<li><span class="badge flag-pfail">moving</span> {{.}}</li>{{end}}</ul>{{end}}
+<h2>Nodes</h2>
+<table class="slowlog cluster-nodes">
+  <thead><tr><th scope="col">Node</th><th scope="col">Address</th><th scope="col">Role</th><th scope="col">Flags</th><th scope="col">Link</th><th scope="col">Slots</th><th scope="col">Offset</th><th scope="col">Ping sent</th><th scope="col">Last pong</th></tr></thead>
+  {{range .Shards}}<tbody>
+    <tr><th scope="rowgroup" colspan="9">{{if .Class}}<span class="badge {{.Class}}">{{.Label}}</span>{{else}}{{.Label}}{{end}}</th></tr>
+    {{range .Rows}}<tr><td class="mono" title="{{.ID}}">{{.Short}}</td><td class="mono">{{.Addr}}</td><td>{{.Role}}</td><td>{{range .Flags}}<span class="badge {{.Class}}">{{.Text}}</span> {{end}}</td><td>{{.Link}}</td><td>{{if .Slots}}<span class="mono">{{.Slots}}</span> <span class="muted mono">{{.Ranges}}</span>{{else}}<span class="muted">0</span>{{end}}</td><td class="mono">{{.Offset}}</td><td>{{.Ping}}</td><td>{{.Pong}}</td></tr>
+    {{end}}</tbody>{{end}}
+</table>{{end}}{{end}}
 
 {{define "server-slowlog-body"}}<p class="muted">Commands slower than <a href="/server/config?q=slowlog" class="mono">slowlog-log-slower-than</a> <span class="mono">{{.Threshold}}</span> µs are kept, up to <a href="/server/config?q=slowlog" class="mono">slowlog-max-len</a> <span class="mono">{{.MaxLen}}</span> entries. Newest first.</p>
 {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else if not .Rows}}<p class="muted">The slow log is empty.</p>{{else}}<table class="slowlog">

@@ -69,6 +69,7 @@ func cmdReset(c *Ctx) {
 	cl.replyMode = replyOn
 	cl.noEvict = false
 	cl.noTouch = false
+	cl.asking, cl.askingCmd, cl.readonly = false, false, false
 	c.server.resetAuth(cl)
 	c.W.WriteSimple("RESET")
 }
@@ -165,7 +166,7 @@ func cmdHello(c *Ctx) {
 	c.W.WriteBulkString("id")
 	c.W.WriteInt(cl.id)
 	c.W.WriteBulkString("mode")
-	c.W.WriteBulkString("standalone")
+	c.W.WriteBulkString(c.server.serverMode())
 	c.W.WriteBulkString("role")
 	c.W.WriteBulkString(role)
 	c.W.WriteBulkString("modules")
@@ -641,6 +642,9 @@ func (s *Server) applyConfigChange(name string) {
 		// requirepass becomes the default user's password; connections
 		// that are authenticated stay so, like Redis.
 		s.aclApplyConfig(name)
+	case "cluster-node-timeout", "cluster-require-full-coverage", "cluster-replica-no-failover",
+		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port":
+		s.applyClusterConfig(name)
 	}
 }
 
@@ -663,7 +667,7 @@ func (s *Server) resetStats() {
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
-		cmd.Usec.Store(0)
+		cmd.Nanos.Store(0)
 		cmd.Rejected.Store(0)
 		cmd.Failed.Store(0)
 	}
@@ -1099,7 +1103,7 @@ func cmdInfo(c *Ctx) {
 			"redis_git_sha1", "00000000",
 			"redis_git_dirty", 0,
 			"redis_build_id", "distcache",
-			"redis_mode", "standalone",
+			"redis_mode", s.serverMode(),
 			"os", runtime.GOOS+" "+runtime.GOARCH,
 			"arch_bits", strconv.IntSize,
 			"multiplexing_api", "goroutines",
@@ -1137,7 +1141,7 @@ func cmdInfo(c *Ctx) {
 		}
 		add("Clients",
 			"connected_clients", s.clientCount(),
-			"cluster_connections", 0,
+			"cluster_connections", s.clusterConnections(),
 			"maxclients", s.cfg.MaxClients.Load(),
 			"client_recent_max_input_buffer", 0,
 			"client_recent_max_output_buffer", 0,
@@ -1270,10 +1274,11 @@ func cmdInfo(c *Ctx) {
 			if calls == 0 && cmd.Rejected.Load() == 0 {
 				continue
 			}
-			usec := cmd.Usec.Load()
+			nanos := cmd.Nanos.Load()
+			usec := nanos / 1000
 			per := 0.0
 			if calls > 0 {
-				per = float64(usec) / float64(calls)
+				per = float64(nanos) / 1000 / float64(calls)
 			}
 			kv = append(kv, "cmdstat_"+n, fmt.Sprintf("calls=%d,usec=%d,usec_per_call=%.2f,rejected_calls=%d,failed_calls=%d",
 				calls, usec, per, cmd.Rejected.Load(), cmd.Failed.Load()))
@@ -1284,7 +1289,7 @@ func cmdInfo(c *Ctx) {
 		add("Errorstats")
 	}
 	if want("cluster", true) {
-		add("Cluster", "cluster_enabled", 0)
+		add("Cluster", "cluster_enabled", b2i(s.cluster != nil))
 	}
 	if want("keyspace", true) {
 		var kv []any
@@ -1410,5 +1415,3 @@ func cmdWaitAOF(c *Ctx) {
 	c.W.WriteInt(int64(b2i(aofOn)))
 	c.W.WriteInt(int64(reps))
 }
-
-func cmdCluster(c *Ctx) { c.Err("ERR This instance has cluster support disabled") }

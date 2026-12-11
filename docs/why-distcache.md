@@ -1,9 +1,13 @@
 # Why choose DistCache over Redis, and when not to
 
-DistCache speaks the Redis protocol and follows Redis 8.4's commands and
-replies, so the choice between them is about how the server behaves, not how
-you write code against it. This page sets out where DistCache is the better
-fit, where Redis still is, and how to try one in place of the other.
+DistCache is a multi-threaded in-memory server built in Go: it runs commands
+on every CPU core at once, where Redis runs them one at a time. It also does
+vector search for AI apps, and it has a cluster mode that Redis Cluster
+clients understand. It speaks the Redis protocol and follows Redis 8.4's
+commands and replies, so the choice between them is about how the server
+behaves, not how you write code against it. This page sets out where
+DistCache is the better fit, where Redis still is, and how to try one in
+place of the other.
 
 All numbers come from [benchmarks.md](benchmarks.md), which gives the
 machine, method and raw output for each.
@@ -39,14 +43,17 @@ gains and where it does not help.
 
 Choose DistCache when:
 
+- your load spreads over many keys and you want one node to use several
+  cores without running a cluster;
+- some of your commands are slow (large set operations, `SORT`, `LRANGE` over
+  long lists, `KEYS`) and you cannot let them hold up every other client;
 - you search embeddings for an AI app: on 100,000 vectors it answered 1.6
   to 1.9 times as many searches per second as Redis 8.4's vector sets, and
   loaded them 1.5 times as fast, at the same recall
   ([numbers](benchmarks.md#vector-search));
-- some of your commands are slow (large set operations, `SORT`, `LRANGE` over
-  long lists, `KEYS`) and you cannot let them hold up every other client;
-- your load spreads over many keys and you want one node to use several
-  cores without running a cluster;
+- you outgrow one node and want to spread the keys over several, with
+  Redis Cluster clients and tools you already know, replicas per shard and
+  automatic failover;
 - you want `BGSAVE` without a `fork()` and the extra memory it can take;
 - you need an Apache 2.0 licence, a single static binary with no
   dependencies, or a native Windows build.
@@ -60,9 +67,9 @@ Stay with Redis when:
   master slows far more than a Redis master as replicas are added;
 - you can run several Redis processes, for example Redis Cluster, on the
   same machine: on the same CPUs they served 1.4 to 1.8 times what one
-  DistCache node did;
-- you need Redis Cluster, TLS, Sentinel failover, or the JSON, search or
-  time series modules;
+  DistCache node did (measured before DistCache had a cluster mode);
+- you need a cluster that mixes DistCache and Redis nodes, TLS, Sentinel
+  failover, or the JSON, search or time series modules;
 - you need RDB files that other Redis tools can read, or replication to and
   from Redis;
 - you need a server with years of production use behind it. DistCache is
@@ -104,10 +111,10 @@ operations per second than Redis:
 
 | Load | Command | DistCache ÷ Redis |
 |---|---|---:|
-| 50 clients | `GET` / `SET` | 1.53 / 1.53 |
-| 50 clients, pipeline 16 | `GET` / `SET` | 1.52 / 1.66 |
-| 500 clients, pipeline 16 | `GET` / `SET` | 1.55 / 1.61 |
-| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.31 / 1.30 |
+| 50 clients | `GET` / `SET` | 1.49 / 1.44 |
+| 50 clients, pipeline 16 | `GET` / `SET` | 1.58 / 1.64 |
+| 500 clients, pipeline 16 | `GET` / `SET` | 1.69 / 1.61 |
+| 50 clients, pipeline 16, many keys | `HSET` / `SADD` / `ZADD` | 1.28 / 1.29 / 1.34 |
 
 Redis with I/O threads turned on is a closer match; see
 [below](#redis-with-threaded-io). The full table, with operations per
@@ -125,6 +132,24 @@ all shards locked for a moment, then writes the shards out while clients
 keep writing. A writer that is about to change a key the save has not yet
 written keeps a copy of its old value for the save. Only keys changed during
 the save are copied, and `SAVE` does not block other clients either.
+
+### Cluster mode with the tools you know
+
+When one node is not enough, DistCache spreads the keys over several
+primaries, each with replicas. To clients it is Redis Cluster: 16384 hash
+slots, `{hash tags}`, `MOVED`/`ASK` redirects and the same `CLUSTER`
+replies, so go-redis `ClusterClient`, redis-py `RedisCluster`, Jedis,
+Lettuce, ioredis and `redis-cli --cluster create/check/reshard` work
+unchanged. Each node still runs commands on all its cores.
+
+When a primary dies, one of its replicas takes over. On the test machine
+(3 primaries and 3 replicas, `cluster-node-timeout 2000`), writes to the dead
+primary's slots succeeded again after about 3 seconds (six runs, 2.95 to
+3.29 s). While slots moved between nodes under a steady stream of writes,
+2,613 writes were acknowledged and none was lost. The node-to-node bus is
+DistCache's own and is authenticated with the password. Cluster throughput
+has not been compared with Redis Cluster yet. See
+[guides/07-cluster.md](guides/07-cluster.md).
 
 ### Simple to ship and to license
 
@@ -146,7 +171,8 @@ Your Redis client library connects unchanged: the
 ioredis. All 259 of Redis 8.4's core commands are implemented, including
 Lua scripting, functions, `MULTI`/`EXEC`/`WATCH`, blocking commands,
 pub/sub, streams, hash field TTL, eviction policies, keyspace notifications,
-snapshots, the append-only file and replication with partial resync.
+snapshots, the append-only file, replication with partial resync and cluster
+mode.
 Replies are compared with a real Redis 8.4 in differential tests. Security
 defaults match Redis: protected mode, protected configs and `DEBUG` off.
 
@@ -186,8 +212,9 @@ clients DistCache had the lowest latency and used more memory
 With two or more replicas sharing the machine, a Redis master takes more
 writes than a DistCache master, and Redis serves more reads across the
 replicas, mainly because a DistCache replica applies writes more slowly.
-DistCache has no cluster mode, and Redis Cluster with 3 or 5 masters beats
-one DistCache node on the same cores. See
+Redis Cluster with 3 or 5 masters beat one DistCache node on the same cores
+(measured before DistCache had a cluster mode; DistCache's cluster has not
+been benchmarked against Redis Cluster yet). See
 [benchmarks.md](benchmarks.md#everything-re-measured-2026-12-10).
 
 ### Scripts and transactions over many keys
@@ -198,7 +225,7 @@ behaves like Redis: other clients wait.
 
 ### Features DistCache does not have yet
 
-- Cluster mode (Redis Cluster protocol), Sentinel and `FAILOVER`
+- Sentinel (automatic failover outside cluster mode)
 - TLS
 - Module types: JSON, Query Engine and time series (vector sets and the
   probabilistic types are implemented)
@@ -229,10 +256,10 @@ few places where its Lua interpreter differs from Lua 5.1. See
    accepted and ignored. Give it its own data directory: it cannot read
    Redis's `dump.rdb` and must not write over Redis's files.
    ```sh
-   distcache-server /etc/redis/redis.conf --port 6380 \
+   distcache-server /etc/redis/redis.conf --port 7390 \
      --dir /var/lib/distcache --dbfilename dump.dcs
    ```
-2. Point a copy of your application, or your test suite, at port 6380.
+2. Point a copy of your application, or your test suite, at port 7390.
 3. Replay your real traffic against both servers and compare throughput and
    latency. `scripts/bench-compare.sh` does this for synthetic load, side by
    side in Docker; see [benchmarks.md](benchmarks.md).

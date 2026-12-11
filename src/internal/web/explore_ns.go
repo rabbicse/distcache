@@ -1,5 +1,6 @@
 // Per-session key namespace for the Explore page and the guard that keeps
-// explorer commands from touching keys outside it.
+// explorer commands from touching keys outside it. The Playground reuses the
+// placeholder expansion (namespaceArgs) with its own prefix.
 
 package web
 
@@ -36,12 +37,20 @@ func exploreKey(tag, name string) string { return "ex:" + tag + ":" + name }
 // namespaced key, a whole argument $* with the glob ex:<tag>:* that matches
 // only explorer keys, and leaves other arguments unchanged.
 func exploreArgs(args []string, tag string) []string {
+	return namespaceArgs(args, "ex:"+tag+":", placeholderRE)
+}
+
+// namespaceArgs replaces every whole argument that re matches (a $name
+// placeholder) with prefix+name, a whole argument $* with prefix+"*", and
+// leaves other arguments unchanged. The explorer and the playground share it,
+// each with its own prefix.
+func namespaceArgs(args []string, prefix string, re *regexp.Regexp) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
 		if a == "$*" {
-			out[i] = exploreKey(tag, "*")
-		} else if placeholderRE.MatchString(a) {
-			out[i] = exploreKey(tag, a[1:])
+			out[i] = prefix + "*"
+		} else if re.MatchString(a) {
+			out[i] = prefix + a[1:]
 		} else {
 			out[i] = a
 		}

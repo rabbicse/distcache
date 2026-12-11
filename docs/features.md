@@ -83,7 +83,8 @@ written.
 | Full sync | works | Snapshot, then the live stream |
 | `WAIT`, `WAITAOF` | works | Wait for replicas or local fsync to confirm a write |
 | Resync after a replica restart | partial | Always a full sync |
-| Automatic failover, cluster mode | planned | |
+| Cluster mode | works | Redis Cluster protocol for clients and `redis-cli --cluster`: 16384 slots, `MOVED`/`ASK`, every `CLUSTER` subcommand clients and tools use, replicas with `READONLY` reads, automatic and manual failover (`CLUSTER FAILOVER`), slot migration. Own node-to-node bus, authenticated when `requirepass` is set. See [guides/07-cluster.md](guides/07-cluster.md) |
+| Automatic failover without cluster mode (Sentinel) | planned | |
 
 ## Security
 
@@ -110,7 +111,7 @@ written.
 | `INFO`, `SLOWLOG`, `LATENCY`, `MEMORY`, `CLIENT LIST/KILL/PAUSE` | works | `INFO` lacks the `latencystats` section |
 | Unix socket | works | `unixsocket` |
 | RESP2 and RESP3 | works | `HELLO 3` |
-| Command-line client | works | `distcache-cli`: `redis-cli` 8.4 options and reply formats, interactive mode with help, hints and history, `--pipe`, `--scan`, `--bigkeys`, `--memkeys`, `--keystats`, `--latency*`, `--stat`. No cluster or TLS modes. See [guides/04-cli.md](guides/04-cli.md) |
+| Command-line client | works | `distcache-cli`: `redis-cli` 8.4 options and reply formats, interactive mode with help, hints and history, `--pipe`, `--scan`, `--bigkeys`, `--memkeys`, `--keystats`, `--latency*`, `--stat`, `-c` to follow cluster redirects, TLS options. No `--cluster` manager yet (use `redis-cli --cluster`). See [guides/04-cli.md](guides/04-cli.md) |
 | Load tool | works | `distcache-bench`, with pipelining and percentile latencies |
 | Web console | works, on by default | Port 7380, loopback only unless `web-bind` says otherwise: dashboard, key browser with per-type viewers, keyspace charts, command console and Pub/Sub. Without `requirepass` it answers only browsers on the same machine; HTTPS with a generated or your own certificate. `--web-port 0` turns it off. See [guides/02-web-console.md](guides/02-web-console.md) |
 | Prometheus metrics | planned | |

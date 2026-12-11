@@ -5,7 +5,7 @@
 // routing and page rendering. Security headers and panic recovery live in
 // middleware.go, authentication in auth.go, TLS material in tls.go, and each
 // page in its own file (dashboard.go, console.go, keys.go, keyspace.go,
-// pubsub.go).
+// pubsub.go, playground.go, connect.go, docs.go).
 package web
 
 import (
@@ -117,26 +117,31 @@ type Console struct {
 
 // page is the data passed to layout.html for every page.
 type page struct {
-	Title     string
-	Active    string // nav entry to highlight
-	Insecure  bool   // show the insecure-banner slot
-	Status    int
-	Message   string
-	CSRF      string        // session CSRF token (login form token on the login page)
-	HXHeaders string        // hx-headers JSON carrying CSRF
-	Logout    bool          // show Logout: the session came from a password login
-	Samples   []sampleGroup // console sample panel
-	History   []string      // console history, newest first
-	Tiles     tilesView     // dashboard tiles
-	Memory    *memoryView   // dashboard memory control
-	Keys      *keysView     // key list
-	Key       *keyView      // key page
-	NewKey    *newKeyView   // new-key form
-	Keyspace  *keyspaceView // keyspace overview
-	PubSub    *pubsubView   // Pub/Sub page
-	Explore   *exploreView  // Explore page
-	Server    *serverView   // Server section page
-	Line      string        // console input pre-fill (GET /console?line=)
+	Title      string
+	Active     string // nav entry to highlight
+	Insecure   bool   // show the insecure-banner slot
+	Status     int
+	Message    string
+	CSRF       string           // session CSRF token (login form token on the login page)
+	HXHeaders  string           // hx-headers JSON carrying CSRF
+	Logout     bool             // show Logout: the session came from a password login
+	Samples    []sampleGroup    // console sample panel
+	History    []string         // console history, newest first
+	Tiles      tilesView        // dashboard tiles
+	Memory     *memoryView      // dashboard memory control
+	Keys       *keysView        // key list
+	Key        *keyView         // key page
+	NewKey     *newKeyView      // new-key form
+	Keyspace   *keyspaceView    // keyspace overview
+	PubSub     *pubsubView      // Pub/Sub page
+	Explore    *exploreView     // Explore page
+	Server     *serverView      // Server section page
+	Playground *playgroundView  // Playground page
+	Settings   *settingsView    // Settings page
+	Connect    *connectView     // Connect page
+	Docs       *docsView        // Getting started, guide index and guides
+	Cluster    *clusterTileView // dashboard cluster tile, nil when cluster mode is off
+	Line       string           // console input pre-fill (GET /console?line=)
 }
 
 // setSession fills the page fields that come from the browser session: the
@@ -160,7 +165,7 @@ func New(o Options) (*Console, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
+	tmpl, err := template.New("").Funcs(template.FuncMap{"asset": assetURL, "snip": docSnip}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -199,18 +204,30 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /server/clients", c.handleServerClients)
 	c.mux.HandleFunc("GET /server/config", c.handleServerConfig)
 	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
+	c.mux.HandleFunc("GET /server/cluster", c.handleServerCluster)
+	c.passiveRoute("GET /server/cluster/tile", c.handleClusterTile)
 	c.mux.HandleFunc("GET /server/monitor", c.handleServerMonitor)
 	c.mux.HandleFunc("POST /server/monitor/start", c.handleMonitorStart)
 	c.mux.HandleFunc("POST /server/monitor/reveal", c.handleMonitorReveal)
 	c.mux.HandleFunc("GET /events/monitor", c.handleMonitorStream)
 	c.mux.HandleFunc("GET /events/server", c.handleServerStream)
 	c.mux.HandleFunc("POST /server/action", c.handleServerAction)
+	c.mux.HandleFunc("GET /settings", c.handleSettings)
+	c.mux.HandleFunc("POST /settings/action", c.handleSettingsAction)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)
 	c.mux.HandleFunc("POST /explore/run", c.handleExploreRun)
 	c.mux.HandleFunc("POST /explore/ref", c.handleExploreRef)
 	c.mux.HandleFunc("POST /explore/reset", c.handleExploreReset)
+	c.mux.HandleFunc("GET /playground", c.handlePlayground)
+	c.mux.HandleFunc("POST /playground/run", c.handlePlaygroundRun)
+	c.mux.HandleFunc("POST /playground/run-all", c.handlePlaygroundRunAll)
+	c.mux.HandleFunc("POST /playground/reset", c.handlePlaygroundReset)
+	c.mux.HandleFunc("GET /connect", c.handleConnect)
+	c.mux.HandleFunc("GET /docs", c.handleDocsIndex)
+	c.mux.HandleFunc("GET /docs/start", c.handleDocsStart)
+	c.mux.HandleFunc("GET /docs/{slug}", c.handleDocsGuide)
 	c.mux.HandleFunc("GET /console", c.handleConsolePage)
 	c.mux.HandleFunc("POST /console/exec", c.handleExec)
 	c.mux.HandleFunc("POST /console/seed", c.handleSeed)
@@ -402,7 +419,12 @@ func staticHandler(fsys fs.FS) http.Handler {
 		if ct := staticType(path.Ext(r.URL.Path)); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if r.URL.Query().Get("v") == assetVersion {
+			// The URL changes whenever an asset does, so the browser may keep it.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 }

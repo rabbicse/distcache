@@ -112,6 +112,9 @@ type Config struct {
 	WebInsecure       bool          // web-insecure: allow plain HTTP beyond loopback
 	WebSessionTimeout time.Duration // web-session-timeout: idle session lifetime
 
+	// Cluster holds the cluster-* settings (cluster.go).
+	Cluster ClusterSettings
+
 	// Hot values.
 	MaxMemory atomic.Int64
 	// GCHeapFloor is the heap size below which the server collects garbage
@@ -208,6 +211,13 @@ type param struct {
 	// protected params can be set at startup but CONFIG SET refuses them
 	// unless enable-protected-configs allows the connection.
 	protected bool
+	// kind, min, max and options describe the value for tools (see Info);
+	// they do not take part in validation, which set does.
+	kind     ParamKind
+	min, max int64
+	options  []string
+	// ignored marks a parameter accepted only for redis.conf compatibility.
+	ignored bool
 }
 
 // Keyspace notification flag bits.
@@ -303,19 +313,23 @@ func NotifyFlagsString(f int64) string {
 	return b.String()
 }
 
-// DefaultWebPort is the default web console port, kept apart from the Redis
-// port 6379.
+// DefaultPort is the default port for Redis protocol clients. It is not
+// Redis's 6379, so that both servers can run on one host.
+const DefaultPort = 7390
+
+// DefaultWebPort is the default web console port, kept apart from DefaultPort.
 const DefaultWebPort = 7380
 
 // ErrWebPortConflict is returned by Validate when an explicit web-port equals
 // port.
 var ErrWebPortConflict = errors.New("web-port and port must differ")
 
-// Default returns a configuration with Redis-equivalent defaults.
+// Default returns a configuration with Redis-equivalent defaults, except for
+// the port (DefaultPort).
 func Default() *Config {
 	c := &Config{
 		Bind:              []string{"0.0.0.0"},
-		Port:              6379,
+		Port:              DefaultPort,
 		Dir:               ".",
 		DBFilename:        "dump.dcs",
 		enableProtected:   "no",
@@ -376,6 +390,7 @@ func Default() *Config {
 	c.registerParams()
 	c.registerModuleParams()
 	c.registerACLParams()
+	c.describeParams()
 	return c
 }
 
@@ -432,6 +447,8 @@ func (c *Config) intParam(name string, a *atomic.Int64, min, max int64) {
 			a.Store(n)
 			return nil
 		})
+	p := c.params[name]
+	p.kind, p.min, p.max = KindInt, min, max
 }
 
 func (c *Config) memParam(name string, a *atomic.Int64) {
@@ -444,6 +461,7 @@ func (c *Config) memParam(name string, a *atomic.Int64) {
 			a.Store(n)
 			return nil
 		})
+	c.params[name].kind = KindMemory
 }
 
 func (c *Config) boolParam(name string, a *atomic.Bool) {
@@ -456,6 +474,7 @@ func (c *Config) boolParam(name string, a *atomic.Bool) {
 			a.Store(b)
 			return nil
 		})
+	c.params[name].kind = KindBool
 }
 
 func (c *Config) strParam(name string, mutable bool, p *string) {
@@ -484,7 +503,10 @@ var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threa
 	"stream-node-max-entries", "activerehashing", "dynamic-hz", "aof-rewrite-incremental-fsync",
 	"rdb-save-incremental-fsync", "jemalloc-bg-thread", "activedefrag", "crash-log-enabled",
 	"crash-memcheck-enabled", "syslog-enabled", "syslog-ident", "syslog-facility", "enable-module-command", "locale-collate", "appenddirname",
-	"cluster-enabled", "active-expire-effort",
+	"active-expire-effort", "cluster-allow-reads-when-down", "cluster-allow-pubsubshard-when-down",
+	"cluster-allow-replica-migration", "cluster-migration-barrier", "cluster-replica-validity-factor",
+	"cluster-link-sendbuf-limit", "cluster-announce-hostname", "cluster-announce-human-nodename",
+	"cluster-preferred-endpoint-type",
 	"close-on-oom", "propagation-error-behavior", "lua-replicate-commands",
 	"client-query-buffer-limit-ignored", "replica-announced", "maxmemory-clients", "maxmemory-eviction-tenacity"}
 
@@ -528,6 +550,7 @@ func (c *Config) registerParams() {
 			return nil
 		})
 	c.registerWebParams()
+	c.registerClusterParams()
 	c.strParam("dir", true, &c.Dir)
 	c.add("dbfilename", true, func(c *Config) string { return c.DBFilename },
 		func(c *Config, v string) error {
