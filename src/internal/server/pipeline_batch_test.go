@@ -71,6 +71,15 @@ func TestPipelineBatch_MatchesOneByOne(t *testing.T) {
 			{"SCARD", "k"}, {"SREM", "k", "a"}, {"SREM", "k", "b"}, {"sadd", "k", "e"}, {"SADD", "k", "f"},
 		},
 		"list": repeat(40, func(i int) []string { return []string{"RPUSH", "k", fmt.Sprint(i)} }),
+		"pops, past the end of the list": append(
+			[][]string{{"RPUSH", "k", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}},
+			append(repeat(8, func(int) []string { return []string{"RPOP", "k"} }),
+				repeat(8, func(int) []string { return []string{"LPOP", "k"} })...)...),
+		"pops with a count": {
+			{"RPUSH", "k", "a", "b", "c", "d", "e", "f"},
+			{"LPOP", "k"}, {"LPOP", "k", "2"}, {"LPOP", "k", "0"}, {"LPOP", "k", "-1"},
+			{"LPOP", "k", "1", "2"}, {"LPOP", "k", "9"}, {"LPOP", "k"}, {"LPOP", "k", "1"},
+		},
 		"zadd": repeat(40, func(i int) []string { return []string{"ZADD", "k", fmt.Sprint(i), fmt.Sprint(i % 7)} }),
 		"multi": {
 			{"INCR", "k"}, {"MULTI"}, {"INCR", "k"}, {"INCR", "k"}, {"EXEC"}, {"INCR", "k"}, {"INCR", "k"},
@@ -235,5 +244,52 @@ func TestPipelineBatch_Runs(t *testing.T) {
 	mon.DoS("MONITOR")
 	if n := run("SADD"); n != 0 {
 		t.Errorf("%d SADDs were batched while MONITOR was on", n)
+	}
+}
+
+// Pops are batched, but a batch must not pile up large replies while it holds
+// the shard lock.
+func TestPipelineBatch_Pops(t *testing.T) {
+	var batches []int // written by the one client's commands, read after their replies
+	var mu sync.Mutex
+	server.SetBatchHook(func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		batches = append(batches, n)
+	})
+	t.Cleanup(func() { server.SetBatchHook(nil) })
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	run := func(cmd, value string) (largest, total int) {
+		for range 16 {
+			c.DoS("RPUSH", "k", value)
+		}
+		mu.Lock()
+		batches = nil
+		mu.Unlock()
+		var cmds [][]string
+		for range 16 {
+			cmds = append(cmds, []string{cmd, "k"})
+		}
+		for i, r := range batchPipeline(t, c, cmds) {
+			if !strings.Contains(r, value) {
+				t.Fatalf("%s reply %d does not hold the value", cmd, i)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, n := range batches {
+			largest, total = max(largest, n), total+n
+		}
+		return largest, total
+	}
+	for _, cmd := range []string{"LPOP", "RPOP"} {
+		if _, total := run(cmd, "v"); total < 8 {
+			t.Errorf("only %d of 16 pipelined %ss were batched", total, cmd)
+		}
+		// Four 10 KB replies pass the 32 KB a batch may buffer.
+		if largest, _ := run(cmd, strings.Repeat("x", 10<<10)); largest > 4 {
+			t.Errorf("a batch of %ss ran %d commands with 10 KB replies", cmd, largest)
+		}
 	}
 }

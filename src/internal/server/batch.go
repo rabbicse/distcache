@@ -20,9 +20,11 @@ const (
 	// lock for microseconds.
 	batchMax = 16
 	// batchReplyRoom is the most reply bytes that may be buffered when a batch
-	// starts. The replies of batchable commands are a few bytes each, so a
-	// batch never fills the writer to the point where it writes to the socket
-	// with the lock held.
+	// starts, or when it goes on to its next command. Most batchable commands
+	// reply with a few bytes; pops reply with data of any size. Stopping here,
+	// at half the size at which the writer writes to the socket by itself,
+	// keeps a batch from doing that with the lock held for any reply a single
+	// command would not.
 	batchReplyRoom = 32 << 10
 	// batchBackoff is how many commands a connection runs without looking
 	// ahead after the next request turned out to be for something else, so
@@ -31,10 +33,11 @@ const (
 )
 
 // batchableCommands are the writes that may be batched: single-key commands
-// that cannot block and whose reply is small whatever the data.
+// that cannot block, and whose reply is either small whatever the data or, for
+// the pops, bounded by what they remove.
 var batchableCommands = []string{
 	"sadd", "srem", "zadd", "zrem", "zincrby", "hset", "hsetnx", "hincrby",
-	"incr", "incrby", "decr", "decrby", "lpush", "rpush",
+	"incr", "incrby", "decr", "decrby", "lpush", "rpush", "lpop", "rpop",
 }
 
 // batchHook, set only by tests, sees the size of each batch that ran.
@@ -118,7 +121,8 @@ func (s *Server) runLeftover(c *Client) {
 // runBatch runs the commands of follow after ctx's first one has run, with the
 // shard lock still held. It records every command's statistics but the last
 // one's, which call does as for any command, and returns how many ran. From
-// the first command batchAdmits refuses, they are left in c.leftover.
+// the first command batchAdmits refuses, or once batchReplyRoom reply bytes
+// are buffered, they are left in c.leftover.
 func (ctx *Ctx) runBatch(follow [][][]byte) int {
 	s, c, cmd, w := ctx.server, ctx.client, ctx.Cmd, ctx.W
 	n := 1
@@ -128,7 +132,7 @@ func (ctx *Ctx) runBatch(follow [][][]byte) int {
 		}
 		took := time.Since(ctx.start)
 		start := ctx.start.Add(took)
-		if !s.batchAdmits(c, cmd, start) {
+		if w.Len() >= batchReplyRoom || !s.batchAdmits(c, cmd, start) {
 			c.leftover = follow[i:]
 			break
 		}
