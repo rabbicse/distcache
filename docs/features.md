@@ -24,6 +24,7 @@ written.
 | Geospatial | works | `GEOADD`, `GEOSEARCH`, `GEORADIUS` families |
 | 16 databases | works | `SELECT`, `MOVE`, `SWAPDB`, `COPY … DB` |
 | `COPY` | works | Every type, including vector sets and probabilistic keys, which Redis 8.4 refuses to copy |
+| Value compression | works, off by default | Large string values stored compressed (built-in LZ4 or DEFLATE), transparently to every command. Chosen by a server default, key patterns, `CLIENT COMPRESSION` per connection or `SET ... COMPRESS\|NOCOMPRESS` per write; `OBJECT COMPRESSION`, `INFO memory` counters, `maxmemory` counts the compressed size. See [guides/08-compression.md](guides/08-compression.md) |
 | Expiry | works | Per key and per hash field; expired keys are removed on access and by a background cycle |
 | Eviction | works | `maxmemory` with eight policies: LRU, LFU, random and TTL, over all keys or only keys with an expiry |
 | Bloom filters | works | `BF.*`, reported as Redis 8's `bf` module |
@@ -71,7 +72,8 @@ written.
 | Append-only file | works | Every write is logged; `appendfsync` chooses between `always`, `everysec` and `no`. A cut tail after a crash is repaired on start. |
 | Log compaction | partial | `BGREWRITEAOF` works; automatic rewrite is planned |
 | Clean shutdown | works | On `SIGTERM` the server stops taking commands, then persists, so nothing acknowledged is lost |
-| `DUMP` / `RESTORE` | works | Between DistCache servers only |
+| `DUMP` / `RESTORE` | works | Between DistCache servers only. `DUMP` of a compressed value returns the original bytes |
+| Compressed values in snapshots | works | Stored compressed, under their own record type; older snapshots still load. A release without value compression cannot read a snapshot that holds compressed values |
 | Reading Redis RDB files | planned | |
 
 ## Replication

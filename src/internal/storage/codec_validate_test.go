@@ -151,7 +151,7 @@ func rejectCases() []struct {
 		{"stream PEL IDs descending", streamWith(func(rs *rawStream) {
 			rs.groups[0].pending = []rawPending{{sid(2, 0), "alice"}, {sid(1, 0), "alice"}}
 		})},
-		{"unknown type code", cat([]byte{tStream + 1}, rawStr("x"))},
+		{"unknown type code", cat([]byte{tCompressedString + 1}, rawStr("x"))},
 		{"empty list", cat([]byte{tList}, uv(0))},
 		{"empty set", cat([]byte{tSet}, uv(0))},
 		{"empty zset", cat([]byte{tZSet}, uv(0))},

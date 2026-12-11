@@ -34,6 +34,7 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 	requests := fs.Int("n", 100000, "total number of requests per test")
 	pipeline := fs.Int("P", 1, "pipeline <numreq> requests")
 	dataSize := fs.Int("d", 3, "value size in bytes, for every test that writes or prefills values")
+	payloadKind := fs.String("payload", "x", "value bytes: x (repeated, like redis-benchmark), json (JSON-like text) or random (incompressible)")
 	tests := fs.String("t", strings.Join(DefaultTests, ","), "comma-separated tests")
 	keySpace := fs.Int("r", 0, "use random keys in the range [0, r)")
 	spread := fs.Bool("spread", false, "list, set, hash, sorted-set and stream tests use one collection per random key (needs -r) instead of a single shared key")
@@ -99,6 +100,7 @@ func realMain(args []string, stdout, stderr io.Writer) error {
 		Requests: *requests,
 		Pipeline: *pipeline,
 		DataSize: *dataSize,
+		Payload:  *payloadKind,
 		Tests:    testNames,
 		KeySpace: *keySpace,
 		Spread:   *spread,

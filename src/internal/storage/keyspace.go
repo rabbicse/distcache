@@ -39,7 +39,7 @@ const EntryOverhead = 72
 
 // Entry is a key's value plus metadata.
 type Entry struct {
-	Value    any   // []byte | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream | ModuleValue
+	Value    any   // []byte | *Compressed | *ds.List | *ds.Hash | *ds.Set | *ds.ZSet | *ds.Stream | ModuleValue
 	ExpireAt int64 // absolute unix ms, 0 = persistent
 	Mem      int64 // accounted memory
 	lru      atomic.Uint32
@@ -65,12 +65,15 @@ func TypeName(v any) string {
 	return otherTypeName(v)
 }
 
-// otherTypeName is TypeName for the less common values: streams, module
-// values (their registered TYPE name) and anything else (TypeNone).
+// otherTypeName is TypeName for the less common values: compressed strings,
+// streams, module values (their registered TYPE name) and anything else
+// (TypeNone).
 //
 //go:noinline
 func otherTypeName(v any) string {
 	switch x := v.(type) {
+	case *Compressed:
+		return TypeString
 	case *ds.Stream:
 		return TypeStream
 	case ModuleValue:
@@ -79,11 +82,15 @@ func otherTypeName(v any) string {
 	return TypeNone
 }
 
-// ValueBytes returns the estimated memory used by a value.
+// ValueBytes returns the estimated memory used by a value. A compressed
+// string counts its compressed size, which is what maxmemory and eviction
+// see.
 func ValueBytes(v any) int64 {
 	switch x := v.(type) {
 	case []byte:
 		return int64(cap(x))
+	case *Compressed:
+		return int64(cap(x.Data)) + compressedOverhead
 	case *ds.List:
 		return x.Bytes()
 	case *ds.Set:
@@ -100,11 +107,14 @@ func ValueBytes(v any) int64 {
 	return 0
 }
 
-// CloneValue deep-copies a value.
+// CloneValue deep-copies a value. A compressed string is immutable, so the
+// copy shares it.
 func CloneValue(v any) any {
 	switch x := v.(type) {
 	case []byte:
 		return append([]byte(nil), x...)
+	case *Compressed:
+		return x
 	case *ds.List:
 		return x.Clone()
 	case *ds.Set:
@@ -238,6 +248,9 @@ type Keyspace struct {
 	// lfuMin caches the LFU clock (minutes, 16 bits). Reading the system
 	// clock for every touched entry was a large share of command time.
 	lfuMin atomic.Uint32
+
+	// compression totals the compressed string values (compressed.go).
+	compression compressionCounters
 }
 
 // Now returns the current time according to the keyspace clock.
@@ -581,7 +594,9 @@ func (db *DB) Set(key string, e *Entry) {
 	_, p := db.part(key)
 	old := p.keys[key]
 	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(e.Value)
+	db.KS.compression.count(e.Value, 1)
 	if old != nil {
+		db.KS.compression.count(old.Value, -1)
 		db.KS.used.Add(e.Mem - old.Mem)
 		if old.ExpireAt != 0 {
 			delete(p.volatile, key)
@@ -629,9 +644,25 @@ func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	if !keepTTL && e.ExpireAt != 0 {
 		db.SetExpire(key, e, 0)
 	}
+	db.KS.compression.count(e.Value, -1)
+	db.KS.compression.count(v, 1)
 	e.Value = v
 	e.lru.Store(db.KS.Clock.Load())
 	e.lfu.Store(db.KS.lfuMinutes()<<8 | lfuInitVal)
+	if m := EntryOverhead + int64(len(key)) + ValueBytes(v); m != e.Mem {
+		db.KS.used.Add(m - e.Mem)
+		e.Mem = m
+	}
+}
+
+// ReplaceValue replaces the value of e, the live entry of key, keeping its
+// TTL and access statistics, and updates memory accounting. Commands that
+// modify a string (APPEND, SETRANGE, INCR, SETBIT...) store their result with
+// it, so a compressed value they replace leaves the compression totals.
+func (db *DB) ReplaceValue(key string, e *Entry, v any) {
+	db.KS.compression.count(e.Value, -1)
+	db.KS.compression.count(v, 1)
+	e.Value = v
 	if m := EntryOverhead + int64(len(key)) + ValueBytes(v); m != e.Mem {
 		db.KS.used.Add(m - e.Mem)
 		e.Mem = m
@@ -647,6 +678,7 @@ func (db *DB) Delete(key string) bool {
 	}
 	delete(p.keys, key)
 	db.KS.used.Add(-e.Mem)
+	db.KS.compression.count(e.Value, -1)
 	db.KS.sizes[db.Idx].Add(-1)
 	if e.ExpireAt != 0 {
 		delete(p.volatile, key)
@@ -725,6 +757,7 @@ func (ks *Keyspace) flushShard(i, db int) {
 	var mem int64
 	for _, e := range p.keys {
 		mem += e.Mem
+		ks.compression.count(e.Value, -1)
 	}
 	ks.used.Add(-mem)
 	ks.sizes[db].Add(-int64(len(p.keys)))

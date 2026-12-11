@@ -5,7 +5,7 @@ one runs and how long it takes.
 
 | Suite | Where | What runs | Command |
 |---|---|---|---|
-| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web/edit,web/srvview,web/monitor,term,pbwire}` and `src/cmd` | One package, no server | `make test-unit` |
+| Unit | `_test.go` files beside the code in `src/internal/{config,logger,resp,storage,ds,lua,web/edit,web/srvview,web/monitor,term,pbwire,compress}` and `src/cmd` | One package, no server | `make test-unit` |
 | Integration | `src/internal/server`, `src/internal/testutil`, `src/internal/cli`, `src/internal/web` | An in-process server on a random port, driven over TCP, one command family at a time; the web console's handlers against a live data session; `distcache-cli` against such a server, and its reply formatting against `redis-cli` 8.4.8 goldens | `make test-integration` |
 | Functional | `src/test/functional` | User scenarios against an in-process server: cache, sessions, queues, leaderboards, rate limits, locks, WATCH, pub/sub, streams, geo, restart, replica | `make test-functional` |
 | End-to-end | `src/test/e2e` (its own Go module) | The built `distcache-server` binary and in-process nodes, driven by the go-redis client: Redis compatibility, persistence, replication, crash recovery, config files, signals | `make test-e2e` |

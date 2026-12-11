@@ -39,6 +39,7 @@ type Config struct {
 	Requests int           // total commands per test (unused when Duration > 0)
 	Pipeline int           // commands per write
 	DataSize int           // value size in bytes
+	Payload  string        // what values look like: x (default), json or random; see payload.go
 	Tests    []string      // test names: DefaultTests, ping, flushall and those in workloads.go
 	KeySpace int           // random keys key:<n> with n < KeySpace; 0 uses one fixed key
 	Spread   bool          // collection tests use one collection per random key
@@ -111,6 +112,11 @@ var generators = map[string]cmdGen{
 	"set": func(dst []byte, k, v string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "SET", k, v)
 	},
+	// set-compress is SET with DistCache's COMPRESS option, to measure value
+	// compression without changing the server's settings.
+	"set-compress": func(dst []byte, k, v string, _ *rand.Rand, _ bool) []byte {
+		return resp.AppendCommandStrings(dst, "SET", k, v, "COMPRESS")
+	},
 	"get": func(dst []byte, k, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "GET", k)
 	},
@@ -168,7 +174,11 @@ func newShared(cfg Config, name string) (*shared, error) {
 	if consumingTests[name] && cfg.Duration > 0 {
 		return nil, fmt.Errorf("test %s uses up its data, so it needs a request count (-n), not -duration", name)
 	}
-	s := &shared{cfg: cfg, name: name, gen: gen, val: strings.Repeat("x", max(cfg.DataSize, 0)), sequential: sequentialTests[name]}
+	val, err := payload(cfg.Payload, cfg.DataSize)
+	if err != nil {
+		return nil, err
+	}
+	s := &shared{cfg: cfg, name: name, gen: gen, val: val, sequential: sequentialTests[name]}
 	s.remaining.Store(int64(cfg.Requests))
 	return s, nil
 }

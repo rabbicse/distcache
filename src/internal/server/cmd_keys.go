@@ -473,6 +473,13 @@ func (s *Server) objectEncoding(v any) string {
 			return "embstr"
 		}
 		return "raw"
+	case *storage.Compressed:
+		// What Redis would report for the original value. Only a short
+		// value can be "int" or "embstr", so a long one is not decompressed.
+		if x.Len <= 44 {
+			return s.objectEncoding(x.Bytes())
+		}
+		return "raw"
 	case *ds.List:
 		if x.Len() <= 128 && x.Bytes() <= 8192+int64(cap([]int{}))+int64(x.Len()*ds.ListElemOverhead)*4 {
 			small := true
@@ -569,11 +576,13 @@ func cmdObject(c *Ctx) {
 			"    seconds elapsed since the last access to the key.",
 			"REFCOUNT <key>", "    Return the number of references of the value associated with the specified",
 			"    <key>.",
+			"COMPRESSION <key>", "    Return the algorithm the string value of <key> is stored compressed with,",
+			"    or 'none' (DistCache value compression).",
 		})
 		return
 	}
 	if len(c.Args) != 3 {
-		if sub == "encoding" || sub == "freq" || sub == "idletime" || sub == "refcount" {
+		if sub == "encoding" || sub == "freq" || sub == "idletime" || sub == "refcount" || sub == "compression" {
 			c.WrongSubArgs()
 		} else {
 			c.UnknownSub()
@@ -583,7 +592,7 @@ func cmdObject(c *Ctx) {
 	c.DB.NoTouch = true
 	e := c.DB.Lookup(c.Arg(2))
 	switch sub {
-	case "encoding", "freq", "idletime", "refcount":
+	case "encoding", "freq", "idletime", "refcount", "compression":
 	default:
 		c.UnknownSub()
 		return
@@ -595,7 +604,11 @@ func cmdObject(c *Ctx) {
 	switch sub {
 	case "encoding":
 		c.W.WriteBulkString(c.server.objectEncoding(e.Value))
+	case "compression":
+		c.W.WriteBulkString(objectCompression(e.Value))
 	case "refcount":
+		// A shared integer (0 to 9999) is at most four bytes, which is
+		// never stored compressed, so only a plain string can be one.
 		if b, ok := e.Value.([]byte); ok {
 			if n, isInt := parseInt(b); isInt && n >= 0 && n < 10000 {
 				c.W.WriteInt(2147483647)
@@ -720,6 +733,12 @@ func cmdRestore(c *Ctx) {
 		}
 		c.W.WriteOK()
 		return
+	}
+	if b, ok := v.([]byte); ok {
+		// A restored string is stored as the server and key pattern
+		// settings say, like any rewritten string; a payload is never
+		// compressed (DUMP sends the original bytes).
+		v = c.modifiedString(key, b)
 	}
 	e := c.server.keyspace.NewEntry(v)
 	e.ExpireAt = at
@@ -904,8 +923,7 @@ func (c *Ctx) lookupPattern(pattern string, subst []byte) ([]byte, bool) {
 		return nil, false
 	}
 	if field == "" {
-		b, ok := e.Value.([]byte)
-		return b, ok
+		return storage.StringBytes(e.Value)
 	}
 	h, ok := e.Value.(*ds.Hash)
 	if !ok {

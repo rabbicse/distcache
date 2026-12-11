@@ -206,6 +206,10 @@ type Config struct {
 	// channel permission new users start with.
 	ACLPubsubAllChannels atomic.Bool
 
+	// valueCompression holds the value compression settings
+	// (compression.go).
+	valueCompression
+
 	params map[string]*param
 	// mod holds the module data types' parameters (module.go).
 	mod   moduleValues
@@ -402,6 +406,7 @@ func Default() *Config {
 	c.LuaTimeLimit = &c.BusyReplyThreshold
 	c.initCredentials()
 	c.registerParams()
+	c.registerCompressionParams()
 	c.registerModuleParams()
 	c.registerACLParams()
 	c.describeParams()

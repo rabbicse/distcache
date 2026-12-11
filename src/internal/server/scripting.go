@@ -782,6 +782,9 @@ func (e *scriptEngine) scriptClient(c *Ctx) *Client {
 		sc.isMaster = c.client.isMaster
 		sc.addr = c.client.addr
 		sc.noTouch = c.client.noTouch
+		// Writes the script makes follow the caller's CLIENT COMPRESSION.
+		// The caller's ON mode is already counted in the write gate.
+		sc.compression = c.client.compression
 		sc.monitorHidden.Store(c.client.monitorHidden.Load())
 		// Commands the script runs remember keys for, and are written by,
 		// the calling client (Redis's server.current_client): sharing its

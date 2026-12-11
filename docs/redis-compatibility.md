@@ -177,6 +177,15 @@ Subcommands that reply with an error:
   (inline commands, requests over 16 KiB), and when its socket is full, a
   client moves to a goroutine of its own for good. `INFO server` reports
   `multiplexing_api:epoll`.
+- Value compression (off by default; [guide](guides/08-compression.md)) adds
+  options and subcommands Redis does not have: `SET ... COMPRESS|NOCOMPRESS`,
+  `CLIENT COMPRESSION ON|OFF|DEFAULT`, `OBJECT COMPRESSION`, the
+  `value-compression*` settings and three `INFO memory` fields. Redis replies
+  `ERR syntax error` to the `SET` tokens. `COMMAND INFO` and `COMMAND DOCS`
+  list only Redis's subcommands of `CLIENT` and `OBJECT`, and ACL rules see
+  `CLIENT COMPRESSION` and `OBJECT COMPRESSION` as their container command.
+  A `SET`, `SETEX`, `PSETEX` or `GETSET` whose compression was chosen by the
+  connection or the option propagates as `SET ... COMPRESS|NOCOMPRESS`.
 - `HELLO` and `INFO` report `redis_version:8.4.0`; the DistCache version is
   in `distcache_version`.
 - `OBJECT ENCODING` reports Redis's encoding names, but DistCache does not

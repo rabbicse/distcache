@@ -109,6 +109,9 @@ type Client struct {
 	ackTarget atomic.Int64
 	noEvict   bool
 	noTouch   bool
+	// compression is CLIENT COMPRESSION (compression.go); change it only
+	// through Server.setCompressionMode, which keeps the write gate right.
+	compression compressionMode
 	// Client-side caching flags, owned by the client's goroutine and kept
 	// in this padding next to noTouch, which every command reads: trackOn
 	// is CLIENT TRACKING ON (read-only commands remember their keys);
@@ -479,6 +482,7 @@ func (s *Server) serveCommand(c *Client, args [][]byte) bool {
 // link.
 func (s *Server) closeClient(c *Client) {
 	_ = c.conn.Close() // best-effort: cleanup after failure or teardown
+	s.setCompressionMode(c, compressionDefault)
 	s.pubsub.unsubscribeAll(c)
 	s.watches.unwatchAll(c)
 	s.removeMonitor(c)

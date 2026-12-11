@@ -1,4 +1,8 @@
 // String commands: GET, SET and variants, counters, ranges.
+//
+// Values are read through getStr or storage.StringBytes, which decompress a
+// compressed value, and stored through stringValue (whole-value writes) or
+// storeModified (commands that rewrite a string); see compression.go.
 
 package server
 
@@ -16,12 +20,13 @@ import (
 const maxStringSize = 512 * 1024 * 1024
 
 // getStr looks up a string key. ok=false means a WRONGTYPE reply was sent.
+// A compressed value comes back decompressed, in a new slice.
 func (c *Ctx) getStr(key string) (val []byte, e *storage.Entry, ok bool) {
 	e = c.Lookup(key)
 	if e == nil {
 		return nil, nil, true
 	}
-	b, isStr := e.Value.([]byte)
+	b, isStr := storage.StringBytes(e.Value)
 	if !isStr {
 		c.WrongType()
 		return nil, nil, false
@@ -161,6 +166,7 @@ func cmdSet(c *Ctx) {
 	var exp expireOpts
 	var expUnit string
 	var expRaw []byte
+	var choice compressChoice
 	for i := 3; i < len(c.Args); i++ {
 		opt := strings.ToLower(c.Arg(i))
 		switch {
@@ -170,6 +176,12 @@ func cmdSet(c *Ctx) {
 			xx = true
 		case opt == "get":
 			get = true
+		case opt == "compress" && choice != choiceNoCompress:
+			// DistCache's per-write compression options exclude each
+			// other; repeating one is fine.
+			choice = choiceCompress
+		case opt == "nocompress" && choice != choiceCompress:
+			choice = choiceNoCompress
 		case opt == "keepttl" && !exp.set:
 			exp.keepTTL = true
 		case isExpireOpt(opt) && !exp.keepTTL && (expUnit == "" || expUnit == opt) && i+1 < len(c.Args):
@@ -205,7 +217,7 @@ func cmdSet(c *Ctx) {
 	var old []byte
 	e := c.Lookup(key)
 	if get && e != nil {
-		b, isStr := e.Value.([]byte)
+		b, isStr := storage.StringBytes(e.Value)
 		if !isStr {
 			c.WrongType()
 			return
@@ -214,7 +226,7 @@ func cmdSet(c *Ctx) {
 	}
 	abort := (nx && e != nil) || ((xx || cond == condIfEq || cond == condIfDeq) && e == nil)
 	if !abort && cond != condNone && e != nil {
-		cur, isStr := e.Value.([]byte)
+		cur, isStr := storage.StringBytes(e.Value)
 		if !isStr {
 			c.WrongType()
 			return
@@ -257,24 +269,38 @@ func cmdSet(c *Ctx) {
 		}
 		return
 	}
+	var stored any
+	if choice != choiceNone {
+		stored = c.compressValue(key, val, choice)
+	} else {
+		stored = c.stringValue(key, val)
+	}
 	ne := e
 	if e != nil {
 		// old still holds the previous bytes for GET.
-		c.DB.Overwrite(key, e, val, exp.keepTTL)
+		c.DB.Overwrite(key, e, stored, exp.keepTTL)
 	} else {
-		ne = c.DB.SetValue(key, val, exp.keepTTL)
+		ne = c.DB.SetValue(key, stored, exp.keepTTL)
 	}
 	if exp.set {
 		c.DB.SetExpire(key, ne, exp.at)
 	}
 	c.Dirty(1)
-	if exp.set {
-		c.Rewrite([]byte("SET"), c.Args[1], val, []byte("PXAT"), formatInt(exp.at))
-	} else if exp.keepTTL {
-		c.Rewrite([]byte("SET"), c.Args[1], val, []byte("KEEPTTL"))
-	} else if len(c.Args) > 3 {
-		// Drop NX, XX and GET. A plain SET is already in its propagated form.
-		c.Rewrite([]byte("SET"), c.Args[1], val)
+	// Propagate without NX, XX, GET and conditions, and with the
+	// compression decision when the write made one (compression.go). A
+	// plain SET is already in its propagated form.
+	if tok := c.compressionToken(choice, stored); exp.set || exp.keepTTL || len(c.Args) > 3 || tok != nil {
+		out := make([][]byte, 3, 6)
+		out[0], out[1], out[2] = []byte("SET"), c.Args[1], val
+		if exp.set {
+			out = append(out, []byte("PXAT"), formatInt(exp.at))
+		} else if exp.keepTTL {
+			out = append(out, []byte("KEEPTTL"))
+		}
+		if tok != nil {
+			out = append(out, tok)
+		}
+		c.Rewrite(out...)
 	}
 	if get {
 		if e == nil {
@@ -293,7 +319,7 @@ func cmdSetNX(c *Ctx) {
 		c.W.WriteInt(0)
 		return
 	}
-	c.DB.Add(key, c.Args[2])
+	c.DB.Add(key, c.stringValue(key, c.Args[2]))
 	c.Dirty(1)
 	c.W.WriteInt(1)
 }
@@ -304,10 +330,15 @@ func setexGeneric(c *Ctx, unit string) {
 		return
 	}
 	key := c.Arg(1)
-	e := c.DB.SetValue(key, c.Args[3], false)
+	stored := c.stringValue(key, c.Args[3])
+	e := c.DB.SetValue(key, stored, false)
 	c.DB.SetExpire(key, e, at)
 	c.Dirty(1)
-	c.Rewrite([]byte("SET"), c.Args[1], c.Args[3], []byte("PXAT"), formatInt(at))
+	if tok := c.compressionToken(choiceNone, stored); tok != nil {
+		c.Rewrite([]byte("SET"), c.Args[1], c.Args[3], []byte("PXAT"), formatInt(at), tok)
+	} else {
+		c.Rewrite([]byte("SET"), c.Args[1], c.Args[3], []byte("PXAT"), formatInt(at))
+	}
 	c.W.WriteOK()
 }
 
@@ -319,9 +350,14 @@ func cmdGetSet(c *Ctx) {
 	if !ok {
 		return
 	}
-	c.DB.SetValue(c.Arg(1), c.Args[2], false)
+	stored := c.stringValue(c.Arg(1), c.Args[2])
+	c.DB.SetValue(c.Arg(1), stored, false)
 	c.Dirty(1)
-	c.Rewrite([]byte("SET"), c.Args[1], c.Args[2])
+	if tok := c.compressionToken(choiceNone, stored); tok != nil {
+		c.Rewrite([]byte("SET"), c.Args[1], c.Args[2], tok)
+	} else {
+		c.Rewrite([]byte("SET"), c.Args[1], c.Args[2])
+	}
 	if e == nil {
 		c.W.WriteNull()
 	} else {
@@ -399,7 +435,7 @@ func cmdMGet(c *Ctx) {
 			c.W.WriteNull()
 			continue
 		}
-		if b, ok := e.Value.([]byte); ok {
+		if b, ok := storage.StringBytes(e.Value); ok {
 			c.W.WriteBulk(b)
 		} else {
 			c.W.WriteNull()
@@ -413,7 +449,8 @@ func cmdMSet(c *Ctx) {
 		return
 	}
 	for i := 1; i < len(c.Args); i += 2 {
-		c.DB.SetValue(c.Arg(i), c.Args[i+1], false)
+		key := c.Arg(i)
+		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
 	}
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteOK()
@@ -431,17 +468,27 @@ func cmdMSetNX(c *Ctx) {
 		}
 	}
 	for i := 1; i < len(c.Args); i += 2 {
-		c.DB.SetValue(c.Arg(i), c.Args[i+1], false)
+		key := c.Arg(i)
+		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
 	}
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteInt(1)
 }
 
+// cmdStrlen is STRLEN key. A compressed value knows its original length, so
+// it is not decompressed.
 func cmdStrlen(c *Ctx) {
-	v, _, ok := c.getStr(c.Arg(1))
-	if ok {
-		c.W.WriteInt(int64(len(v)))
+	e := c.Lookup(c.Arg(1))
+	if e == nil {
+		c.W.WriteInt(0)
+		return
 	}
+	n, ok := storage.StringLen(e.Value)
+	if !ok {
+		c.WrongType()
+		return
+	}
+	c.W.WriteInt(int64(n))
 }
 
 func cmdAppend(c *Ctx) {
@@ -451,7 +498,7 @@ func cmdAppend(c *Ctx) {
 		return
 	}
 	if e == nil {
-		c.DB.Add(key, c.Args[2])
+		c.DB.Add(key, c.modifiedString(key, c.Args[2]))
 		c.Dirty(1)
 		c.W.WriteInt(int64(len(c.Args[2])))
 		return
@@ -462,7 +509,7 @@ func cmdAppend(c *Ctx) {
 	}
 	nv := make([]byte, 0, growCap(len(v)+len(c.Args[2])))
 	nv = append(append(nv, v...), c.Args[2]...)
-	e.Value = nv
+	c.storeModified(key, e, nv)
 	c.Dirty(1)
 	c.W.WriteInt(int64(len(nv)))
 }
@@ -555,11 +602,7 @@ func cmdSetRange(c *Ctx) {
 		nv = append([]byte(nil), v...)
 	}
 	copy(nv[off:], val)
-	if e == nil {
-		c.DB.Add(key, nv)
-	} else {
-		e.Value = nv
-	}
+	c.storeModified(key, e, nv)
 	c.Dirty(1)
 	c.W.WriteInt(int64(len(nv)))
 }
@@ -585,11 +628,7 @@ func incrGeneric(c *Ctx, delta int64) {
 	}
 	cur += delta
 	nb := formatInt(cur)
-	if e == nil {
-		c.DB.Add(key, nb)
-	} else {
-		e.Value = nb
-	}
+	c.storeModified(key, e, nb)
 	c.Dirty(1)
 	c.W.WriteInt(cur)
 }
@@ -658,11 +697,7 @@ func cmdIncrByFloat(c *Ctx) {
 		return
 	}
 	nb := []byte(formatLongDouble(cur))
-	if e == nil {
-		c.DB.Add(key, nb)
-	} else {
-		e.Value = nb
-	}
+	c.storeModified(key, e, nb)
 	c.Dirty(1)
 	c.Rewrite([]byte("SET"), c.Args[1], nb, []byte("KEEPTTL"))
 	c.W.WriteBulk(nb)
@@ -677,7 +712,7 @@ func cmdLCS(c *Ctx) {
 		if e == nil {
 			continue
 		}
-		b, isStr := e.Value.([]byte)
+		b, isStr := storage.StringBytes(e.Value)
 		if !isStr {
 			c.Err("ERR The specified keys must contain string values")
 			return
@@ -858,7 +893,7 @@ func cmdDelEx(c *Ctx) {
 		c.W.WriteInt(0)
 		return
 	}
-	cur, isStr := e.Value.([]byte)
+	cur, isStr := storage.StringBytes(e.Value)
 	if !isStr {
 		c.Err("ERR Key should be of string type if conditions are specified")
 		return
@@ -976,7 +1011,7 @@ func cmdMSetEX(c *Ctx) {
 	// the keys are expired by the next lookup or the active expiry cycle.
 	for i := 2; i < int(n)*2+2; i += 2 {
 		key := c.Arg(i)
-		ne := c.DB.SetValue(key, c.Args[i+1], exp.keepTTL)
+		ne := c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), exp.keepTTL)
 		if exp.set {
 			c.DB.SetExpire(key, ne, exp.at)
 			c.server.notify(config.NotifyGeneric, "expire", key, c.DB.Idx)
