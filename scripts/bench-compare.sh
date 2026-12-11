@@ -28,6 +28,10 @@
 #   BENCH_IMAGE   image with redis-server and taskset (default redis:8.4)
 #   AOF           appendfsync policy (always, everysec or no) to run every
 #                 variant with the append-only file on; default: off
+#   CONNS         run the many-connections loads instead (GET and SET with
+#                 that many clients, e.g. 10000), and also report p99
+#                 latency in ms and the server's peak memory in MB (for
+#                 those rows lower is better)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,7 +45,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,32p' "$0" >&2
+  sed -n '2,36p' "$0" >&2
   exit 1
 fi
 
@@ -82,8 +86,12 @@ B=/w/bench/distcache-bench
 cell() { # label name bench-args...
   label="$1"; name="$2"; shift 2
   taskset -c "$CLIENT_CPUS" $B -p 6395 -c 1 -n 1 -t flushall -q >/dev/null
-  taskset -c "$CLIENT_CPUS" $B -p 6395 "$@" --csv | awk -F, -v l="$label" -v c="$name" '{printf "%s,%s,%s,%.0f\n", c, $1, l, $2}'
+  taskset -c "$CLIENT_CPUS" $B -p 6395 "$@" --csv | awk -F, -v l="$label" -v c="$name" -v lat="${CONNS:-}" '{
+    printf "%s,%s,%s,%.0f\n", c, $1, l, $2
+    if (lat != "") printf "%s,%s p99 ms,%s,%.0f\n", c, $1, l, $5 }'
 }
+limits=()
+[ -n "${CONNS:-}" ] && limits=(--maxclients $((CONNS + 100)))
 persist=(--appendonly no)
 [ -n "${AOF:-}" ] && persist=(--appendonly yes --appendfsync "$AOF")
 for rep in $(seq 1 "$REPS"); do
@@ -91,13 +99,22 @@ for rep in $(seq 1 "$REPS"); do
     rm -rf /tmp/s; mkdir -p /tmp/s
     if [ "$label" = redis ] || [ "$label" = redis-io ]; then
       io=(); [ "$label" = redis-io ] && io=(--io-threads 4)
-      taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" "${persist[@]}" "${io[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
+      [ -n "${CONNS:-}" ] && io+=(--tcp-backlog 16384)
+      taskset -c "$SERVER_CPUS" redis-server --port 6395 --save "" "${persist[@]}" "${io[@]}" "${limits[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
     else
       web=(); [ -e "/w/bin-$label/web-port" ] && web=(--web-port 0)
-      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 "${web[@]}" --save "" "${persist[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
+      taskset -c "$SERVER_CPUS" "/w/bin-$label/distcache-server" --port 6395 "${web[@]}" --save "" "${persist[@]}" "${limits[@]}" --dir /tmp/s >/tmp/s.log 2>&1 &
     fi
     pid=$!
     sleep 1.2
+    if [ -n "${CONNS:-}" ]; then
+      cell "$label" "1 P1 c$CONNS"  -c "$CONNS" -P 1  -n 1000000 -t set,get -r 100000
+      cell "$label" "2 P16 c$CONNS" -c "$CONNS" -P 16 -n 3200000 -t set,get -r 100000
+      # The table divides by 1000, so kB comes out as MB.
+      awk -v l="$label" '/^VmHWM/ {printf "3 peak memory,MB,%s,%d\n", l, $2}' "/proc/$pid/status"
+      kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+      continue
+    fi
     cell "$label" "1 P1 c50"          -c 50  -P 1  -n 600000  -t set,get -r 100000
     cell "$label" "2 P16 c50"         -c 50  -P 16 -n 3000000 -t set,get -r 100000
     cell "$label" "3 P16 c500"        -c 500 -P 16 -n 3000000 -t set,get -r 100000
@@ -109,7 +126,8 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}")
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}")
+[ -n "${CONNS:-}" ] && run_args+=(--ulimit nofile=65536:65536 --sysctl net.core.somaxconn=16384)
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-compare.$$"
   (cd "$WORK" && COPYFILE_DISABLE=1 tar -c bench bin-* inner.sh) | $BENCH_SSH "rm -rf $remote && mkdir -p $remote && tar -x -C $remote"
