@@ -2,7 +2,7 @@
 
 DistCache speaks the Redis protocol, so standard Redis clients work unchanged.
 Each folder holds one small program that runs the same checks against a server
-on `localhost:6379` (override with `DISTCACHE_ADDR=host:port`):
+on `localhost:7390` (override with `DISTCACHE_ADDR=host:port`):
 
 1. PING and server info
 2. Strings with TTL

@@ -1,7 +1,7 @@
 <?php
 
-// DISTCACHE_ADDR=host:port points every Redis connection at the server (default localhost:6379).
-[$distHost, $distPort] = array_pad(explode(':', env('DISTCACHE_ADDR', 'localhost:6379')), 2, '6379');
+// DISTCACHE_ADDR=host:port points every Redis connection at the server (default localhost:7390).
+[$distHost, $distPort] = array_pad(explode(':', env('DISTCACHE_ADDR', 'localhost:7390')), 2, '7390');
 
 use Illuminate\Support\Str;
 use Pdo\Mysql;

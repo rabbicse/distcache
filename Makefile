@@ -39,7 +39,7 @@ test-e2e:
 
 # Not part of test-all: it runs for minutes. Examples:
 #   make test-load LOAD_DURATION=2s
-#   make test-load LOAD_ADDR=10.0.0.5:6379 LOAD_CLIENTS=200
+#   make test-load LOAD_ADDR=10.0.0.5:7390 LOAD_CLIENTS=200
 test-load:
 	go test -tags load -count=1 -timeout 60m -v ./src/test/load/...
 

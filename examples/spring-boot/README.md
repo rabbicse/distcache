@@ -16,7 +16,7 @@ Java 21, Maven 3.9+, and a DistCache server (`make build && ./bin/distcache-serv
 ## Run
 
 ```sh
-export DISTCACHE_ADDR=localhost:6379   # default
+export DISTCACHE_ADDR=localhost:7390   # default
 mvn spring-boot:run
 curl localhost:8080/slow/a             # about 300 ms, then fast
 curl -c jar -b jar localhost:8080/session/hit
@@ -28,7 +28,7 @@ curl -X POST -d hello localhost:8080/publish; curl localhost:8080/events
 ## Test
 
 ```sh
-DISTCACHE_ADDR=localhost:6379 mvn test
+DISTCACHE_ADDR=localhost:7390 mvn test
 ```
 
 `DistCacheIntegrationTest` starts the app on a random port and checks each feature against the live server: cache hit and eviction (with TTL), a session that survives two real HTTP requests and is stored in DistCache, leaderboard order and rank, and a pub/sub message reaching the listener. If the server is unreachable the test fails; it is never skipped. The test deletes the `ex:spring:*` keys it created.

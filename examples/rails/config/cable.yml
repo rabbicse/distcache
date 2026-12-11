@@ -1,5 +1,5 @@
 # Action Cable over the redis adapter: broadcasts are PUBLISH, subscriptions are SUBSCRIBE.
-<% addr = ENV.fetch("DISTCACHE_ADDR", "localhost:6379") %>
+<% addr = ENV.fetch("DISTCACHE_ADDR", "localhost:7390") %>
 development:
   adapter: redis
   url: redis://<%= addr %>/0

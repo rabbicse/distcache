@@ -120,6 +120,10 @@ or, without building:
 go run ./src/cmd/distcache-server --port 6380
 ```
 
+The default port is 7390, not Redis's 6379, so DistCache and Redis can run
+side by side. Upgrading from an earlier version? Set `port 6379` (or pass
+`--port 6379`) to keep the old behaviour.
+
 Then use any Redis client:
 
 ```sh
@@ -128,11 +132,11 @@ redis-cli -p 6380 SET name mehedi
 redis-cli -p 6380 GET name
 ```
 
-With Docker (port 6379, data in `/data`, unprivileged user):
+With Docker (port 7390, data in `/data`, unprivileged user):
 
 ```sh
 make docker
-docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
 docker logs <container>        # the generated password is printed once at first start
 ```
 
@@ -140,7 +144,7 @@ With no password configured, the container generates one and saves it in
 `/data/distcache.password`. To choose your own, mount a secret file:
 
 ```sh
-docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data \
   -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev
 ```
 
@@ -422,7 +426,7 @@ Configuration uses redis.conf syntax and redis-server-style flags:
 ```
 
 [deploy/distcache.conf](deploy/distcache.conf) is a commented sample.
-Defaults: port 6379, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
+Defaults: port 7390, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
 (`--shards`, a power of two). `CONFIG GET`, `CONFIG SET` and
 `CONFIG REWRITE` work while the server runs. redis.conf directives that
 DistCache does not support are accepted and ignored.

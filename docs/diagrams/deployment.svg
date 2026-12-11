@@ -1030,15 +1030,15 @@ opened. The complete license is preserved in
         <text x="487.09999999999997" y="92" class="t-muted" font-size="10.5" text-anchor="middle">in the cluster</text>
         </g>
 
-        <g id="node-svc" data-node-id="svc" data-node-label="Service distcache" tabindex="0" role="button" aria-label="Focus Service distcache, ClusterIP :6379, Kubernetes namespace" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="ClusterIP :6379" data-node-context="Kubernetes namespace">
-          <title>Service distcache · ClusterIP :6379 · Kubernetes namespace</title>
+        <g id="node-svc" data-node-id="svc" data-node-label="Service distcache" tabindex="0" role="button" aria-label="Focus Service distcache, ClusterIP :7390, Kubernetes namespace" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="ClusterIP :7390" data-node-context="Kubernetes namespace">
+          <title>Service distcache · ClusterIP :7390 · Kubernetes namespace</title>
           <rect x="96" y="212" width="171" height="60" rx="8" class="c-mask"/>
           <rect x="96" y="212" width="171" height="60" rx="8" class="c-cloud" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(102 218) scale(0.6875)">
             <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
           </g>
           <text data-node-label="" x="181.5" y="240" class="t-primary" font-size="12" font-weight="600" text-anchor="middle">Service distcache</text>
-        <text x="181.5" y="256" class="t-muted" font-size="10.5" text-anchor="middle">ClusterIP :6379</text>
+        <text x="181.5" y="256" class="t-muted" font-size="10.5" text-anchor="middle">ClusterIP :7390</text>
         </g>
 
         <g id="node-master" data-node-id="master" data-node-label="distcache-0" tabindex="0" role="button" aria-label="Focus distcache-0, StatefulSet, master, Kubernetes namespace" aria-pressed="false" data-node-kind="backend" data-node-sublabel="StatefulSet, master" data-node-tag="writes" data-node-context="Kubernetes namespace" data-emphasis="">

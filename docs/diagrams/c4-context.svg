@@ -971,7 +971,7 @@ opened. The complete license is preserved in
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
           <path data-graph-role="automatic-crossover-underlay" d="M 226.5 69.95 L 402.3 69.95" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="apps" data-edge-to="dc" data-edge-label="RESP2/RESP3 over TCP :6379" data-edge-key="0" data-edge-id="apps-dc" data-composition-points="226.5,69.95;402.3,69.95" data-composition-crossover="halo" data-composition-independent="true" d="M 226.5 69.95 L 402.3 69.95" class="a-emphasis" data-animate="edge" style="--step: 0;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-edge-from="apps" data-edge-to="dc" data-edge-label="RESP2/RESP3 over TCP :7390" data-edge-key="0" data-edge-id="apps-dc" data-composition-points="226.5,69.95;402.3,69.95" data-composition-crossover="halo" data-composition-independent="true" d="M 226.5 69.95 L 402.3 69.95" class="a-emphasis" data-animate="edge" style="--step: 0;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
           <path data-graph-role="automatic-crossover-underlay" d="M 229 204 L 229 100 Q 229 92 237 92 L 402.3 92" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -1050,9 +1050,9 @@ opened. The complete license is preserved in
         </g>
 
         <!-- Connection labels -->
-        <g data-edge-from="apps" data-edge-to="dc" data-edge-label="RESP2/RESP3 over TCP :6379" data-edge-key="0" data-edge-id="apps-dc">
+        <g data-edge-from="apps" data-edge-to="dc" data-edge-label="RESP2/RESP3 over TCP :7390" data-edge-key="0" data-edge-id="apps-dc">
           <rect x="246.99999999999997" y="49.95" width="134.8" height="14" rx="3" class="c-mask"/>
-          <text x="314.4" y="59.95" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="130.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">RESP2/RESP3 over TCP :6379</text>
+          <text x="314.4" y="59.95" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="130.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">RESP2/RESP3 over TCP :7390</text>
         </g>
         <g data-edge-from="ops" data-edge-to="dc" data-edge-label="INFO, CONFIG, SHUTDOWN" data-edge-key="1" data-edge-id="ops-dc">
           <rect x="107.39999999999999" y="141" width="115.6" height="14" rx="3" class="c-mask"/>

@@ -134,7 +134,7 @@ func TestModuleParamCoreNameCollisionPanics(t *testing.T) {
 		t.Fatalf("rejected names were registered: %d -> %d", before, len(moduleDefs))
 	}
 	c := Default()
-	if got := c.Get("port"); len(got) != 1 || got[0][1] != "6379" {
+	if got := c.Get("port"); len(got) != 1 || got[0][1] != "7390" {
 		t.Fatalf("port = %q after the attempts", got)
 	}
 }

@@ -8,7 +8,7 @@ import time
 
 import redis
 
-host, _, port = os.environ.get("DISTCACHE_ADDR", "localhost:6379").partition(":")
+host, _, port = os.environ.get("DISTCACHE_ADDR", "localhost:7390").partition(":")
 r = redis.Redis(host=host, port=int(port), decode_responses=True)
 
 

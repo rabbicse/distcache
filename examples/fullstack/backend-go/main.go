@@ -4,7 +4,7 @@
 //
 // Environment:
 //
-//	DISTCACHE_ADDR      host:port of DistCache (default localhost:6379)
+//	DISTCACHE_ADDR      host:port of DistCache (default localhost:7390)
 //	DISTCACHE_PASSWORD  optional AUTH password
 //	PORT                HTTP port (default 8081)
 //	STATIC_DIR          built React app to serve (default ../frontend-react/dist, if present)
@@ -32,7 +32,7 @@ func env(name, def string) string {
 
 func main() {
 	rdb := redis.NewClient(&redis.Options{
-		Addr:     env("DISTCACHE_ADDR", "localhost:6379"),
+		Addr:     env("DISTCACHE_ADDR", "localhost:7390"),
 		Password: os.Getenv("DISTCACHE_PASSWORD"),
 	})
 	defer rdb.Close()

@@ -27,7 +27,7 @@
       "id": "svc",
       "type": "cloud",
       "label": "Service distcache",
-      "sublabel": "ClusterIP :6379",
+      "sublabel": "ClusterIP :7390",
       "sources": [
         {
           "path": "deploy/kubernetes/base/service.yaml",

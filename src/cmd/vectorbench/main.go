@@ -200,7 +200,7 @@ func run(addr string, queries [][]byte, count, clients int, d time.Duration) (fl
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:6379", "server address")
+	addr := flag.String("addr", "127.0.0.1:7390", "server address")
 	n := flag.Int("n", 100000, "vectors to load")
 	dim := flag.Int("dim", 384, "dimensions")
 	count := flag.Int("count", 10, "neighbours per search")

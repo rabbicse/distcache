@@ -26,7 +26,7 @@ private fun <T> expect(got: T, want: T) {
 
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 fun main() = runBlocking {
-    val addr = System.getenv("DISTCACHE_ADDR")?.takeIf { it.isNotEmpty() } ?: "localhost:6379"
+    val addr = System.getenv("DISTCACHE_ADDR")?.takeIf { it.isNotEmpty() } ?: "localhost:7390"
     val client = RedisClient.create("redis://$addr")
     val conn = client.connect()
     val redis: RedisCoroutinesCommands<String, String> = conn.coroutines()

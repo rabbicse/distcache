@@ -3,12 +3,12 @@
 require "redis"
 
 ADDR = ENV.fetch("DISTCACHE_ADDR", "")
-ADDR = "localhost:6379" if ADDR.empty?
+ADDR = "localhost:7390" if ADDR.empty?
 host, port = ADDR.split(":", 2)
 
 KEYS = %w[ex:rb:str ex:rb:hash ex:rb:list ex:rb:set ex:rb:zset ex:rb:counter].freeze
 
-redis = Redis.new(host: host, port: Integer(port || 6379))
+redis = Redis.new(host: host, port: Integer(port || 7390))
 
 def expect(got, want)
   raise "got #{got.inspect}, want #{want.inspect}" unless got == want
@@ -77,7 +77,7 @@ step("pubsub", redis) do
   # and thread. The queue hands the message back to the main thread.
   got = Queue.new
   ready = Queue.new
-  sub_client = Redis.new(host: host, port: Integer(port || 6379))
+  sub_client = Redis.new(host: host, port: Integer(port || 7390))
   thread = Thread.new do
     sub_client.subscribe("ex:rb:news") do |on|
       on.subscribe { |_channel, _count| ready << true }

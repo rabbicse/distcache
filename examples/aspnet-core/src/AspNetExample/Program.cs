@@ -6,7 +6,7 @@ using StackExchange.Redis;
 
 // DISTCACHE_ADDR=host:port, same variable as the other examples.
 var builder = WebApplication.CreateBuilder(args);
-var addr = builder.Configuration["DISTCACHE_ADDR"] ?? "localhost:6379";
+var addr = builder.Configuration["DISTCACHE_ADDR"] ?? "localhost:7390";
 
 // One multiplexer shared by everything below.
 var mux = await ConnectionMultiplexer.ConnectAsync(addr);

@@ -13,7 +13,7 @@ Prerequisites: Go 1.27.3 and macOS or Linux. A Redis client is optional (see ste
 git clone https://github.com/rabbicse/distcache && cd distcache
 make build                       # writes bin/distcache-server and bin/distcache-bench
 mkdir -p /tmp/dc1
-./bin/distcache-server --port 6379 --dir /tmp/dc1
+./bin/distcache-server --port 7390 --dir /tmp/dc1
 ```
 
 Leave this terminal running. Open a second terminal for the rest of the guide.
@@ -24,10 +24,10 @@ DistCache uses the Redis protocol (RESP), so any Redis client works. Pick one:
 
 | Option | Command |
 |---|---|
-| `redis-cli` from Homebrew | `brew install redis`, then run `redis-cli -p 6379` |
-| `redis-cli` from Docker (Linux) | `docker run --rm -it --network host redis:8.4 redis-cli -p 6379` |
-| `redis-cli` from Docker Desktop (macOS, Windows) | `docker run --rm -it redis:8.4 redis-cli -h host.docker.internal -p 6379 -a yourpassword`. Here the container is not a local client, so start the server with `--requirepass yourpassword`. |
-| No install at all | `nc 127.0.0.1 6379`, then type commands such as `PING` and press Enter |
+| `redis-cli` from Homebrew | `brew install redis`, then run `redis-cli -p 7390` |
+| `redis-cli` from Docker (Linux) | `docker run --rm -it --network host redis:8.4 redis-cli -p 7390` |
+| `redis-cli` from Docker Desktop (macOS, Windows) | `docker run --rm -it redis:8.4 redis-cli -h host.docker.internal -p 7390 -a yourpassword`. Here the container is not a local client, so start the server with `--requirepass yourpassword`. |
+| No install at all | `nc 127.0.0.1 7390`, then type commands such as `PING` and press Enter |
 
 The examples below are written for `redis-cli`. With `nc` you see raw RESP replies
 instead: `+OK` for a status, `$1` followed by `v` for a bulk string, and `:1` for an integer.
@@ -155,7 +155,7 @@ Stop the server with Ctrl-C and start it again with the same command. Then
 ## 9. Persistence: AOF and crash recovery
 
 ```sh
-./bin/distcache-server --port 6379 --dir /tmp/dc1 --appendonly yes --appendfsync always
+./bin/distcache-server --port 7390 --dir /tmp/dc1 --appendonly yes --appendfsync always
 ```
 
 ```text
@@ -175,18 +175,18 @@ mkdir -p /tmp/dc2
 ```
 
 ```text
-redis-cli -p 6380 REPLICAOF 127.0.0.1 6379   → OK
-redis-cli -p 6379 SET r 42                   → OK
+redis-cli -p 6380 REPLICAOF 127.0.0.1 7390   → OK
+redis-cli -p 7390 SET r 42                   → OK
 redis-cli -p 6380 GET r                      → "42"
 redis-cli -p 6380 SET r 1                    → (error) READONLY ...
-redis-cli -p 6379 INFO replication           → connected_slaves:1
+redis-cli -p 7390 INFO replication           → connected_slaves:1
 ```
 
 ## 11. Load test
 
 ```sh
-./bin/distcache-bench -p 6379 -n 200000 -c 50 -t set,get           # one request at a time
-./bin/distcache-bench -p 6379 -n 1000000 -c 50 -P 16 -t set,get    # pipelined
+./bin/distcache-bench -p 7390 -n 200000 -c 50 -t set,get           # one request at a time
+./bin/distcache-bench -p 7390 -n 1000000 -c 50 -P 16 -t set,get    # pipelined
 ```
 
 Each test prints requests per second and the p50/p95/p99 latency.

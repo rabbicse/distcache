@@ -1,7 +1,7 @@
 package main
 
 // These tests run against a real server. Set DISTCACHE_ADDR=host:port; when it
-// is unset they try localhost:6379 and skip if nothing answers there.
+// is unset they try localhost:7390 and skip if nothing answers there.
 
 import (
 	"context"
@@ -22,7 +22,7 @@ func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	addr, set := os.LookupEnv("DISTCACHE_ADDR")
 	if !set {
-		addr = "localhost:6379"
+		addr = "localhost:7390"
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("DISTCACHE_PASSWORD")})
 	ctx := context.Background()

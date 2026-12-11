@@ -1,14 +1,14 @@
 # DistCache container image.
 #
 #   docker build -f deploy/docker/Dockerfile -t distcache:dev .       (make docker)
-#   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data distcache:dev
+#   docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
 #   docker logs <container>        # shows the generated password
 #
 # To choose the password, mount it as a secret file with mode 0444 (the
 # image runs as uid 65532, so the file must be readable by others; keep it in
 # a private directory):
 #
-#   docker run --rm -p 127.0.0.1:6379:6379 -v distcache-data:/data \
+#   docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data \
 #     -v "$PWD/pw:/run/secrets/distcache_password:ro" distcache:dev
 #
 # The build stage runs on the build machine's own architecture and
@@ -44,7 +44,7 @@ COPY --from=build /out/distcache-cli /distcache-cli
 # The data directory belongs to the unprivileged user (uid 65532, "nonroot").
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
-EXPOSE 6379 7380
+EXPOSE 7390 7380
 VOLUME /data
 ENTRYPOINT ["/distcache-server"]
 # Protected mode is off because every container client is remote; without a

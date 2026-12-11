@@ -17,14 +17,14 @@ A minimal API on .NET 10 that uses DistCache through StackExchange.Redis and the
 ## Run
 
 ```sh
-export DISTCACHE_ADDR=localhost:6379   # default
+export DISTCACHE_ADDR=localhost:7390   # default
 dotnet run --project src/AspNetExample
 ```
 
 ## Test
 
 ```sh
-DISTCACHE_ADDR=localhost:6379 dotnet test
+DISTCACHE_ADDR=localhost:7390 dotnet test
 ```
 
 The xUnit v3 tests use `WebApplicationFactory<Program>` against the live server and check each feature: a cache miss then hit with a TTL on the key, an output-cached body that stays the same until its tag is evicted, the fourth request in a window getting 429, a lock that is exclusive until released with the right token, and a payload protected by one app instance and unprotected by a second independent instance (proving the key ring is shared through DistCache). If the server is unreachable the tests fail; they are never skipped. They delete the `ex:aspnet:*` keys they create. Expected output ends with `Test run summary: Passed! total: 6`.
@@ -32,7 +32,7 @@ The xUnit v3 tests use `WebApplicationFactory<Program>` against the live server 
 No .NET 10 SDK on the host? Run it in a container (a server reached from Docker is not loopback, so start it with `--protected-mode no`):
 
 ```sh
-docker run --rm -v "$PWD":/w -w /w -e DISTCACHE_ADDR=host.docker.internal:6379 mcr.microsoft.com/dotnet/sdk:10.0 dotnet test
+docker run --rm -v "$PWD":/w -w /w -e DISTCACHE_ADDR=host.docker.internal:7390 mcr.microsoft.com/dotnet/sdk:10.0 dotnet test
 ```
 
 ## Known gaps

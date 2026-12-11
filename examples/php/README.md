@@ -9,14 +9,14 @@ Keys use the `ex:php:` prefix and are deleted at the end.
 
 ## Prerequisites
 
-A running DistCache server (default `localhost:6379`). Set `DISTCACHE_ADDR=host:port` to use another.
+A running DistCache server (default `localhost:7390`). Set `DISTCACHE_ADDR=host:port` to use another.
 
 ## Run with Docker (no local PHP)
 
 ```sh
 cd examples/php
 docker run --rm -v "$PWD":/app -w /app composer:2 install
-docker run --rm -v "$PWD":/app -w /app -e DISTCACHE_ADDR=host.docker.internal:6379 \
+docker run --rm -v "$PWD":/app -w /app -e DISTCACHE_ADDR=host.docker.internal:7390 \
   php:8.4-cli php main.php
 ```
 

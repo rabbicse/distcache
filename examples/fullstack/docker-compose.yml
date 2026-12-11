@@ -7,7 +7,7 @@
 #
 # Both apps use the same keys, so a score or chat line sent from one shows up
 # live in the other. Ports are published on 127.0.0.1 only. DistCache is on
-# localhost:6379 for distcache-cli or redis-cli (REDISCLI_AUTH=$DISTCACHE_PASSWORD);
+# localhost:7390 for distcache-cli or redis-cli (REDISCLI_AUTH=$DISTCACHE_PASSWORD);
 # set DISTCACHE_PORT to publish it on another host port.
 #
 # Hardening follows deploy/docker/docker-compose.yml: every container runs as
@@ -41,7 +41,7 @@ services:
       # Read by distcache-cli in the healthcheck, so the password stays off its command line.
       REDISCLI_AUTH: ${DISTCACHE_PASSWORD}
     ports:
-      - "127.0.0.1:${DISTCACHE_PORT:-6379}:6379"
+      - "127.0.0.1:${DISTCACHE_PORT:-7390}:7390"
     volumes:
       - distcache-data:/data # the only writable path
     healthcheck:
@@ -56,7 +56,7 @@ services:
       context: .
       dockerfile: backend-go/Dockerfile
     environment:
-      DISTCACHE_ADDR: distcache:6379
+      DISTCACHE_ADDR: distcache:7390
       DISTCACHE_PASSWORD: ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
     ports:
       - "127.0.0.1:8081:8081"
@@ -71,7 +71,7 @@ services:
       context: .
       dockerfile: go-htmx/Dockerfile
     environment:
-      DISTCACHE_ADDR: distcache:6379
+      DISTCACHE_ADDR: distcache:7390
       DISTCACHE_PASSWORD: ${DISTCACHE_PASSWORD:?set DISTCACHE_PASSWORD to a long random string}
     ports:
       - "127.0.0.1:8082:8082"

@@ -139,7 +139,7 @@ func (c *CLI) historyPath() string {
 	return filepath.Join(home, historyFileName)
 }
 
-// prompt builds redis-cli's prompt: "127.0.0.1:6379> ", with "[db]" when
+// prompt builds redis-cli's prompt: "127.0.0.1:7390> ", with "[db]" when
 // the database is not 0, "(TX)" inside MULTI, and "not connected> ".
 func (c *CLI) prompt() string {
 	if !c.conn.Connected() {

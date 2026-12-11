@@ -28,7 +28,7 @@ docker exec distcache /distcache-cli INFO server    # one command
 ## 2. Connect
 
 ```sh
-distcache-cli                                  # 127.0.0.1:6379
+distcache-cli                                  # 127.0.0.1:7390
 distcache-cli -h cache.internal -p 6380 -n 2   # host, port, database
 distcache-cli -s /run/distcache.sock           # Unix socket
 distcache-cli -u redis://alice:secret@cache.internal:6380/2   # distcache:// works too

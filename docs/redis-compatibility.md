@@ -18,6 +18,14 @@ by one, and running the comparison tests.
 | Replication with Redis | Not possible in either direction. DistCache replicates only with DistCache. |
 | Cluster, Sentinel, TLS on the Redis port | Not implemented. |
 
+## Default port
+
+DistCache listens on port **7390** by default, not Redis's 6379, so that both
+can run on one host. Clients that rely on their library's default port must
+name 7390 (for example `redis-cli -p 7390`). To keep the old port, start the
+server with `--port 6379` or put `port 6379` in the config file. The web
+console stays on 7380.
+
 ## Features
 
 | Feature | Redis 8.4 | DistCache | Notes |

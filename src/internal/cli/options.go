@@ -135,7 +135,7 @@ var unsupported = map[string]string{
 func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool) (*Options, error) {
 	o := &Options{
 		Host:           "127.0.0.1",
-		Port:           6379,
+		Port:           7390,
 		Network:        "tcp",
 		Protocol:       2,
 		BulkDelimiter:  "\n",

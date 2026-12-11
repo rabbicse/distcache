@@ -85,7 +85,7 @@
       "id": "apps-dc",
       "from": "apps",
       "to": "dc",
-      "label": "RESP2/RESP3 over TCP :6379",
+      "label": "RESP2/RESP3 over TCP :7390",
       "variant": "emphasis"
     },
     {

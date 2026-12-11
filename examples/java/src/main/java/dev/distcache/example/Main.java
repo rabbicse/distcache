@@ -21,7 +21,7 @@ public final class Main {
   }
 
   public static void main(String[] args) throws Exception {
-    String[] addr = System.getenv().getOrDefault("DISTCACHE_ADDR", "localhost:6379").split(":");
+    String[] addr = System.getenv().getOrDefault("DISTCACHE_ADDR", "localhost:7390").split(":");
     String host = addr[0];
     int port = Integer.parseInt(addr[1]);
     try (Jedis r = new Jedis(host, port)) {

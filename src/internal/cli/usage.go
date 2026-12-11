@@ -10,7 +10,7 @@ import (
 // usageText lists the supported options, grouped like redis-cli's help.
 const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
   -h <hostname>      Server hostname (default: 127.0.0.1).
-  -p <port>          Server port (default: 6379).
+  -p <port>          Server port (default: 7390).
   -s <socket>        Server Unix socket (overrides hostname and port).
   -t <timeout>       Connection timeout in seconds, decimals allowed
                      (default: 0, no limit).
@@ -87,7 +87,7 @@ the other TLS options, --rdb, --functions-rdb, --replica, --ldb,
 --lru-test and --hotkeys.
 
 Examples:
-  distcache-cli -u redis://default:PASSWORD@localhost:6379/0
+  distcache-cli -u redis://default:PASSWORD@localhost:7390/0
   cat /etc/passwd | distcache-cli -x set mypasswd
   distcache-cli -r 100 lpush mylist x
   distcache-cli -r 100 -i 1 info | grep used_memory_human:

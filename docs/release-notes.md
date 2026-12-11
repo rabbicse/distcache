@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Default port
+
+- The default port is now 7390 instead of 6379, so DistCache no longer
+  collides with Redis. To keep the old port, start the server with
+  `--port 6379` (or `port 6379` in the config file). `distcache-cli`,
+  `distcache-bench`, the container image, the Compose and Kubernetes files
+  and the examples use 7390. The web console is still on 7380.
+
 ### Replication
 
 - All replicas now read one shared replication stream instead of each having

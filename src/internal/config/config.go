@@ -303,19 +303,23 @@ func NotifyFlagsString(f int64) string {
 	return b.String()
 }
 
-// DefaultWebPort is the default web console port, kept apart from the Redis
-// port 6379.
+// DefaultPort is the default port for Redis protocol clients. It is not
+// Redis's 6379, so that both servers can run on one host.
+const DefaultPort = 7390
+
+// DefaultWebPort is the default web console port, kept apart from DefaultPort.
 const DefaultWebPort = 7380
 
 // ErrWebPortConflict is returned by Validate when an explicit web-port equals
 // port.
 var ErrWebPortConflict = errors.New("web-port and port must differ")
 
-// Default returns a configuration with Redis-equivalent defaults.
+// Default returns a configuration with Redis-equivalent defaults, except for
+// the port (DefaultPort).
 func Default() *Config {
 	c := &Config{
 		Bind:              []string{"0.0.0.0"},
-		Port:              6379,
+		Port:              DefaultPort,
 		Dir:               ".",
 		DBFilename:        "dump.dcs",
 		enableProtected:   "no",

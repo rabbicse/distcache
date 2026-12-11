@@ -24,7 +24,7 @@ func mustParse(t *testing.T, tty bool, args ...string) *Options {
 
 func TestParseDefaults(t *testing.T) {
 	o := mustParse(t, true)
-	if o.Host != "127.0.0.1" || o.Port != 6379 || o.DB != 0 || o.Protocol != 2 || o.Repeat != 1 {
+	if o.Host != "127.0.0.1" || o.Port != 7390 || o.DB != 0 || o.Protocol != 2 || o.Repeat != 1 {
 		t.Errorf("defaults: %+v", o)
 	}
 	if o.Output != OutputStandard {
@@ -166,7 +166,7 @@ func TestParseURI(t *testing.T) {
 		t.Errorf("uri: %+v", o)
 	}
 	o = mustParse(t, false, "-u", "distcache://:secret@127.0.0.1")
-	if o.Port != 6379 || o.Password != "secret" || o.User != "" {
+	if o.Port != 7390 || o.Password != "secret" || o.User != "" {
 		t.Errorf("distcache uri: %+v", o)
 	}
 	o = mustParse(t, false, "-u", "redis://localhost:6380")

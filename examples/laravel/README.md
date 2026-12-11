@@ -12,7 +12,7 @@ on DistCache. There is no database: everything stateful goes through the Redis p
 | Pub/sub and broadcasting | `BROADCAST_CONNECTION=redis` | `Redis::publish` and `broadcast(new Ping)` reach a second subscribed connection |
 
 The client is predis (pure PHP), so no PHP extension is needed. `DISTCACHE_ADDR=host:port` (default
-`localhost:6379`) is mapped to every Redis connection in `config/database.php`. All keys start with
+`localhost:7390`) is mapped to every Redis connection in `config/database.php`. All keys start with
 `ex:laravel:` and the tests delete them.
 
 ## Run
@@ -30,7 +30,7 @@ Without PHP on the host, use Docker (on macOS the server is reached as `host.doc
 
 ```sh
 docker run --rm -v $PWD:/app -w /app composer:2 composer install
-docker run --rm -v $PWD:/app -w /app -e DISTCACHE_ADDR=host.docker.internal:6379 php:8.4-cli php artisan test
+docker run --rm -v $PWD:/app -w /app -e DISTCACHE_ADDR=host.docker.internal:7390 php:8.4-cli php artisan test
 ```
 
 A server on the host is only reachable from a container if it accepts non-loopback clients, so start it
