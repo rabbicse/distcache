@@ -588,7 +588,16 @@ func TestClusterProcessFailover(t *testing.T) {
 	if role := infoField(t, nodes[0].p.rc, "replication", "role"); role != "slave" {
 		t.Fatalf("restarted primary's role: %s", role)
 	}
-	reps, err := promoted.p.rc.ClusterSlaves(ctx, promoted.id).Result()
+	// The restarted node knows its role at once; the new primary learns of
+	// its replica from gossip a moment later, so wait for that.
+	var reps []string
+	var err error
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		reps, err = promoted.p.rc.ClusterSlaves(ctx, promoted.id).Result()
+		if err == nil && len(reps) == 1 && strings.HasPrefix(reps[0], victim.id+" ") || time.Now().After(deadline) {
+			break
+		}
+	}
 	if err != nil || len(reps) != 1 || !strings.HasPrefix(reps[0], victim.id+" ") {
 		t.Fatalf("CLUSTER REPLICAS of the new primary: %v %v", reps, err)
 	}
