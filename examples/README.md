@@ -26,6 +26,14 @@ Each prints `OK <step>` per check and exits non-zero on the first failure.
 | PHP 8.4 | Predis 3.8 | see [php/README.md](php/README.md) |
 | Rust | redis-rs 1.8 (tokio) | see [rust/README.md](rust/README.md) |
 
+## HTTP gateway examples
+
+Browsers and mobile apps cannot open a RESP connection; they use
+[distcache-gateway](../docs/guides/09-gateway.md) over HTTPS instead. See
+[gateway/README.md](gateway/README.md): a browser page (`fetch` and
+`EventSource`), an iOS Swift package (`URLSession`) and an Android app
+(OkHttp with Cronet for HTTP/3).
+
 ## Framework examples
 
 Small apps that use DistCache the way a normal Redis app would (cache, sessions, queues, rate limits, pub/sub).

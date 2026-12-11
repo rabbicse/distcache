@@ -1,0 +1,149 @@
+<!doctype html>
+<!--
+  distcache-gateway from a browser: fetch for the key API, EventSource for
+  live messages. One static file, no build step. See README.md.
+
+  The token stays in memory only (not localStorage): reload the page and
+  paste it again. A real app gets a per-user token from its own backend.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DistCache gateway: browser example</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+  fieldset { border: 1px solid #8884; border-radius: .5rem; margin: 0 0 1rem; padding: .75rem 1rem 1rem; }
+  legend { font-weight: 600; padding: 0 .35rem; }
+  label { display: block; margin: .4rem 0 .15rem; font-size: .9rem; }
+  input { width: 100%; box-sizing: border-box; padding: .4rem .5rem; font: inherit; }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+  button { font: inherit; padding: .35rem .8rem; cursor: pointer; }
+  pre { background: #8881; border-radius: .4rem; padding: .6rem .75rem; min-height: 3rem; max-height: 16rem; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>DistCache gateway from a browser</h1>
+
+<fieldset>
+  <legend>Connection</legend>
+  <label for="base">Gateway URL</label>
+  <input id="base" value="https://localhost:8443" autocomplete="off">
+  <label for="token">Bearer token</label>
+  <input id="token" type="password" autocomplete="off" placeholder="dcg_...">
+  <div class="row"><button id="health">Check /healthz</button></div>
+</fieldset>
+
+<fieldset>
+  <legend>Keys</legend>
+  <label for="key">Key (inside your token's prefix)</label>
+  <input id="key" value="greeting">
+  <label for="value">Value</label>
+  <input id="value" value="hello from the browser">
+  <label for="ttl">TTL in seconds (empty: no expiry)</label>
+  <input id="ttl" inputmode="numeric" value="300">
+  <div class="row">
+    <button id="put">PUT</button>
+    <button id="get">GET</button>
+    <button id="incr">INCR</button>
+    <button id="del">DELETE</button>
+  </div>
+</fieldset>
+
+<fieldset>
+  <legend>Live messages</legend>
+  <label for="channel">Channel (inside your token's channel prefix)</label>
+  <input id="channel" value="room">
+  <label for="message">Message</label>
+  <input id="message" value="hi everyone">
+  <div class="row">
+    <button id="sub">Subscribe</button>
+    <button id="unsub">Unsubscribe</button>
+    <button id="pub">Publish</button>
+  </div>
+</fieldset>
+
+<h2>Output</h2>
+<pre id="out" aria-live="polite"></pre>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const out = $("out");
+
+// Untrusted text goes in with textContent only, never innerHTML.
+function log(...parts) {
+  const line = parts.map((p) => (typeof p === "string" ? p : JSON.stringify(p))).join(" ");
+  out.textContent = `${new Date().toLocaleTimeString()}  ${line}\n` + out.textContent;
+}
+
+const base = () => $("base").value.replace(/\/+$/, "");
+const enc = encodeURIComponent;
+
+// api sends one request with the bearer token and returns {status, body}.
+// The gateway answers JSON, errors as {"error":{"code","message"}}.
+async function api(method, path, { body, json } = {}) {
+  const headers = { Authorization: `Bearer ${$("token").value.trim()}` };
+  if (json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(json);
+  }
+  const res = await fetch(base() + path, { method, headers, body });
+  let data = null;
+  try { data = await res.json(); } catch { /* empty or not JSON */ }
+  if (res.status === 429) log("rate limited; retry after", res.headers.get("Retry-After"), "s");
+  return { status: res.status, body: data };
+}
+
+async function run(label, fn) {
+  try { const r = await fn(); log(label, r.status, r.body); }
+  catch (e) { log(label, "failed:", String(e), "(certificate not trusted, CORS origin not allowed, or gateway down?)"); }
+}
+
+$("health").onclick = () => run("healthz", async () => {
+  const res = await fetch(base() + "/healthz");
+  return { status: res.status, body: await res.json() };
+});
+
+$("put").onclick = () => run("PUT", () => {
+  const ttl = $("ttl").value.trim();
+  return api("PUT", `/v1/kv/${enc($("key").value)}` + (ttl ? `?ttl=${enc(ttl)}` : ""), { json: { value: $("value").value } });
+});
+$("get").onclick = () => run("GET", () => api("GET", `/v1/kv/${enc($("key").value)}`));
+$("incr").onclick = () => run("INCR", () => api("POST", `/v1/kv/${enc($("key").value)}/incr?by=1`));
+$("del").onclick = () => run("DELETE", () => api("DELETE", `/v1/kv/${enc($("key").value)}`));
+$("pub").onclick = () => run("PUBLISH", () =>
+  api("POST", `/v1/publish/${enc($("channel").value)}`, { json: { message: $("message").value } }));
+
+// EventSource cannot send an Authorization header, so the page trades its
+// token for a short-lived, single-use ticket and puts that in the URL. When
+// the stream breaks, a used ticket cannot reconnect: get a new one.
+let source = null;
+let wanted = false;
+
+async function subscribe() {
+  wanted = true;
+  if (source) source.close();
+  const channel = $("channel").value;
+  const t = await api("POST", "/v1/tickets", { json: { channel } });
+  if (t.status !== 200) { log("ticket refused", t.status, t.body); return; }
+  source = new EventSource(`${base()}/v1/subscribe/${enc(channel)}?ticket=${enc(t.body.ticket)}`);
+  source.addEventListener("subscribed", (e) => log("subscribed", JSON.parse(e.data)));
+  source.addEventListener("message", (e) => {
+    const m = JSON.parse(e.data);
+    log(`[${m.channel}]`, m.encoding === "utf8" ? m.data : `(base64) ${m.data}`);
+  });
+  source.addEventListener("error", (e) => {
+    if (e.data) log("stream error", JSON.parse(e.data));
+    source.close();
+    source = null;
+    if (wanted) { log("stream closed; resubscribing in 3 s"); setTimeout(() => wanted && subscribe().catch((err) => log("resubscribe failed:", String(err))), 3000); }
+  });
+}
+
+$("sub").onclick = () => subscribe().catch((e) => log("subscribe failed:", String(e)));
+$("unsub").onclick = () => { wanted = false; if (source) { source.close(); source = null; } log("unsubscribed"); };
+</script>
+</body>
+</html>
