@@ -435,6 +435,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.slowlog.maybeAdd(s, c, redactArgs(cmd, args), dur)
 		}
 		if !locked {
+			if cmd.transientArgs {
+				c.argsDone = true
+			}
 			// Cleared so an idle client does not keep its last command's
 			// arguments alive.
 			*ctx = Ctx{}

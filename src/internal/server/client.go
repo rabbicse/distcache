@@ -174,6 +174,10 @@ type Client struct {
 	// luaDebug is the client's SCRIPT DEBUG mode (ldbOff, ldbYes, ldbSync);
 	// only the client's own goroutine touches it.
 	luaDebug uint8
+	// argsDone is set when the command just run is done with its argument
+	// memory (Command.transientArgs); serveClient then hands it back to the
+	// reader.
+	argsDone bool
 }
 
 func (s *Server) newClient(conn net.Conn) *Client {
@@ -374,6 +378,10 @@ func (s *Server) serveClient(c *Client) {
 		s.endCommand()
 		if tracked {
 			s.trackAfterCommand(c, args[0])
+		}
+		if c.argsDone {
+			c.argsDone = false
+			c.reader.Recycle(args) // nothing below uses args
 		}
 		// A sentinel compare: no call while the writer has no error.
 		if err := c.writer.Err(); err != nil && err == resp.ErrOutputLimit {

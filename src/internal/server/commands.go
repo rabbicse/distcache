@@ -322,6 +322,9 @@ func (s *Server) registerCommands() {
 	s.commands["script"].Subs = []string{"load", "exists", "flush", "kill", "debug", "help"}
 	s.commands["function"].Subs = []string{"load", "list", "delete", "flush", "dump", "restore", "stats", "kill", "help"}
 	s.commands["acl"].Subs = []string{"cat", "deluser", "dryrun", "genpass", "getuser", "help", "list", "load", "log", "save", "setuser", "users", "whoami"}
+	for _, name := range transientArgCommands {
+		s.commands[name].transientArgs = true
+	}
 	for _, name := range batchableCommands {
 		s.commands[name].batch = true
 	}
@@ -593,3 +596,12 @@ func (s *Server) sortedCommandNames() []string {
 	sort.Strings(names)
 	return names
 }
+
+// transientArgCommands may have their argument memory reused (see
+// resp.Reader.Recycle). A command belongs here only if nothing keeps its
+// argument slice or any argument's bytes after it ran: they are reads that
+// cannot block, whose handlers copy the keys into strings and reply with
+// stored data or numbers. Everything that sees every command copies what it
+// keeps (SLOWLOG, MONITOR, client-side caching), and a command queued by
+// MULTI never gets as far as call.
+var transientArgCommands = []string{"get", "strlen", "exists", "type", "ttl", "pttl"}

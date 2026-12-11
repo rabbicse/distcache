@@ -59,6 +59,13 @@ type Reader struct {
 	// Unauthenticated applies Redis's limits for clients that still have to
 	// AUTH: at most unauthMultiBulk arguments of unauthBulkLen bytes each.
 	Unauthenticated bool
+	// lastData is the allocation holding every argument of the request last
+	// parsed from the buffer, nil if they do not share one.
+	lastData []byte
+	// spareArgs and spareData are memory handed back through Recycle, for a
+	// later request.
+	spareArgs [][]byte
+	spareData []byte
 }
 
 // Limits Redis applies before a client authenticates, so an anonymous peer
@@ -123,8 +130,9 @@ func (r *Reader) readLine() ([]byte, error) {
 // return a nil slice and nil error and should simply be skipped.
 //
 // Every returned argument has len == cap and owns its bytes, so callers may
-// keep or append to it. Small arguments of one request share allocations of
-// at most argChunkMax bytes (see readBuffered); larger ones get their own.
+// keep or append to it, unless they give the request back with Recycle. Small
+// arguments of one request share allocations of at most argChunkMax bytes (see
+// readBuffered); larger ones get their own.
 func (r *Reader) ReadCommand() ([][]byte, error) {
 	if r.br.Buffered() == 0 {
 		if r.growing != nil && r.growing.full {
@@ -145,6 +153,25 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 		r.grow()
 	}
 	return r.readCommand(args[:0])
+}
+
+// maxRecycledArgs is the largest argument slice Recycle keeps, so that one
+// request with many arguments does not stay allocated.
+const maxRecycledArgs = 16
+
+// Recycle hands back the memory of args, a request this Reader returned, so
+// that a later request can be read into it without allocating. The caller must
+// hold no reference to the slice or to any argument's bytes: both will be
+// overwritten. Bytes are reused only for the request read last.
+func (r *Reader) Recycle(args [][]byte) {
+	if len(args) == 0 || cap(args) > maxRecycledArgs {
+		return
+	}
+	if len(args[0]) > 0 && len(r.lastData) > 0 && &args[0][0] == &r.lastData[0] {
+		r.spareData, r.lastData = r.lastData, nil
+	}
+	clear(args) // do not keep large arguments alive
+	r.spareArgs = args[:0]
 }
 
 // argChunkMax caps the bytes the arguments of one request share in a single
@@ -174,7 +201,12 @@ func (r *Reader) readBuffered() (args [][]byte, ok bool) {
 	if !ok || n <= 0 || n > r.MaxMultiBulk || (r.Unauthenticated && n > unauthMultiBulk) || n > int64(len(buf)-pos)/6 {
 		return nil, false
 	}
-	return r.finishBuffered(buf, make([][]byte, 0, min(n, maxElemPrealloc)), pos, n)
+	if n <= int64(cap(r.spareArgs)) {
+		args, r.spareArgs = r.spareArgs, nil
+	} else {
+		args = make([][]byte, 0, min(n, maxElemPrealloc))
+	}
+	return r.finishBuffered(buf, args, pos, n)
 }
 
 // finishBuffered parses the last n arguments of a request from buf, the
@@ -198,7 +230,7 @@ func (r *Reader) finishBuffered(buf []byte, args [][]byte, pos int, n int64) ([]
 		args = append(args, buf[p:end:end])
 		pos = end + 2
 	}
-	shareArgs(args)
+	r.shareArgs(args)
 	_, _ = r.br.Discard(pos) // pos <= Buffered, so this cannot fail
 	r.consumed += int64(pos)
 	return args, true
@@ -207,8 +239,10 @@ func (r *Reader) finishBuffered(buf []byte, args [][]byte, pos int, n int64) ([]
 // shareArgs replaces each argument, which aliases the read buffer, with a
 // copy. Runs of consecutive arguments that fit in argChunkMax bytes together
 // share one exactly sized allocation; each copy is capped at its length so an
-// append cannot run into its neighbour.
-func shareArgs(args [][]byte) {
+// append cannot run into its neighbour. When one allocation holds them all it
+// is remembered for Recycle, and a recycled one is used if it is big enough.
+func (r *Reader) shareArgs(args [][]byte) {
+	r.lastData = nil
 	for i := 0; i < len(args); {
 		if len(args[i]) > argChunkMax {
 			args[i] = append(make([]byte, 0, len(args[i])), args[i]...)
@@ -220,7 +254,17 @@ func shareArgs(args [][]byte) {
 			size += len(args[j])
 			j++
 		}
-		chunk := make([]byte, size)
+		var chunk []byte
+		if i == 0 && j == len(args) {
+			if size <= cap(r.spareData) {
+				chunk, r.spareData = r.spareData[:size], nil
+			} else {
+				chunk = make([]byte, size)
+			}
+			r.lastData = chunk
+		} else {
+			chunk = make([]byte, size)
+		}
 		for ; i < j; i++ {
 			n := copy(chunk, args[i])
 			args[i] = chunk[:n:n]
