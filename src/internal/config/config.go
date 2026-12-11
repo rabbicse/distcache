@@ -211,6 +211,13 @@ type param struct {
 	// protected params can be set at startup but CONFIG SET refuses them
 	// unless enable-protected-configs allows the connection.
 	protected bool
+	// kind, min, max and options describe the value for tools (see Info);
+	// they do not take part in validation, which set does.
+	kind     ParamKind
+	min, max int64
+	options  []string
+	// ignored marks a parameter accepted only for redis.conf compatibility.
+	ignored bool
 }
 
 // Keyspace notification flag bits.
@@ -383,6 +390,7 @@ func Default() *Config {
 	c.registerParams()
 	c.registerModuleParams()
 	c.registerACLParams()
+	c.describeParams()
 	return c
 }
 
@@ -439,6 +447,8 @@ func (c *Config) intParam(name string, a *atomic.Int64, min, max int64) {
 			a.Store(n)
 			return nil
 		})
+	p := c.params[name]
+	p.kind, p.min, p.max = KindInt, min, max
 }
 
 func (c *Config) memParam(name string, a *atomic.Int64) {
@@ -451,6 +461,7 @@ func (c *Config) memParam(name string, a *atomic.Int64) {
 			a.Store(n)
 			return nil
 		})
+	c.params[name].kind = KindMemory
 }
 
 func (c *Config) boolParam(name string, a *atomic.Bool) {
@@ -463,6 +474,7 @@ func (c *Config) boolParam(name string, a *atomic.Bool) {
 			a.Store(b)
 			return nil
 		})
+	c.params[name].kind = KindBool
 }
 
 func (c *Config) strParam(name string, mutable bool, p *string) {

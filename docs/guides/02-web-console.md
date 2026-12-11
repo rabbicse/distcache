@@ -198,7 +198,7 @@ generated certificate, saved in `/data`. See the
 ## 6. A tour of the pages
 
 The top bar links Dashboard, Playground, Keys, Keyspace, Explore, Console,
-Pub/Sub and Server, and Help, which opens the
+Pub/Sub, Server and Settings, and Help, which opens the
 [getting-started guide](../getting-started/README.md) on GitHub in a new tab.
 A Logout button is shown when a password is set; without one there is no
 login to end.
@@ -578,6 +578,65 @@ out of these. In `SLOWLOG GET` and `MONITOR`, the arguments of `AUTH` and of
 `CONFIG SET requirepass` and `CONFIG SET masterauth`. `CONFIG` commands do not
 appear in `MONITOR` at all. This holds for every client, not only the console.
 
+### Settings (`/settings`)
+
+![Settings page: cards of settings with their live values and controls](../assets/screenshots/settings.png)
+
+The settings an operator changes most, one card per topic, so you can change
+the running server without remembering names. Server › Config still lists
+every setting; this page is the short, guided version of it.
+
+| Card | Settings |
+|---|---|
+| Memory and eviction | `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `lazyfree-*` |
+| Persistence | `appendonly`, `appendfsync`, `save`, `rdbcompression`, `auto-aof-rewrite-*` |
+| Value compression | `value-compression-*`, on builds that have value compression |
+| Slow log and latency | `slowlog-log-slower-than`, `slowlog-max-len`, `latency-monitor-threshold` |
+| Clients and limits | `maxclients`, `timeout`, `tcp-keepalive`, `client-output-buffer-limit` |
+| Security | `protected-mode` (read-only here), a change-password form, links to `ACL LIST` and the security guide |
+| Replication | `replica-read-only`, `min-replicas-*`, `repl-backlog-size`, `repl-backlog-ttl` |
+| Cluster | `cluster-node-timeout` and the other `cluster-*` settings; only in cluster mode |
+| Performance | `shards`, `hz`, and the threading and batching switches the build has |
+
+The page asks the server's own parameter table which settings exist, whether
+`CONFIG SET` may change them, and what kind of value they take. A setting
+this build does not have is not shown, and a card with none is left out.
+
+**Rows.** Each row has the name, one line on what it does, the live value
+("Now") and a control: a switch for yes/no settings, a list for choices such
+as the eviction policy or `appendfsync`, a number and unit for sizes (the
+value is shown as, say, `2gb (2147483648 bytes)`, and you may also type `2gb`
+directly), a number field with the setting's bounds, or a text field. A
+setting that is fixed at startup shows "restart needed"; a protected one
+(`dir`, `dbfilename`) or `protected-mode` shows "read-only" with where to
+change it instead. Settings that DistCache accepts only for redis.conf
+compatibility (they store a value and have no effect, such as most
+`lazyfree-*`, `auto-aof-rewrite-*` and `latency-monitor-threshold`) are left
+out; a line at the bottom says how many, and Server › Config still lists
+them.
+
+**Applying.** Apply opens the same confirm panel as Server › Config, inside the
+card, with the exact `CONFIG SET name value` and the value now in effect.
+Confirm runs it. On success the card is read again from the server and says
+what changed; a refusal shows the server's error in the card. Cancel puts the
+card's controls back to the live values. When the server was started with a
+config file, "Save to config file" (at the top, and under a change you just
+made) runs `CONFIG REWRITE` through the same confirm step, so the change
+survives a restart. Without a config file the page says the changes last
+until the server restarts.
+
+**Password.** The Security card never shows the password, only "(set)" or
+"(not set)". To change it, type the new one twice; the confirm panel shows
+`CONFIG SET requirepass (hidden)`. An empty password is refused, as on the
+Config tab. After the change, clients and this console sign in with the new
+password.
+
+**ACL.** The page runs as the user you signed in as. A user that may read
+settings (`CONFIG GET`) but not change them (`CONFIG SET`) sees every value
+with "read-only" and no forms; the server refuses a change from such a user
+in any case. A user without `CONFIG GET` gets a message instead of the
+cards.
+
 ### Keyspace (`/keyspace`)
 
 ![Keyspace overview: keys and memory by type, prefixes and expiry](../assets/screenshots/keyspace.png)
@@ -716,6 +775,9 @@ idle Pub/Sub tab does not keep your session alive. Notes:
   arrive.
 
 ## 7. Settings
+
+These are the console's own settings, set in the config file or on the
+command line. For the server's settings, see the Settings page above.
 
 | Setting | Default | Meaning |
 |---|---|---|
