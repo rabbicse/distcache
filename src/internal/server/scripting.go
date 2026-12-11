@@ -691,6 +691,13 @@ func (e *scriptEngine) getVM() *luaVM { return e.pool.Load().Get().(*luaVM) }
 func (e *scriptEngine) putVM(vm *luaVM) {
 	vm.ctx, vm.sc, vm.run, vm.loading, vm.ldb = nil, nil, nil, nil, nil
 	vm.resp = 2
+	// An idle VM must not keep a large reply alive: maxmemory does not count
+	// it, and the VM may not run another command for a long time. replySrc
+	// refers to the same buffer as reply.
+	if vm.reply != nil && cap(vm.reply.Bytes()) > replyKeep {
+		vm.reply = nil
+	}
+	vm.replySrc.Reset(nil)
 	if p := e.pool.Load(); vm.pool == p {
 		p.Put(vm)
 	}
