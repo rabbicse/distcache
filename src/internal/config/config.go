@@ -136,11 +136,16 @@ type Config struct {
 	ReplBacklogTTL atomic.Int64
 	// ReplDisableTCPNoDelay turns Nagle's algorithm on for replica links.
 	ReplDisableTCPNoDelay atomic.Bool
-	Hz                    atomic.Int64
-	SlowlogSlowerThan     atomic.Int64
-	SlowlogMaxLen         atomic.Int64
-	NotifyFlags           atomic.Int64
-	ProtoMaxBulkLen       atomic.Int64
+	// ReplWriteCoalesce is repl-write-coalesce: a replica writer under load
+	// holds small batches and lingers after draining the stream instead of
+	// parking, so fewer writes go out and fewer wake-ups land on the
+	// command path. Default yes.
+	ReplWriteCoalesce atomic.Bool
+	Hz                atomic.Int64
+	SlowlogSlowerThan atomic.Int64
+	SlowlogMaxLen     atomic.Int64
+	NotifyFlags       atomic.Int64
+	ProtoMaxBulkLen   atomic.Int64
 	// ReplicaApplyWorkers is how many goroutines a replica applies its
 	// master's stream with (replica-apply-workers, 1 to 64). 1, the
 	// default, applies every command in the master's order. Above 1,
@@ -352,6 +357,7 @@ func Default() *Config {
 	c.ReplicaReadOnly.Store(true)
 	c.ReplBacklogSize.Store(1 << 20)
 	c.ReplBacklogTTL.Store(3600)
+	c.ReplWriteCoalesce.Store(true)
 	c.ReplicaApplyWorkers.Store(1)
 	c.Hz.Store(10)
 	c.SlowlogSlowerThan.Store(10000)

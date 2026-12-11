@@ -1,5 +1,5 @@
 // Performance settings: how many OS threads run Go code (threads, with
-// Redis's io-threads as an alias).
+// Redis's io-threads as an alias) and the write batching switches.
 
 package config
 
@@ -40,8 +40,9 @@ func (c *Config) ApplyThreads() {
 	}
 }
 
-// registerPerfParams registers threads and its io-threads alias. Both are
-// fixed at startup: CONFIG GET reads them, CONFIG SET refuses them.
+// registerPerfParams registers threads and its io-threads alias, both fixed
+// at startup (CONFIG GET reads them, CONFIG SET refuses them), and the
+// batching switches, which CONFIG SET changes at run time.
 //
 // io-threads differs from Redis's: Redis keeps one thread executing commands
 // and adds threads that only read and write sockets, while here every thread
@@ -76,4 +77,5 @@ func (c *Config) registerPerfParams() {
 			c.threads = n
 			return nil
 		})
+	c.boolParam("repl-write-coalesce", &c.ReplWriteCoalesce)
 }

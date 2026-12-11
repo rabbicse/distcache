@@ -11,11 +11,16 @@ import (
 	"time"
 )
 
-// Writer coalescing and batching. They are fixed, not configurable.
+// Writer coalescing and batching. repl-write-coalesce turns the hold and the
+// linger on or off; the sizes are fixed.
 const (
 	// coalesceWait is how long a writer holds a small batch for more data
-	// when it wrote recently.
+	// when it wrote recently, and how long it lingers after draining the
+	// stream when it is busy.
 	coalesceWait = 50 * time.Microsecond
+	// lingerWindow is how recent the last write must be for a writer that
+	// drained the stream to linger instead of parking.
+	lingerWindow = 2 * coalesceWait
 	// coalesceBytes is the batch size below which a writer may hold.
 	coalesceBytes = 16 << 10
 	// maxWriteBytes and maxWriteSlices bound one writev call.
@@ -29,6 +34,28 @@ const (
 // coalesceWait ago. An idle writer never holds.
 func shouldHold(pending int64, held bool, sinceLastWrite time.Duration) bool {
 	return pending < coalesceBytes && !held && sinceLastWrite < coalesceWait
+}
+
+// shouldLinger reports whether a writer that has sent everything should sleep
+// coalesceWait and look again instead of parking on the stream: only when
+// its last write was less than lingerWindow ago (it is busy) and it has not
+// just lingered with nothing arriving. A lingering writer is not a parked
+// waiter, so the commands appending to the stream skip the broadcast that
+// would wake it; under a steady write load the writer then never parks and
+// the command path never pays for a wake-up.
+func shouldLinger(lingered bool, sinceLastWrite time.Duration) bool {
+	return !lingered && sinceLastWrite < lingerWindow
+}
+
+// coalesceOn reports whether the writer may hold or linger now: when
+// repl-write-coalesce is yes (always in test fixtures without a server) and
+// no WAIT is counting acknowledgements, which must not wait on a timer.
+func (r *replicaConn) coalesceOn() bool {
+	s := r.c.s
+	if s == nil {
+		return true
+	}
+	return s.cfg.ReplWriteCoalesce.Load() && s.replication.ackWaiters.Load() == 0
 }
 
 // replicaConn is the master-side view of a connected replica. Its output is
@@ -112,11 +139,14 @@ func applyReplicaNoDelay(conn net.Conn, disable bool) {
 
 // writeLoop sends the stream to the replica once it is ready: the preamble,
 // then everything from the cursor on, in writev batches of at most
-// maxWriteBytes or maxWriteSlices. A batch under coalesceBytes is held once
-// for coalesceWait when the previous write was less than coalesceWait ago, so
-// a burst of small appends goes out in few writes while an append after an
-// idle period goes out at once. It takes only the stream's wake mutex and the
-// client's write mutex.
+// maxWriteBytes or maxWriteSlices. With repl-write-coalesce yes, a batch under
+// coalesceBytes is held once for coalesceWait when the previous write was
+// less than coalesceWait ago, and a writer that drained the stream less than
+// lingerWindow after its last write sleeps coalesceWait once before it parks
+// (see shouldLinger), so a burst of small appends goes out in few writes and
+// wakes no parked writer, while an append after an idle period goes out at
+// once. With no, every append is written as soon as the writer sees it. It
+// takes only the stream's wake mutex and the client's write mutex.
 func (r *replicaConn) writeLoop() {
 	select {
 	case <-r.ready:
@@ -141,7 +171,7 @@ func (r *replicaConn) writeLoop() {
 	}
 	bufs := make(net.Buffers, 0, maxWriteSlices)
 	var lastWrite time.Time
-	held := false
+	held, lingered := false, false
 	for !r.dead.Load() {
 		e := r.stream.end.Load()
 		// A close precedes every stream reset: re-checking dead after the
@@ -154,10 +184,17 @@ func (r *replicaConn) writeLoop() {
 			return
 		}
 		if e == r.cur.pos {
+			if r.coalesceOn() && shouldLinger(lingered, time.Since(lastWrite)) {
+				time.Sleep(coalesceWait)
+				lingered = true
+				continue
+			}
+			lingered = false
 			r.stream.wait(r.cur.pos, &r.dead)
 			continue
 		}
-		if shouldHold(e-r.cur.pos, held, time.Since(lastWrite)) {
+		lingered = false
+		if shouldHold(e-r.cur.pos, held, time.Since(lastWrite)) && r.coalesceOn() {
 			time.Sleep(coalesceWait)
 			held = true
 			continue
