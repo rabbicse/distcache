@@ -38,6 +38,7 @@ const (
 var batchableCommands = []string{
 	"sadd", "srem", "zadd", "zrem", "zincrby", "hset", "hsetnx", "hincrby",
 	"incr", "incrby", "decr", "decrby", "lpush", "rpush", "lpop", "rpop",
+	"spop",
 }
 
 // batchHook, set only by tests, sees the size of each batch that ran.
