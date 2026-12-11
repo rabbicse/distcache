@@ -15,25 +15,28 @@
 {{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server")}}<script src="/static/edit.js" defer></script>
 {{end}}{{if eq .Active "server"}}<script src="/static/monitor.js" defer></script>
 {{end}}{{if eq .Active "pubsub"}}<script src="/static/pubsub.js" defer></script>
+{{end}}{{if eq .Active "dashboard"}}<script src="/static/welcome.js" defer></script>
 {{end}}</head>
 <body{{if .HXHeaders}} hx-headers="{{.HXHeaders}}"{{end}}>
 <header class="topbar">
   <a class="brand" href="/"><img src="/static/logo-mark.svg" alt="" width="28" height="28"><span>DistCache</span></a>
   <nav aria-label="Main">
     <a href="/"{{if eq .Active "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
+    <a href="/playground"{{if eq .Active "playground"}} aria-current="page"{{end}}>Playground</a>
     <a href="/keys"{{if eq .Active "keys"}} aria-current="page"{{end}}>Keys</a>
     <a href="/keyspace"{{if eq .Active "keyspace"}} aria-current="page"{{end}}>Keyspace</a>
     <a href="/explore"{{if eq .Active "explore"}} aria-current="page"{{end}}>Explore</a>
     <a href="/console"{{if eq .Active "console"}} aria-current="page"{{end}}>Console</a>
     <a href="/pubsub"{{if eq .Active "pubsub"}} aria-current="page"{{end}}>Pub/Sub</a>
     <a href="/server"{{if eq .Active "server"}} aria-current="page"{{end}}>Server</a>
+    <a class="nav-help" href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">Help<span class="sr-only"> (getting-started guide, opens in a new tab)</span></a>
     {{if .Logout}}<form class="nav-form" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Logout</button></form>
     {{end}}  </nav>
 </header>
 {{if .Insecure}}<div class="insecure-banner" role="alert" id="insecure-banner">Insecure connection: this console is served over plain HTTP.</div>{{end}}
 <main>
   <h1>{{.Title}}</h1>
-  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
+  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
 </main>
 </body>
 </html>

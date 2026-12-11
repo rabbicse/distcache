@@ -85,13 +85,18 @@ func sameCommand(orig, edited []string) bool {
 // in the namespace. "#" (GET) and BY patterns without "*" or "->" read
 // nothing, so they pass.
 func checkSortPatterns(args []string, tag string) error {
+	return sortPatternsWithin(args, "ex:"+tag+":")
+}
+
+// sortPatternsWithin is checkSortPatterns for any key prefix: every BY and
+// GET pattern of a SORT line must start with prefix, unless it reads nothing.
+func sortPatternsWithin(args []string, prefix string) error {
 	if len(args) == 0 {
 		return nil
 	}
 	if n := strings.ToUpper(args[0]); n != "SORT" && n != "SORT_RO" {
 		return nil
 	}
-	prefix := "ex:" + tag + ":"
 	for i := 2; i < len(args); i++ {
 		switch strings.ToUpper(args[i]) {
 		case "LIMIT":

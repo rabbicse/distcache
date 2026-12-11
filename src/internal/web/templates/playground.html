@@ -1,0 +1,65 @@
+{{define "playground"}}<div class="pg{{if .Current}} pg-open{{end}}">
+  <nav class="pg-nav" aria-label="Tutorials">
+    <h2>Tutorials</h2>
+    <ol>{{range .Tutorials}}<li><a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><span class="pg-n" aria-hidden="true">{{.N}}</span><span>{{.Title}}</span></a></li>{{end}}</ol>
+  </nav>
+  <section class="pg-main">
+    {{if .Current}}{{template "pg-tutorial" .Current}}
+    {{else}}{{if .Missing}}<p class="msg msg-error" role="alert">There is no tutorial named {{.Missing}}. Pick one from the list.</p>{{end}}
+    {{template "pg-start" .}}{{end}}
+  </section>
+</div>{{end}}
+
+{{define "pg-start"}}<div class="pg-start">
+  <header>
+    <h2>Learn DistCache by pressing Run</h2>
+    <p>Each tutorial is a few short steps. Every step says what it does, shows the exact commands, and runs them when you press <strong>Run</strong>. The reply appears right under the step, with a line on what happened.</p>
+  </header>
+  <ul class="pg-facts">
+    <li><strong>Safe to try.</strong> Tutorials only touch their own <code>pg:…</code> keys, never your data, and the keys expire after an hour.</li>
+    <li><strong>Start again anytime.</strong> <em>Reset</em> deletes a tutorial's keys; <em>Run all steps</em> starts from a clean slate.</li>
+    <li><strong>Make it yours.</strong> <em>Open in Console</em> puts a command in the Console so you can change it and run your own version.</li>
+  </ul>
+  <ol class="pg-cards">{{range .Tutorials}}<li><a href="{{.Href}}"><span class="pg-n" aria-hidden="true">{{.N}}</span><b>{{.Title}}</b><span>{{.Summary}}</span><small>{{.Steps}} steps</small></a></li>{{end}}</ol>
+  <p class="muted">Want the background first? Read the <a href="{{.Help}}" target="_blank" rel="noopener noreferrer">getting-started guide<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+</div>{{end}}
+
+{{define "pg-tutorial"}}<article class="pg-tutorial" aria-labelledby="pg-title">
+  <p class="pg-back"><a href="/playground">All tutorials</a></p>
+  <header class="pg-head">
+    <p class="pg-kicker">Tutorial {{.N}}</p>
+    <h2 id="pg-title">{{.Title}}</h2>
+    <p>{{.Summary}}</p>
+  </header>
+  <div class="pg-toolbar">
+    <form hx-post="/playground/run-all" hx-target="#pg-status" hx-swap="innerHTML" method="post" action="/playground/run-all">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="t" value="{{.ID}}">
+      <button type="submit">Run all steps</button>
+    </form>
+    <form hx-post="/playground/reset" hx-target="#pg-status" hx-swap="innerHTML" method="post" action="/playground/reset">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="t" value="{{.ID}}">
+      <button type="submit" class="secondary">Reset</button>
+    </form>
+    <p class="pg-note muted">Keys live under <code>{{.Prefix}}</code> and expire after an hour.</p>
+  </div>
+  <div id="pg-status" class="pg-status" role="status" aria-live="polite"></div>
+  <ol class="pg-steps">{{$id := .ID}}{{$csrf := .CSRF}}{{range .Steps}}<li class="pg-step">
+    <div class="pg-step-head"><span class="pg-n" aria-hidden="true">{{.N}}</span><p><span class="sr-only">Step {{.N}}: </span>{{.Say}}</p></div>
+    <div class="pg-lines">{{range .Lines}}<div class="pg-line"><code class="mono">{{range .Segs}}{{if .Dim}}<span class="pg-ns">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</code>{{if .Sub}}<span class="pg-who">second client, listening</span> <a href="/pubsub">Try on the Pub/Sub page</a>{{else}}{{if .Other}}<span class="pg-who">second client</span>{{end}} <a href="{{.Href}}">Open in Console</a>{{end}}</div>{{end}}</div>
+    <form class="pg-run" hx-post="/playground/run" hx-target="#{{.ResultID}}" hx-swap="innerHTML" method="post" action="/playground/run">
+      <input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="t" value="{{$id}}"><input type="hidden" name="step" value="{{.Index}}">
+      <button type="submit">Run<span class="sr-only"> step {{.N}}</span></button>
+    </form>
+    <div id="{{.ResultID}}" class="pg-result" aria-live="polite"></div>
+  </li>{{end}}</ol>
+  <nav class="pg-pager" aria-label="More tutorials">{{with .Prev}}<a href="{{.Href}}" rel="prev"><small>Previous</small>{{.Title}}</a>{{end}}{{with .Next}}<a class="pg-next" href="{{.Href}}" rel="next"><small>Next</small>{{.Title}}</a>{{end}}</nav>
+</article>{{end}}
+
+{{define "pg-step-result"}}{{if .Lines}}<div class="pg-result-body">
+  {{range .Lines}}<div class="entry">{{if .Note}}<div class="pg-received">{{.Note}}</div>{{else}}<div class="entry-cmd mono">{{.Line}}{{if .Other}} <span class="muted">(second client)</span>{{end}}</div>{{end}}{{template "node" .Reply}}</div>{{end}}
+  {{if .Refusal}}<p class="msg msg-error" role="alert">{{.Refusal}}</p>{{else if .Then}}<p class="pg-then"><strong>What happened:</strong> {{.Then}}</p>{{end}}
+</div>{{end}}{{end}}
+
+{{define "pg-batch"}}<p class="msg {{.Class}}">{{.Text}}</p>
+{{range .Steps}}<div id="{{.ResultID}}" class="pg-result" aria-live="polite" hx-swap-oob="true">{{template "pg-step-result" .}}</div>
+{{end}}{{end}}
