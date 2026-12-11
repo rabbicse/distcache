@@ -338,7 +338,11 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		ctx.ownUnit = executionUnit{db: -1, commands: ctx.unitBuf[:0]}
 		ctx.unit = &ctx.ownUnit
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
-		if barrier {
+		// EVAL, EVALSHA and FCALL (exclusive among these) leave the barrier
+		// and the shard locks to the script gate. A debugged script waits on
+		// its client, so it runs on that client's goroutine as before.
+		gated := barrier && cmd.Has(FlagExclusive) && (c == nil || c.luaDebug == ldbOff)
+		if barrier && !gated {
 			s.keyspace.HoldSnapshots()
 		}
 		var idx []int
@@ -374,6 +378,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 				clear(ran) // do not keep the arguments alive
 			}
+		} else if gated {
+			ctx.allLocks = true
+			s.scripts.gate.run(s, ctx)
+			combined = true
 		} else if lockAll {
 			s.keyspace.LockAll(lockWrite)
 			ctx.allLocks = true
@@ -411,7 +419,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 			}
 		}
-		if barrier {
+		if barrier && !gated {
 			s.keyspace.ReleaseSnapshots()
 		}
 	}

@@ -25,9 +25,10 @@ import (
 
 // Scripting: EVAL/EVALSHA/SCRIPT and Redis 7 FUNCTIONs, running on the
 // embedded Lua 5.1 interpreter. Scripts execute atomically while holding
-// every shard lock (read locks for *_RO variants, so read-only scripts run
-// in parallel) and their write commands are replicated as effects, exactly
-// like Redis 7.
+// every shard lock (read locks for *_RO variants) and the snapshot barrier,
+// which lets one script run at a time, and their write commands are
+// replicated as effects, exactly like Redis 7. Those that may write take the
+// locks through the script gate (scripting_gate.go).
 
 type scriptRun struct {
 	killed  atomic.Bool
@@ -58,13 +59,19 @@ type scriptEngine struct {
 
 	mu      sync.Mutex
 	scripts map[string]string // sha -> body
-	libs    map[string]*luaLibrary
-	funcs   map[string]*luaFunction
-	libVer  atomic.Int64
+	// shas maps a body EVAL has run back to its sha, so repeating it costs
+	// one map lookup instead of a copy of the body and a SHA-1.
+	shas   map[string]string
+	libs   map[string]*luaLibrary
+	funcs  map[string]*luaFunction
+	libVer atomic.Int64
 
 	runMu     sync.Mutex
 	running   map[*scriptRun]struct{}
 	busySince atomic.Int64
+
+	// gate is where EVAL, EVALSHA and FCALL take the keyspace locks.
+	gate scriptGate
 
 	// pool holds idle VMs. SCRIPT FLUSH swaps in a fresh pool while
 	// scripts may be running, so it is only accessed through the pointer.
@@ -88,11 +95,57 @@ type luaVM struct {
 	loading  *luaLibrary
 	// ldb is the debugging session of this run, nil for ordinary runs.
 	ldb *ldbSession
+	// reply captures what a command run by redis.call replies, and replyIn
+	// reads it back from replySrc. All three are reused from call to call;
+	// see replyWriter and readReply.
+	reply    *resp.Writer
+	replySrc bytes.Reader
+	replyIn  *resp.Reader
+}
+
+const (
+	// replyBuffer is the buffer size of a VM's reused reply reader.
+	replyBuffer = 4096
+	// replyKeep is the largest reply buffer a pooled VM holds on to.
+	replyKeep = 64 * 1024
+)
+
+// replyWriter returns an empty writer for the reply of the next command the
+// script runs.
+func (vm *luaVM) replyWriter() *resp.Writer {
+	if vm.reply == nil || cap(vm.reply.Bytes()) > replyKeep {
+		vm.reply = resp.NewWriter(nil, vm.resp)
+	}
+	vm.reply.Reset()
+	vm.reply.Proto = vm.resp
+	return vm.reply
+}
+
+// readReply parses the reply held in b. The result does not alias b, which
+// the next command overwrites.
+func (vm *luaVM) readReply(b []byte) (resp.Value, error) {
+	vm.replySrc.Reset(b)
+	r := vm.replyIn
+	// A reply longer than the buffer gets a reader of its own size, because
+	// a status or error line is only unlimited when the buffer holds it all.
+	if r == nil || len(b) > replyBuffer {
+		r = resp.NewReader(&vm.replySrc, max(len(b)+16, replyBuffer))
+		r.MaxBulkLen = resp.Unlimited
+		r.MaxMultiBulk = resp.Unlimited
+	}
+	val, err := r.ReadValue()
+	// The reader is kept only when it is empty, so nothing of this reply can
+	// reach the next call.
+	vm.replyIn = nil
+	if err == nil && len(b) <= replyBuffer && r.Buffered() == 0 && vm.replySrc.Len() == 0 {
+		vm.replyIn = r
+	}
+	return val, err
 }
 
 func newScriptEngine(s *Server) *scriptEngine {
-	e := &scriptEngine{s: s, scripts: map[string]string{}, libs: map[string]*luaLibrary{},
-		funcs: map[string]*luaFunction{}, running: map[*scriptRun]struct{}{}}
+	e := &scriptEngine{s: s, scripts: map[string]string{}, shas: map[string]string{},
+		libs: map[string]*luaLibrary{}, funcs: map[string]*luaFunction{}, running: map[*scriptRun]struct{}{}}
 	e.pool.Store(e.newPool())
 	return e
 }
@@ -592,7 +645,7 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 			return fail(errOOM)
 		}
 	}
-	w := resp.NewWriter(nil, vm.resp)
+	w := vm.replyWriter()
 	if !vm.sc.monitorHidden.Load() {
 		s.feedMonitorsRaw(vm.sc.db, "", redactArgs(cmd, args), true)
 	}
@@ -600,10 +653,7 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if ctx.dirty > 0 && cmd.Has(FlagWrite) {
 		vm.run.wrote.Store(true)
 	}
-	r := resp.NewReader(bytes.NewReader(w.Bytes()), len(w.Bytes())+16)
-	r.MaxBulkLen = resp.Unlimited
-	r.MaxMultiBulk = resp.Unlimited
-	val, err := r.ReadValue()
+	val, err := vm.readReply(w.Bytes())
 	if err != nil {
 		return fail("ERR internal reply conversion error")
 	}
@@ -641,6 +691,13 @@ func (e *scriptEngine) getVM() *luaVM { return e.pool.Load().Get().(*luaVM) }
 func (e *scriptEngine) putVM(vm *luaVM) {
 	vm.ctx, vm.sc, vm.run, vm.loading, vm.ldb = nil, nil, nil, nil, nil
 	vm.resp = 2
+	// An idle VM must not keep a large reply alive: maxmemory does not count
+	// it, and the VM may not run another command for a long time. replySrc
+	// refers to the same buffer as reply.
+	if vm.reply != nil && cap(vm.reply.Bytes()) > replyKeep {
+		vm.reply = nil
+	}
+	vm.replySrc.Reset(nil)
 	if p := e.pool.Load(); vm.pool == p {
 		p.Put(vm)
 	}
@@ -837,8 +894,16 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		}
 		body = b
 	} else {
-		body = c.Arg(1)
-		sha = sha1hex(body)
+		e.mu.Lock()
+		known, found := e.shas[string(c.Args[1])]
+		if found {
+			sha, body = known, e.scripts[known]
+		}
+		e.mu.Unlock()
+		if !found {
+			body = c.Arg(1)
+			sha = sha1hex(body)
+		}
 	}
 	vm := e.getVM()
 	defer e.putVM(vm)
@@ -866,6 +931,9 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	}
 	e.mu.Lock()
 	e.scripts[sha] = body
+	if !bySha {
+		e.shas[body] = sha
+	}
 	e.mu.Unlock()
 	if !readOnly && hasShebangNoWrites(body) {
 		readOnly = true
@@ -987,6 +1055,7 @@ func cmdScript(c *Ctx) {
 		}
 		e.mu.Lock()
 		e.scripts = map[string]string{}
+		e.shas = map[string]string{}
 		e.mu.Unlock()
 		// Drop compiled caches by replacing the pool.
 		e.pool.Store(e.newPool())
