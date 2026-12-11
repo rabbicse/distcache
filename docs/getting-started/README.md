@@ -338,6 +338,9 @@ The server also serves a web console, so you can look at the data in a browser.
      inside the browser.
    - **Explore**: pick a command and see what it does to a small sample key,
      before and after it runs. Nothing of yours changes.
+   - **Connect**: copy-paste code for your language or framework, already
+     filled in with this server's address and port. It never shows the
+     password; the code reads it from `DISTCACHE_PASSWORD`.
 4. If the page does not load, see [common problems](#7-common-problems).
 
 Changes made in the key pages show the exact commands first and run only after
@@ -430,7 +433,10 @@ the exact startup rules) and [the threat model](../threat-model.md).
 
 ## 6. Where to go next
 
-Pick the page for your language. Each page installs the client library,
+For a quick start, open **Connect** in the web console
+(<http://127.0.0.1:7380/connect>): it has a short program for every language
+below, filled in with your server's address. For the full walk-through, pick
+the page for your language. Each page installs the client library,
 connects with a password, and walks through strings, a counter, a hash, a
 queue, a leaderboard, pub/sub and vector search. Each ends with the matching
 project in [examples/](../../examples/README.md).
