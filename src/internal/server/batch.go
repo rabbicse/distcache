@@ -177,7 +177,7 @@ func (ctx *Ctx) runBatch(follow [][][]byte) int {
 func (s *Server) recordBatched(ctx *Ctx, took time.Duration) {
 	cmd := ctx.Cmd
 	cmd.Calls.Add(1)
-	cmd.Usec.Add(took.Microseconds())
+	cmd.Nanos.Add(int64(took))
 	s.stats.commands.Add(1)
 	if ctx.errored {
 		cmd.Failed.Add(1)

@@ -113,10 +113,13 @@ type Command struct {
 	LockKeys KeysFunc
 	Handler  Handler
 	// prepare is moduleCommand.Prepare.
-	prepare  func(*Ctx)
-	Subs     []string
-	Calls    atomic.Int64
-	Usec     atomic.Int64
+	prepare func(*Ctx)
+	Subs    []string
+	Calls   atomic.Int64
+	// Nanos is the total run time of the calls, in nanoseconds. INFO
+	// commandstats reports it in microseconds; keeping nanoseconds costs the
+	// same single add and lets sub-microsecond commands count.
+	Nanos    atomic.Int64
 	Rejected atomic.Int64
 	Failed   atomic.Int64
 	// Notification metadata.

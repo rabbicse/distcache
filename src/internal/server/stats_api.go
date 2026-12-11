@@ -3,6 +3,7 @@
 package server
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/storage"
@@ -19,7 +20,9 @@ type ShardStat struct {
 	LockWait time.Duration // total time spent blocked acquiring the shard lock
 }
 
-// StatsSnapshot is a point-in-time view of server statistics.
+// StatsSnapshot is a point-in-time view of server statistics. Every field is
+// read from a counter or flag the server already maintains (the same ones
+// INFO reports); building a snapshot adds no work to the command path.
 type StatsSnapshot struct {
 	Time       time.Time
 	OpsPerSec  int64
@@ -35,11 +38,40 @@ type StatsSnapshot struct {
 	NetOut     int64
 	Role       string // "master" | "replica"
 	Shards     []ShardStat
+
+	// Writes counts write commands processed (INFO total_writes_processed);
+	// Commands minus Writes is reads and everything else.
+	Writes int64
+	// CmdCalls and CmdNanos total the calls and run time of every top-level
+	// command (INFO commandstats); their deltas give the mean latency.
+	CmdCalls, CmdNanos int64
+	// CPUUser and CPUSys are the process CPU times in seconds (INFO
+	// used_cpu_user and used_cpu_sys); zero where the OS does not report them.
+	CPUUser, CPUSys float64
+	// Cores is GOMAXPROCS, the cores commands can run on at once.
+	Cores int
+	// Blocked counts clients waiting in a blocking command.
+	Blocked int64
+
+	// Persistence, as INFO persistence reports it.
+	AOFEnabled       bool  // appendonly is on
+	AOFRewriting     bool  // an AOF rewrite is running
+	BgsaveRunning    bool  // a BGSAVE is running
+	LastBgsaveOK     bool  // the last background save succeeded
+	LastSave         int64 // Unix time of the last successful save
+	ChangesSinceSave int64 // writes since the last save
+
+	// Replication. Replicas is the number of connected replicas; the
+	// MasterLink fields are meaningful only when Role is "replica".
+	Replicas     int
+	MasterLinkUp bool
+	MasterLastIO int64 // Unix time of the last I/O on the master link
 }
 
 // Stats returns a snapshot of server statistics. Shards are read one at a
 // time, so per-shard values are not mutually consistent, but no global lock
-// is taken.
+// is taken. It is meant for a periodic sampler: it walks the client list and
+// the command table, so it costs O(clients + commands).
 func (s *Server) Stats() StatsSnapshot {
 	role := "master"
 	if s.replication.isReplica() {
@@ -50,20 +82,56 @@ func (s *Server) Stats() StatsSnapshot {
 	for i, sc := range counters {
 		shards[i] = ShardStat{Keys: sc.Keys, Ops: sc.Ops, LockWait: time.Duration(sc.LockWaitNanos)}
 	}
-	return StatsSnapshot{
-		Time:       s.Now(),
-		OpsPerSec:  s.stats.instantaneousOps.Load(),
-		Commands:   s.stats.commands.Load(),
-		Clients:    int64(s.clientCount()),
-		UsedMemory: s.usedMemory(),
-		MaxMemory:  s.cfg.MaxMemory.Load(),
-		Hits:       s.stats.keyspaceHits.Load(),
-		Misses:     s.stats.keyspaceMisses.Load(),
-		Evicted:    s.stats.evictedKeys.Load(),
-		Expired:    s.stats.expiredKeys.Load(),
-		NetIn:      s.stats.netInput.Load(),
-		NetOut:     s.stats.netOutput.Load(),
-		Role:       role,
-		Shards:     shards,
+	var calls, nanos int64
+	for _, cmd := range s.commands {
+		calls += cmd.Calls.Load()
+		nanos += cmd.Nanos.Load()
 	}
+	user, sys := cpuTimes()
+	return StatsSnapshot{
+		Time:             s.Now(),
+		OpsPerSec:        s.stats.instantaneousOps.Load(),
+		Commands:         s.stats.commands.Load(),
+		Clients:          int64(s.clientCount()),
+		UsedMemory:       s.usedMemory(),
+		MaxMemory:        s.cfg.MaxMemory.Load(),
+		Hits:             s.stats.keyspaceHits.Load(),
+		Misses:           s.stats.keyspaceMisses.Load(),
+		Evicted:          s.stats.evictedKeys.Load(),
+		Expired:          s.stats.expiredKeys.Load(),
+		NetIn:            s.stats.netInput.Load(),
+		NetOut:           s.stats.netOutput.Load(),
+		Role:             role,
+		Shards:           shards,
+		Writes:           s.stats.totalWritesProc.Load(),
+		CmdCalls:         calls,
+		CmdNanos:         nanos,
+		CPUUser:          user,
+		CPUSys:           sys,
+		Cores:            runtime.GOMAXPROCS(0),
+		Blocked:          s.blockedClients(),
+		AOFEnabled:       s.cfg.AppendOnly.Load(),
+		AOFRewriting:     s.aofRewriting.Load(),
+		BgsaveRunning:    s.bgsave.Load(),
+		LastBgsaveOK:     s.stats.lastBgsaveOK.Load(),
+		LastSave:         s.stats.lastSaveTime.Load(),
+		ChangesSinceSave: s.stats.dirtySinceSave.Load(),
+		Replicas:         int(s.propagator.nreplicas.Load()),
+		MasterLinkUp:     s.replication.linkUp.Load(),
+		MasterLastIO:     s.replication.lastIO.Load(),
+	}
+}
+
+// blockedClients counts clients waiting in a blocking command (INFO
+// blocked_clients), without sorting the client list as INFO does.
+func (s *Server) blockedClients() int64 {
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
+	var n int64
+	for _, c := range s.clients {
+		if c.blockedNow.Load() {
+			n++
+		}
+	}
+	return n
 }

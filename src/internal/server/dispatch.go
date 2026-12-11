@@ -451,7 +451,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	quiet := inScript && s.quiet.Load()
 	if !quiet {
 		cmd.Calls.Add(1)
-		cmd.Usec.Add(dur.Microseconds())
+		cmd.Nanos.Add(int64(dur))
 		s.stats.commands.Add(1)
 		if ctx.errored {
 			cmd.Failed.Add(1)

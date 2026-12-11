@@ -667,7 +667,7 @@ func (s *Server) resetStats() {
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
-		cmd.Usec.Store(0)
+		cmd.Nanos.Store(0)
 		cmd.Rejected.Store(0)
 		cmd.Failed.Store(0)
 	}
@@ -1274,10 +1274,11 @@ func cmdInfo(c *Ctx) {
 			if calls == 0 && cmd.Rejected.Load() == 0 {
 				continue
 			}
-			usec := cmd.Usec.Load()
+			nanos := cmd.Nanos.Load()
+			usec := nanos / 1000
 			per := 0.0
 			if calls > 0 {
-				per = float64(usec) / float64(calls)
+				per = float64(nanos) / 1000 / float64(calls)
 			}
 			kv = append(kv, "cmdstat_"+n, fmt.Sprintf("calls=%d,usec=%d,usec_per_call=%.2f,rejected_calls=%d,failed_calls=%d",
 				calls, usec, per, cmd.Rejected.Load(), cmd.Failed.Load()))
