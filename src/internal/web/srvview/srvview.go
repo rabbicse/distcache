@@ -1,7 +1,7 @@
 // Package srvview turns replies from the server-inspection commands (SLOWLOG
-// GET and, in later files, CLIENT LIST, INFO and CONFIG GET) into plain Go
-// values for the web console's Server pages. It holds no HTML and runs no
-// commands: callers pass in a decoded RESP reply.
+// GET and, in later files, CLIENT LIST, INFO, CONFIG GET and CLUSTER INFO,
+// NODES and SHARDS) into plain Go values for the web console's Server pages.
+// It holds no HTML and runs no commands: callers pass in a decoded RESP reply.
 //
 // This file holds the slow log and the client list.
 package srvview
