@@ -23,6 +23,9 @@ import (
 // latencyReservoir bounds the number of latency samples kept per test.
 const latencyReservoir = 100_000
 
+// fixedKey is the key every command uses when no key space is given.
+const fixedKey = "key:000000000000"
+
 // DefaultTests is the benchmark set run when no -t flag is given.
 var DefaultTests = []string{"set", "get", "incr", "lpush", "rpush", "lpop", "rpop", "sadd", "hset", "zadd"}
 
@@ -33,7 +36,7 @@ type Config struct {
 	Requests int           // total commands per test (unused when Duration > 0)
 	Pipeline int           // commands per write
 	DataSize int           // value size in bytes
-	Tests    []string      // test names, see DefaultTests
+	Tests    []string      // test names: DefaultTests, ping, flushall and those in workloads.go
 	KeySpace int           // random keys key:<n> with n < KeySpace; 0 uses one fixed key
 	Spread   bool          // collection tests use one collection per random key
 	Duration time.Duration // run each test for this long instead of Requests
@@ -53,11 +56,11 @@ func Run(cfg Config) ([]Result, error) {
 	cfg = cfg.withDefaults()
 	var out []Result
 	for _, name := range cfg.Tests {
-		gen, ok := generators[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown test %q", name)
+		s, err := newShared(cfg, name)
+		if err != nil {
+			return nil, err
 		}
-		res, err := runTest(cfg, name, gen)
+		res, err := runTest(s)
 		if err != nil {
 			return nil, fmt.Errorf("test %s: %w", name, err)
 		}
@@ -76,7 +79,7 @@ func (c Config) withDefaults() Config {
 }
 
 // cmdGen appends one command to dst; key is already formatted. spread makes
-// the list, set, hash and sorted-set tests use one collection per key
+// the list, set, hash, sorted-set and stream tests use one collection per key
 // instead of a single shared one.
 type cmdGen func(dst []byte, key string, val string, rnd *rand.Rand, spread bool) []byte
 
@@ -90,6 +93,7 @@ func collection(name, key string, spread bool) string {
 	return name
 }
 
+// generators holds the single-key tests; workloads.go adds more.
 var generators = map[string]cmdGen{
 	"flushall": func(dst []byte, _, _ string, _ *rand.Rand, _ bool) []byte {
 		return resp.AppendCommandStrings(dst, "FLUSHALL")
@@ -138,6 +142,23 @@ type shared struct {
 	remaining atomic.Int64 // commands not yet claimed (count mode)
 	deadline  time.Time    // zero in count mode
 	done      atomic.Int64 // commands completed
+
+	sequential bool         // request i uses key:<i> instead of a random key
+	next       atomic.Int64 // keys handed out so far when sequential
+}
+
+// newShared prepares the state of one test; it does not contact the server.
+func newShared(cfg Config, name string) (*shared, error) {
+	gen, ok := generator(name, cfg)
+	if !ok {
+		return nil, fmt.Errorf("unknown test %q", name)
+	}
+	if consumingTests[name] && cfg.Duration > 0 {
+		return nil, fmt.Errorf("test %s uses up its data, so it needs a request count (-n), not -duration", name)
+	}
+	s := &shared{cfg: cfg, name: name, gen: gen, val: strings.Repeat("x", max(cfg.DataSize, 0)), sequential: sequentialTests[name]}
+	s.remaining.Store(int64(cfg.Requests))
+	return s, nil
 }
 
 // start arms the duration deadline; it runs after all clients have dialed.
@@ -162,10 +183,12 @@ func (s *shared) claim(n int) int {
 	return max(0, n+int(left))
 }
 
-func runTest(cfg Config, name string, gen cmdGen) (Result, error) {
-	s := &shared{cfg: cfg, gen: gen, val: strings.Repeat("x", max(cfg.DataSize, 0))}
-	s.remaining.Store(int64(cfg.Requests))
-	s.name = name
+// runTest prefills the data of one test, then times its clients.
+func runTest(s *shared) (Result, error) {
+	cfg := s.cfg
+	if err := s.prefill(); err != nil {
+		return Result{}, err
+	}
 
 	samples := make([][]time.Duration, cfg.Clients)
 	errs := make([]error, cfg.Clients)
@@ -195,7 +218,7 @@ func runTest(cfg Config, name string, gen cmdGen) (Result, error) {
 	slices.Sort(all)
 	n := int(s.done.Load())
 	return Result{
-		Test: name, Requests: n, Seconds: secs, OpsPerSec: float64(n) / secs,
+		Test: s.name, Requests: n, Seconds: secs, OpsPerSec: float64(n) / secs,
 		P50: percentile(all, 0.50), P95: percentile(all, 0.95), P99: percentile(all, 0.99),
 	}, nil
 }
@@ -255,11 +278,24 @@ func (s *shared) client(capN int, dialed *sync.WaitGroup, begin <-chan struct{})
 	}
 }
 
+// key returns the key of the next request: the next number for a sequential
+// test, else a random one from the key space.
 func (s *shared) key(rnd *rand.Rand) string {
-	if s.cfg.KeySpace <= 0 {
-		return "key:000000000000"
+	if s.sequential {
+		return numberedKey(int(s.next.Add(1) - 1))
 	}
-	return "key:" + strconv.Itoa(rnd.IntN(s.cfg.KeySpace))
+	return randomKey(rnd, s.cfg.KeySpace)
+}
+
+// numberedKey is the i-th key of the key space.
+func numberedKey(i int) string { return "key:" + strconv.Itoa(i) }
+
+// randomKey draws a key below keySpace; without a key space it is fixedKey.
+func randomKey(rnd *rand.Rand, keySpace int) string {
+	if keySpace <= 0 {
+		return fixedKey
+	}
+	return numberedKey(rnd.IntN(keySpace))
 }
 
 // percentile returns the q-quantile of sorted (nearest rank).
