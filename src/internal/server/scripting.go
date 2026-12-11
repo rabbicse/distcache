@@ -508,11 +508,15 @@ func luaToResp(w *resp.Writer, v lua.Value, depth int) {
 		}
 		if vs, ok := x.RawGet("verbatim_string").(*lua.Table); ok {
 			s, _ := vs.RawGet("string").(string)
-			f, _ := vs.RawGet("format").(string)
-			if f == "" {
+			f, ok := vs.RawGet("format").(string)
+			if !ok {
 				f = "txt"
 			}
-			w.WriteVerbatim(s, f)
+			// The format is exactly three bytes on the wire, or the reply is
+			// malformed. As Redis does: it ends at a NUL, a longer one is cut
+			// and a shorter one padded with spaces.
+			f, _, _ = strings.Cut(f, "\x00")
+			w.WriteVerbatim(s, (f + "   ")[:3])
 			return
 		}
 		n := 0
