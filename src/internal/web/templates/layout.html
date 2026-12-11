@@ -12,7 +12,7 @@
 <script src="/static/htmx-ext-sse.js" defer></script>
 {{if eq .Active "console"}}<script src="/static/console.js" defer></script>
 {{end}}{{if eq .Active "explore"}}<script src="/static/explore.js" defer></script>
-{{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server")}}<script src="/static/edit.js" defer></script>
+{{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server") (eq .Active "settings")}}<script src="/static/edit.js" defer></script>
 {{end}}{{if eq .Active "server"}}<script src="/static/monitor.js" defer></script>
 {{end}}{{if eq .Active "pubsub"}}<script src="/static/pubsub.js" defer></script>
 {{end}}{{if eq .Active "dashboard"}}<script src="/static/welcome.js" defer></script>
@@ -29,6 +29,7 @@
     <a href="/console"{{if eq .Active "console"}} aria-current="page"{{end}}>Console</a>
     <a href="/pubsub"{{if eq .Active "pubsub"}} aria-current="page"{{end}}>Pub/Sub</a>
     <a href="/server"{{if eq .Active "server"}} aria-current="page"{{end}}>Server</a>
+    <a href="/settings"{{if eq .Active "settings"}} aria-current="page"{{end}}>Settings</a>
     <a class="nav-help" href="https://github.com/rabbicse/distcache/blob/master/docs/getting-started/README.md" target="_blank" rel="noopener noreferrer">Help<span class="sr-only"> (getting-started guide, opens in a new tab)</span></a>
     {{if .Logout}}<form class="nav-form" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Logout</button></form>
     {{end}}  </nav>
@@ -36,7 +37,7 @@
 {{if .Insecure}}<div class="insecure-banner" role="alert" id="insecure-banner">Insecure connection: this console is served over plain HTTP.</div>{{end}}
 <main>
   <h1>{{.Title}}</h1>
-  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
+  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else if .Settings}}{{template "settings" .Settings}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
 </main>
 </body>
 </html>

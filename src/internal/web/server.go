@@ -137,6 +137,7 @@ type page struct {
 	Explore    *exploreView     // Explore page
 	Server     *serverView      // Server section page
 	Playground *playgroundView  // Playground page
+	Settings   *settingsView    // Settings page
 	Cluster    *clusterTileView // dashboard cluster tile, nil when cluster mode is off
 	Line       string           // console input pre-fill (GET /console?line=)
 }
@@ -209,6 +210,8 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /events/monitor", c.handleMonitorStream)
 	c.mux.HandleFunc("GET /events/server", c.handleServerStream)
 	c.mux.HandleFunc("POST /server/action", c.handleServerAction)
+	c.mux.HandleFunc("GET /settings", c.handleSettings)
+	c.mux.HandleFunc("POST /settings/action", c.handleSettingsAction)
 	c.mux.HandleFunc("GET /explore", c.handleExplore)
 	c.mux.HandleFunc("GET /explore/list", c.handleExploreList)
 	c.mux.HandleFunc("GET /explore/op", c.handleExploreOp)

@@ -1,5 +1,6 @@
 // Key page editing: the Edit button swaps a row (or the string value) into its
-// form and Cancel swaps it back or clears the confirm panel. htmx posts the
+// form and Cancel swaps it back or clears the confirm panel. Also used by the
+// Server and Settings pages for their confirm panels. htmx posts the
 // forms (the CSRF header comes from hx-headers on the body). Loaded as an
 // external file because the CSP forbids inline scripts.
 (function () {
@@ -36,13 +37,30 @@
     if (!t) return;
     var cancel = t.closest("[data-edit-cancel]");
     if (!cancel) return;
-    var panel = cancel.closest("#edit-panel");
+    var panel = cancel.closest("#edit-panel, [data-edit-panel]");
     if (panel) {
       panel.textContent = "";
+      // On the Settings page Cancel also puts the card's controls back to
+      // the live values they showed.
+      var card = panel.closest("[data-settings-card]");
+      if (card) {
+        card.querySelectorAll("form").forEach(function (f) { f.reset(); });
+        card.querySelectorAll(".switch input").forEach(syncSwitch);
+      }
       return;
     }
     var owner = scopeOf(cancel);
     if (owner) setEditing(owner, false);
+  });
+
+  // syncSwitch shows a Settings toggle's state as On or Off beside it.
+  function syncSwitch(box) {
+    var text = box.parentNode.querySelector(".switch-text");
+    if (text) text.textContent = box.checked ? "On" : "Off";
+  }
+  document.addEventListener("change", function (e) {
+    var box = e.target instanceof Element ? e.target.closest(".switch input") : null;
+    if (box) syncSwitch(box);
   });
 
   // The new-key form shows only the first-element fields of the chosen type.
@@ -58,11 +76,12 @@
   });
 
   // isEditPath reports whether path is an edit route: the key page routes
-  // under /key/, the keyspace flush and the server page actions (POST
-  // /server/action only; the GET filters on the server pages swap normally).
+  // under /key/, the keyspace flush, the server page actions (POST
+  // /server/action only; the GET filters on the server pages swap normally)
+  // and the Settings page's changes.
   function isEditPath(path) {
     return path.indexOf("/key/") === 0 || path.indexOf("/keyspace/flush") === 0 ||
-      path.indexOf("/server/action") === 0;
+      path.indexOf("/server/action") === 0 || path.indexOf("/settings/action") === 0;
   }
 
   // htmx does not swap error statuses; the edit routes answer every 4xx and

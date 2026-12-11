@@ -8,7 +8,7 @@
   {{if .Replaces}}<p class="edit-warn">This replaces the existing key.</p>{{end}}
   {{if .DeletesKey}}<p class="edit-warn">That time has passed. This deletes the key.</p>{{end}}
   {{if .Note}}<p class="muted">{{.Note}}</p>{{else if .Removes}}<p class="edit-warn">{{.Removes}}.</p>{{else if .Whole}}<p class="muted">Runs as one transaction.</p>{{else if .Link}}<p><a class="open-console" href="{{.Link}}">Open in console</a></p>{{else}}<p class="muted">Runs as one transaction; open each command in the console separately.</p>{{end}}
-  <form class="edit-actions" hx-post="/key/confirm" hx-target="#edit-panel" hx-swap="innerHTML">
+  <form class="edit-actions" hx-post="/key/confirm" hx-target="{{or .Target "#edit-panel"}}" hx-swap="innerHTML">
     <input type="hidden" name="id" value="{{.ID}}">
     <button type="submit">Confirm</button>
     <button type="button" class="secondary" data-edit-cancel>Cancel</button>

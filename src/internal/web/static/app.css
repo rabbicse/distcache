@@ -575,3 +575,49 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
 .flag-fail { --t: var(--danger); }
 .cluster-moves { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 0.88rem; }
 .cluster-nodes tbody th { text-align: left; padding: 12px 12px 6px; background: none; border-bottom: 1px solid var(--border); text-transform: none; letter-spacing: 0; }
+
+/* Settings: one card per topic; each row is name and help, the live value,
+   then the control and Apply. Read-only rows show why instead of a form. */
+.settings-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 12px; }
+.settings-head p { margin: 0; max-width: 52rem; font-size: 0.9rem; }
+.settings-index { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 20px; }
+.settings-index a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 0.84rem; text-decoration: none; transition: color 150ms ease-out, border-color 150ms ease-out; }
+.settings-index a:hover { color: var(--text); border-color: var(--border-strong); }
+.settings-card { margin: 0 0 18px; padding: 18px 20px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); scroll-margin-top: 72px; }
+.settings-card > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.settings-card > header h2 { margin: 0; font-size: 1rem; }
+.settings-card > header p { margin: 0; font-size: 0.86rem; }
+.settings-card .edit-panel { margin: 8px 0 12px; }
+.settings-flash { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 8px 0 12px; font-size: 0.88rem; }
+.settings-flash form { margin: 0; }
+.settings-flash button { height: 30px; font-size: 0.84rem; }
+.settings-acl { margin: 4px 0 8px; font-size: 0.86rem; }
+.settings-rows { display: grid; }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr) minmax(0, 1.4fr); gap: 8px 20px; align-items: start; padding: 14px 0; border-top: 1px solid var(--border); }
+.setting-label label { display: inline; color: var(--text); font-size: 0.9rem; font-weight: 500; }
+.setting-label p { margin: 4px 0 0; color: var(--muted); font-size: 0.84rem; line-height: 1.45; }
+.setting-label .setting-note { color: var(--faint); font-style: italic; }
+.setting-now { padding-top: 7px; font-size: 0.9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.setting-now-label { color: var(--faint); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; margin-right: 4px; }
+.setting-ro { display: grid; justify-items: start; gap: 4px; padding-top: 4px; }
+.setting-ro p { margin: 0; font-size: 0.84rem; }
+.setting-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setting-form .setting-text { flex: 1 1 14rem; }
+.settings-card .setting-form input[type="number"] { width: 11rem; }
+.setting-password input[type="password"] { flex: 1 1 9rem; }
+.size-input { display: inline-flex; }
+.settings-card .size-input input { width: 8rem; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.size-input select { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.switch { display: inline-flex; align-items: center; gap: 10px; height: var(--control-h); color: var(--text); font-size: 0.88rem; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch-track { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border-strong); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform 150ms ease-out, background-color 150ms ease-out; }
+.switch input:checked + .switch-track { background: var(--accent-soft); border-color: var(--accent-a); }
+.switch input:checked + .switch-track::after { transform: translateX(16px); background: var(--accent-a); }
+.switch input:focus-visible + .switch-track { box-shadow: var(--ring); }
+.switch-text { min-width: 2em; color: var(--muted); }
+.settings-links { margin: 0; padding: 12px 0 10px; border-top: 1px solid var(--border); font-size: 0.86rem; color: var(--muted); }
+@media (max-width: 800px) {
+  .setting-row { grid-template-columns: minmax(0, 1fr); }
+  .setting-now { padding-top: 0; }
+}

@@ -1,6 +1,8 @@
 // POST /server/action: the server pages' SLOWLOG RESET, CLIENT KILL, CONFIG
 // SET and CONFIG REWRITE. Save builds the plan and shows the confirm panel;
 // the shared POST /key/confirm runs it and sends the browser back to the page.
+// The Settings page (settings.go) prepares its CONFIG SET and REWRITE through
+// the same prepareServerAction.
 
 package web
 
@@ -57,6 +59,16 @@ func (c *Console) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			ch.Args[n] = strings.ReplaceAll(vals[0], "\r\n", "\n")
 		}
 	}
+	c.prepareServerAction(w, s, ch, "")
+}
+
+// prepareServerAction builds the plan for the server action ch, keeps it
+// pending and shows its confirm panel. card is the Settings card the action
+// came from ("" for the Server pages): the panel's Confirm then answers into
+// that card's panel, and a success refreshes the card instead of reloading
+// the page. Both the Server pages and the Settings page come through here.
+func (c *Console) prepareServerAction(w http.ResponseWriter, s *session, ch edit.Change, card string) {
+	kind := ch.Kind
 	if kind == edit.KindConfigSet && secretConfig(ch.Args["name"]) && ch.Args["value"] == "" {
 		c.editMsg(w, http.StatusBadRequest, "edit-message", editMessage{Text: "A password can't be set to empty from the console. To remove it, use CONFIG SET from distcache-cli."})
 		return
@@ -89,6 +101,9 @@ func (c *Console) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		view.Note = "Now: " + configShown(ch.Args["name"], now)
 	}
-	view.ID = s.putPending(plan, int(s.selectedDB.Load()), time.Now())
+	if card != "" {
+		view.Target = "#" + settingsPanelID(card)
+	}
+	view.ID = s.putPendingFor(plan, int(s.selectedDB.Load()), time.Now(), card)
 	c.renderFragment(w, "edit-confirm", view)
 }
