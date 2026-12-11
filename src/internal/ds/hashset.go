@@ -297,6 +297,7 @@ func (h *Hash) Clone() *Hash {
 type Set struct {
 	m     map[string]struct{}
 	bytes int64
+	pool  *popPool // nil until Pop needs it
 }
 
 // NewSet returns an empty set.
@@ -312,6 +313,9 @@ func (s *Set) Add(m string) bool {
 	}
 	s.m[m] = struct{}{}
 	s.bytes += int64(len(m))
+	if s.pool != nil {
+		s.pool.add(m)
+	}
 	return true
 }
 
@@ -322,6 +326,9 @@ func (s *Set) Rem(m string) bool {
 	}
 	delete(s.m, m)
 	s.bytes -= int64(len(m))
+	if s.pool != nil {
+		s.pool.remove(m, len(s.m))
+	}
 	return true
 }
 

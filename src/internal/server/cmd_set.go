@@ -200,6 +200,12 @@ func cmdSRandMember(c *Ctx) {
 	}
 }
 
+// sremName names the command a single SPOP is propagated as. Propagation only
+// reads it.
+var sremName = []byte("SREM")
+
+// cmdSPop implements SPOP key [count]. It replicates the members it chose, as
+// SREM, or as DEL when it takes them all.
 func cmdSPop(c *Ctx) {
 	key := c.Arg(1)
 	if len(c.Args) > 3 {
@@ -229,13 +235,12 @@ func cmdSPop(c *Ctx) {
 		return
 	}
 	if !hasCount {
-		m := randomMember(s)
-		s.Rem(m)
+		m, _ := s.Pop() // a stored set is never empty
 		if s.Len() == 0 {
 			c.DB.Delete(key)
 		}
 		c.Dirty(1)
-		c.RewriteStrings("SREM", key, m)
+		c.Rewrite(sremName, c.Args[1], []byte(m))
 		c.W.WriteBulkString(m)
 		return
 	}
@@ -249,13 +254,11 @@ func cmdSPop(c *Ctx) {
 		c.DB.Delete(key)
 		c.RewriteStrings("DEL", key)
 	} else {
-		members := s.Members()
-		perm := rand.Perm(len(members))[:count]
 		args := []string{"SREM", key}
-		for _, i := range perm {
-			popped = append(popped, members[i])
-			s.Rem(members[i])
-			args = append(args, members[i])
+		for range count {
+			m, _ := s.Pop()
+			popped = append(popped, m)
+			args = append(args, m)
 		}
 		c.RewriteStrings(args...)
 	}
