@@ -1,0 +1,3 @@
+protobuf>=5.26.1,<6
+# Bundles protoc; main.py uses it to generate distcache_pb2.py on first run.
+grpcio-tools==1.71.0
