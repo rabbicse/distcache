@@ -215,10 +215,40 @@ func TestPrefixCannotBeEscaped(t *testing.T) {
 	for _, p := range []string{"/v1/kv/a%00b", "/v1/kv/a%0d%0aFLUSHALL", "/v1/kv/a%7fb", "/v1/kv/", "/v1/kv/" + strings.Repeat("k", 513), "/v1/kv/%ff%fe"} {
 		want(t, h.do("GET", p, aliceToken, ""), 400, "bad_request")
 	}
-	// Dot segments, even escaped, are cleaned by the router before any
-	// handler runs: the request is redirected, never served.
-	if r := h.do("PUT", "/v1/kv/..%2F..%2Fsecret", aliceToken, "overwritten"); r.status != http.StatusMovedPermanently {
-		t.Errorf("PUT with dot segments: %d, want 301", r.status)
+	// ServeMux cleans the escaped path, so "..%2F" and "%2e%2e" are not dot
+	// segments to it and reach the handler inside the name. The name check
+	// refuses them on every method.
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/v1/kv/..%2F..%2Fsecret", ""},
+		{"PUT", "/v1/kv/..%2F..%2Fsecret", "overwritten"},
+		{"PUT", "/v1/kv/a%2F..%2F..%2Fsecret", "overwritten"},
+		{"PUT", "/v1/kv/%2e%2e%2Fsecret", "overwritten"},
+		{"PUT", "/v1/kv/a%2F.", "overwritten"},
+		{"PUT", "/v1/kv/%2e%2e/%2e%2e/secret", "overwritten"},
+		{"DELETE", "/v1/kv/..%2Fsecret", ""},
+		{"POST", "/v1/kv/..%2Fsecret/incr", ""},
+		{"POST", "/v1/publish/..%2Fchat%3Abob%3Aroom", "x"},
+	} {
+		if r := h.do(c.method, c.path, aliceToken, c.body); r.status != http.StatusBadRequest || r.code(t) != "bad_request" {
+			t.Errorf("%s %s: %d %s, want 400 bad_request", c.method, c.path, r.status, r.body)
+		}
+	}
+	// Literal dot segments are cleaned by the router, which redirects
+	// (307 since Go 1.22) instead of serving the request.
+	for _, m := range []string{"GET", "PUT", "DELETE"} {
+		switch r := h.do(m, "/v1/kv/a/../../secret", aliceToken, "overwritten"); r.status {
+		case http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusBadRequest:
+		default:
+			t.Errorf("%s with literal dot segments: %d, want a redirect or 400", m, r.status)
+		}
+	}
+	// Names with dots that are not whole segments are ordinary keys.
+	want(t, h.do("PUT", "/v1/kv/a..b%2F...", aliceToken, "dots"), 200, "")
+	if v, _ := h.fake.Get("app:alice:a..b/..."); v != "dots" {
+		t.Errorf("a key with dots was not stored: %v", h.fake.Keys())
+	}
+	if _, ok := h.fake.Get("app:alice:../../secret"); ok {
+		t.Error("a name with dot segments was stored")
 	}
 	// A key that looks like another prefix is just a name under alice's.
 	want(t, h.do("PUT", "/v1/kv/app:bob:secret", aliceToken, "overwritten"), 200, "")

@@ -34,8 +34,15 @@ func encodeValue(key string, v []byte) valueJSON {
 }
 
 // checkName validates a client key or channel name: not empty, at most
-// MaxKey bytes, valid UTF-8 without control characters. Whatever passes is
-// still only ever used after the token's prefix.
+// MaxKey bytes, valid UTF-8 without control characters, and no "." or ".."
+// segment between slashes. Whatever passes is still only ever used after
+// the token's prefix.
+//
+// Dot segments are refused here, on every method, rather than left to the
+// router: ServeMux cleans and redirects only dot segments it sees in the
+// decoded path, so escaped ones ("..%2F") reach the handler as part of the
+// name. Prefixing makes such a name harmless, but a name that reads like a
+// path escape is never a legitimate key, so it gets a 400 everywhere.
 func (s *Server) checkName(name, what string) *apiError {
 	switch {
 	case name == "":
@@ -48,6 +55,11 @@ func (s *Server) checkName(name, what string) *apiError {
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {
 			return badRequest(what + " contains a control character")
+		}
+	}
+	for seg := range strings.SplitSeq(name, "/") {
+		if seg == "." || seg == ".." {
+			return badRequest(what + " contains a dot segment")
 		}
 	}
 	return nil

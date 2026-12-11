@@ -324,8 +324,9 @@ an app and craft requests.
 - **Confinement by construction.** The gateway prepends the token's prefix
   to every key and channel; the client only ever names the part after it.
   Keys are checked (not empty, at most `max-key` bytes, valid UTF-8, no
-  control characters), dot segments never reach a handler, and RESP bulk
-  strings carry the bytes as they are, so a key cannot inject a command. The
+  control characters, no `.` or `..` segment even when escaped as `..%2F`;
+  a failed check is a 400 on every method), and RESP bulk strings carry the
+  bytes as they are, so a key cannot inject a command. The
   tests try `../`, encoded slashes, NUL, CRLF, overlong keys, keys that look
   like other prefixes and wildcard characters; every command that reaches
   DistCache stays under the prefix.
