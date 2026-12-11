@@ -85,12 +85,9 @@ import io.lettuce.core.ExperimentalLettuceCoroutinesApi
 import io.lettuce.core.RedisClient
 import io.lettuce.core.RedisURI
 import io.lettuce.core.SetArgs
+import io.lettuce.core.VSimArgs
+import io.lettuce.core.ZRange
 import io.lettuce.core.api.coroutines
-import io.lettuce.core.codec.StringCodec
-import io.lettuce.core.output.ArrayOutput
-import io.lettuce.core.output.IntegerOutput
-import io.lettuce.core.protocol.CommandArgs
-import io.lettuce.core.protocol.ProtocolKeyword
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -99,12 +96,6 @@ import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-
-/** Lettuce has no vector-set methods here, so VADD and VSIM are sent by name. */
-private fun keyword(name: String) = object : ProtocolKeyword {
-    override fun getBytes(): ByteArray = name.toByteArray()
-    override fun name(): String = name
-}
 
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 fun main() = runBlocking {
@@ -152,7 +143,8 @@ fun main() = runBlocking {
         redis.zadd("gs:scores", 120.0, "amy")
         redis.zadd("gs:scores", 95.0, "bob")
         redis.zadd("gs:scores", 150.0, "cai")
-        redis.zrevrangeWithScores("gs:scores", 0, 2).toList().forEachIndexed { i, entry ->
+        // Multi-value commands return a Flow; ZRANGE ... REV lists highest first.
+        redis.zrangeWithScores("gs:scores", ZRange.byIndex(0, 2).rev()).toList().forEachIndexed { i, entry ->
             println("${i + 1}. ${entry.value} ${entry.score.toLong()}")
         }
 
@@ -174,22 +166,17 @@ fun main() = runBlocking {
             subConnection.close()
         }
 
-        // 7. Vector search.
+        // 7. Vector search. Lettuce has vector-set commands: vadd and vsim.
         val docs = mapOf(
-            "reset-password" to listOf("0.9", "0.1", "0.0"),
-            "shipping-times" to listOf("0.1", "0.9", "0.2"),
-            "forgot-login" to listOf("0.8", "0.3", "0.1"),
+            "reset-password" to doubleArrayOf(0.9, 0.1, 0.0),
+            "shipping-times" to doubleArrayOf(0.1, 0.9, 0.2),
+            "forgot-login" to doubleArrayOf(0.8, 0.3, 0.1),
         )
         for ((name, vec) in docs) {
-            val args = CommandArgs(StringCodec.UTF8).addKey("gs:docs").add("VALUES").add("3")
-            vec.forEach { args.add(it) }
-            args.add(name)
-            redis.dispatch(keyword("VADD"), IntegerOutput(StringCodec.UTF8), args)
+            redis.vadd("gs:docs", name, *vec)
         }
-        val simArgs = CommandArgs(StringCodec.UTF8).addKey("gs:docs").add("VALUES").add("3")
-            .add("0.85").add("0.2").add("0.0").add("COUNT").add("2")
-        val near = redis.dispatch(keyword("VSIM"), ArrayOutput(StringCodec.UTF8), simArgs)
-        println("nearest: ${near?.joinToString(", ")}")
+        val near = redis.vsim("gs:docs", VSimArgs.Builder.count(2L), 0.85, 0.2, 0.0)
+        println("nearest: ${near.joinToString(", ")}")
     } finally {
         connection.close()
         client.shutdown()
@@ -233,16 +220,17 @@ Lettuce may print an SLF4J or Netty warning first. It does not matter.
    field.
 4. **List as a queue.** `rpush` adds to the end, `lpop` removes from the
    front and returns `null` when the list is empty.
-5. **Sorted set.** Each member has a score. `zrevrangeWithScores(key, 0, 2)`
-   returns the top three, highest first, as a `Flow`.
+5. **Sorted set.** Each member has a score. `zrangeWithScores` with
+   `ZRange.byIndex(0, 2).rev()` (the `REV` option) returns the top three,
+   highest first. Commands that return many values return a `Flow`; call
+   `toList()` to collect it. The coroutines API has no `zrevrangeWithScores`.
 6. **Pub/sub.** A subscriber gets messages published while it is subscribed.
    Messages are not stored. The program starts listening before it publishes.
 7. **Vector search.** `VADD` adds a named vector to a vector set. `VSIM`
    returns the names closest to the query vector. Real embeddings have
-   hundreds of dimensions; send them as binary with `FP32` instead of
-   `VALUES`. See [the vector set notes](../internals/vector-sets.md). The
-   program sends the two commands with `dispatch`, because it builds the
-   command by name.
+   hundreds of dimensions. Lettuce has `vadd` and `vsim` methods and sends the
+   numbers as text (`VALUES`). `VSimArgs.Builder.count(2L)` adds `COUNT 2`.
+   See [the vector set notes](../internals/vector-sets.md).
 
 ## 7. Errors and connection pooling
 
