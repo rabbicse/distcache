@@ -97,10 +97,15 @@ func (p *protoConn) Write(b []byte) (int, error) { return p.replies.Write(b) }
 
 // writeWire writes protobuf to the socket. A large write counts as the
 // client's output while it blocks, as a RESP reply does (see Client.Writing).
+// The RESP writer has already counted the RESP it is flushing, so only what
+// this write has beyond that is added: all of it for a reply that was held
+// until complete, next to nothing for a large string.
 func (p *protoConn) writeWire(b []byte) (int, error) {
 	if c := p.client; c != nil && len(b) >= resp.MeteredWrite {
-		c.Writing(len(b))
-		defer c.Writing(-len(b))
+		if more := len(b) - int(c.replyBytes.Load()); more > 0 {
+			c.Writing(more)
+			defer c.Writing(-more)
+		}
 	}
 	n, err := p.Conn.Write(b)
 	p.s.stats.netOutput.Add(int64(n))
