@@ -18,13 +18,22 @@
 #
 #   docker build -f deploy/docker/gateway/Dockerfile --target bench -t distcache-gateway-bench:dev .
 #
-# The gateway is its own Go module (gateway/) with no dependencies outside
-# the standard library, so the build needs only that directory.
+# The gateway is its own Go module (gateway/); its one outside dependency is
+# quic-go, for HTTP/3. The build needs only that directory (and fetches the
+# module).
+#
+# HTTP/3 listens on UDP 8443: publish it as 8443/udp. quic-go asks for 7 MiB
+# UDP socket buffers; net.core.rmem_max and net.core.wmem_max are host-wide,
+# not per container, so no --sysctl can raise them. Set them on the host
+# (sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000) or
+# accept smaller buffers and quic-go's one-line warning.
 FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=
 WORKDIR /src
+COPY gateway/go.mod gateway/go.sum ./
+RUN go mod download
 COPY gateway ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w ${VERSION:+-X main.Version=$VERSION}" \
@@ -45,7 +54,7 @@ LABEL org.opencontainers.image.title="DistCache gateway" \
       org.opencontainers.image.authors="Md Mehedi Hasan <rabbi.se@gmail.com>"
 COPY --from=build /out/distcache-gateway /distcache-gateway
 USER 65532:65532
-# TCP for HTTP/1.1 and HTTP/2; UDP for HTTP/3 when the build has it.
+# TCP for HTTP/1.1 and HTTP/2; UDP for HTTP/3.
 EXPOSE 8443/tcp 8443/udp
 ENV DISTCACHE_GATEWAY_TOKENS=/etc/distcache-gateway/tokens.json
 ENTRYPOINT ["/distcache-gateway"]

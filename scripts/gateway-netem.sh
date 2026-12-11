@@ -22,9 +22,15 @@
 # Traffic between the gateway and DistCache stays on loopback.
 #
 # Every protocol runs in every condition REPS times; the table shows
-# medians. HTTP/3 is skipped, and reported as unavailable, when the gateway
-# build has no HTTP/3 implementation. Results (JSON lines, the Markdown
-# table and the gateway's log) go to OUT.
+# medians. HTTP/3 (quic-go) runs over UDP on the same port; should a build
+# lack it, its rows are skipped and reported as unavailable. Results (JSON
+# lines, the Markdown table and the gateway's log) go to OUT.
+#
+# QUIC wants 7 MiB UDP socket buffers. net.core.rmem_max and wmem_max are
+# host-wide (not per network namespace), so they cannot be set per
+# container: raise them on the host first, or HTTP/3 runs with smaller
+# buffers (quic-go logs a warning) and its numbers suffer at high rates:
+#   sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 #
 # Only containers named distcache-netem-* and the network distcache-netem-net
 # are created, and only those are removed on exit; the script refuses to
@@ -108,6 +114,10 @@ if [ "$BUILD" = 1 ]; then
 	docker build -q -f "$ROOT/deploy/docker/Dockerfile" -t "$SERVER_IMAGE" "$ROOT" >/dev/null
 	docker build -q -f "$ROOT/deploy/docker/gateway/Dockerfile" --target gateway -t "$GATEWAY_IMAGE" "$ROOT" >/dev/null
 	docker build -q -f "$ROOT/deploy/docker/gateway/Dockerfile" --target bench -t "$BENCH_IMAGE" "$ROOT" >/dev/null
+fi
+
+if [ -r /proc/sys/net/core/rmem_max ] && [ "$(cat /proc/sys/net/core/rmem_max)" -lt 7340032 ]; then
+	say "net.core.rmem_max is $(cat /proc/sys/net/core/rmem_max): below the 7 MiB quic-go wants; HTTP/3 rows will run with smaller UDP buffers (see the header)"
 fi
 
 mkdir -p "$OUT"
@@ -202,6 +212,9 @@ netem 0 0
 	echo "Delay RTT/2 and loss on each direction between client and gateway; gateway to DistCache over loopback."
 	if [ "$h3" = 0 ]; then
 		echo "HTTP/3: not available in this gateway build."
+	fi
+	if [ -r /proc/sys/net/core/rmem_max ]; then
+		echo "Host net.core.rmem_max: $(cat /proc/sys/net/core/rmem_max), wmem_max: $(cat /proc/sys/net/core/wmem_max)."
 	fi
 	echo
 	docker exec -i "$CLIENT" gateway-bench -summarize - <"$RESULTS"
