@@ -15,6 +15,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync/atomic"
 )
 
 // ProtocolError is returned when the peer sends malformed data. The server
@@ -38,6 +39,11 @@ const (
 // Reader reads RESP requests from a connection.
 type Reader struct {
 	br *bufio.Reader
+	// growing is the source of a buffer that is still small and may grow
+	// (see NewGrowingReader); nil otherwise.
+	growing *growSource
+	// size is the size of br's buffer, for BufferSize.
+	size atomic.Int32
 	// consumed is the number of wire bytes read through the Reader's own
 	// methods; see Consumed.
 	consumed int64
@@ -71,7 +77,9 @@ func NewReader(r io.Reader, size int) *Reader {
 	if size <= 0 {
 		size = 16 * 1024
 	}
-	return &Reader{br: bufio.NewReaderSize(r, size), MaxBulkLen: DefaultMaxBulkLen, MaxMultiBulk: DefaultMaxMultiBulk}
+	rd := &Reader{br: bufio.NewReaderSize(r, size), MaxBulkLen: DefaultMaxBulkLen, MaxMultiBulk: DefaultMaxMultiBulk}
+	rd.size.Store(int32(rd.br.Size()))
+	return rd
 }
 
 // Buffered returns the number of bytes that can be read without blocking.
@@ -119,6 +127,9 @@ func (r *Reader) readLine() ([]byte, error) {
 // at most argChunkMax bytes (see readBuffered); larger ones get their own.
 func (r *Reader) ReadCommand() ([][]byte, error) {
 	if r.br.Buffered() == 0 {
+		if r.growing != nil && r.growing.full {
+			r.grow()
+		}
 		// Wait for input here so a request that arrives in one read takes
 		// the buffered fast path.
 		if _, err := r.br.Peek(1); err != nil {
@@ -128,6 +139,10 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 	args, ok := r.readBuffered()
 	if ok {
 		return args, nil
+	}
+	// A request cut off by the end of a small buffer lands here.
+	if r.growing != nil && r.growing.full {
+		r.grow()
 	}
 	return r.readCommand(args[:0])
 }

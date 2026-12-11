@@ -45,6 +45,9 @@ type Writer struct {
 	// goroutine that owns the Writer; they are not safe for concurrent use.
 	buf []byte
 	err error
+	// size is the capacity buf starts with, and returns to after a reply
+	// that grew it past maxKeptBuffer.
+	size int
 
 	// locked is set (owner goroutine only) while the caller holds Mu around a
 	// multi-step write; auto-flushing is suppressed so it cannot re-lock Mu.
@@ -101,9 +104,18 @@ const largeAppend = flushThreshold
 
 const flushThreshold = 64 * 1024
 
+// maxKeptBuffer is the largest buffer a Writer keeps after flushing it.
+const maxKeptBuffer = 1 << 20
+
 // NewWriter creates a writer targeting out.
 func NewWriter(out io.Writer, proto int) *Writer {
-	return &Writer{Out: out, Proto: proto, buf: make([]byte, 0, 4096)}
+	return NewWriterSize(out, proto, 4096)
+}
+
+// NewWriterSize is NewWriter with a buffer that starts at size bytes. It grows
+// as replies need and keeps that capacity (up to 1 MiB).
+func NewWriterSize(out io.Writer, proto, size int) *Writer {
+	return &Writer{Out: out, Proto: proto, buf: make([]byte, 0, size), size: size}
 }
 
 // Bytes returns the buffered (unflushed) data.
@@ -208,8 +220,8 @@ func (w *Writer) FlushLocked() error {
 			w.Meter.Writing(-len(w.buf))
 		}
 	}
-	if cap(w.buf) > 1<<20 {
-		w.buf = make([]byte, 0, 4096)
+	if cap(w.buf) > maxKeptBuffer {
+		w.buf = make([]byte, 0, w.size)
 	} else {
 		w.buf = w.buf[:0]
 	}

@@ -27,8 +27,19 @@ const (
 	replySkipNext
 )
 
-// clientReadBuffer is the size of a client's read buffer (CLIENT LIST rbs).
-const clientReadBuffer = 16 * 1024
+// Buffer sizes of a connection. Every connection holds both buffers for as
+// long as it lives, so with thousands of them these sizes are most of the
+// server's memory.
+const (
+	// clientReadBufferStart holds a pipeline of a few dozen small commands.
+	// A connection whose input fills it moves to clientReadBuffer for good
+	// (resp.NewGrowingReader).
+	clientReadBufferStart = 2 * 1024
+	clientReadBuffer      = 16 * 1024
+	// clientWriteBufferStart holds the replies to a pipeline of small
+	// commands; the buffer grows to what the connection's replies need.
+	clientWriteBufferStart = 512
+)
 
 // Client is one connection.
 type Client struct {
@@ -178,8 +189,8 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		laddr:     conn.LocalAddr().String(),
 		authSrc:   sourceKey(conn.RemoteAddr()),
 	}
-	c.reader = resp.NewReader(c.in, clientReadBuffer)
-	c.writer = resp.NewWriter(&countingWriter{conn, &s.stats.netOutput}, 2)
+	c.reader = resp.NewGrowingReader(c.in, clientReadBufferStart, clientReadBuffer)
+	c.writer = resp.NewWriterSize(&countingWriter{conn, &s.stats.netOutput}, 2, clientWriteBufferStart)
 	c.writer.Mu = &c.writeMu
 	c.boundary = make(chan struct{}, 1)
 	c.writer.OnBoundary = c.signalBoundary
@@ -677,15 +688,20 @@ func (c *Client) flagString() string {
 }
 
 // info renders the client's CLIENT LIST / CLIENT INFO line. omem and oll
-// are its queued output (see outputMemory); tot-mem adds the read buffer.
+// are its queued output (see outputMemory); rbs is the read buffer, which
+// tot-mem includes.
 func (c *Client) info() string {
+	rbs := int64(clientReadBuffer) // in-process sessions have no reader
+	if c.reader != nil {
+		rbs = int64(c.reader.BufferSize())
+	}
 	now := time.Now()
 	multi := int(c.multiLen.Load())
 	omem, oll := c.outputMemory()
 	return fmt.Sprintf("id=%d addr=%s laddr=%s fd=8 name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=%d multi=%d qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=%d rbs=%d rbp=0 obl=0 oll=%d omem=%d events=r cmd=%s user=%s redir=%d resp=%d lib-name=%s lib-ver=%s",
 		c.id, c.addr, c.laddr, c.name.Load().(string), int64(now.Sub(c.created).Seconds()),
 		now.Unix()-c.lastInteraction.Load(), c.flagString(), c.dbAtomic.Load(), c.nsubs.Load(), c.npsubs.Load(), c.nssubs.Load(),
-		multi, clientReadBuffer+omem, clientReadBuffer, oll, omem, c.lastCommand(), c.userName(), c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
+		multi, rbs+omem, rbs, oll, omem, c.lastCommand(), c.userName(), c.trackRedirectShown(), c.proto, c.libName.Load().(string), c.libVer.Load().(string))
 }
 
 // ackGate is the client writer's resp.Writer.AckGate: the propagator's
