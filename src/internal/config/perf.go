@@ -78,4 +78,5 @@ func (c *Config) registerPerfParams() {
 			return nil
 		})
 	c.boolParam("repl-write-coalesce", &c.ReplWriteCoalesce)
+	c.boolParam("reply-coalesce", &c.ReplyCoalesce)
 }

@@ -66,6 +66,9 @@ type stats struct {
 	lastBgsaveSeconds atomic.Int64
 	aofRewrites       atomic.Int64
 	lastAofRewriteOK  atomic.Bool
+	// replyCoalesced counts reply writes deferred by reply-coalesce
+	// because more input had arrived (INFO reply_coalesced).
+	replyCoalesced atomic.Int64
 }
 
 // Server is a DistCache instance.

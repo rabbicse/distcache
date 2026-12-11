@@ -141,6 +141,10 @@ type Config struct {
 	// parking, so fewer writes go out and fewer wake-ups land on the
 	// command path. Default yes.
 	ReplWriteCoalesce atomic.Bool
+	// ReplyCoalesce is reply-coalesce: before writing a pipelining client's
+	// replies, read without waiting any input that arrived meanwhile and run
+	// it first, so a split pipeline gets one write. Default no.
+	ReplyCoalesce     atomic.Bool
 	Hz                atomic.Int64
 	SlowlogSlowerThan atomic.Int64
 	SlowlogMaxLen     atomic.Int64

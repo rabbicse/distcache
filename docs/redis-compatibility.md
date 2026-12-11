@@ -165,6 +165,10 @@ Subcommands that reply with an error:
   whole requests. `io-threads 1`, Redis's default, means automatic sizing,
   not one thread. `CONFIG GET io-threads` answers the threads in use. Both
   are fixed at startup.
+- `reply-coalesce` (DistCache only, default `no`): before writing a
+  pipelining client's replies, read input that already arrived and run it
+  first, so a pipeline split across packets gets one write. Replies and
+  their order are unchanged. `INFO stats` adds `reply_coalesced`.
 - `HELLO` and `INFO` report `redis_version:8.4.0`; the DistCache version is
   in `distcache_version`.
 - `OBJECT ENCODING` reports Redis's encoding names, but DistCache does not

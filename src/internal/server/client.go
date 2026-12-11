@@ -43,15 +43,20 @@ const (
 
 // Client is one connection.
 type Client struct {
-	s       *Server
-	id      int64
-	conn    net.Conn
-	reader  *resp.Reader
-	in      *countingReader // reader's source; nil for the master link
-	writer  *resp.Writer
-	writeMu sync.Mutex // serialises every write to conn: replies (via w.Mu), pushes, replication
-	db      int
-	proto   int
+	s      *Server
+	id     int64
+	conn   net.Conn
+	reader *resp.Reader
+	in     *countingReader // reader's source; nil for the master link
+	// batchCmds counts the commands since the replies were last written,
+	// and coalesced records that reply-coalesce looked for more input
+	// since then (reply_coalesce.go). Owned by the client loop.
+	batchCmds int
+	coalesced bool
+	writer    *resp.Writer
+	writeMu   sync.Mutex // serialises every write to conn: replies (via w.Mu), pushes, replication
+	db        int
+	proto     int
 
 	name    atomic.Value // string
 	libName atomic.Value
@@ -255,6 +260,9 @@ type countingReader struct {
 	n       *atomic.Int64
 	pending []byte // input read ahead while blocked, not yet consumed
 	err     error  // read error seen while reading ahead, returned after pending
+	// spare is the buffer reply-coalesce reads into (readNow); allocated
+	// on first use, so only pipelining clients with it on carry one.
+	spare []byte
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
@@ -321,16 +329,22 @@ func (c *Client) inPubSub() bool { return c.subCount.Load() > 0 }
 
 // flushBatch writes the buffered replies once no more input is buffered (the
 // end of a pipelined batch) or once they pass 64 KiB; tracked is the
-// client's trackUsed (see flushAs). It reports false when
-// the flush failed and the connection must close; a flush over the output
-// limit closes the client for it first.
+// client's trackUsed (see flushAs). With reply-coalesce yes a pipelining
+// client's input is looked at once more before the write (coalesceReplies).
+// It reports false when the flush failed and the connection must close; a
+// flush over the output limit closes the client for it first.
 func (s *Server) flushBatch(c *Client, tracked bool) bool {
+	c.batchCmds++
 	// A reply an auto-flush split is finished now: send its tail even with
 	// more input buffered, so the push goroutine is not held back until the
 	// client sends more (the owner may read its writer's MidReply).
 	if c.reader.Buffered() != 0 && c.writer.Len() <= 64*1024 && !c.writer.MidReply() {
 		return true
 	}
+	if c.batchCmds > 1 && s.coalesceReplies(c) {
+		return true
+	}
+	c.batchCmds, c.coalesced = 0, false
 	if err := c.flushAs(tracked); err != nil {
 		if errors.Is(err, resp.ErrOutputLimit) {
 			s.closeForOutputLimit(c)
