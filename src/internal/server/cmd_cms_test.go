@@ -124,10 +124,9 @@ var cmsScript = []testutil.Step{
 	testutil.S("+CMSk-TYPE", "TYPE", "cms1"),
 	testutil.S(`"raw"`, "OBJECT", "ENCODING", "cms1"),
 	testutil.S(`*["0", *["cms1"]]`, "SCAN", "0", "MATCH", "cms1", "TYPE", "cmsk-type", "COUNT", "1000"),
-	testutil.S(":1", "COPY", "cms1", "cmscopy"),
-	testutil.S("*[:6]", "CMS.INCRBY", "cmscopy", "a", "1"),
-	testutil.S("*[:5]", "CMS.QUERY", "cms1", "a"),
-	testutil.S(":1", "DEL", "cmscopy"),
+	// As in Redis, the key cannot be copied.
+	testutil.S("-ERR not supported for this module key", "COPY", "cms1", "cmscopy"),
+	testutil.S(":0", "EXISTS", "cmscopy"),
 }
 
 // TestCMS_Script runs every CMS command, with its errors, in RESP2.

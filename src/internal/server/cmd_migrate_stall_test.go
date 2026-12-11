@@ -320,7 +320,7 @@ func TestMigrate_CacheLimit(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"-" + port, "", "99999999999"} {
-		if got := s.DoS("MIGRATE", host, p, "k", "0", "200", "COPY"); got != "-IOERR error or timeout connecting to the client" {
+		if got := s.DoS("MIGRATE", host, p, "k", "0", "200", "COPY"); got != "-IOERR error or timeout writing to target instance" {
 			t.Fatalf("port %q: %s", p, got)
 		}
 	}

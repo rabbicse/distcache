@@ -547,6 +547,12 @@ func cmdCommand(c *Ctx) {
 			return
 		}
 		pos, _ := cmd.KeyPositions(args)
+		// MSETEX locks the keys it can find even when numkeys promises more
+		// than there are; Redis rejects such arguments here.
+		if cmd.Name == "msetex" && !msetexCountFits(args) {
+			c.Err("ERR Invalid arguments specified for command")
+			return
+		}
 		if len(pos) == 0 {
 			// A module command with movable keys finds none in bad
 			// arguments, which Redis words differently from having no keys.
@@ -557,20 +563,31 @@ func cmdCommand(c *Ctx) {
 			c.Err("ERR The command has no key arguments")
 			return
 		}
+		withFlags := strings.EqualFold(c.Arg(1), "getkeysandflags")
+		var flags map[int]uint16
+		if withFlags && cmd.acl != nil {
+			flags = cmd.acl.KeyFlags(args)
+		}
 		c.W.WriteArrayLen(len(pos))
 		for _, p := range pos {
-			if strings.EqualFold(c.Arg(1), "getkeysandflags") {
-				c.W.WriteArrayLen(2)
+			if !withFlags {
 				c.W.WriteBulk(args[p])
+				continue
+			}
+			c.W.WriteArrayLen(2)
+			c.W.WriteBulk(args[p])
+			names := keyFlagNames(flags[p])
+			if len(names) == 0 {
+				// No key spec names this position.
 				if cmd.Has(FlagWrite) {
-					c.W.WriteSetLen(1)
-					c.W.WriteSimple("RW")
+					names = []string{"RW"}
 				} else {
-					c.W.WriteSetLen(1)
-					c.W.WriteSimple("RO")
+					names = []string{"RO"}
 				}
-			} else {
-				c.W.WriteBulk(args[p])
+			}
+			c.W.WriteSetLen(len(names))
+			for _, n := range names {
+				c.W.WriteSimple(n)
 			}
 		}
 	case "help":

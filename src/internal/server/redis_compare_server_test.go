@@ -119,7 +119,6 @@ func (ft *fakeMigrateTarget) take() []string {
 // TestRedisCompareMigrateArgs compares MIGRATE's replies that need no
 // target: argument errors, missing keys and an unreachable address.
 func TestRedisCompareMigrateArgs(t *testing.T) {
-	t.Skip("known difference: MIGRATE to an unreachable target has another IOERR text")
 	e := newCompare(t)
 	p := e.pair()
 	l, err := net.Listen("tcp", "127.0.0.1:0")

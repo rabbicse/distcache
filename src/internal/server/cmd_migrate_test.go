@@ -129,8 +129,8 @@ func TestMigrate_Errors(t *testing.T) {
 		// The failed SELECT forgot the selected db, so this one selects again.
 		testutil.S("+OK", "MIGRATE", host, port, "k", "1", "1000"),
 		testutil.S("+OK", "SET", "k", "v"),
-		testutil.S("-IOERR error or timeout connecting to the client", "MIGRATE", "127.0.0.1", deadPort, "k", "0", "200"),
-		testutil.S("-IOERR error or timeout connecting to the client", "MIGRATE", "127.0.0.1", "notaport", "k", "0", "200"),
+		testutil.S("-IOERR error or timeout writing to target instance", "MIGRATE", "127.0.0.1", deadPort, "k", "0", "200"),
+		testutil.S("-IOERR error or timeout writing to target instance", "MIGRATE", "127.0.0.1", "notaport", "k", "0", "200"),
 		testutil.S(`"v"`, "GET", "k"),
 		testutil.S(":1", "LPUSH", "wrongtype-is-fine", "x"),
 		testutil.S("+OK", "MIGRATE", host, port, "wrongtype-is-fine", "0", "0"),

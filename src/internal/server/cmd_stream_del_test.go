@@ -149,8 +149,9 @@ func TestStreamCommands_TrimStrategies(t *testing.T) {
 		// ACKED skips 2-0 (pending) and 3-0..5-0 (undelivered).
 		testutil.S(":1", "XTRIM", "t", "MAXLEN", "0", "ACKED"),
 		testutil.S(`*[*["2-0", *["f", "2"]], *["3-0", *["f", "3"]], *["4-0", *["f", "4"]], *["5-0", *["f", "5"]]]`, "XRANGE", "t", "-", "+"),
-		// Redis's streamTrim removes nothing approximately unless KEEPREF.
-		testutil.S(":0", "XTRIM", "t", "MAXLEN", "~", "0", "DELREF"),
+		// An approximate trim stops before a node, here the 4 entries left,
+		// that would take it past its LIMIT.
+		testutil.S(":0", "XTRIM", "t", "MAXLEN", "~", "0", "LIMIT", "3", "DELREF"),
 		testutil.S(":0", "XTRIM", "t", "MINID", "~", "9-0", "ACKED"),
 		// DELREF deletes 2-0 and drops it from the pending list.
 		testutil.S(":2", "XTRIM", "t", "DELREF", "MINID", "4-0"),
@@ -272,8 +273,9 @@ func TestStreamCommands_RefStrategiesNotify(t *testing.T) {
 		{[]string{"XADD", "n", "DELREF", "MAXLEN", "0", "12-0", "f", "v"}, true},
 		// g2 has not read 13-0, so ACKED keeps it.
 		{[]string{"XADD", "n", "ACKED", "MAXLEN", "0", "13-0", "f", "v"}, false},
-		{[]string{"XADD", "n", "MAXLEN", "~", "0", "14-0", "f", "v"}, false},
-		{[]string{"XADD", "n", "KEEPREF", "MINID", "15-0", "15-0", "f", "v"}, true},
+		{[]string{"XADD", "n", "KEEPREF", "MINID", "14-0", "14-0", "f", "v"}, true},
+		// An approximate trim of everything removes a short stream whole.
+		{[]string{"XADD", "n", "MAXLEN", "~", "0", "15-0", "f", "v"}, true},
 	} {
 		id := tc.cmd[len(tc.cmd)-3]
 		expectReply(t, w, `"`+id+`"`, tc.cmd...)
@@ -292,7 +294,7 @@ func TestStreamCommands_RefStrategiesNotify(t *testing.T) {
 // TestStreamCommands_TrimKeepsMaxDeletedID checks that no trim raises
 // max-deleted-entry-id (Redis's streamTrim never sets it), so a KEEPREF and
 // a DELREF trim of the same stream agree, and that a group's lag after a
-// trim is still entries-added minus entries-read, as Redis reports it.
+// trim past it is the number of entries left, as Redis reports it.
 func TestStreamCommands_TrimKeepsMaxDeletedID(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	const maxDeleted = "local r = redis.call('XINFO', 'STREAM', KEYS[1]) for i = 1, #r, 2 do if r[i] == 'max-deleted-entry-id' then return r[i+1] end end"
@@ -311,8 +313,8 @@ func TestStreamCommands_TrimKeepsMaxDeletedID(t *testing.T) {
 		// XADD's own trim leaves it alone too.
 		testutil.S(`"3-0"`, "XADD", "k", "MAXLEN", "0", "3-0", "f", "3"),
 		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "k"),
-		// Lag: 5 added, 2 read, 3 trimmed away by KEEPREF. Redis keeps the
-		// counter valid (no tombstone) and reports 5 - 2 = 3.
+		// Lag: 5 added, 2 read, 3 trimmed away by KEEPREF. The group is now
+		// behind the first entry, so its lag is the 2 entries left.
 		testutil.S(`"1-0"`, "XADD", "l", "1-0", "f", "1"),
 		testutil.S(`"2-0"`, "XADD", "l", "2-0", "f", "2"),
 		testutil.S(`"3-0"`, "XADD", "l", "3-0", "f", "3"),
@@ -321,7 +323,7 @@ func TestStreamCommands_TrimKeepsMaxDeletedID(t *testing.T) {
 		testutil.S("+OK", "XGROUP", "CREATE", "l", "g", "0"),
 		testutil.S(`*[*["l", *[*["1-0", *["f", "1"]], *["2-0", *["f", "2"]]]]]`, "XREADGROUP", "GROUP", "g", "c", "COUNT", "2", "STREAMS", "l", ">"),
 		testutil.S(":3", "XTRIM", "l", "MAXLEN", "2"),
-		testutil.S(":3", "EVAL", lag, "1", "l"),
+		testutil.S(":2", "EVAL", lag, "1", "l"),
 		testutil.S(`"0-0"`, "EVAL", maxDeleted, "1", "l"),
 	)
 	testutil.RunScript(t, testutil.MustDial(t, addr), steps)
@@ -340,8 +342,9 @@ var streamRefWorkload = []testutil.Step{
 	testutil.S(`*[*["p", *[*["1-0", *["f", "1"]], *["2-0", *["f", "2"]]]]]`, "XREADGROUP", "GROUP", "g", "c", "COUNT", "2", "STREAMS", "p", ">"),
 	testutil.S(":0", "XTRIM", "p", "MAXLEN", "0", "ACKED"),
 	testutil.S(":1", "XACK", "p", "g", "1-0"),
-	testutil.S(":0", "XTRIM", "p", "MAXLEN", "~", "0", "ACKED"),
-	testutil.S(":1", "XTRIM", "p", "MAXLEN", "0", "ACKED"),
+	// With ACKED, an approximate trim removes single entries.
+	testutil.S(":1", "XTRIM", "p", "MAXLEN", "~", "0", "ACKED"),
+	testutil.S(":0", "XTRIM", "p", "MAXLEN", "0", "ACKED"),
 	testutil.S(`"5-0"`, "XADD", "p", "DELREF", "MINID", "3-0", "5-0", "f", "5"),
 	testutil.S(`"6-0"`, "XADD", "p", "ACKED", "MAXLEN", "0", "6-0", "f", "6"),
 	testutil.S("*[:-1]", "XDELEX", "p", "IDS", "1", "9-0"),
@@ -399,7 +402,7 @@ func TestStreamCommands_RefStrategiesPropagation(t *testing.T) {
 		"XADD p 2-0 f 2",
 		"XADD p 3-0 f 3",
 		"XADD p 4-0 f 4",
-		"XTRIM p MAXLEN = 0 ACKED",
+		"XTRIM p MAXLEN = 3 ACKED",
 		"XADD p 5-0 f 5",
 		"XTRIM p MINID = 3-0 DELREF",
 		"XADD p 6-0 f 6",

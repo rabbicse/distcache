@@ -12,6 +12,7 @@ import (
 // the name RedisBloom registers. There is no count command: CF.COUNT counts
 // one item, not the filter.
 var Type = &storage.ModuleType{
+	NoCopy:      true,
 	Tag:         storage.TagCuckoo,
 	Name:        "MBbloomCF",
 	Display:     "Cuckoo filter",

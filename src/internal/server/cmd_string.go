@@ -900,6 +900,16 @@ func msetexKeys(args [][]byte) ([]int, bool) {
 	return pos, false
 }
 
+// msetexCountFits reports whether the numkeys of an MSETEX is valid and that
+// many key value pairs follow it.
+func msetexCountFits(args [][]byte) bool {
+	if len(args) < 2 {
+		return false
+	}
+	n, ok := parseInt(args[1])
+	return ok && n >= 1 && n <= int64(len(args)-2)/2
+}
+
 // cmdMSetEX implements MSETEX numkeys key value [key value ...] [NX | XX]
 // [EX s | PX ms | EXAT ts | PXAT ts | KEEPTTL]. NX/XX are all-or-nothing over
 // every key; the reply is 1 when the keys were set and 0 otherwise. Relative

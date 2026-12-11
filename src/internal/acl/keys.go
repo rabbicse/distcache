@@ -67,6 +67,18 @@ func (c *Command) Keys(args [][]byte, buf []KeyRef) []KeyRef {
 	return buf
 }
 
+// KeyFlags returns the key spec flags of each key argument of args, by
+// position, as COMMAND GETKEYSANDFLAGS reports them. Unlike Keys it adds
+// nothing for the stricter ACL check.
+func (c *Command) KeyFlags(args [][]byte) map[int]uint16 {
+	refs := c.specKeys(args, nil)
+	flags := make(map[int]uint16, len(refs))
+	for _, r := range refs {
+		flags[r.Pos] |= r.Flags
+	}
+	return flags
+}
+
 // specKeys is Keys without the check of the locked keys: the key specs, the
 // getkeys procedure or the fallback positions.
 func (c *Command) specKeys(args [][]byte, buf []KeyRef) []KeyRef {

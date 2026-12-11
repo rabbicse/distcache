@@ -239,22 +239,29 @@ func (c *Ctx) parseXAddID(b []byte, xo *xaddOptions) bool {
 
 // applyTrim trims s as t says and returns the number of entries removed.
 //
-// With KEEPREF an approximate (~) trim removes only whole radix-tree nodes,
-// emulated as runs of streamNodeEntries entries, up to the LIMIT. Redis's
-// streamTrim never removes a node whole under DELREF or ACKED and stops at
-// the first node it cannot remove whole when trimming approximately, so with
-// those a ~ trim removes nothing. An exact DELREF or ACKED trim walks the
-// entries from the head (ds.Stream.TrimWithStrategy).
+// DistCache has no radix-tree nodes, so it counts them as runs of
+// streamNodeEntries entries from the head, the last one possibly shorter. As
+// in Redis 8.4, with KEEPREF an approximate (~) trim removes only whole
+// nodes. With DELREF or ACKED it goes entry by entry like an exact trim
+// (ds.Stream.TrimWithStrategy). Either way the LIMIT stops it before a node
+// that would take the number removed past the limit.
 func applyTrim(s *ds.Stream, t *trimSpec) int64 {
 	if t.del != ds.KeepRef {
-		if t.approx {
-			return 0
-		}
 		var stop func(id ds.StreamID, length int) bool
 		if t.minid {
 			stop = func(id ds.StreamID, _ int) bool { return id.Cmp(t.minID) >= 0 }
 		} else {
 			stop = func(_ ds.StreamID, length int) bool { return int64(length) <= t.maxlen }
+		}
+		if t.limit > 0 {
+			reached, total, seen := stop, s.Len(), 0
+			stop = func(id ds.StreamID, length int) bool {
+				if seen%streamNodeEntries == 0 && int64(total-length+min(streamNodeEntries, total-seen)) > t.limit {
+					return true
+				}
+				seen++
+				return reached(id, length)
+			}
 		}
 		return int64(s.TrimWithStrategy(t.del, stop))
 	}
@@ -268,8 +275,11 @@ func applyTrim(s *ds.Stream, t *trimSpec) int64 {
 		return 0
 	}
 	if t.approx {
-		// Emulate radix-tree node granularity: only whole nodes go away.
-		remove = remove / streamNodeEntries * streamNodeEntries
+		// Only whole nodes go away; the short last node is whole when every
+		// entry is to be removed.
+		if remove < s.Len() {
+			remove = remove / streamNodeEntries * streamNodeEntries
+		}
 		if t.limit > 0 && int64(remove) > t.limit {
 			remove = int(t.limit) / streamNodeEntries * streamNodeEntries
 		}
@@ -284,16 +294,18 @@ func applyTrim(s *ds.Stream, t *trimSpec) int64 {
 // propagateTrim queues the exact XTRIM that replays a trim of key on a
 // replica or from the AOF. A KEEPREF trim removes a prefix, so it is sent as
 // MINID = <new first ID> (MAXLEN = 0 once the stream is empty), which is
-// deterministic whatever the approximation was. DELREF and ACKED trims are
-// always exact (see applyTrim) and depend on consumer-group state the
-// replica shares, so they are sent as the same exact trim with the strategy,
-// as Redis does.
+// deterministic whatever the approximation was. DELREF and ACKED trims
+// depend on consumer-group state the replica shares, so they are sent as an
+// exact trim with the strategy. An approximate one may have stopped at its
+// LIMIT, so it is sent as MAXLEN = <the length it left>.
 func (c *Ctx) propagateTrim(key string, s *ds.Stream, t *trimSpec) {
 	switch {
 	case t.del == ds.KeepRef && s.Len() > 0:
 		c.RewriteStrings("XTRIM", key, "MINID", "=", s.FirstID().String())
 	case t.del == ds.KeepRef:
 		c.RewriteStrings("XTRIM", key, "MAXLEN", "=", "0")
+	case t.approx:
+		c.RewriteStrings("XTRIM", key, "MAXLEN", "=", strconv.Itoa(s.Len()), t.del.String())
 	case t.minid:
 		c.RewriteStrings("XTRIM", key, "MINID", "=", t.minID.String(), t.del.String())
 	default:

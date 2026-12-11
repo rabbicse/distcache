@@ -183,11 +183,10 @@ var cfScript = []testutil.Step{
 	testutil.S("+MBbloomCF", "TYPE", "cf"),
 	testutil.S(`"raw"`, "OBJECT", "ENCODING", "cf"),
 	testutil.S(`*["0", *["nx"]]`, "SCAN", "0", "MATCH", "nx", "TYPE", "mbbloomcf", "COUNT", "1000"),
-	testutil.S(":1", "COPY", "f2", "copy"),
-	testutil.S(":1", "CF.ADD", "copy", "only-in-copy"),
-	testutil.S(":0", "CF.EXISTS", "f2", "only-in-copy"),
-	testutil.S("+OK", "RENAME", "copy", "renamed"),
-	testutil.S(":1", "CF.EXISTS", "renamed", "only-in-copy"),
+	// As in Redis, the key cannot be copied.
+	testutil.S("-ERR not supported for this module key", "COPY", "f2", "copy"),
+	testutil.S(":0", "EXISTS", "copy"),
+	testutil.S("+OK", "RENAME", "f2", "renamed"),
 	testutil.S(":1", "EXPIRE", "renamed", "100"),
 	testutil.S(":1", "DEL", "renamed"),
 }

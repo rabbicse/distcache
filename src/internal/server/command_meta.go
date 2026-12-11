@@ -44,6 +44,17 @@ var keySpecFlagNames = []struct {
 	{acl.KeyVariableFlags, "variable_flags"},
 }
 
+// keyFlagNames returns the names of the flags set in flags.
+func keyFlagNames(flags uint16) []string {
+	var names []string
+	for _, f := range keySpecFlagNames {
+		if flags&f.flag != 0 {
+			names = append(names, f.name)
+		}
+	}
+	return names
+}
+
 // writeKeySpecs replies with a command's key specs as Redis's
 // addReplyCommandKeySpecs does; notes[i] is spec i's note, if any.
 func (c *Ctx) writeKeySpecs(specs []acl.KeySpec, notes []string) {
@@ -62,12 +73,7 @@ func (c *Ctx) writeKeySpecs(specs []acl.KeySpec, notes []string) {
 			w.WriteMapLen(3)
 		}
 		w.WriteBulkString("flags")
-		var names []string
-		for _, f := range keySpecFlagNames {
-			if ks.Flags&f.flag != 0 {
-				names = append(names, f.name)
-			}
-		}
+		names := keyFlagNames(ks.Flags)
 		w.WriteSetLen(len(names))
 		for _, n := range names {
 			w.WriteSimple(n)

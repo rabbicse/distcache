@@ -562,7 +562,15 @@ func cmdMigrate(c *Ctx) {
 		// target that cannot be reached.
 		conn, err = cache.get(c.server.stopSignal(), name, host, migratePort(port), timeout)
 		if err != nil {
-			c.Err("IOERR error or timeout connecting to the client")
+			// Redis connects without blocking, so a refused or timed out
+			// connection shows up as a failed write; only an unresolvable
+			// host is reported as a failure to connect.
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) {
+				c.Err("IOERR error or timeout connecting to the client")
+			} else {
+				c.Err("IOERR error or timeout writing to target instance")
+			}
 			return
 		}
 		if !built {

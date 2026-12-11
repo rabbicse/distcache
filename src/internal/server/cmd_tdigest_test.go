@@ -238,11 +238,11 @@ var tdScript = []testutil.Step{
 	testutil.S("+TDIS-TYPE", "TYPE", "m"),
 	testutil.S(`"raw"`, "OBJECT", "ENCODING", "m"),
 	testutil.S(`*["0", *["m"]]`, "SCAN", "0", "MATCH", "m", "TYPE", "tdis-type", "COUNT", "1000"),
-	testutil.S(":1", "COPY", "m", "mcopy"),
-	testutil.S("+OK", "TDIGEST.ADD", "mcopy", "1000"),
-	testutil.S(`"5"`, "TDIGEST.MAX", "m"),
-	testutil.S("+OK", "RENAME", "mcopy", "mrenamed"),
-	testutil.S(`"1000"`, "TDIGEST.MAX", "mrenamed"),
+	// As in Redis, the key cannot be copied.
+	testutil.S("-ERR not supported for this module key", "COPY", "m", "mcopy"),
+	testutil.S(":0", "EXISTS", "mcopy"),
+	testutil.S("+OK", "RENAME", "m", "mrenamed"),
+	testutil.S(`"5"`, "TDIGEST.MAX", "mrenamed"),
 	testutil.S(":1", "DEL", "mrenamed"),
 }
 
@@ -510,7 +510,7 @@ func TestTDigest_ConcurrentReads(t *testing.T) {
 	c := testutil.MustDial(t, addr)
 	cmds := [][]string{
 		{"TDIGEST.QUANTILE", "t", "0.5"}, {"TDIGEST.INFO", "t"}, {"TDIGEST.CDF", "t", "5"},
-		{"DUMP", "t"}, {"TDIGEST.MIN", "t"}, {"COPY", "t", "t2", "REPLACE"},
+		{"DUMP", "t"}, {"TDIGEST.MIN", "t"},
 	}
 	var wg sync.WaitGroup
 	for _, args := range cmds {

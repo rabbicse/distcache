@@ -393,8 +393,13 @@ func (s *Stream) EstimateDistance(id StreamID) int64 {
 
 // Lag computes the consumer group lag; ok=false when unknown (null).
 func (s *Stream) Lag(g *ConsumerGroup) (int64, bool) {
-	if s.EntriesAdded == 0 {
+	if s.EntriesAdded == 0 || len(s.Entries) == 0 {
 		return 0, true
+	}
+	// A group behind the first entry has every remaining entry to read,
+	// however many were removed before it got to them.
+	if g.LastID.Cmp(s.FirstID()) < 0 {
+		return int64(len(s.Entries)), true
 	}
 	if g.EntriesRead != InvalidEntriesRead && !s.RangeHasTombstones(&g.LastID, nil) {
 		return int64(s.EntriesAdded) - g.EntriesRead, true
