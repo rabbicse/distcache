@@ -237,8 +237,14 @@ func TestClusterAskDuringMigration(t *testing.T) {
 	c.nodes[src].must(t, "CLUSTER", "SETSLOT", s, "MIGRATING", c.ids[dst])
 
 	g.expect("PUT", "/v1/kv/migrating", "tok-alice", "on-target", 200)
-	if v, _ := c.nodes[src].do("EXISTS", key); v != "0" {
-		t.Error("the key was written on the migrating source")
+	// A migrating source answers a keyed command about a key it does not
+	// hold with ASK (as Redis does), so EXISTS there cannot return 0: the
+	// ASK itself, and an empty source, show the key is not on it.
+	if v, err := c.nodes[src].do("EXISTS", key); err == nil || !strings.HasPrefix(err.Error(), "ASK "+s+" ") {
+		t.Errorf("EXISTS on the migrating source = %q, %v; want ASK %s: the key was written there", v, err, s)
+	}
+	if n := c.nodes[src].must(t, "DBSIZE"); n != "0" {
+		t.Errorf("the migrating source holds %s keys, want 0", n)
 	}
 	if v, err := c.nodes[dst].asking("GET", key); err != nil || v != "on-target" {
 		t.Errorf("target has %q, %v", v, err)
