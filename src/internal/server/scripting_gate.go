@@ -12,120 +12,118 @@ import (
 // A script that may write holds the snapshot barrier and every shard lock, so
 // scripts run one at a time. Taking those locks costs more than a short
 // script does, and passing them from one connection's goroutine to the next
-// costs a wake-up before the next script can even start. So one goroutine,
-// the leader, takes the locks and runs the scripts of every connection that
-// is waiting, one after another, before releasing them.
+// costs a wake-up before the next script can even start.
 //
-// Atomicity is what it would be with one acquisition per script: the leader
-// holds every lock from before a script's first statement until after its
-// effects are propagated, and runs nothing else in between. Releasing the
+// So a script that finds the gate free runs on its connection's goroutine, and
+// those that arrive meanwhile queue. A goroutine started for the queue then
+// takes the locks and runs the queued scripts one after another, several to an
+// acquisition, until none are left.
+//
+// Scripts run in the order they reach the gate, and each connection is woken
+// as soon as its script has run, so no reply waits for a later script, which
+// may be endless.
+//
+// Atomicity is what it would be with one acquisition per script: every lock is
+// held from before a script's first statement until after its effects are
+// propagated, and one goroutine runs nothing else in between. Releasing the
 // locks less often only keeps other commands out for longer, which
 // gateMaxScripts and gateMaxHold bound. Larger bounds run more scripts per
 // second but make commands that compete with them wait longer than they did
 // when every script took the locks itself.
 const (
-	// gateMaxScripts is the most waiting scripts one acquisition runs,
-	// besides the leader's own.
+	// gateMaxScripts is the most queued scripts one acquisition runs.
 	gateMaxScripts = 8
-	// gateMaxHold ends a leader's run of waiting scripts once it has held
-	// the locks this long. A script is never interrupted for it.
+	// gateMaxHold releases the locks once they have been held this long,
+	// before the next queued script. A script is never interrupted for it.
 	gateMaxHold = 50 * time.Microsecond
 )
 
-// scriptGate queues the scripts that wait while another goroutine leads.
+// scriptGate queues the scripts that arrive while another one runs.
 type scriptGate struct {
-	mu      sync.Mutex
-	led     bool // a goroutine is leading, or has been told to
+	mu sync.Mutex
+	// busy is set while a script runs through the gate or the queue is being
+	// drained; whoever set it, or drain, clears it.
+	busy    bool
 	waiting []*gateWaiter
 }
 
-// gateWaiter is one script waiting at the gate. Its connection's goroutine
-// sleeps on wake, and the context belongs to the leader until it receives.
+// gateWaiter is one queued script. Its connection's goroutine sleeps on done,
+// and the context belongs to drain until then.
 type gateWaiter struct {
-	ctx *Ctx
-	// wake receives false when a leader has run the script, or true when
-	// the receiver must lead and run it itself.
-	wake chan bool
+	ctx  *Ctx
+	done chan struct{}
 }
 
-var gateWaiters = sync.Pool{New: func() any { return &gateWaiter{wake: make(chan bool, 1)} }}
+var gateWaiters = sync.Pool{New: func() any { return &gateWaiter{done: make(chan struct{}, 1)} }}
 
 // run executes the command in ctx and propagates its effects while holding
 // the snapshot barrier and every shard write lock, either on this goroutine
-// or on the leader's. The caller must hold none of those locks.
+// or on the one draining the queue. The caller must hold none of those locks.
 func (g *scriptGate) run(s *Server, ctx *Ctx) {
 	g.mu.Lock()
-	if !g.led {
-		g.led = true
-		g.mu.Unlock()
-	} else {
+	if g.busy {
 		w := gateWaiters.Get().(*gateWaiter)
 		w.ctx = ctx
 		g.waiting = append(g.waiting, w)
 		g.mu.Unlock()
-		lead := <-w.wake
+		<-w.done
 		w.ctx = nil
 		gateWaiters.Put(w)
-		if !lead {
-			return
-		}
-		// The last leader has just released the locks. Let the commands
-		// that woke up for them run first; without this the next scripts
-		// take the locks back before those commands get a processor.
-		runtime.Gosched()
+		return
 	}
-	g.lead(s, ctx)
+	g.busy = true
+	g.mu.Unlock()
+
+	s.lockForScripts()
+	s.runGated(ctx)
+	s.unlockForScripts()
+
+	// This connection has its reply to send, so it does not stay to run the
+	// scripts that arrived in the meantime.
+	if !g.idle() {
+		go g.drain(s)
+	}
 }
 
-// lead takes the locks, runs waiting scripts and then own, releases the locks
-// and passes the lead on if more scripts have arrived.
-//
-// own runs last so that no script that has already run waits for a later one,
-// which may be endless, before its client gets the reply: a waiting script's
-// goroutine is woken as soon as it has run, and the leader replies as soon as
-// its own has.
-//
-// The price is that scripts do not run in the order they arrived: a leader's
-// own script runs after up to gateMaxScripts that arrived later. If one of
-// those is endless, the leader's script, however short, does not run until
-// that one is killed.
-func (g *scriptGate) lead(s *Server, own *Ctx) {
-	s.keyspace.HoldSnapshots()
-	s.keyspace.LockAll(true)
-	held := time.Now()
-	for range gateMaxScripts {
-		w := g.next()
-		if w == nil {
-			break
+// drain runs queued scripts until there are none.
+func (g *scriptGate) drain(s *Server) {
+	for {
+		// The locks have just been released. Let the commands that woke up
+		// for them run first; without this the next scripts take the locks
+		// back before those commands get a processor.
+		runtime.Gosched()
+		s.lockForScripts()
+		held := time.Now()
+		for range gateMaxScripts {
+			w := g.next()
+			if w == nil {
+				break
+			}
+			end := s.runGated(w.ctx)
+			w.done <- struct{}{}
+			if end.Sub(held) >= gateMaxHold {
+				break
+			}
 		}
-		end := s.runGated(w.ctx)
-		w.wake <- false
-		if end.Sub(held) >= gateMaxHold {
-			break
+		s.unlockForScripts()
+		if g.idle() {
+			return
 		}
 	}
-	s.runGated(own)
-	s.keyspace.UnlockAll(true)
-	s.keyspace.ReleaseSnapshots()
+}
 
+// idle marks the gate free if nothing is queued, and reports whether it did.
+func (g *scriptGate) idle() bool {
 	g.mu.Lock()
-	w := g.pop()
-	g.led = w != nil
-	g.mu.Unlock()
-	if w != nil {
-		w.wake <- true
-	}
+	defer g.mu.Unlock()
+	g.busy = len(g.waiting) > 0
+	return !g.busy
 }
 
 // next removes and returns the script that has waited longest, or nil.
 func (g *scriptGate) next() *gateWaiter {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.pop()
-}
-
-// pop is next for a caller that holds g.mu.
-func (g *scriptGate) pop() *gateWaiter {
 	if len(g.waiting) == 0 {
 		return nil
 	}
@@ -137,9 +135,21 @@ func (g *scriptGate) pop() *gateWaiter {
 	return w
 }
 
-// runGated runs one command under the leader's locks and returns when it
-// ended. Its duration, for SLOWLOG and the command statistics, is the time it
-// ran, without the time it waited.
+// lockForScripts takes the snapshot barrier and every shard write lock.
+func (s *Server) lockForScripts() {
+	s.keyspace.HoldSnapshots()
+	s.keyspace.LockAll(true)
+}
+
+// unlockForScripts releases what lockForScripts took.
+func (s *Server) unlockForScripts() {
+	s.keyspace.UnlockAll(true)
+	s.keyspace.ReleaseSnapshots()
+}
+
+// runGated runs one command under the gate's locks and returns when it ended.
+// Its duration, for SLOWLOG and the command statistics, is the time it ran,
+// without the time it waited.
 func (s *Server) runGated(ctx *Ctx) time.Time {
 	start := time.Now()
 	s.runHandler(ctx)
