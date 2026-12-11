@@ -25,9 +25,10 @@ import (
 
 // Scripting: EVAL/EVALSHA/SCRIPT and Redis 7 FUNCTIONs, running on the
 // embedded Lua 5.1 interpreter. Scripts execute atomically while holding
-// every shard lock (read locks for *_RO variants, so read-only scripts run
-// in parallel) and their write commands are replicated as effects, exactly
-// like Redis 7.
+// every shard lock (read locks for *_RO variants) and the snapshot barrier,
+// which lets one script run at a time, and their write commands are
+// replicated as effects, exactly like Redis 7. Those that may write take the
+// locks through the script gate (scripting_gate.go).
 
 type scriptRun struct {
 	killed  atomic.Bool
@@ -68,6 +69,9 @@ type scriptEngine struct {
 	runMu     sync.Mutex
 	running   map[*scriptRun]struct{}
 	busySince atomic.Int64
+
+	// gate is where EVAL, EVALSHA and FCALL take the keyspace locks.
+	gate scriptGate
 
 	// pool holds idle VMs. SCRIPT FLUSH swaps in a fresh pool while
 	// scripts may be running, so it is only accessed through the pointer.
