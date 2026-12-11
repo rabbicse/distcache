@@ -197,6 +197,11 @@ type Options struct {
 	BeforeStart func(s *server.Server)
 }
 
+// TestNetModeEnv names the environment variable that sets the net-mode of
+// every server StartServer and StartServerOpts start: goroutine or epoll
+// (Linux; elsewhere the server falls back to goroutine).
+const TestNetModeEnv = "DISTCACHE_TEST_NET_MODE"
+
 // StartServer starts an in-process DistCache on a random port and returns
 // its address. mutate can adjust the config.
 func StartServer(t testing.TB, mutate func(c *config.Config)) (*server.Server, string) {
@@ -238,6 +243,13 @@ func startServer(t testing.TB, o Options) (*server.Server, error) {
 	// Tests drive the server through DEBUG, which is off by default.
 	if err := cfg.Set("enable-debug-command", "yes", true); err != nil {
 		t.Fatalf("enable-debug-command: %v", err)
+	}
+	// DISTCACHE_TEST_NET_MODE (goroutine or epoll) runs every test server
+	// in that net-mode; Mutate, applied next, can still override it.
+	if m := os.Getenv(TestNetModeEnv); m != "" {
+		if err := cfg.Set("net-mode", m, true); err != nil {
+			t.Fatalf("%s: %v", TestNetModeEnv, err)
+		}
 	}
 	if o.Mutate != nil {
 		o.Mutate(cfg)
