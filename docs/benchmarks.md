@@ -1180,3 +1180,13 @@ Latency is the p99 of a request, or of a whole batch when pipelined.
   not issue the requests it would have sent during a stall).
 - Redis ran inside the same VM from the official image; DistCache was built
   with Go 1.27.3 for linux/arm64.
+
+## distcache-gateway over HTTP/3, HTTP/2 and HTTP/1.1
+
+Not measured yet. [scripts/gateway-netem.sh](../scripts/gateway-netem.sh)
+measures the gateway's request latency and throughput for each HTTP version
+with `tc netem` adding 0, 50 and 100 ms of round trip and 0, 1 and 3% loss
+([the gateway guide](guides/09-gateway.md#9-benchmark) describes the
+setup). Results will be added here, with their raw files in
+[bench/results](../bench/results/), once it has run on the Linux benchmark
+host. HTTP/3 rows need a gateway built with an HTTP/3 implementation.

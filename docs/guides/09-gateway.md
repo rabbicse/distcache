@@ -1,0 +1,377 @@
+# Guide 9 — The HTTP gateway for browsers and mobile apps
+
+`distcache-gateway` is a separate program that puts a small JSON API over
+HTTPS in front of DistCache, so browsers and mobile apps can use the cache
+directly: read and write keys, count, and receive live messages.
+
+## 1. Why a gateway
+
+- **Browsers and phones cannot speak RESP.** A web page can only make HTTP
+  requests (and WebSocket or WebTransport connections); it cannot open a raw
+  TCP socket to port 7390. Mobile apps could, but would then hold a
+  connection-level password to the whole cache.
+- **The cache must not trust the client.** A phone app can be unpacked and
+  its traffic replayed. The gateway gives each user a bearer token that only
+  reaches that user's keys (a prefix the gateway adds itself) and only a
+  fixed set of operations. There is no way to send a raw command.
+- **Mobile networks are slow and lossy.** HTTP/2 over TLS multiplexes every
+  request and event stream on one connection, so a page or app does one
+  handshake. HTTP/3 runs over QUIC (UDP): one lost packet stalls only the
+  stream it belongs to rather than every request on the connection, the
+  handshake takes one round trip instead of two, and a connection survives
+  a switch from Wi-Fi to cellular. Those are the conditions the
+  [benchmark](#9-benchmark) emulates.
+
+The gateway is its own Go module in [gateway/](../../gateway), built only on
+the standard library, like the server.
+
+## 2. HTTP/3 status
+
+**This build serves HTTP/2 and HTTP/1.1 over TLS; HTTP/3 is not compiled
+in.** The only outside module the gateway may use is `golang.org/x/net`.
+As of v0.65.0 (the latest release, December 2026) it publishes a QUIC
+package, `golang.org/x/net/quic`, marked "not ready for production", but no
+usable HTTP/3 server: the HTTP/3 code lived in
+`golang.org/x/net/internal/http3`, which other modules cannot import; the
+public `golang.org/x/net/http3` package of v0.55 to v0.59 exports nothing
+(it only links test hooks into `net/http`); and both are gone from v0.60 on.
+Go 1.27's `net/http` reaches its own vendored copy only through a hook
+reserved for its tests. No WebTransport exists in either.
+
+HTTP/3 plugs in at one place,
+[gateway/internal/transport/http3.go](../../gateway/internal/transport/http3.go):
+an implementation sets `NewHTTP3Server` and `NewHTTP3Transport`. The rest is
+already wired: the UDP listener on the same port number, the `Alt-Svc:
+h3=":8443"` header that tells browsers, `URLSession` and Cronet to switch,
+the `--http3 auto|on|off` setting, the benchmark's `h3` mode and the HTTP/3
+test. `--http3 on` refuses to start without an implementation; `auto` (the
+default) logs that HTTP/3 is unavailable and serves HTTP/2 and HTTP/1.1.
+
+## 3. Setup
+
+### Build
+
+```sh
+make gateway                      # bin/distcache-gateway and bin/gateway-bench
+# or
+cd gateway && go build ./cmd/distcache-gateway
+```
+
+### A token
+
+```sh
+distcache-gateway gen-token
+```
+
+prints a new token (`dcg_...`, 256 random bits), its SHA-256, and a token
+file entry to start from. The token goes to the app (one per user); only the
+hash goes in the token file. `distcache-gateway hash-token < token.txt`
+hashes an existing token.
+
+### Run locally
+
+```sh
+distcache-server &
+distcache-gateway --tokens tokens.json --dev-self-signed --upstream 127.0.0.1:7390
+curl -k https://localhost:8443/healthz
+curl -k -H "Authorization: Bearer $TOKEN" -X PUT --data-binary 'hello' 'https://localhost:8443/v1/kv/greeting?ttl=60'
+curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/v1/kv/greeting
+```
+
+`--dev-self-signed` generates a certificate in memory (ECDSA P-256, seven
+days, for localhost, 127.0.0.1, ::1, the host name and `--dev-hosts`) and
+logs a warning with its SHA-256 fingerprint. It is for local testing only:
+clients must skip verification (`curl -k`) or trust it explicitly
+(`--dev-cert-out file.pem` writes the public certificate).
+
+### Run in production
+
+```sh
+DISTCACHE_GATEWAY_UPSTREAM_PASSWORD_FILE=/run/secrets/distcache_password \
+distcache-gateway --tokens /etc/distcache-gateway/tokens.json \
+  --tls-cert /etc/distcache-gateway/tls/fullchain.pem --tls-key /etc/distcache-gateway/tls/key.pem \
+  --upstream 10.0.0.5:7390 --cors-origins https://app.example.com
+```
+
+TLS is required; there is no plain-HTTP mode. Put the gateway on the public
+side and DistCache on a private network only the gateway reaches.
+
+### Docker
+
+[deploy/docker/gateway/Dockerfile](../../deploy/docker/gateway/Dockerfile)
+builds a distroless image running as uid 65532 (`make docker-gateway`), and
+[deploy/docker/gateway/compose.yaml](../../deploy/docker/gateway/compose.yaml)
+runs DistCache on an internal network behind the gateway; the comments at
+its top list the steps. Both containers read the password from
+`/run/secrets/distcache_password`.
+
+### Signals
+
+`SIGHUP` reloads the token file and the certificate files; if either is
+invalid the previous one stays and the error is logged. Rate-limit state
+carries over for tokens whose name and limits did not change. `SIGINT` and
+`SIGTERM` end event streams (each gets an `error` event with code
+`shutting_down`), finish requests in flight within 15 seconds, and exit.
+
+## 4. Settings
+
+Each setting is a flag (`--listen :8443`), a line of the config file given
+with `--config` (`listen :8443`; `#` starts a comment), and an environment
+variable (`DISTCACHE_GATEWAY_LISTEN=:8443`). Precedence: default < config
+file < environment < flags.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `listen` | `:8443` | TCP address, and the UDP address for HTTP/3. |
+| `tls-cert`, `tls-key` | | PEM certificate chain and key. Required unless `dev-self-signed`. |
+| `dev-self-signed` | off | DEV ONLY: generate a certificate in memory. |
+| `dev-cert-out` | | DEV ONLY: write the generated certificate (public part) here. |
+| `dev-hosts` | | DEV ONLY: extra names or IPs for the generated certificate. |
+| `http3` | `auto` | `auto`, `on` (fail without HTTP/3) or `off`. See section 2. |
+| `upstream` | `127.0.0.1:7390` | One node, or comma-separated cluster seed nodes; `unix:/path` for a socket. |
+| `upstream-user` | default user | ACL user the gateway authenticates as. |
+| `upstream-password-file` | | File holding the upstream password. |
+| `upstream-pool-size` | `64` | Connections in use per node and user. |
+| `upstream-dial-timeout` | `5s` | Connect and AUTH timeout. |
+| `tokens` | | The token file. Required. |
+| `cors-origins` | none | Browser origins allowed to call the API, comma-separated; `*` for any. |
+| `max-body` | `1mb` | Largest request body. |
+| `max-value` | `512kb` | Largest stored value or published message. |
+| `max-key` | `512` | Longest key or channel name in bytes, before the prefix. |
+| `max-mget` | `100` | Most keys in one `/v1/mget`. |
+| `max-ttl` | `0` (no cap) | Largest `?ttl=` in seconds. |
+| `request-timeout` | `5s` | Timeout of each upstream call. |
+| `sse-keepalive` | `15s` | Interval of keep-alive comments on event streams. |
+| `max-streams` | `1000` | Open event streams across all tokens. |
+| `log-level` | `info` | `debug`, `info`, `warn`, `error`. |
+| `log-format` | `text` | `text` or `json` (log/slog). |
+
+The upstream password has no flag, so it never appears in a process list.
+It comes from `upstream-password-file`, else `DISTCACHE_GATEWAY_UPSTREAM_PASSWORD`,
+else `/run/secrets/distcache_password` if that file exists (as for the
+server). It is never logged.
+
+## 5. The token file
+
+JSON; unknown fields are refused, so a typo cannot silently widen access.
+
+```json
+{
+  "tokens": [
+    {
+      "name": "web-alice",
+      "sha256": "5983a60c6bd109ccc9cf66d2b8c8b9527440ca57df8a7392300bd753006f7f11",
+      "subject": "alice",
+      "key_prefix": "app:{sub}:",
+      "channel_prefix": "app:{sub}:",
+      "ops": ["read", "write", "publish", "subscribe"],
+      "rate": 20,
+      "burst": 40,
+      "max_subscriptions": 4,
+      "upstream_user": "app",
+      "upstream_password_file": "/run/secrets/app_password"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Required, unique. Shown in logs; keeps the rate-limit state across reloads. |
+| `sha256` | Required: hex SHA-256 of the bearer token. The token itself is never stored. |
+| `subject` | Replaces `{sub}` in the prefixes. Letters, digits and `. _ @ -` only. |
+| `key_prefix` | Prepended to every key; required for `read` and `write`. `{sub}` and `{name}` are replaced. |
+| `channel_prefix` | Prepended to every channel; required for `publish` and `subscribe`. |
+| `ops` | Any of `read` (GET, mget), `write` (PUT, DELETE, incr), `publish`, `subscribe`. |
+| `rate`, `burst` | Token bucket: sustained requests per second (default 20) and bucket size (default 2 × rate). |
+| `max_subscriptions` | Open event streams for this token (default 4). |
+| `upstream_user` | DistCache ACL user this token's requests run as; default: the gateway's own user. |
+| `upstream_password_file`, `upstream_password_env` | Where that user's password comes from (one of them). |
+
+Other braces in a prefix stay as they are, which lets a prefix carry a Redis
+hash tag: `"{u:{sub}}:"` becomes `{u:alice}:`, so all of a user's keys share
+one cluster slot.
+
+With `upstream_user`, DistCache checks every command again against that
+user's ACL. Give it key and channel patterns that match the token's prefixes
+and only the commands the gateway sends:
+
+```
+ACL SETUSER app on >... ~app:* &app:* +get +set +del +incrby +mget +publish +subscribe
+```
+
+A token whose prefix falls outside those patterns then gets `403 forbidden`
+from DistCache even if the token file is wrong.
+
+## 6. API
+
+All endpoints but `/healthz` need `Authorization: Bearer <token>` (the scheme
+is case-insensitive). Keys and channels in paths are percent-encoded and
+relative to the token's prefix: with `key_prefix` `app:alice:`,
+`/v1/kv/greeting` is the key `app:alice:greeting`. Responses are JSON with
+`Cache-Control: no-store`; values that are valid UTF-8 come back as text
+(`"encoding": "utf8"`), others as standard base64 (`"encoding": "base64"`).
+
+| Request | Op | Answer |
+|---|---|---|
+| `GET /v1/kv/{key}` | read | `200 {"key","value","encoding"}`, or `404 not_found`. With `Accept: application/octet-stream`, the raw bytes. |
+| `PUT /v1/kv/{key}?ttl=60&nx&xx` | write | `200 {"stored": true}`; `412 precondition_failed` when `nx` (only if absent) or `xx` (only if present) is not met. Body: the raw bytes, or with `Content-Type: application/json` `{"value": "...", "encoding": "utf8"\|"base64"}`. |
+| `DELETE /v1/kv/{key}` | write | `200 {"deleted": 0\|1}` |
+| `POST /v1/kv/{key}/incr?by=N` | write | `200 {"value": n}`; `409 not_integer` when the value is not an integer. `by` defaults to 1 and may be negative. |
+| `POST /v1/mget` `{"keys": [...]}` | read | `200 {"values": [{"key","value","encoding"} \| null, ...]}`, in order. |
+| `POST /v1/publish/{channel}` | publish | `200 {"receivers": n}`. Body: the raw message, or JSON `{"message": "...", "encoding": ...}`. On a cluster, `n` counts the receiving node's subscribers. |
+| `GET /v1/subscribe/{channel}` | subscribe | `text/event-stream`, see below. |
+| `POST /v1/tickets` `{"channel": "..."}` | subscribe | `200 {"ticket": "...", "expires_in": 30}` for `GET /v1/subscribe/{channel}?ticket=...`. |
+| `GET /healthz` | none | `200 {"status": "ok", "protocol": "HTTP/2.0"}` when DistCache answers PING, else `503`. |
+
+Unknown query parameters are refused (`400`), so a misspelt `?TTL=` cannot
+store a key forever. Paths with `.` or `..` segments, even percent-encoded,
+are cleaned by the router and answered with a redirect, never served.
+
+### Event streams
+
+`GET /v1/subscribe/{channel}` subscribes on a connection of its own to
+DistCache and streams:
+
+```
+retry: 3000
+event: subscribed
+data: {"channel":"room"}
+
+event: message
+data: {"channel":"room","data":"hello","encoding":"utf8"}
+
+: keepalive
+
+event: error
+data: {"code":"upstream_closed"}
+```
+
+A keep-alive comment comes every `sse-keepalive`. `event: error` (code
+`upstream_closed` or `shutting_down`) ends the stream; reconnect after a
+pause. A reader that stalls for 10 seconds is dropped.
+
+A browser's `EventSource` cannot send an `Authorization` header, so a page
+first calls `POST /v1/tickets` with its token and opens
+`/v1/subscribe/{channel}?ticket=...`. A ticket is random, single-use, valid
+for one channel and for 30 seconds, so one that lands in a log or the
+browser history is worthless. Native apps send the bearer header directly.
+
+### Errors
+
+Every error has the same shape and an HTTP status that matches:
+
+```json
+{"error": {"code": "rate_limited", "message": "too many requests for this token"}}
+```
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request` | Invalid key, channel, query parameter, JSON or base64. |
+| 401 | `unauthorized`, `invalid_ticket` | Missing or unknown token (with `WWW-Authenticate: Bearer`); bad ticket. |
+| 403 | `forbidden` | The token lacks the operation, or DistCache's ACL refused it. |
+| 403 | `origin_not_allowed` | CORS preflight from an origin not in `cors-origins`. |
+| 404 | `not_found` | No such key, or no such endpoint. |
+| 405 | `method_not_allowed` | With an `Allow` header. |
+| 409 | `wrong_type`, `not_integer` | The key holds a non-string; incr on a non-integer or overflow. |
+| 412 | `precondition_failed` | `nx` or `xx` not met. |
+| 413 | `too_large` | Body over `max-body`, value or message over `max-value`. |
+| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/tickets` without `application/json`. |
+| 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds); stream cap reached. |
+| 502 | `upstream_unavailable`, `upstream_error`, `upstream_auth` | DistCache unreachable, refused for another reason, or the gateway's credentials are wrong. |
+| 503 | `upstream_unavailable`, `too_many_streams` | DistCache loading, busy, down or read-only; the gateway's stream cap reached. |
+| 504 | `upstream_timeout` | No answer within `request-timeout`. |
+| 507 | `cache_full` | DistCache is out of memory (`maxmemory` with `noeviction`). |
+
+The text of DistCache's error goes to the gateway's log, not to the client.
+
+## 7. Security model
+
+The gateway assumes its clients are hostile: anyone can extract a token from
+an app and craft requests.
+
+- **Confinement by construction.** The gateway prepends the token's prefix
+  to every key and channel; the client only ever names the part after it.
+  Keys are checked (not empty, at most `max-key` bytes, valid UTF-8, no
+  control characters), dot segments never reach a handler, and RESP bulk
+  strings carry the bytes as they are, so a key cannot inject a command. The
+  tests try `../`, encoded slashes, NUL, CRLF, overlong keys, keys that look
+  like other prefixes and wildcard characters; every command that reaches
+  DistCache stays under the prefix.
+- **A closed set of operations.** GET, SET (with EX/NX/XX), DEL, INCRBY,
+  MGET, PUBLISH and SUBSCRIBE are the only commands the gateway can send.
+  There is no passthrough, no scripting, no admin command.
+- **Defence in depth.** With `upstream_user`, DistCache's own ACL (key and
+  channel patterns, allowed commands) applies to each token's requests.
+- **Tokens.** Stored as SHA-256 hashes; the presented token is hashed and
+  compared in constant time. 256-bit random tokens make guessing pointless.
+- **Abuse limits.** A token bucket per token (`429` with `Retry-After`),
+  `max-body` and `max-value`, `max-mget`, per-token and global event-stream
+  caps, header (10 s), body (30 s) and write deadlines, a timeout on every
+  upstream call, and a bounded upstream connection pool.
+- **Browsers.** CORS only for listed origins, never with credentials (the
+  API uses bearer tokens, not cookies). Responses carry `nosniff`,
+  `no-store`, `Referrer-Policy: no-referrer` and a `default-src 'none'`
+  content security policy. Subscription tickets keep tokens out of URLs.
+- **No secrets in logs.** One line per request (log/slog): method, route
+  pattern, status, size, duration, protocol, token *name* and client IP.
+  Never the path (keys may be personal data), the query (tickets), headers
+  (tokens), values or the upstream password.
+- **TLS only.** TLS 1.2 or newer, with a certificate that can be replaced
+  with `SIGHUP`.
+
+What it does not do: it does not authenticate users. Your backend signs
+users in, issues each a token (or picks one from a pool) and keeps the token
+file current; revoke a token by removing it and sending `SIGHUP`.
+
+## 8. Upstream: one node or a cluster
+
+The gateway's RESP client discovers the topology on first use with `CLUSTER
+SLOTS`. A node with cluster support disabled makes it a single-node client
+of the first seed that answers. On a cluster it keeps a slot map, routes
+each key to its slot's primary (CRC16 with hash tags), follows `MOVED`
+(remembering the new owner and refreshing the map in the background) and
+`ASK` (sending `ASKING` first, without changing the map), and retries
+`TRYAGAIN`. `/v1/mget` groups keys by slot, pipelines the groups for each
+node on one connection and asks the nodes in parallel. Each event stream has
+a connection of its own; `PUBLISH` reaches subscribers on every node.
+
+The gateway connects with `--upstream-user` and the upstream password for
+topology and health checks, and as each token's `upstream_user` for its
+requests: one connection pool per node and user.
+
+## 9. Benchmark
+
+[scripts/gateway-netem.sh](../../scripts/gateway-netem.sh) (`make
+gateway-netem`, Linux with Docker) measures request latency (p50, p90, p99)
+and throughput for HTTP/3, HTTP/2 and HTTP/1.1 under emulated networks:
+
+| Condition | Round trip added | Loss per direction |
+|---|---|---|
+| `0:0` | 0 ms | 0% |
+| `50:0` | 50 ms | 0% |
+| `50:1` | 50 ms | 1% |
+| `100:3` | 100 ms | 3% |
+
+It starts DistCache, the gateway (in DistCache's network namespace, so that
+hop stays on loopback) and a client container with `NET_ADMIN` on a
+user-defined bridge network, applies `tc qdisc ... netem` on both sides of
+the client-gateway link, and runs `gateway-bench` for each protocol and
+condition. HTTP/3 rows are skipped while the gateway has no HTTP/3 (section
+2). It creates only `distcache-netem-*` containers and the
+`distcache-netem-net` network, removes only those, and never removes images.
+
+```sh
+scripts/gateway-netem.sh                                  # defaults: 20 s per run, 16 clients, 80% GET
+REPS=3 DURATION=30s CLIENTS=32 scripts/gateway-netem.sh   # medians of three
+```
+
+Results: see [docs/benchmarks.md](../benchmarks.md).
+
+## 10. Examples
+
+[examples/gateway](../../examples/gateway/README.md) has a browser page
+(`fetch` and `EventSource` with tickets), an iOS/macOS Swift package
+(`URLSession`, which switches to HTTP/3 by itself when the gateway offers
+it) and an Android app (OkHttp, with Cronet underneath, which is what gives
+Android apps HTTP/3).
