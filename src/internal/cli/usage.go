@@ -25,6 +25,18 @@ const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
                      (distcache:// is accepted too). User, password and
                      dbnum are optional.
   -n <db>            Database number.
+  -c                 Enable cluster mode: follow -MOVED and -ASK redirections
+                     (up to 16 per command).
+  --tls              Establish a secure TLS connection (also -u rediss://...).
+  --sni <host>       Server name for the TLS handshake (default: the host).
+  --cacert <file>    CA certificate file to verify the server with.
+  --cacertdir <dir>  Directory holding trusted CA certificate files.
+  --insecure         Do not verify the server certificate (--tls only).
+  --cert <file>      Client certificate to authenticate with.
+  --key <file>       Private key for --cert (default: the --cert file).
+  --tls-ciphers <list>  Colon-separated TLS 1.2 ciphers (OpenSSL names).
+  --tls-ciphersuites <list>  Checked, but TLS 1.3 suites cannot be
+                     restricted by this client.
   -2                 Use the RESP2 protocol (the default).
   -3                 Use the RESP3 protocol (sends HELLO 3).
   -4                 Prefer IPv4 when resolving the hostname.
@@ -68,6 +80,20 @@ const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
   --keystats-samples <n> Like --keystats, sampling <n> elements per key.
   --cursor <n>       Start --keystats at SCAN cursor <n>.
   --top <n>          Show the <n> largest keys in --keystats (default: 10).
+  --hotkeys          Find the most frequently accessed keys with OBJECT FREQ
+                     (needs maxmemory-policy allkeys-lfu or volatile-lfu).
+  --lru-test <keys>  Simulate a cache workload over <keys> keys and print the
+                     hit rate every second.
+  --replica          Act as a replica and print the commands the server
+                     propagates, as CSV (also --slave).
+  --rdb <file>       Save the server's full-sync payload to <file> ("-" for
+                     STDOUT). This is DistCache's DCSNAP snapshot, not an
+                     RDB file: Redis cannot load it.
+  --functions-rdb <file>  Like --rdb; DistCache cannot send only the
+                     functions, so the payload is the whole dataset.
+  --ldb              Debug the --eval script with the Lua debugger.
+  --ldb-sync-mode    Like --ldb, keeping the script's changes (SCRIPT DEBUG
+                     SYNC) instead of rolling them back.
   --scan             List all keys with SCAN.
   --pattern <pat>    Key pattern for --scan, --bigkeys, --memkeys and
                      --keystats (default: *).
@@ -82,9 +108,8 @@ const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
   --help             Print this help and exit.
   --version          Print the version and exit.
 
-Not supported, because DistCache has no such mode: -c, --cluster, --tls and
-the other TLS options, --rdb, --functions-rdb, --replica, --ldb,
---lru-test and --hotkeys.
+Not supported, because DistCache has no such mode: --cluster (the cluster
+manager).
 
 Examples:
   distcache-cli -u redis://default:PASSWORD@localhost:7390/0

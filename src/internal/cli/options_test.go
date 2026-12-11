@@ -141,15 +141,10 @@ func TestParseErrors(t *testing.T) {
 		{[]string{"-p"}, "Unrecognized option or bad number of args for: '-p'"},
 		{[]string{"-p", "x"}, "Invalid server port: x"},
 		{[]string{"-r", "many"}, "Invalid value for '-r': many"},
-		{[]string{"-c", "get", "k"}, "Option '-c' is not supported: DistCache does not support cluster mode."},
 		{[]string{"--cluster", "create"}, "Option '--cluster' is not supported: DistCache does not support the cluster manager."},
-		{[]string{"--tls"}, "Option '--tls' is not supported: DistCache does not support TLS connections."},
-		{[]string{"--cacert", "x"}, "Option '--cacert' is not supported: DistCache does not support TLS connections."},
-		{[]string{"--rdb", "f"}, "Option '--rdb' is not supported: DistCache does not support RDB transfers."},
-		{[]string{"--functions-rdb", "f"}, "Option '--functions-rdb' is not supported: DistCache does not support RDB transfers."},
-		{[]string{"--replica"}, "Option '--replica' is not supported: DistCache does not support replica simulation."},
+		{[]string{"--lru-test", "many"}, "Invalid value for '--lru-test': many"},
+		{[]string{"--rdb"}, "Unrecognized option or bad number of args for: '--rdb'"},
 		{[]string{"-u", "http://h"}, "Invalid URI scheme"},
-		{[]string{"-u", "rediss://h"}, "Option '-u rediss://' is not supported: DistCache does not support TLS connections."},
 		{[]string{"--quoted-pattern", `"x`}, "Invalid quoted string specified for --quoted-pattern."},
 	}
 	for _, tt := range tests {
@@ -201,5 +196,27 @@ func TestEvalArgs(t *testing.T) {
 	got = evalArgs("s", nil)
 	if strings.Join(got, "|") != "EVAL|s|0" {
 		t.Errorf("no keys: %q", got)
+	}
+}
+
+func TestParseNewOptions(t *testing.T) {
+	o, err := ParseArgs([]string{
+		"-c", "--tls", "--sni", "n", "--cacert", "ca", "--cacertdir", "cd", "--insecure",
+		"--cert", "c", "--key", "k", "--tls-ciphers", "x", "--tls-ciphersuites", "y",
+		"--hotkeys", "--lru-test", "500", "--slave", "--rdb", "f.dcs", "--functions-rdb", "g.dcs",
+		"--ldb-sync-mode", "--eval", "s.lua",
+	}, noEnv, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.Cluster || !o.TLS || o.TLSSNI != "n" || o.TLSCACert != "ca" || o.TLSCACertDir != "cd" || !o.TLSInsecure ||
+		o.TLSCert != "c" || o.TLSKey != "k" || o.TLSCiphers != "x" || o.TLSCipherSuites != "y" ||
+		!o.HotKeys || !o.LRUTest || o.LRUTestKeys != 500 || !o.Replica ||
+		o.RDBFile != "f.dcs" || o.FunctionsRDBFile != "g.dcs" || !o.LDB || !o.LDBSync || o.EvalFile != "s.lua" {
+		t.Errorf("options not applied: %+v", o)
+	}
+	o, err = ParseArgs([]string{"-u", "rediss://h:1"}, noEnv, false)
+	if err != nil || !o.TLS || o.Host != "h" || o.Port != 1 {
+		t.Errorf("rediss URI: %+v %v", o, err)
 	}
 }

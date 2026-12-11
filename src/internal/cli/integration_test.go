@@ -602,8 +602,8 @@ func TestVersionAndHelp(t *testing.T) {
 	if !strings.Contains(r.stdout, "Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]") || r.status != 0 {
 		t.Errorf("help %q", r.stdout)
 	}
-	r = runCLIEnv(t, Env{}, "--tls")
-	if r.status != 1 || !strings.Contains(r.stderr, "DistCache does not support TLS connections") {
-		t.Errorf("--tls: %+v", r)
+	r = runCLIEnv(t, Env{}, "--cluster", "info")
+	if r.status != 1 || !strings.Contains(r.stderr, "DistCache does not support the cluster manager") {
+		t.Errorf("--cluster: %+v", r)
 	}
 }

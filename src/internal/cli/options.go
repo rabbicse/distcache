@@ -89,6 +89,42 @@ type Options struct {
 	EvalFile       string
 	// IntrinsicLatency is the test duration in seconds; zero disables it.
 	IntrinsicLatency int
+	// HotKeys (--hotkeys) samples key access frequency with OBJECT FREQ.
+	HotKeys bool
+	// LRUTest (--lru-test) simulates a cache workload over LRUTestKeys keys.
+	LRUTest     bool
+	LRUTestKeys int
+	// Replica (--replica, --slave) prints the replication stream.
+	Replica bool
+	// RDBFile (--rdb) and FunctionsRDBFile (--functions-rdb) name the file
+	// that receives the full-sync payload; "-" means standard output.
+	RDBFile          string
+	FunctionsRDBFile string
+	// LDB (--ldb) debugs the --eval script; LDBSync (--ldb-sync-mode) keeps
+	// the script's changes instead of rolling them back.
+	LDB     bool
+	LDBSync bool
+
+	// Cluster (-c) follows -MOVED and -ASK redirections.
+	Cluster bool
+
+	// TLS (--tls, or a rediss:// URI) wraps the connection in TLS.
+	TLS bool
+	// TLSSNI overrides the server name sent and verified (--sni).
+	TLSSNI string
+	// TLSCACert and TLSCACertDir name the trusted CA bundle and directory
+	// (--cacert, --cacertdir); with neither the system roots are used.
+	TLSCACert    string
+	TLSCACertDir string
+	// TLSInsecure skips certificate verification (--insecure).
+	TLSInsecure bool
+	// TLSCert and TLSKey are the client certificate and key (--cert, --key).
+	TLSCert string
+	TLSKey  string
+	// TLSCiphers and TLSCipherSuites are the colon-separated cipher lists
+	// (--tls-ciphers for TLS 1.2 and below, --tls-ciphersuites for 1.3).
+	TLSCiphers      string
+	TLSCipherSuites string
 
 	// ShowHelp and ShowVersion print and exit.
 	ShowHelp    bool
@@ -107,25 +143,7 @@ func (e *UsageError) Error() string { return e.Msg }
 // unsupported maps redis-cli options DistCache has no counterpart for to the
 // mode they would enable.
 var unsupported = map[string]string{
-	"-c":                 "cluster mode",
-	"--cluster":          "the cluster manager",
-	"--tls":              "TLS connections",
-	"--sni":              "TLS connections",
-	"--cacert":           "TLS connections",
-	"--cacertdir":        "TLS connections",
-	"--insecure":         "TLS connections",
-	"--cert":             "TLS connections",
-	"--key":              "TLS connections",
-	"--tls-ciphers":      "TLS connections",
-	"--tls-ciphersuites": "TLS connections",
-	"--rdb":              "RDB transfers",
-	"--functions-rdb":    "RDB transfers",
-	"--replica":          "replica simulation",
-	"--slave":            "replica simulation",
-	"--ldb":              "the Lua debugger",
-	"--ldb-sync-mode":    "the Lua debugger",
-	"--lru-test":         "the LRU test",
-	"--hotkeys":          "hot-key sampling",
+	"--cluster": "the cluster manager",
 }
 
 // ParseArgs parses args (without the program name) the way redis-cli does:
@@ -178,7 +196,9 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 		switch arg {
 		case "-h", "-p", "-s", "-a", "--pass", "--user", "-u", "-n", "-r", "-i", "-t", "-d", "-D", "-X",
 			"--name", "--pipe-timeout", "--pattern", "--quoted-pattern", "--count", "--memkeys-samples",
-			"--keystats-samples", "--cursor", "--top", "--eval", "--intrinsic-latency", "--show-pushes":
+			"--keystats-samples", "--cursor", "--top", "--eval", "--intrinsic-latency", "--show-pushes",
+			"--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",
+			"--rdb", "--functions-rdb", "--lru-test":
 			v, ok := value()
 			if !ok {
 				return nil, bad(arg)
@@ -236,6 +256,20 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 			o.Latency, o.LatencyDist = true, true
 		case "--stat":
 			o.Stat = true
+		case "-c":
+			o.Cluster = true
+		case "--tls":
+			o.TLS = true
+		case "--insecure":
+			o.TLSInsecure = true
+		case "--hotkeys":
+			o.HotKeys = true
+		case "--replica", "--slave":
+			o.Replica = true
+		case "--ldb":
+			o.LDB = true
+		case "--ldb-sync-mode":
+			o.LDB, o.LDBSync = true, true
 		default:
 			return nil, bad(arg)
 		}
@@ -345,6 +379,27 @@ func (o *Options) setValue(opt, v string, uri *string) error {
 		o.IntrinsicLatency, err = strconv.Atoi(v)
 	case "--show-pushes":
 		// Pushes are always shown; the option is accepted for scripts.
+	case "--sni":
+		o.TLSSNI = v
+	case "--cacert":
+		o.TLSCACert = v
+	case "--cacertdir":
+		o.TLSCACertDir = v
+	case "--cert":
+		o.TLSCert = v
+	case "--key":
+		o.TLSKey = v
+	case "--tls-ciphers":
+		o.TLSCiphers = v
+	case "--tls-ciphersuites":
+		o.TLSCipherSuites = v
+	case "--rdb":
+		o.RDBFile = v
+	case "--functions-rdb":
+		o.FunctionsRDBFile = v
+	case "--lru-test":
+		o.LRUTest = true
+		o.LRUTestKeys, err = strconv.Atoi(v)
 	}
 	if err != nil {
 		var ue *UsageError
@@ -367,14 +422,14 @@ func parsePort(v string) (int, error) {
 
 // applyURI fills host, port, credentials and database from a
 // redis://[[user]:password@]host[:port][/db] URI; distcache:// is accepted
-// as a synonym. rediss:// would need TLS, which DistCache does not offer.
+// as a synonym. rediss:// turns TLS on.
 func (o *Options) applyURI(raw string) error {
 	scheme, rest, ok := strings.Cut(raw, "://")
 	switch {
 	case !ok:
 		return &UsageError{"Invalid URI scheme"}
 	case scheme == "rediss":
-		return &UsageError{"Option '-u rediss://' is not supported: DistCache does not support TLS connections."}
+		o.TLS = true
 	case scheme != "redis" && scheme != "distcache":
 		return &UsageError{"Invalid URI scheme"}
 	}
