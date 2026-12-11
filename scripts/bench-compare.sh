@@ -32,6 +32,7 @@
 #                 that many clients, e.g. 10000), and also report p99
 #                 latency in ms and the server's peak memory in MB (for
 #                 those rows lower is better)
+#   OPS           set to 1 to run PING, INCR and the list commands instead
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,7 +46,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,36p' "$0" >&2
+  sed -n '2,37p' "$0" >&2
   exit 1
 fi
 
@@ -115,6 +116,12 @@ for rep in $(seq 1 "$REPS"); do
       kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
       continue
     fi
+    if [ -n "${OPS:-}" ]; then
+      cell "$label" "1 P1 c50"  -c 50 -P 1  -n 600000  -t ping,incr,lpush,rpush,lpop,rpop -r 100000
+      cell "$label" "2 P16 c50" -c 50 -P 16 -n 2000000 -t ping,incr,lpush,rpush,lpop,rpop -r 100000
+      kill -TERM "$pid"; wait "$pid" 2>/dev/null || true
+      continue
+    fi
     cell "$label" "1 P1 c50"          -c 50  -P 1  -n 600000  -t set,get -r 100000
     cell "$label" "2 P16 c50"         -c 50  -P 16 -n 3000000 -t set,get -r 100000
     cell "$label" "3 P16 c500"        -c 500 -P 16 -n 3000000 -t set,get -r 100000
@@ -126,7 +133,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}")
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}")
 [ -n "${CONNS:-}" ] && run_args+=(--ulimit nofile=65536:65536 --sysctl net.core.somaxconn=16384)
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-compare.$$"

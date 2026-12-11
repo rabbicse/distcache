@@ -35,7 +35,18 @@ The newest code (a8ff74b, now on master) has not been through this benchmark yet
 
 Only `GET`, `SET`, `SADD`, `HSET` and `ZADD` have been compared with I/O threads. Nothing is known about the rest.
 
-- [ ] Add `ping`, `incr`, `lpush`, `rpush`, `lpop`, `rpop` to `scripts/bench-compare.sh` (`distcache-bench` already has them).
+- [x] Add `ping`, `incr`, `lpush`, `rpush`, `lpop`, `rpop` to `scripts/bench-compare.sh` (`OPS=1`). Ratio to I/O threads, 2026-12-11:
+
+  | Command | No pipeline | Pipeline 16 |
+  |---|---:|---:|
+  | `PING` | 1.10x | 0.93x |
+  | `INCR` | 0.80x | 0.88x |
+  | `LPUSH` | 0.89x | 0.87x |
+  | `RPUSH` | 0.85x | 0.79x |
+  | `LPOP` | 0.90x | 0.86x |
+  | `RPOP` | 0.97x | 0.76x |
+
+- [ ] Pipelined `RPOP` (0.76x) and `RPUSH` (0.79x), the list tests on one key: profile them. `LPOP`/`RPOP` are not in the batched commands yet.
 - [ ] Add generators for `hget`, `hgetall`, `lrange`, `spop`, `sismember`, `zrange`, `zrank`, `mget`, `mset`, `del`, `exists`, `expire`, `xadd`, `eval`.
 - [ ] Add value sizes of 1 KB and 16 KB for `GET`/`SET`.
 - [x] Add loads with AOF on and with 10,000 connections, both against I/O threads.
