@@ -268,6 +268,10 @@ func cmdSync(c *Ctx) {
 		c.Err("ERR Replica can't interact with the keyspace")
 		return
 	}
+	if cl.viaProtobuf() {
+		c.Err(errProtobufReplication)
+		return
+	}
 	replid, off := "?", int64(-1)
 	psync := strings.EqualFold(c.Cmd.Name, "psync")
 	// PSYNC replid offset FAILOVER: the master hands its role to this node,

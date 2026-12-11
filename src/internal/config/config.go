@@ -102,6 +102,7 @@ type Config struct {
 
 	// Web console settings (static, guarded by mu).
 	WebPort           int           // web-port: 0 disables the console
+	ProtobufPort      int           // protobuf-port: second listener speaking protobuf; 0 is off
 	WebBind           string        // web-bind: listen address
 	WebTLS            string        // web-tls: auto, on or off
 	WebTLSCert        string        // web-tls-cert: certificate file
@@ -495,6 +496,15 @@ func (c *Config) registerParams() {
 			c.Port = n
 			return nil
 		})
+	c.add("protobuf-port", false, func(c *Config) string { return strconv.Itoa(c.ProtobufPort) },
+		func(c *Config, v string) error {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || n > 65535 {
+				return errors.New("argument must be between 0 and 65535 inclusive")
+			}
+			c.ProtobufPort = n
+			return nil
+		})
 	c.add("databases", false, func(c *Config) string { return strconv.Itoa(c.Databases) },
 		func(c *Config, v string) error {
 			n, err := strconv.Atoi(v)
@@ -791,13 +801,20 @@ func (c *Config) IsSet(name string) bool {
 }
 
 // Validate runs cross-field checks after parsing. It fails when an explicit
-// web-port equals port.
+// web-port equals port, or protobuf-port equals port or web-port.
 func (c *Config) Validate() error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.WebPort != 0 && c.WebPort == c.Port && c.set["web-port"] {
 		return fmt.Errorf("web-port %d is the same as port %d; pick another web-port, or 0 to turn the console off: %w",
 			c.WebPort, c.Port, ErrWebPortConflict)
+	}
+	switch {
+	case c.ProtobufPort == 0:
+	case c.ProtobufPort == c.Port:
+		return fmt.Errorf("protobuf-port %d is the same as port; the protobuf listener needs a port of its own", c.ProtobufPort)
+	case c.ProtobufPort == c.WebPort:
+		return fmt.Errorf("protobuf-port %d is the same as web-port; pick another, or web-port 0 to turn the console off", c.ProtobufPort)
 	}
 	return nil
 }
