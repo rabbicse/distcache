@@ -4,11 +4,16 @@
 package server_test
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/resp"
@@ -291,5 +296,53 @@ func TestPipelineBatch_Pops(t *testing.T) {
 		if largest, _ := run(cmd, strings.Repeat("x", 10<<10)); largest > 4 {
 			t.Errorf("a batch of %ss ran %d commands with 10 KB replies", cmd, largest)
 		}
+		// A reply this large is written to the socket at once, with the
+		// shard lock held, so nothing may follow it in the same batch.
+		if largest, _ := run(cmd, strings.Repeat("x", 100<<10)); largest > 1 {
+			t.Errorf("a batch of %ss ran %d commands with 100 KB replies", cmd, largest)
+		}
+	}
+}
+
+// A client that goes over its output buffer limit is closed, and the commands
+// it pipelined after that do not run: a pop among them would remove an element
+// that nobody receives. The lengths left are those of running one by one.
+func TestPipelineBatch_StopsAtOutputLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit   string
+		values, size  int
+		wantRemaining string
+	}{
+		{"first reply over the limit", "normal 64kb 0 0", 6, 100 << 10, "5"},
+		{"over the limit after the batch ended", "normal 40kb 0 0", 16, 20 << 10, "12"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, addr := testutil.StartServer(t, nil)
+			c := testutil.MustDial(t, addr)
+			value := strings.Repeat("x", tc.size)
+			for range tc.values {
+				c.DoS("RPUSH", "k", value)
+			}
+			c.DoS("CONFIG", "SET", "client-output-buffer-limit", tc.limit)
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			pipeline := strings.Repeat("*2\r\n$4\r\nLPOP\r\n$1\r\nk\r\n", tc.values)
+			if _, err := io.WriteString(conn, pipeline); err != nil {
+				t.Fatal(err)
+			}
+			// Reading ends when the server closes the connection.
+			if _, err := io.Copy(io.Discard, conn); errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("the server did not close the connection")
+			}
+			if got := c.DoS("LLEN", "k"); !strings.Contains(got, tc.wantRemaining) {
+				t.Errorf("LLEN = %s, want %s", got, tc.wantRemaining)
+			}
+		})
 	}
 }

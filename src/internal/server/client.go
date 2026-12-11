@@ -117,6 +117,8 @@ type Client struct {
 	combineReq *storage.Request
 	// follow is the reused buffer of a pipeline batch's commands (batch.go).
 	follow [][][]byte
+	// batchFlushes is the writer's flush count when that batch was gathered.
+	batchFlushes uint64
 	// batchSkip is how many commands to run before looking for a batch again.
 	batchSkip int
 	// leftover holds commands a batch read but did not run, and draining is
