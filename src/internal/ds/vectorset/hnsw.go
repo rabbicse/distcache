@@ -192,18 +192,7 @@ func distQ8(x, y []int8, ra, rb float32) float32 {
 		return 1
 	}
 	scale := float32(ra/127) * float32(rb/127)
-	var d0, d1 int32
-	n := len(x)
-	y = y[:n]
-	i := 0
-	for ; i+7 < n; i += 8 {
-		d0 += int32(x[i])*int32(y[i]) + int32(x[i+1])*int32(y[i+1]) + int32(x[i+2])*int32(y[i+2]) + int32(x[i+3])*int32(y[i+3])
-		d1 += int32(x[i+4])*int32(y[i+4]) + int32(x[i+5])*int32(y[i+5]) + int32(x[i+6])*int32(y[i+6]) + int32(x[i+7])*int32(y[i+7])
-	}
-	for ; i < n; i++ {
-		d0 += int32(x[i]) * int32(y[i])
-	}
-	d := 1 - float32(float32(d0+d1)*scale)
+	d := 1 - float32(float32(dotQ8(x, y))*scale)
 	if d < 0 {
 		return 0
 	}

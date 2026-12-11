@@ -11,6 +11,7 @@ Redis 8.4 branch; the code is written from that behaviour, not copied.
 | File | What |
 |---|---|
 | `src/internal/ds/vectorset/hnsw.go` | The HNSW graph: slots, distances, quantization, insert, delete and relink, search, random walk |
+| `src/internal/ds/vectorset/dot.go`, `dot_amd64.s` | The Q8 dot product, in Go and in AVX2 |
 | `src/internal/ds/vectorset/queue.go` | Candidate queue, result heap and the pooled per-search visit marks |
 | `src/internal/ds/vectorset/set.go` | `Set`: names, attributes, projection, the operations the commands use |
 | `src/internal/ds/vectorset/expr.go`, `json.go` | The `FILTER` expression language and the attribute JSON reader |
@@ -35,6 +36,11 @@ per-vector range, BIN one sign bit per component. Arithmetic follows the
 scalar C code operation by operation, with explicit `float32` conversions so
 no multiply-add is fused; quantized vectors, `VEMB` values and similarity
 scores therefore match Redis's.
+
+On x86-64 CPUs with AVX2 the Q8 dot product, where a search spends most of
+its time, runs in assembly (`dot_amd64.s`), 32 components per step. It is
+integer arithmetic, so the result is bit for bit that of the Go version,
+which other CPUs use. `NOQUANT` and `BIN` sets use the Go code everywhere.
 
 `REDUCE` projections are a fixed Hadamard sign pattern scaled by
 `1/sqrt(input dim)`, a function of the two dimensions only, so the matrix is
