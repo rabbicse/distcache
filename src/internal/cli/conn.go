@@ -88,6 +88,14 @@ func (c *Conn) Connect() error {
 	if tcp, ok := netc.(*net.TCPConn); ok {
 		_ = tcp.SetKeepAlive(true) // best effort, as redis-cli does
 	}
+	if c.opts.TLS {
+		tc, err := c.opts.startTLS(netc, c.opts.Host)
+		if err != nil {
+			_ = netc.Close()
+			return err
+		}
+		netc = tc
+	}
 	c.netc = netc
 	c.reader = resp.NewReader(netc, 64*1024)
 	c.reader.MaxBulkLen = resp.Unlimited
@@ -181,6 +189,10 @@ func (c *Conn) SetReadDeadline(t time.Time) {
 		_ = c.netc.SetReadDeadline(t) // fails only on a closed socket, which Read reports
 	}
 }
+
+// Raw exposes the buffered reader under the RESP reader, for the SYNC
+// transfer, which is not RESP.
+func (c *Conn) Raw() *bufio.Reader { return c.reader.Underlying() }
 
 // Writer exposes the buffered writer for --pipe, which streams raw bytes.
 func (c *Conn) Writer() *bufio.Writer { return c.writer }
