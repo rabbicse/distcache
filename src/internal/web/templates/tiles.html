@@ -6,24 +6,35 @@
   </ul>
   <nav class="dash-window" aria-label="Chart window">{{range .Windows}}<a href="/?w={{.Key}}"{{if .Current}} aria-current="true"{{end}}>{{.Short}}</a>{{end}}</nav>
 </div>
-<div class="kpis">{{range .KPIs}}
-  <section class="tile kpi"><h2>{{.Label}}</h2><p class="big mono">{{template "stat" .Value}}</p>{{if .Sub}}<p class="muted">{{.Sub}}</p>{{end}}{{with .Meter}}
-    <svg class="meter" viewBox="0 0 {{.W}} 6" preserveAspectRatio="none" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><rect class="meter-bg" width="{{.W}}" height="6" rx="3"/><rect class="meter-fill{{if .Class}} {{.Class}}{{end}}" width="{{.Fill}}" height="6" rx="3"/></svg>{{end}}{{if .Href}}
-    <p><a href="{{.Href}}">{{.Link}}</a></p>{{end}}</section>{{end}}
-</div>
-<div class="dash-grid">
+<section class="hero" aria-label="Key figures">{{range .Hero}}
+  <div class="hero-card{{if .Gauge}} has-gauge{{end}}">
+    <div class="hero-text"><h2>{{.Label}}</h2><p class="hero-value mono">{{template "stat" .Value}}</p>{{with .Split}}<p class="hero-sub split-key"><span class="key-read"></span>{{.Reads}} reads <span class="key-write"></span>{{.Writes}} writes</p>{{else}}{{if .Sub}}<p class="hero-sub">{{.Sub}}</p>{{end}}{{end}}{{if .Peak}}<p class="hero-peak">{{.Peak}}</p>{{end}}{{with .Split}}
+      <svg class="split" viewBox="0 0 {{.W}} 6" preserveAspectRatio="none" role="img" aria-label="{{.Label}}"><rect class="split-bg" width="{{.W}}" height="6" rx="3"/>{{if .ReadW}}<rect class="split-read" width="{{.ReadW}}" height="6" rx="3"/>{{end}}{{if .WriteW}}<rect class="split-write" x="{{.WriteX}}" width="{{.WriteW}}" height="6" rx="3"/>{{end}}</svg>{{end}}</div>{{with .Gauge}}
+    <svg class="gauge" viewBox="0 0 100 58" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><path class="gauge-track" d="M10 50 A40 40 0 0 1 90 50" pathLength="100"/>{{if .Pct}}<path class="gauge-fill{{if .Class}} {{.Class}}{{end}}" d="M10 50 A40 40 0 0 1 90 50" pathLength="100" stroke-dasharray="{{.Pct}} 100"/>{{end}}<text class="gauge-pct" x="50" y="48" text-anchor="middle">{{.Pct}}%</text></svg>{{end}}
+  </div>{{end}}
+</section>
+<section class="minor" aria-label="Clients, keys, CPU and network">{{range .Minor}}
+  <div class="minor-item"><h2>{{.Label}}</h2><p class="minor-value mono">{{template "stat" .Value}}</p>{{if .Sub}}<p class="minor-sub">{{.Sub}}{{if .Href}} · <a href="{{.Href}}">{{.Link}}</a>{{end}}</p>{{else if .Href}}<p class="minor-sub"><a href="{{.Href}}">{{.Link}}</a></p>{{end}}{{with .Meter}}
+    <svg class="meter" viewBox="0 0 {{.W}} 4" preserveAspectRatio="none" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><rect class="meter-bg" width="{{.W}}" height="4" rx="2"/><rect class="meter-fill{{if .Class}} {{.Class}}{{end}}" width="{{.Fill}}" height="4" rx="2"/></svg>{{end}}</div>{{end}}
+</section>
+<div class="dash-main">
+{{template "ts" .Main}}
 <section class="heat"><h2>Shard activity</h2>
   <p class="heat-sum"><b class="mono">{{.Heat.Active}}</b> of {{.Heat.Total}} shards served <b class="mono">{{.Heat.Ops}}</b> keyed ops in the last second{{if .Heat.Waited}}; <b class="mono">{{.Heat.Waited}}</b> waited on a lock{{end}}.</p>
-  <svg class="heat-map" viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="2" fill-opacity="{{.Opacity}}"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
-  <p class="heat-key muted"><span class="heat-key-lo"></span>idle <span class="heat-key-hi"></span>busiest <span class="heat-key-wait"></span>waited on lock</p>
-  <table class="heat-top"><caption>Busiest shards, last second</caption>
-    <thead><tr><th scope="col">Shard</th><th scope="col">Ops</th><th scope="col">Keys</th><th scope="col">Lock wait</th></tr></thead>
-    <tbody>{{range .Heat.Top}}{{if .Ops}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{end}}{{end}}{{if not .Heat.Ops}}<tr><td colspan="4" class="muted">No operations in the last second.</td></tr>{{end}}</tbody></table>
+  <div class="heat-body">
+    <div class="heat-figure"><svg class="heat-map" viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="2" fill-opacity="{{.Opacity}}"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
+    <p class="heat-key muted"><span class="heat-key-lo"></span>idle <span class="heat-key-hi"></span>busiest <span class="heat-key-wait"></span>lock wait</p></div>
+    <table class="heat-top"><caption>Busiest shards, last second</caption>
+      <thead><tr><th scope="col">Shard</th><th scope="col">Ops</th><th scope="col">Keys</th><th scope="col">Wait</th></tr></thead>
+      <tbody>{{range .Heat.Top}}{{if .Ops}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{end}}{{end}}{{if not .Heat.Ops}}<tr><td colspan="4" class="muted">No operations in the last second.</td></tr>{{end}}</tbody></table>
+  </div>
 </section>
-{{range .Charts}}{{template "ts" .}}
-{{end}}</div>{{end}}
+</div>
+<div class="dash-charts">{{range .Charts}}
+{{template "ts" .}}{{end}}
+</div>{{end}}
 
-{{define "ts"}}<figure class="ts" data-chart="{{.ID}}">
+{{define "ts"}}<figure class="ts ts-{{.ID}}" data-chart="{{.ID}}">
   <figcaption><h3>{{.Title}}</h3><span class="muted">{{.Note}}</span></figcaption>
   <ul class="ts-legend">{{range .Series}}<li><svg class="ts-key" viewBox="0 0 12 2" aria-hidden="true"><line class="{{.Class}}" x1="0" y1="1" x2="12" y2="1"/></svg><b class="mono">{{.Last}}</b> {{.Name}}</li>{{end}}</ul>
   {{if .Empty}}<p class="ts-empty muted">{{.Empty}}</p>{{else}}<div class="ts-plot" tabindex="0" aria-label="{{.Summary}}. Use the arrow keys to read earlier values." data-step="{{.Step}}" data-n="{{.N}}" data-slots="{{.Slots}}" data-names="{{.Names}}"{{with .Label 0}} data-l0="{{.}}"{{end}}{{with .Label 1}} data-l1="{{.}}"{{end}}>
