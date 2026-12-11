@@ -596,7 +596,6 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
 .setting-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr) minmax(0, 1.4fr); gap: 8px 20px; align-items: start; padding: 14px 0; border-top: 1px solid var(--border); }
 .setting-label label { display: inline; color: var(--text); font-size: 0.9rem; font-weight: 500; }
 .setting-label p { margin: 4px 0 0; color: var(--muted); font-size: 0.84rem; line-height: 1.45; }
-.setting-label .setting-note { color: var(--faint); font-style: italic; }
 .setting-now { padding-top: 7px; font-size: 0.9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .setting-now-label { color: var(--faint); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; margin-right: 4px; }
 .setting-ro { display: grid; justify-items: start; gap: 4px; padding-top: 4px; }
@@ -616,6 +615,7 @@ details.add-form[open] > form { padding: 14px 16px; background: var(--surface); 
 .switch input:checked + .switch-track::after { transform: translateX(16px); background: var(--accent-a); }
 .switch input:focus-visible + .switch-track { box-shadow: var(--ring); }
 .switch-text { min-width: 2em; color: var(--muted); }
+.settings-hidden { margin: 4px 0 0; font-size: 0.86rem; }
 .settings-links { margin: 0; padding: 12px 0 10px; border-top: 1px solid var(--border); font-size: 0.86rem; color: var(--muted); }
 @media (max-width: 800px) {
   .setting-row { grid-template-columns: minmax(0, 1fr); }

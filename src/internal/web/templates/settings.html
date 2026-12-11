@@ -7,6 +7,7 @@
   <div id="settings-panel-file" class="edit-panel" data-edit-panel aria-live="polite"></div>
   <nav class="settings-index" aria-label="Setting groups">{{range .Groups}}<a href="#{{.CardID}}">{{.Title}}</a>{{end}}</nav>
   {{range .Cards}}{{template "settings-card" .}}{{end}}
+  {{if .HiddenCompat}}<p class="muted settings-hidden">{{.HiddenCompat}} redis.conf-only {{if eq .HiddenCompat 1}}setting is{{else}}settings are{{end}} hidden; see <a href="/server/config">Server &rsaquo; Config</a>.</p>{{end}}
 {{end}}</section>{{end}}
 
 {{define "settings-card"}}{{with .Group}}<section class="settings-card" id="{{.CardID}}" data-settings-card aria-labelledby="{{.CardID}}-h">
@@ -19,7 +20,6 @@
     <div class="setting-label">
       <label class="mono" for="set-{{.Name}}">{{.Name}}</label>
       {{if .Help}}<p>{{.Help}}</p>{{end}}
-      {{if .NoEffect}}<p class="setting-note">Accepted for redis.conf compatibility; it has no effect in DistCache.</p>{{end}}
     </div>
     <div class="setting-now"><span class="setting-now-label">Now</span> <span class="mono">{{.Shown}}</span>{{if and .Unit (ne .Control "size") (ne .Shown "(empty)")}} <span class="muted">{{.Unit}}</span>{{end}}</div>
     {{if .ReadOnly}}<div class="setting-ro"><span class="badge{{if eq .Badge "restart needed"}} flag-pfail{{end}}">{{.Badge}}</span><p class="muted">{{.Why}}</p></div>

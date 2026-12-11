@@ -4,7 +4,9 @@
 // whether they can change at run time and the kind of control come from the
 // config parameter table (config.Config.Info), so a setting this build does
 // not register never shows, and one that is registered later appears in its
-// card. A change goes through the Server pages' confirm step
+// card. Settings this build accepts only for redis.conf compatibility (they
+// store a value and do nothing) are left out; the page counts them and points
+// to Server › Config, which lists everything. A change goes through the Server pages' confirm step
 // (prepareServerAction): POST /settings/action shows the exact CONFIG SET,
 // Confirm runs it, and the card then re-renders from the live value.
 
@@ -25,8 +27,9 @@ import (
 
 // settingSpec places one setting, or every setting with a name prefix, on
 // the Settings page. The kind fields are hints for a setting the table
-// registers as plain text (the redis.conf compatibility settings, and ones
-// registered without a typed helper); a more specific kind in the table wins.
+// registers as plain text (ones registered without a typed helper, and
+// compatibility settings a later build may implement); a more specific kind
+// in the table wins.
 type settingSpec struct {
 	// name is the setting's name, or a prefix ending in "*" that adds the
 	// group's other registered settings with that prefix (compatibility
@@ -42,9 +45,6 @@ type settingSpec struct {
 	// readOnly shows the setting read-only here even when CONFIG SET could
 	// change it.
 	readOnly bool
-	// hideNoEffect leaves the setting out when this build only accepts it
-	// for compatibility.
-	hideNoEffect bool
 }
 
 // settingsGroupSpec is one card of the Settings page.
@@ -130,7 +130,7 @@ var settingsGroups = []settingsGroupSpec{
 	}},
 	{id: "performance", title: "Performance", intro: "How the server spreads work over CPU cores.", settings: []settingSpec{
 		{name: "threads", help: "Worker threads.", kind: config.KindInt},
-		{name: "io-threads", help: "Threads that read and write client sockets.", kind: config.KindInt, hideNoEffect: true},
+		{name: "io-threads", help: "Threads that read and write client sockets.", kind: config.KindInt},
 		{name: "shards", help: "Keyspace shards that commands lock independently."},
 		{name: "hz", help: "Background task frequency: expiry, timeouts, eviction.", unit: "per second"},
 		{name: "reply-coalesce", help: "Batch replies to pipelined commands into fewer writes.", kind: config.KindBool},
@@ -179,6 +179,9 @@ type settingsView struct {
 	ConfigFile string
 	// CanRewrite is true when the user may run CONFIG REWRITE.
 	CanRewrite bool
+	// HiddenCompat counts the settings left out because this build accepts
+	// them only for redis.conf compatibility.
+	HiddenCompat int
 	// Error is why the settings could not be read, "" on success.
 	Error string
 }
@@ -204,6 +207,8 @@ type settingsGroup struct {
 	// FlashSave offers Save to config file under it.
 	Flash     string
 	FlashSave bool
+	// hidden counts the compatibility-only settings the card left out.
+	hidden int
 }
 
 // settingRow is one setting as a card shows it.
@@ -224,8 +229,6 @@ type settingRow struct {
 	// ReadOnly rows show the value with Badge and Why instead of a form.
 	ReadOnly   bool
 	Badge, Why string
-	// NoEffect marks a setting accepted only for redis.conf compatibility.
-	NoEffect bool
 }
 
 // Badges and reasons of read-only rows.
@@ -278,7 +281,9 @@ func (c *Console) settingsView(d *server.Session, user string, clusterOn bool) s
 		if g.clusterOnly && !clusterOn {
 			continue
 		}
-		if sg, ok := c.settingsGroup(g, values, canSet); ok {
+		sg, ok := c.settingsGroup(g, values, canSet)
+		v.HiddenCompat += sg.hidden
+		if ok {
 			v.Groups = append(v.Groups, sg)
 		}
 	}
@@ -328,14 +333,22 @@ func (c *Console) userCan(user string, args ...string) bool {
 }
 
 // settingsGroup builds card g from the live values; ok is false when none of
-// its settings is registered, so the card is left out.
+// its settings is shown, so the card is left out. The card's hidden field
+// counts the compatibility-only settings it left out.
 func (c *Console) settingsGroup(g settingsGroupSpec, values map[string]string, canSet bool) (settingsGroup, bool) {
 	sg := settingsGroup{ID: g.id, Title: g.title, Intro: g.intro, CardID: settingsCardID(g.id), PanelID: settingsPanelID(g.id), CanSet: canSet}
 	seen := map[string]bool{}
 	add := func(sp settingSpec) {
 		info, ok := c.cfg.Info(sp.name)
 		value, listed := values[info.Name]
-		if !ok || !listed || seen[info.Name] || (sp.hideNoEffect && info.Ignored) {
+		if !ok || !listed || seen[info.Name] {
+			return
+		}
+		if info.Ignored {
+			// Accepted for redis.conf compatibility only: it has no
+			// effect, so it is counted, not shown.
+			seen[info.Name] = true
+			sg.hidden++
 			return
 		}
 		seen[info.Name] = true
@@ -374,7 +387,7 @@ func (c *Console) settingsGroup(g settingsGroupSpec, values map[string]string, c
 // buildSettingRow is the row of one registered setting: its control from the
 // table's kind (or the spec's hint) and, when it cannot change here, why.
 func buildSettingRow(sp settingSpec, info config.ParamInfo, value string, canSet bool) settingRow {
-	row := settingRow{Name: info.Name, Help: sp.help, Unit: sp.unit, Value: value, Shown: value, NoEffect: info.Ignored}
+	row := settingRow{Name: info.Name, Help: sp.help, Unit: sp.unit, Value: value, Shown: value}
 	kind, options := info.Kind, info.Options
 	if kind == config.KindText && sp.kind != config.KindText {
 		kind, options = sp.kind, sp.options

@@ -579,9 +579,11 @@ value is shown as, say, `2gb (2147483648 bytes)`, and you may also type `2gb`
 directly), a number field with the setting's bounds, or a text field. A
 setting that is fixed at startup shows "restart needed"; a protected one
 (`dir`, `dbfilename`) or `protected-mode` shows "read-only" with where to
-change it instead. A setting that DistCache accepts only for redis.conf
-compatibility (some `lazyfree-*`, `auto-aof-rewrite-*` and
-`latency-monitor-threshold`) is marked as having no effect.
+change it instead. Settings that DistCache accepts only for redis.conf
+compatibility (they store a value and have no effect, such as most
+`lazyfree-*`, `auto-aof-rewrite-*` and `latency-monitor-threshold`) are left
+out; a line at the bottom says how many, and Server › Config still lists
+them.
 
 **Applying.** Apply opens the same confirm panel as Server › Config, inside the
 card, with the exact `CONFIG SET name value` and the value now in effect.

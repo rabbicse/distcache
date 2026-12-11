@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .CSRF}}<meta name="csrf" content="{{.CSRF}}">
-{{end}}<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false}'>
+{{end}}<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"]}'>
 <title>{{.Title}} - DistCache</title>
 <link rel="icon" href="/static/logo-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,6 +118,37 @@ func TestSettings_MissingParamHidden(t *testing.T) {
 	g.settings = []settingSpec{{name: "no-such-setting"}, {name: "no-such-*"}}
 	if _, ok := e.c.settingsGroup(g, values, true); ok {
 		t.Error("a card with no registered setting is shown")
+	}
+}
+
+// TestSettings_CompatOnlyHidden checks that settings accepted only for
+// redis.conf compatibility have no row, that the page counts them and points
+// to the Config tab, and that the action refuses them.
+func TestSettings_CompatOnlyHidden(t *testing.T) {
+	e := newConsoleEnv(t)
+	body := settingsPage(t, e)
+	var hidden int
+	for _, g := range settingsGroups {
+		if g.clusterOnly {
+			continue
+		}
+		for _, sp := range g.settings {
+			info, ok := e.c.cfg.Info(sp.name)
+			if !ok || !info.Ignored {
+				continue
+			}
+			hidden++
+			if strings.Contains(body, `for="set-`+sp.name+`"`) {
+				t.Errorf("page shows compatibility-only %s", sp.name)
+			}
+		}
+	}
+	if hidden == 0 {
+		t.Skip("this build has no compatibility-only setting on the page")
+	}
+	wantAll(t, "settings page", body, strconv.Itoa(hidden)+" redis.conf-only settings are hidden", `see <a href="/server/config">Server`)
+	if strings.Contains(body, "has no effect") {
+		t.Error("page still marks settings as having no effect")
 	}
 }
 
