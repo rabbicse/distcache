@@ -296,6 +296,17 @@ func (c *Config) registerModuleParams() {
 		}
 		c.add(name, !d.immutable(), func(c *Config) string { return c.mod.text[name] },
 			func(c *Config, v string) error { return c.setModuleParam(d, v) })
+		p := c.params[name]
+		switch d.kind {
+		case modInt:
+			p.kind, p.min, p.max = KindInt, d.i.Min, d.i.Max
+		case modFloat:
+			p.kind = KindFloat
+		case modBool:
+			p.kind = KindBool
+		case modEnum:
+			p.kind, p.options = KindEnum, slices.Clone(d.e.Values)
+		}
 	}
 }
 
