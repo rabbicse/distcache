@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/cluster"
 	"github.com/rabbicse/distcache/src/internal/lua"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
@@ -38,6 +40,11 @@ type scriptRun struct {
 	// rollback is set for a YES-mode debugging run: its writes are undone
 	// when the session ends, so SCRIPT KILL may stop it after a write.
 	rollback atomic.Bool
+	// slot is the cluster slot the script's keys are in, -1 until known;
+	// crossSlot is the allow-cross-slot-keys flag, which lifts the one-slot
+	// rule (clusterScriptCheck).
+	slot      int
+	crossSlot bool
 }
 
 type luaFunction struct {
@@ -90,9 +97,11 @@ type luaVM struct {
 	sc       *Client
 	run      *scriptRun
 	readOnly bool
-	resp     int
-	sha      string
-	loading  *luaLibrary
+	// crossSlot is the next run's allow-cross-slot-keys (clusterScriptFlags).
+	crossSlot bool
+	resp      int
+	sha       string
+	loading   *luaLibrary
 	// ldb is the debugging session of this run, nil for ordinary runs.
 	ldb *ldbSession
 	// reply captures what a command run by redis.call replies, and replyIn
@@ -652,6 +661,11 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 			return fail(errOOM)
 		}
 	}
+	if s.cluster != nil {
+		if msg := s.clusterScriptCheck(vm, cmd, args); msg != "" {
+			return fail(msg)
+		}
+	}
 	w := vm.replyWriter()
 	if !vm.sc.monitorHidden.Load() {
 		s.feedMonitorsRaw(vm.sc.db, "", redactArgs(cmd, args), true)
@@ -711,7 +725,7 @@ func (e *scriptEngine) putVM(vm *luaVM) {
 }
 
 func (e *scriptEngine) startRun(isWrite bool) *scriptRun {
-	run := &scriptRun{start: time.Now(), isWrite: isWrite}
+	run := &scriptRun{start: time.Now(), isWrite: isWrite, slot: -1}
 	e.runMu.Lock()
 	e.running[run] = struct{}{}
 	e.runMu.Unlock()
@@ -818,6 +832,11 @@ func (c *Ctx) scriptSelect(n int) {
 func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Value, sha string, readOnly bool) {
 	run := e.startRun(!readOnly)
 	defer e.endRun(run)
+	run.crossSlot = vm.crossSlot
+	if c.server.cluster != nil && len(c.keys) > 0 {
+		// Routing put the declared keys in one slot.
+		run.slot = int(cluster.Slot(c.keys[0]))
+	}
 	vm.ctx = c
 	vm.sc = e.scriptClient(c)
 	vm.run = run
@@ -946,12 +965,45 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	if !readOnly && hasShebangNoWrites(body) {
 		readOnly = true
 	}
+	shebang, noCluster := shebangFlag(body, "no-cluster")
+	_, cross := shebangFlag(body, "allow-cross-slot-keys")
+	if !clusterScriptFlags(c, vm, noCluster, cross || !shebang) {
+		return
+	}
 	vm.L.Globals.RawSet("KEYS", argTable(c.Args[3:3+numkeys]))
 	vm.L.Globals.RawSet("ARGV", argTable(c.Args[3+numkeys:]))
 	e.runScript(c, vm, fn, nil, sha, readOnly)
 }
 
 var shebangRe = regexp.MustCompile(`^#!lua(.*)`)
+
+// shebangFlag reports whether body starts with a "#!lua" line and whether
+// that line names flag.
+func shebangFlag(body, flag string) (shebang, has bool) {
+	if !strings.HasPrefix(body, "#!") {
+		return false, false
+	}
+	line, _, _ := strings.Cut(body, "\n")
+	m := shebangRe.FindStringSubmatch(line)
+	if m == nil {
+		return false, false
+	}
+	return true, strings.Contains(m[1], flag)
+}
+
+// clusterScriptFlags applies the cluster script flags before a script runs:
+// it refuses a no-cluster script in cluster mode, and sets vm.crossSlot for
+// one allowed to use keys of several slots (allow-cross-slot-keys, or an
+// EVAL script without a shebang line, as in Redis). It reports false after
+// replying with the error.
+func clusterScriptFlags(c *Ctx, vm *luaVM, noCluster, crossSlot bool) bool {
+	vm.crossSlot = crossSlot
+	if noCluster && c.server.cluster != nil {
+		c.Err(errNoClusterFlag)
+		return false
+	}
+	return true
+}
 
 func hasShebangNoWrites(body string) bool {
 	if !strings.HasPrefix(body, "#!") {
@@ -1312,6 +1364,9 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 	fn, err := e.vmFunction(vm, f)
 	if err != nil {
 		c.Err(err.Error())
+		return
+	}
+	if !clusterScriptFlags(c, vm, slices.Contains(f.flags, "no-cluster"), slices.Contains(f.flags, "allow-cross-slot-keys")) {
 		return
 	}
 	keys := argTable(c.Args[3 : 3+numkeys])

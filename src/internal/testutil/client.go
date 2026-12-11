@@ -192,6 +192,9 @@ type Options struct {
 	Banner io.Writer
 	// Log, when non-nil, is the server's logger; nil discards logs.
 	Log *slog.Logger
+	// BeforeStart, when non-nil, runs on the server after it is built and
+	// before Start (cluster tests shorten the cluster's delays there).
+	BeforeStart func(s *server.Server)
 }
 
 // StartServer starts an in-process DistCache on a random port and returns
@@ -245,6 +248,9 @@ func startServer(t testing.TB, o Options) (*server.Server, error) {
 	}
 	if o.Banner != nil {
 		s.SetBannerOutput(o.Banner)
+	}
+	if o.BeforeStart != nil {
+		o.BeforeStart(s)
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.Start() }()
