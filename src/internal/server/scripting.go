@@ -460,6 +460,9 @@ func luaToResp(w *resp.Writer, v lua.Value, depth int) {
 			return
 		}
 		if bn, ok := x.RawGet("big_number").(string); ok {
+			// As Redis does, in both protocols: a CR or LF would end the
+			// reply's line and let the script send further replies.
+			bn = strings.NewReplacer("\r", " ", "\n", " ").Replace(bn)
 			if w.Proto >= 3 {
 				w.WriteRaw([]byte("(" + bn + "\r\n"))
 			} else {
