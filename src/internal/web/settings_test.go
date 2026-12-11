@@ -337,7 +337,9 @@ func TestSettings_SaveToConfigFile(t *testing.T) {
 		t.Fatalf("rewrite confirm: %d %s", rec.Code, rec.Body.String())
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(b), "maxmemory-samples 7") {
+	// CONFIG REWRITE writes every value quoted (maxmemory-samples "7"), as
+	// TestServer_ConfigRewriteWrites also allows for.
+	if err != nil || !strings.Contains(strings.ReplaceAll(string(b), `"`, ""), "maxmemory-samples 7") {
 		t.Errorf("config file: %v %s", err, b)
 	}
 }
