@@ -52,7 +52,7 @@ func FuzzReplicaSync(f *testing.F) {
 	cfg.Save = nil
 	s := New(cfg, nil)
 	var snap bytes.Buffer
-	if err := s.writeSnapshot(&snap, nil); err != nil {
+	if err := s.writeSnapshot(&snap, false, nil); err != nil {
 		f.Fatal(err)
 	}
 	full := "+FULLRESYNC " + strings.Repeat("ab", 20) + " 0\r\n"
@@ -60,6 +60,11 @@ func FuzzReplicaSync(f *testing.F) {
 	f.Add([]byte("$100000000000\r\n"))
 	f.Add([]byte(full + "$" + strconv.Itoa(snap.Len()) + "\r\n" + snap.String()))
 	f.Add([]byte("+CONTINUE\r\n*1\r\n$4\r\nPING\r\n"))
+	var packed bytes.Buffer
+	if err := s.writeSnapshot(&packed, true, nil); err != nil {
+		f.Fatal(err)
+	}
+	f.Add([]byte(full + "$" + strconv.Itoa(packed.Len()) + "\r\n" + packed.String()))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		replica, master := net.Pipe()
 		stop := make(chan struct{})

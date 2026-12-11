@@ -221,10 +221,16 @@ func (r *replication) cron() {
 
 // ---- master side ----
 
-// cmdReplconf is REPLCONF option value ...: listening-port and the accepted
-// capabilities are recorded or ignored, ACK and FACK record a replica's
-// offset (no reply), and GETACK from the master link is answered with an ACK
-// on that link.
+// capaCompression is the REPLCONF capability of a replica that can load a
+// compressed snapshot. A master with rdbcompression yes sends one only to a
+// replica that announced it; Redis and older DistCache masters ignore
+// capabilities they do not know.
+const capaCompression = "dcsnap-compression"
+
+// cmdReplconf is REPLCONF option value ...: listening-port, ip-address and
+// the compression capability are recorded, other capabilities are ignored,
+// ACK and FACK record a replica's offset (no reply), and GETACK from the
+// master link is answered with an ACK on that link.
 func cmdReplconf(c *Ctx) {
 	if len(c.Args)%2 != 1 {
 		c.SyntaxErr()
@@ -239,7 +245,11 @@ func cmdReplconf(c *Ctx) {
 			cl.replPort = val
 		case "ip-address":
 			cl.replIP = val
-		case "capa", "rdb-only", "rdb-filter-only", "rdb-channel":
+		case "capa":
+			if strings.EqualFold(val, capaCompression) {
+				cl.replCompress = true
+			}
+		case "rdb-only", "rdb-filter-only", "rdb-channel":
 		case "ack", "fack":
 			if cl.replica != nil {
 				n, _ := strconv.ParseInt(val, 10, 64)
@@ -357,7 +367,8 @@ func (r *replication) attachReplica(rc *replicaConn, replid string, off int64, p
 	var startOff int64
 	var cutErr error
 	var buf bytes.Buffer
-	err := s.writeSnapshot(&buf, func() {
+	compress := s.cfg.RDBCompression.Load() && rc.c.replCompress
+	err := s.writeSnapshot(&buf, compress, func() {
 		p.lock()
 		p.everActive.Store(true)
 		p.startDrainer()
@@ -835,7 +846,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	if _, err := r.sendCmd(conn, br, "REPLCONF", "listening-port", strconv.Itoa(r.server.cfg.Port)); err != nil {
 		return err
 	}
-	if _, err := r.sendCmd(conn, br, "REPLCONF", "capa", "eof", "capa", "psync2"); err != nil {
+	if _, err := r.sendCmd(conn, br, "REPLCONF", "capa", "eof", "capa", "psync2", "capa", capaCompression); err != nil {
 		return err
 	}
 	r.mu.Lock()

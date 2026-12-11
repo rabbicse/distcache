@@ -69,6 +69,7 @@ type Client struct {
 	watchCount            atomic.Int32
 	replPort              string
 	replIP                string // REPLCONF ip-address, when the replica announced one
+	replCompress          bool   // REPLCONF capa dcsnap-compression: reads compressed snapshots
 
 	pushMu sync.Mutex
 	pushCh chan []byte

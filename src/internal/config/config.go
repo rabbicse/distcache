@@ -162,6 +162,10 @@ type Config struct {
 	ListMaxSize        atomic.Int64
 	PubsubBufferLimit  atomic.Int64 // max queued push messages per client
 	StopWritesOnBgsave atomic.Bool
+	// RDBCompression is rdbcompression: compress snapshots written by SAVE
+	// and BGSAVE, the AOF rewrite preamble and full syncs to replicas that
+	// can read them. Off by default, unlike Redis. Loading never needs it.
+	RDBCompression     atomic.Bool
 	LazyFreeUserDel    atomic.Bool
 	RequirePassSet     atomic.Bool
 	ProtectedMode      atomic.Bool // protected-mode: without a password, loopback peers only
@@ -468,7 +472,7 @@ func (c *Config) add(name string, mutable bool, get func(*Config) string, set fu
 
 // ignoredParams are accepted for redis.conf compatibility but have no effect.
 var ignoredParams = []string{"daemonize", "supervised", "tcp-backlog", "io-threads",
-	"io-threads-do-reads", "always-show-logo", "set-proc-title", "rdbcompression", "rdbchecksum",
+	"io-threads-do-reads", "always-show-logo", "set-proc-title", "rdbchecksum",
 	"rdb-del-sync-files", "stop-writes-on-bgsave-error-ignored", "replica-serve-stale-data",
 	"repl-diskless-sync", "repl-diskless-sync-delay", "repl-diskless-load",
 	"replica-priority", "lazyfree-lazy-eviction", "lazyfree-lazy-expire", "lazyfree-lazy-server-del",
@@ -649,6 +653,7 @@ func (c *Config) registerParams() {
 	c.boolParam("replica-read-only", &c.ReplicaReadOnly)
 	c.intParam("replica-apply-workers", &c.ReplicaApplyWorkers, 1, 64)
 	c.boolParam("stop-writes-on-bgsave-error", &c.StopWritesOnBgsave)
+	c.boolParam("rdbcompression", &c.RDBCompression)
 	c.boolParam("lazyfree-lazy-user-del", &c.LazyFreeUserDel)
 	c.boolParam("active-expire-enabled", &c.ActiveExpire)
 	c.intParam("hash-max-listpack-entries", &c.HashMaxEntries, 0, 1<<62)

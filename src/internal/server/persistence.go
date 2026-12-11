@@ -119,10 +119,19 @@ func (s *Server) loadKey(db int, key string, v any, exp int64) bool {
 	return true
 }
 
-// writeSnapshot writes a point-in-time snapshot to w. cut runs at the
-// snapshot instant with all shards locked; a snapshot with a cut starts a
-// stream consumer, so it begins through beginSnapshotCut.
-func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
+// newSnapshotEncoder returns an encoder writing to w, compressed or not.
+func newSnapshotEncoder(w io.Writer, compress bool) *storage.Encoder {
+	if compress {
+		return storage.NewCompressedEncoder(w)
+	}
+	return storage.NewEncoder(w)
+}
+
+// writeSnapshot writes a point-in-time snapshot to w, compressed when
+// compress is set. cut runs at the snapshot instant with all shards locked; a
+// snapshot with a cut starts a stream consumer, so it begins through
+// beginSnapshotCut. Encoding and compression run without shard locks.
+func (s *Server) writeSnapshot(w io.Writer, compress bool, cut func()) error {
 	// Module states are encoded at the same instant the keys are frozen.
 	var aux []moduleAuxRecord
 	var auxErr error
@@ -135,7 +144,7 @@ func (s *Server) writeSnapshot(w io.Writer, cut func()) error {
 	} else {
 		s.keyspace.BeginSnapshot(save)
 	}
-	enc := storage.NewEncoder(w)
+	enc := newSnapshotEncoder(w, compress)
 	writeModuleAux(enc, aux)
 	for i := 0; i < s.keyspace.NumShards(); i++ {
 		s.keyspace.SnapshotShard(i, func(db int, key string, e *storage.Entry) { enc.WriteEntry(db, key, e) })
@@ -174,7 +183,7 @@ func (s *Server) saveSync() error {
 	}
 	start := time.Now()
 	dirtyBefore := s.stats.dirtySinceSave.Load()
-	err = s.writeSnapshot(f, nil)
+	err = s.writeSnapshot(f, s.cfg.RDBCompression.Load(), nil)
 	if err == nil {
 		err = f.Sync()
 	}

@@ -19,10 +19,20 @@ import (
 // Binary snapshot format ("DCSNAP"). It is used for point-in-time snapshots
 // (SAVE/BGSAVE), the AOF preamble, replication full syncs and DUMP/RESTORE.
 //
-//	file   := "DCSNAP" version:u8 { record } 0xFF crc64:u64le
+//	file   := "DCSNAP" 0x01 { record } 0xFF crc64:u64le
 //	record := 0xFE db:uvarint            -- select database
 //	        | [0xFD expire_ms:varint] type:u8 key:bytes value
 //	bytes  := len:uvarint data
+//
+// Version 2 is the same record stream, compressed (rdbcompression yes; see
+// codec_compress.go):
+//
+//	file   := "DCSNAP" 0x02 { block } 0x00 crc64:u64le
+//	block  := rawLen:uvarint storedLen:uvarint data[storedLen]
+//
+// The blocks, joined after decompression, are { record } 0xFF. In both
+// versions the checksum covers the header and the uncompressed record stream,
+// and a reader consumes nothing past it. DUMP payloads are never compressed.
 //
 // A module data type (module.go) has the type byte of its registered Tag,
 // and its value is one bytes field holding the type's WriteEncoded output.
@@ -57,9 +67,12 @@ type Encoder struct {
 	db  int
 	tmp [binary.MaxVarintLen64]byte
 	err error
+	// blocks compresses what w flushes, for a version 2 snapshot; nil
+	// otherwise.
+	blocks *blockWriter
 }
 
-// NewEncoder writes the header to w.
+// NewEncoder writes the header of an uncompressed snapshot to w.
 func NewEncoder(w io.Writer) *Encoder {
 	e := &Encoder{crc: crc64.New(crcTable), db: -1}
 	e.w = bufio.NewWriterSize(w, 64*1024)
@@ -76,7 +89,8 @@ func (e *Encoder) raw(b []byte) {
 	}
 }
 
-// Written returns the number of bytes encoded so far.
+// Written returns the number of bytes encoded so far, before any
+// compression.
 func (e *Encoder) Written() int64 { return e.n }
 
 // Err returns the first error encountered.
@@ -247,6 +261,13 @@ func (e *Encoder) Close() error {
 	}
 	var b [8]byte
 	binary.LittleEndian.PutUint64(b[:], e.crc.Sum64())
+	if e.blocks != nil {
+		// The checksum follows the last block, uncompressed.
+		if err := e.w.Flush(); err != nil {
+			return err
+		}
+		return e.blocks.finish(b[:])
+	}
 	if _, err := e.w.Write(b[:]); err != nil {
 		return err
 	}
@@ -497,6 +518,9 @@ func Decode(r *bufio.Reader, fn LoadFunc) error { return DecodeWithAux(r, fn, ni
 type AuxFunc func(name string, data []byte) error
 
 // readHeader reads and checks the magic and version that start a snapshot.
+// For a compressed snapshot it leaves br reading the decompressed record
+// stream; the checksum that follows the last block is still read from the
+// reader br started with.
 func readHeader(br *byteReader) error {
 	hdr := br.read(uint64(len(snapMagic) + 1))
 	if br.err != nil {
@@ -505,7 +529,11 @@ func readHeader(br *byteReader) error {
 	if string(hdr[:len(snapMagic)]) != snapMagic {
 		return ErrBadSnapshot
 	}
-	if hdr[len(snapMagic)] != snapVersion {
+	switch hdr[len(snapMagic)] {
+	case snapVersion:
+	case snapVersionCompressed:
+		br.r = bufio.NewReaderSize(&blockReader{src: br.r}, 64*1024)
+	default:
 		return fmt.Errorf("snapshot: unsupported version %d", hdr[len(snapMagic)])
 	}
 	return nil
@@ -548,6 +576,7 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 	if err := readHeader(br); err != nil {
 		return err
 	}
+	compressed := br.r != r
 	db := 0
 	for {
 		op := br.byte1()
@@ -558,6 +587,11 @@ func DecodeWithAux(r *bufio.Reader, fn LoadFunc, aux AuxFunc) error {
 		switch op {
 		case opEOF:
 			sum := br.crc.Sum64()
+			if compressed {
+				if err := endOfBlocks(br.r); err != nil {
+					return err
+				}
+			}
 			var tail [8]byte
 			if _, err := io.ReadFull(r, tail[:]); err != nil {
 				return err
