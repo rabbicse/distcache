@@ -26,7 +26,9 @@ written.
 | Expiry | works | Per key and per hash field; expired keys are removed on access and by a background cycle |
 | Eviction | works | `maxmemory` with eight policies: LRU, LFU, random and TTL, over all keys or only keys with an expiry |
 | Bloom filters | works | `BF.*`, reported as Redis 8's `bf` module |
-| JSON, search, time series, other probabilistic types, vector sets | planned | The Redis 8 module families |
+| Vector sets | works | `VADD`, `VSIM` and the other `V*` commands |
+| Cuckoo filter, count-min sketch, top-k, t-digest | works | `CF.*`, `CMS.*`, `TOPK.*`, `TDIGEST.*` |
+| JSON, search, time series | planned | The remaining Redis 8 module families |
 
 247 commands in all.
 

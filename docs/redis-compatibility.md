@@ -11,7 +11,7 @@ by one, and running the comparison tests.
 | Area | Status |
 |---|---|
 | Core commands | 259 of Redis's 259 (100%). Every shared command reports the same arity as Redis. |
-| Commands from the modules bundled with Redis 8 | 11 of 154: the Bloom filter commands (`BF.*`) are implemented; JSON, search, time series, the other probabilistic structures and vector sets are not. |
+| Commands from the modules bundled with Redis 8 | 65 of 154: vector sets (`V*`) and the probabilistic types (`BF.*`, `CF.*`, `CMS.*`, `TOPK.*`, `TDIGEST.*`) are implemented; JSON, search and time series are not. |
 | Replies | About 30 comparison scripts, covering every command family, return the same reply as Redis 8.4.8 step by step. 19 commands are exempt because their output describes the server itself (`INFO`, `CLIENT LIST`, `DUMP`, …). |
 | Clients | Any Redis client should work. go-redis is exercised by the end-to-end tests. `examples/` has programs for go-redis, Jedis, redis-py and ioredis; only the Go one has been run so far. |
 | Data files | Not compatible. DistCache cannot read `dump.rdb`, and Redis cannot read `dump.dcs`. |
@@ -27,7 +27,9 @@ by one, and running the comparison tests.
 | Streams and consumer groups | yes | yes | Including `XACKDEL`, `XDELEX` and the `KEEPREF`, `DELREF` and `ACKED` options of `XADD` and `XTRIM`, and the `CLAIM` option of `XREADGROUP` |
 | Bitmaps, HyperLogLog, geospatial | yes | yes | |
 | Bloom filters (`BF.*`) | yes | yes | All 11 commands, reported as the `bf` module (`MODULE LIST`, `COMMAND`, the `@bloom` ACL category) |
-| JSON, search and vectors, time series, cuckoo/top-k/t-digest/count-min, vector sets | yes | no | 143 commands |
+| Vector sets (`V*`) | yes | yes | 13 commands |
+| Cuckoo filter, count-min sketch, top-k, t-digest | yes | yes | 41 commands |
+| JSON, search, time series | yes | no | 89 commands |
 | Key expiry, eviction (8 `maxmemory` policies) | yes | yes | |
 | Transactions (`MULTI`, `EXEC`, `WATCH`) | yes | yes | |
 | Lua scripts (`EVAL`) and functions (`FUNCTION`, `FCALL`) | yes | yes | Own Lua 5.1 interpreter with `cjson`, `cmsgpack` and `bit`; no `struct`; `SCRIPT DEBUG` works but, with no fork, `YES` blocks the server like `SYNC` and rolls its changes back (see [the debugger](internals/lua-debugger.md)) |

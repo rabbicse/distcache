@@ -26,7 +26,7 @@
 > commands on all cores at once: the keyspace is split into 256 shards, each
 > with its own lock, and commands on different shards run in parallel.
 
-Behaviour and replies follow Redis 8.4: 270 commands, Lua scripting,
+Behaviour and replies follow Redis 8.4: 324 commands, Lua scripting,
 functions, transactions, pub/sub, streams, persistence and replication.
 
 ## Why DistCache
@@ -329,7 +329,7 @@ full design is in [docs/architecture.md](docs/architecture.md).
 
 | Area | Status |
 |---|---|
-| Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (270 commands) |
+| Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo | Implemented (all 259 core commands) |
 | RESP2 and RESP3, pipelining, pub/sub, sharded pub/sub, MULTI/EXEC/WATCH, blocking commands | Implemented |
 | Lua scripting (EVAL, EVALSHA, SCRIPT) and FUNCTIONs on a built-in Lua 5.1 interpreter | Implemented |
 | TTL, eviction (LRU, LFU, random, TTL), keyspace notifications | Implemented |
@@ -342,7 +342,10 @@ full design is in [docs/architecture.md](docs/architecture.md).
 | Release archives (Linux, macOS, Windows), container image, Compose, Kubernetes, systemd | Implemented; Windows is a preview |
 | Web console (dashboard, key browser with editing, keyspace, explorer, command console, pub/sub, server pages (slow log, clients, config, replication, monitor)) | Implemented, on port 7380 by default |
 | Automatic AOF rewrite, `min-replicas-to-write` | Planned |
-| Redis 8 module types (vector sets, JSON, Query Engine, time series, probabilistic) | Bloom filters (`BF.*`) implemented; the others planned |
+| Vector sets (`VADD`, `VSIM` and the other `V*` commands): in-memory similarity search | Implemented |
+| Probabilistic types: Bloom and cuckoo filters, count-min sketch, top-k, t-digest | Implemented |
+| Redis 8 module types JSON, Query Engine and time series | Planned |
+| [Protobuf port](docs/guides/06-protobuf.md) and [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots) | Implemented, optional, off by default |
 | Cluster mode, TLS, Prometheus metrics | Planned |
 
 Details: [docs/features.md](docs/features.md) · all commands:
@@ -350,8 +353,8 @@ Details: [docs/features.md](docs/features.md) · all commands:
 
 ## Compatibility
 
-DistCache implements all 259 of Redis 8.4's core commands and 11 of the
-154 module commands (the Bloom filter `BF.*` family). Replies are compared with a real Redis 8.4 in
+DistCache implements all 259 of Redis 8.4's core commands and 65 of the
+154 module commands (vector sets and the probabilistic types). Replies are compared with a real Redis 8.4 in
 differential tests; intentional differences are listed in
 [src/internal/testutil/differential.go](src/internal/testutil/differential.go).
 The snapshot format (DCSNAP) is not RDB, so RDB files and `DUMP` payloads
@@ -371,6 +374,22 @@ Defaults: port 6379, snapshot `dump.dcs`, AOF `appendonly.aof`, 256 shards
 (`--shards`, a power of two). `CONFIG GET`, `CONFIG SET` and
 `CONFIG REWRITE` work while the server runs. redis.conf directives that
 DistCache does not support are accepted and ignored.
+
+Two options are off by default:
+
+```sh
+# Compress snapshots, the AOF rewrite preamble and replica full syncs.
+# Smaller files, slower saves and loads.
+./bin/distcache-server --rdbcompression yes
+
+# Also listen for protobuf clients. The normal Redis port is unchanged.
+# For programs that already speak protobuf; it is not faster.
+./bin/distcache-server --protobuf-port 6390
+```
+
+See [compressed snapshots](docs/guides/03-deployment.md#compressed-snapshots)
+and [the protobuf guide](docs/guides/06-protobuf.md). A `redis.conf` that
+already says `rdbcompression yes` turns compression on.
 
 As in Redis:
 
@@ -435,7 +454,7 @@ docs/             architecture, diagrams, features, commands, compatibility, ben
 | [docs/architecture.md](docs/architecture.md) | How it works, end to end |
 | [docs/diagrams](docs/diagrams/README.md) | C4, sequence, data-flow and state diagrams |
 | [docs/features.md](docs/features.md) | Everything the server does, with its status |
-| [docs/commands.md](docs/commands.md) | All 270 commands |
+| [docs/commands.md](docs/commands.md) | All 324 commands |
 | [docs/redis-compatibility.md](docs/redis-compatibility.md) | What differs from Redis 8.4 and what is missing |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured performance against Redis 8.4 |
 | [docs/testing.md](docs/testing.md) | The six test suites and how to run them |
