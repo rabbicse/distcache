@@ -43,8 +43,8 @@ func connectBody(t *testing.T, c *Console, path, host string, ck *http.Cookie) s
 func TestConnect_EveryLanguageRenders(t *testing.T) {
 	e := newConsoleEnv(t)
 	body := connectBody(t, e.c, "/connect", "localhost:7380", e.ck)
-	if !strings.Contains(body, `<a href="/connect" aria-current="page">Connect</a>`) {
-		t.Error("Connect nav entry not current")
+	if !strings.Contains(body, `<a href="/connect" aria-current="page"><b>Connect your app</b>`) || !strings.Contains(body, `id="nav-docs" data-current="true"`) {
+		t.Error("Connect entry of the Docs menu not current")
 	}
 	langs := connLangs(connTarget{Host: "localhost", Port: 7390, Auth: true})
 	want := []string{"go", "java", "kotlin", "python", "node", "php", "ruby", "rust", "csharp",

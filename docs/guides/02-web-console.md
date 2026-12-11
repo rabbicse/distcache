@@ -198,7 +198,8 @@ generated certificate, saved in `/data`. See the
 ## 6. A tour of the pages
 
 The top bar links Dashboard, Playground, Keys, Keyspace, Explore, Console,
-Pub/Sub, Server, Settings and Connect, and Help, which opens the
+Pub/Sub, Server and Settings, and a Docs menu with Getting started, Connect
+your app, Guides and Help, which opens the
 [getting-started guide](../getting-started/README.md) on GitHub in a new tab.
 A Logout button is shown when a password is set; without one there is no
 login to end.
@@ -776,6 +777,19 @@ idle Pub/Sub tab does not keep your session alive. Notes:
   the patterns second. A message published while that is still in progress
   can be missed; messages published after the page shows the live log
   arrive.
+
+### Docs (`/docs/start`, `/docs`)
+
+**Getting started** (`/docs/start`) is six numbered steps: run DistCache
+(Docker or the binary, with the password from `DISTCACHE_PASSWORD`), open the
+console and log in, connect from your app (links into Connect), first
+commands, a tour of the console, and what to set before production. Every
+code block has a Copy button and carries this server's address and port; the
+password is never shown.
+
+**Guides** (`/docs`) are short pages on persistence and memory, security,
+cluster mode, compression, vector search and the CLI, condensed from the
+guides in this folder, each with a link to the full one.
 
 ### Connect (`/connect`)
 
