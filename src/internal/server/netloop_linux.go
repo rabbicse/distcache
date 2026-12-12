@@ -146,18 +146,19 @@ func rawDup(tc *net.TCPConn) (int, error) {
 	return nfd, nil
 }
 
-// register adds h to the loop and to its epoll set, level-triggered.
+// register adds h to the loop and to its epoll set, level-triggered. The
+// descriptor is read before h is published, and added to epoll under mu:
+// once h is in conns the loop may close or hand it over, which changes
+// h.fd, and closeAll must not tear it down before it is in the epoll set.
 func (l *netLoop) register(h *loopConn) error {
+	fd := h.fd
+	ev := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	l.mu.Lock()
-	l.conns[int32(h.fd)] = h
-	l.mu.Unlock()
-	ev := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLRDHUP, Fd: int32(h.fd)}
-	if err := syscall.EpollCtl(l.epfd, syscall.EPOLL_CTL_ADD, h.fd, &ev); err != nil {
-		l.mu.Lock()
-		delete(l.conns, int32(h.fd))
-		l.mu.Unlock()
+	defer l.mu.Unlock()
+	if err := syscall.EpollCtl(l.epfd, syscall.EPOLL_CTL_ADD, fd, &ev); err != nil {
 		return err
 	}
+	l.conns[int32(fd)] = h
 	return nil
 }
 
