@@ -17,9 +17,9 @@
 ---
 
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: running on every core, vector search, the web console, cluster failover and benchmarks against Redis." width="720"></a>
+  <a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@ccdc042d90814f1106cc3c75a1e2bfcf88939c7f/docs/assets/video/distcache-tour.mp4"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: one thread versus every core, benchmarks against Redis, the web console's dashboard, keys, console and settings, vector search speed and cluster mode." width="720"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@98a5d6451a6168714ad4cf6cc4dc352747ec2a06/docs/assets/video/distcache-tour.mp4">▶ Watch the full tour with narration</a></b> (MP4): running on every core, Redis compatibility, every data type, vector search for AI, transactions, Lua and pub/sub, persistence, replicas and security, cluster mode with automatic failover, the web console and its Playground, the test machine and benchmarks.</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/distcache@ccdc042d90814f1106cc3c75a1e2bfcf88939c7f/docs/assets/video/distcache-tour.mp4">▶ Watch the 7.5-minute tour with narration and captions</a></b> (MP4): why every core matters, Redis compatibility, benchmarks on one desktop, a walk through the web console (dashboard, keys, explore, console, server pages, settings, connect, cluster), vector search for AI, value compression, cluster mode with automatic failover, the HTTP gateway, and getting started in three commands.</sub>
 </p>
 
 DistCache answers Redis 8.4 commands, but it does not run them one at a time.
