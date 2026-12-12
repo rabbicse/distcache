@@ -20,6 +20,8 @@
   <a href="https://youtu.be/jmfr4aAhiWw"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: one thread versus every core, benchmarks against Redis, the web console's dashboard, keys, console and settings, vector search speed and cluster mode." width="720"></a>
   <br>
   <sub><b><a href="https://youtu.be/jmfr4aAhiWw">▶ Watch the 7.5-minute tour on YouTube</a></b> (narrated, with captions): why every core matters, Redis compatibility, benchmarks on one desktop, a walk through the web console (dashboard, keys, explore, console, server pages, settings, connect, cluster), vector search for AI, value compression, cluster mode with automatic failover, the HTTP gateway, and getting started in three commands.</sub>
+  <br>
+  <sub>Want everything? <b><a href="https://youtu.be/IoF1t57-K7w">▶ Watch the full 12-minute tour</a></b>: the same walk-through plus the Playground and CLI, data types, geo, Bloom filters, transactions, Lua scripting, pub/sub, persistence, replicas and deployment.</sub>
 </p>
 
 DistCache answers Redis 8.4 commands, but it does not run them one at a time.
