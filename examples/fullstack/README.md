@@ -193,8 +193,13 @@ only read the leaderboard and the history. Every action has its own Trend
 (`action_login`, `action_board`, `action_score`, `action_chat_read`,
 `action_chat_post`, `action_status`), success counter (`ok_*`) and, for
 the limited ones, a 429 counter (`limited_*`). Thresholds: under 1% failed
-requests, checks above 99%, p95 under `P95_MS` (250 ms) overall and per
-action. The SSE stream (`/events`) is not loaded: plain k6 has no
+requests, checks above 99% overall and per action (`checks{action:...}`),
+p95 under `P95_MS` (250 ms) overall and per action. k6 empties each VU's
+cookie jar before every iteration, so the script keeps each player's `sid`
+and puts it back at the start of each iteration, as a browser keeps its
+cookie. The first time a VU sees a failed check for a given action and
+status, it logs the status, the failed checks and the first 200 bytes of the
+body. The SSE stream (`/events`) is not loaded: plain k6 has no
 Server-Sent Events client; `e2e/e2e.mjs` covers it.
 
 The easy way runs everything in Docker on a Linux host, against DistCache or
