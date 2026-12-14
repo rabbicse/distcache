@@ -47,7 +47,10 @@ services:
   replica:
     profiles: ["replica"]
     image: ${DISTCACHE_IMAGE:-distcache:dev}
-    depends_on: [distcache]
+    # The image's HEALTHCHECK pings DistCache with its own password.
+    depends_on:
+      distcache:
+        condition: service_healthy
     command:
       - --dir
       - /data

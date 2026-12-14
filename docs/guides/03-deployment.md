@@ -25,15 +25,18 @@ Tagged releases attach the archives and a `SHA256SUMS` file to the GitHub
 release. To build them yourself you need only Go 1.27:
 
 ```sh
-make dist              # six full and six CLI-only archives, in dist/
+make dist              # six full, six CLI-only and six gateway archives, in dist/
 TARGETS="linux/amd64" make dist
+GATEWAY=0 make dist    # without the gateway (its build downloads quic-go)
 ```
 
 Each archive holds `distcache-server`, `distcache-cli` (the command-line
 client, see [guide 4](04-cli.md)), `distcache-bench` (the load tool), a
 commented `distcache.conf`, and on Linux a systemd unit. Next to each one,
 `distcache-cli-<version>-<os>-<arch>` holds only `distcache-cli`, the
-LICENSE, NOTICE and a short README, for machines that only need the client.
+LICENSE, NOTICE and a short README, for machines that only need the client,
+and `distcache-gateway-<version>-<os>-<arch>` holds the
+[HTTP gateway](09-gateway.md).
 
 Check a download before you run it:
 
@@ -408,9 +411,29 @@ point `DISTCACHE_PASSWORD_FILE` at another path. `DISTCACHE_PASSWORD` works
 but shows in `docker inspect`. To run with no password on purpose, set
 `DISTCACHE_ALLOW_NO_AUTH=yes`.
 
-The image is about 7 MB: the static binary on a distroless base, running as
-uid 65532 with `/data` as its only writable path. It has no shell and no
-client; test it from the host or from another container.
+The image is the static server and `distcache-cli` on a distroless base,
+running as uid 65532 with `/data` as its only writable path. It has no
+shell. Run the client inside a container, or from the image against any
+server:
+
+```sh
+docker exec -it distcache /distcache-cli          # then AUTH <password>
+docker run --rm -it --network host --entrypoint /distcache-cli ghcr.io/rabbicse/distcache -p 7390
+```
+
+**Health check.** The image's `HEALTHCHECK` runs
+`/distcache-cli -t 3 --server-auth /data -e PING` every 30 s (every 2 s
+during the first minute on Docker Engine 25 and later), so `docker ps` shows
+`healthy` and Compose can wait for it (`depends_on: condition:
+service_healthy`). `--server-auth` looks for the password the way the
+server does: `DISTCACHE_PASSWORD`, the file in `DISTCACHE_PASSWORD_FILE`,
+`/run/secrets/distcache_password`, then the password the server generated in
+`/data/distcache.password`. That covers the default command, a secret file
+and the environment. A server on another port or data directory, or with
+its password in a config file or argument, needs its own check, for example
+`--health-cmd '["/distcache-cli","-p","7000","--pass-file","/run/secrets/other","-e","PING"]'`
+or a Compose `healthcheck: test:` (as `deploy/docker/cluster/compose.yaml`
+does).
 
 Arguments after the image name replace the default command, so pass `--dir
 /data` yourself, as above. With no arguments the container runs with
@@ -438,7 +461,11 @@ make docker-multiarch IMAGE=registry.example.com/distcache:2.0.0 DOCKER_FLAGS=--
 ```
 
 Pushing a tag such as `v2.0.0` to GitHub runs `.github/workflows/release.yml`,
-which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
+which publishes `ghcr.io/rabbicse/distcache:<version>` and
+`ghcr.io/rabbicse/distcache-gateway:<version>` (the [HTTP gateway](09-gateway.md),
+from `deploy/docker/gateway/Dockerfile`) for amd64 and arm64, each with an
+SBOM and SLSA provenance attestation (`docker buildx imagetools inspect
+<image> --format '{{json .SBOM}}'`). Nothing is pushed to Docker Hub.
 
 ### Compose
 
@@ -453,7 +480,41 @@ The password file is a Compose secret named `distcache_password`, mounted at
 `/run/secrets/distcache_password`. The replica also sets
 `DISTCACHE_MASTERAUTH_FILE` to that path. No password is in a command line.
 Both services keep their data in named volumes, run with a read-only root
-filesystem and get two minutes to shut down cleanly.
+filesystem and get two minutes to shut down cleanly. The replica starts once
+the primary's health check passes.
+
+### Compose with the gateway
+
+`deploy/docker/gateway/compose.yaml` puts DistCache on an internal network
+that only the [HTTP gateway](09-gateway.md) reaches; browsers and apps talk
+HTTPS (and HTTP/3) to the gateway on port 8443. With the published images:
+
+```sh
+cd deploy/docker
+mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+cd gateway
+export DISTCACHE_IMAGE=ghcr.io/rabbicse/distcache:2.1.0 GATEWAY_IMAGE=ghcr.io/rabbicse/distcache-gateway:2.1.0
+docker run --rm "$GATEWAY_IMAGE" gen-token          # keep the token; its sha256 goes into tokens.json
+cp tokens.example.json tokens.json                  # then replace the example entries
+mkdir -p tls                                        # cert.pem and key.pem, readable by uid 65532
+docker compose up -d --no-build
+curl https://<host>:8443/healthz
+```
+
+For a local try without a certificate, replace the `--tls-cert` and
+`--tls-key` lines in `compose.yaml` with `--dev-self-signed` and use
+`curl -k`. The gateway waits for DistCache's health check, and both read the
+password from the same Compose secret. Without the two variables Compose
+builds `distcache:dev` and `distcache-gateway:dev` from the source tree.
+
+### What is generated and what is published
+
+A tagged release publishes exactly two things: the GitHub release (archives,
+`SHA256SUMS`, `.deb` and `.rpm` packages, Homebrew formulae, Scoop and
+winget manifests) and the two images on ghcr.io. Nothing goes to an apt or
+yum repository, a Homebrew tap, a Scoop bucket, winget-pkgs or Docker Hub;
+each of those needs the owner to set it up (section 1 describes how for the
+tap and bucket).
 
 ## 7. Kubernetes
 

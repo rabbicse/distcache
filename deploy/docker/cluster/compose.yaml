@@ -15,6 +15,7 @@
 # Every node reads the password from /run/secrets/distcache_password (as
 # requirepass, without a flag) and uses it as masterauth through
 # DISTCACHE_MASTERAUTH_FILE. The cluster bus is authenticated with it too.
+# Each node overrides the image's health check with its own port.
 #
 # distcache-cluster-init runs once: it waits for the six nodes and builds
 # the cluster with redis-cli --cluster create from the redis:8.4.8 image. It
@@ -49,35 +50,47 @@ services:
     command: [--port, "7000", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-1:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7000", "--server-auth", "/data", "-e", "PING"]
   distcache-node-2:
     <<: *node
     command: [--port, "7001", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-2:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7001", "--server-auth", "/data", "-e", "PING"]
     depends_on: [distcache-node-1]
   distcache-node-3:
     <<: *node
     command: [--port, "7002", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-3:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7002", "--server-auth", "/data", "-e", "PING"]
     depends_on: [distcache-node-1]
   distcache-node-4:
     <<: *node
     command: [--port, "7003", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-4:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7003", "--server-auth", "/data", "-e", "PING"]
     depends_on: [distcache-node-1]
   distcache-node-5:
     <<: *node
     command: [--port, "7004", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-5:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7004", "--server-auth", "/data", "-e", "PING"]
     depends_on: [distcache-node-1]
   distcache-node-6:
     <<: *node
     command: [--port, "7005", --bind, 127.0.0.1, --dir, /data, --appendonly, "yes",
               --cluster-enabled, "yes", --cluster-node-timeout, "5000", --web-port, "0"]
     volumes: ["node-6:/data"]
+    healthcheck:
+      test: ["CMD", "/distcache-cli", "-p", "7005", "--server-auth", "/data", "-e", "PING"]
     depends_on: [distcache-node-1]
 
   distcache-cluster-init:

@@ -3,6 +3,7 @@
 #   docker build -f deploy/docker/Dockerfile -t distcache:dev .       (make docker)
 #   docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
 #   docker logs <container>        # shows the generated password
+#   docker run --rm -it --network host --entrypoint /distcache-cli distcache:dev -p 7390
 #
 # To choose the password, mount it as a secret file with mode 0444 (the
 # image runs as uid 65532, so the file must be readable by others; keep it in
@@ -46,6 +47,15 @@ COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
 EXPOSE 7390 7380
 VOLUME /data
+# PING over loopback, in exec form (there is no shell). --server-auth finds
+# the password the way the server does: DISTCACHE_PASSWORD, the file in
+# DISTCACHE_PASSWORD_FILE, /run/secrets/distcache_password, or the one the
+# server generated in /data; -e makes an error reply (NOAUTH, LOADING) a
+# failure. A container started with another --port or --dir, or with the
+# password in a config file or argument, needs its own --health-cmd. During
+# the start period it checks every 2 s (Docker Engine 25 and later).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \
+  CMD ["/distcache-cli", "-t", "3", "--server-auth", "/data", "-e", "PING"]
 ENTRYPOINT ["/distcache-server"]
 # Protected mode is off because every container client is remote; without a
 # password the server generates one (see docker logs) unless

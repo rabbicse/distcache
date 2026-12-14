@@ -234,12 +234,13 @@ redis-cli -p 7390 SET name mehedi
 redis-cli -p 7390 GET name
 ```
 
-With Docker (port 7390, data in `/data`, unprivileged user):
+With Docker (port 7390, data in `/data`, unprivileged user), from the
+published image or built locally with `make docker` (`distcache:dev`):
 
 ```sh
-make docker
-docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev
+docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data ghcr.io/rabbicse/distcache
 docker logs <container>        # the generated password is printed once at first start
+docker run --rm -it --network host --entrypoint /distcache-cli ghcr.io/rabbicse/distcache -p 7390
 ```
 
 With no password configured, the container generates one and saves it in
@@ -251,6 +252,10 @@ docker run --rm -p 127.0.0.1:7390:7390 -v distcache-data:/data \
 ```
 
 Clients then send `AUTH <password>` (`redis-cli -a`, or `REDISCLI_AUTH`).
+The image has a health check that finds the password the same way, so
+`docker ps` shows `healthy`. The HTTP gateway is published too, as
+`ghcr.io/rabbicse/distcache-gateway`; a Compose file runs both
+([deployment guide](docs/guides/03-deployment.md#compose-with-the-gateway)).
 Upgrading from 1.x? Read the [2.0.0 release notes](docs/release-notes.md): the
 old image served anyone without a password.
 
@@ -264,8 +269,9 @@ settings for production. The [wiki](https://github.com/rabbicse/distcache/wiki) 
 Each [GitHub release](https://github.com/rabbicse/distcache/releases) has, for
 Linux, macOS and Windows on amd64 and arm64, a full archive
 (`distcache-<version>-<os>-<arch>`: server, client, bench, sample config) and a
-CLI-only archive (`distcache-cli-<version>-<os>-<arch>`), `.tar.gz` or `.zip`
-on Windows, plus `SHA256SUMS`, a Homebrew formula, a Scoop manifest and Linux
+CLI-only archive (`distcache-cli-<version>-<os>-<arch>`) and the HTTP gateway
+(`distcache-gateway-<version>-<os>-<arch>`), `.tar.gz` or `.zip` on Windows,
+plus `SHA256SUMS`, a Homebrew formula, a Scoop manifest and Linux
 packages.
 
 **Install script (Linux, macOS).** Downloads the archive for this machine,
@@ -324,7 +330,10 @@ tar -xzf distcache-cli-2.1.0-linux-amd64.tar.gz
 ```
 
 [The deployment guide](docs/guides/03-deployment.md#1-get-the-binaries) covers
-each of these, checksums, and how a tap or bucket would be published.
+each of these, checksums, and how a tap or bucket would be published. Only
+the GitHub release and the ghcr.io images are published; nothing is in an
+apt or yum repository, a Homebrew tap, a Scoop bucket, winget-pkgs or on
+Docker Hub yet.
 
 ### distcache-cli
 

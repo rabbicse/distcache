@@ -8,9 +8,14 @@
 # Each archive holds distcache-server, distcache-bench, distcache-cli, a sample
 # distcache.conf, the LICENSE, NOTICE and README. Linux archives also carry a
 # systemd unit. Next to each one, distcache-cli-<version>-<os>-<arch> holds only
-# the client (the same binary), LICENSE, NOTICE and a short README. Windows
-# archives are zip files, the rest tar.gz. dist/SHA256SUMS lists a checksum per
-# archive; scripts/gen-homebrew.sh and scripts/gen-scoop.sh read it.
+# the client (the same binary), LICENSE, NOTICE and a short README, and
+# distcache-gateway-<version>-<os>-<arch> holds the HTTP gateway (its own Go
+# module in gateway/, see docs/guides/09-gateway.md) with an example token
+# file. GATEWAY=0 skips the gateway, whose build downloads its one dependency
+# (quic-go) on first use. Windows archives are zip files, the rest tar.gz.
+# dist/SHA256SUMS lists a checksum per archive; scripts/gen-homebrew.sh,
+# scripts/gen-scoop.sh, scripts/gen-winget.sh and scripts/gen-packages.sh
+# read it or the archives.
 #
 # The binaries are static (CGO_ENABLED=0) and built with -trimpath, so the
 # same source and Go toolchain give the same bytes on any build machine.
@@ -27,6 +32,7 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 TARGETS="${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64}"
+GATEWAY="${GATEWAY:-1}"
 DIST="$ROOT/dist"
 LDFLAGS="-s -w -X github.com/rabbicse/distcache/src/internal/server.Version=$VERSION -X github.com/rabbicse/distcache/src/internal/cli.Version=$VERSION"
 
@@ -44,6 +50,28 @@ redis-cli 8.4, prints replies the same way and needs nothing else installed.
 
 Guide: https://github.com/rabbicse/distcache/blob/v$VERSION/docs/guides/04-cli.md
 Server and the full release: https://github.com/rabbicse/distcache/releases/tag/v$VERSION
+
+Licensed under the Apache License 2.0 (LICENSE); see NOTICE.
+EOF
+}
+
+# write_gateway_readme FILE BINARY writes the README of a gateway archive.
+write_gateway_readme() {
+  cat >"$1" <<EOF
+# distcache-gateway $VERSION
+
+An HTTPS JSON API (HTTP/1.1, HTTP/2 and HTTP/3) in front of DistCache for
+browsers and mobile apps: per-user bearer tokens, key prefixes and a fixed set
+of operations, never raw commands.
+
+    ./$2 gen-token                       # a token and its hash for tokens.json
+    ./$2 --tokens tokens.json --dev-self-signed --upstream 127.0.0.1:7390
+    ./$2 --help
+
+tokens.example.json is a token file to start from. TLS is required: give
+--tls-cert and --tls-key (--dev-self-signed is for local testing only).
+
+Guide: https://github.com/rabbicse/distcache/blob/v$VERSION/docs/guides/09-gateway.md
 
 Licensed under the Apache License 2.0 (LICENSE); see NOTICE.
 EOF
@@ -89,6 +117,19 @@ for target in $TARGETS; do
 
   pack "$name"
   pack "$cli_name"
+
+  if [ "$GATEWAY" != 0 ]; then
+    gw_name="distcache-gateway-$VERSION-$os-$arch"
+    gw_stage="$DIST/$gw_name"
+    echo "== $gw_name" >&2
+    mkdir -p "$gw_stage"
+    (cd gateway && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+      go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" \
+      -o "$gw_stage/distcache-gateway$ext" ./cmd/distcache-gateway)
+    cp LICENSE NOTICE deploy/docker/gateway/tokens.example.json "$gw_stage/"
+    write_gateway_readme "$gw_stage/README.md" "distcache-gateway$ext"
+    pack "$gw_name"
+  fi
 done
 
 cd "$DIST"

@@ -79,7 +79,13 @@ silences the warning without changing anything.
 
 ## 3. Setup
 
-### Build
+### Get it
+
+Each release attaches `distcache-gateway-<version>-<os>-<arch>` archives
+(Linux, macOS and Windows on amd64 and arm64; the binary, an example token
+file, LICENSE and NOTICE), listed in `SHA256SUMS`, and publishes the image
+`ghcr.io/rabbicse/distcache-gateway:<version>` for amd64 and arm64. To
+build it yourself:
 
 ```sh
 make gateway                      # bin/distcache-gateway and bin/gateway-bench
@@ -132,8 +138,11 @@ side and DistCache on a private network only the gateway reaches.
 builds a distroless image running as uid 65532 (`make docker-gateway`), and
 [deploy/docker/gateway/compose.yaml](../../deploy/docker/gateway/compose.yaml)
 runs DistCache on an internal network behind the gateway; the comments at
-its top list the steps. Both containers read the password from
-`/run/secrets/distcache_password`.
+its top list the steps, and
+[the deployment guide](03-deployment.md#compose-with-the-gateway) runs it with
+the published images. Both containers read the password from
+`/run/secrets/distcache_password`, and the gateway starts once DistCache's
+health check passes.
 
 ### Signals
 

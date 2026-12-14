@@ -1,8 +1,9 @@
 name: Release
 
 # Pushing a tag like v1.2.0 tests the tree, builds the archives for every
-# platform, attaches them to a GitHub release and publishes the
-# multi-architecture container image to the GitHub Container Registry.
+# platform (server, CLI-only and gateway), attaches them to a GitHub release
+# and publishes the multi-architecture container images ghcr.io/<repo> and
+# ghcr.io/<repo>-gateway to the GitHub Container Registry.
 # The release also carries a Homebrew formula and a Scoop manifest for the
 # full archives and for the CLI-only ones (distcache.rb, distcache-cli.rb,
 # distcache.json, distcache-cli.json), winget manifests (rabbicse.DistCache*.yaml)
@@ -97,10 +98,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish container image
+      # Each image carries an SBOM and maximal SLSA provenance attestations.
+      - name: Publish container images
         run: |
           version="${GITHUB_REF_NAME#v}"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx build --platform linux/amd64,linux/arm64 \
             -f deploy/docker/Dockerfile --build-arg VERSION="$version" \
+            --sbom=true --provenance=mode=max \
             -t "$image:$version" -t "$image:latest" --push .
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -f deploy/docker/gateway/Dockerfile --target gateway --build-arg VERSION="$version" \
+            --sbom=true --provenance=mode=max \
+            -t "$image-gateway:$version" -t "$image-gateway:latest" --push .

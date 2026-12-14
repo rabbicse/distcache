@@ -52,7 +52,10 @@ services:
       context: ../../..
       dockerfile: deploy/docker/gateway/Dockerfile
       target: gateway
-    depends_on: [distcache]
+    # The image's HEALTHCHECK pings DistCache with its own password.
+    depends_on:
+      distcache:
+        condition: service_healthy
     command:
       - --upstream
       - distcache:7390
