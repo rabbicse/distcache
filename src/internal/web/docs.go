@@ -50,7 +50,7 @@ var docGuides = []docGuide{
 		Sections: []docSection{{"start", "Start the nodes"}, {"create", "Create the cluster"}, {"clients", "Clients"}}},
 	{Slug: "compression", Title: "Compression", Summary: "Smaller snapshots and replica syncs with rdbcompression.", Source: docsSource + "guides/03-deployment.md#compressed-snapshots",
 		Sections: []docSection{{"tradeoff", "The trade-off"}, {"compat", "Compatibility"}}},
-	{Slug: "vectors", Title: "Vector search", Summary: "Store embeddings and find the nearest ones with VADD and VSIM.", Source: "https://github.com/rabbicse/distcache#vector-search-for-ai-apps",
+	{Slug: "vectors", Title: "Vector search", Summary: "Store embeddings and find the nearest ones with VADD and VSIM.", Source: "https://github.com/rabbicse/distcache#vector-search-for-ai",
 		Sections: []docSection{{"add", "Add items"}, {"search", "Search"}}},
 	{Slug: "cli", Title: "Command-line client", Summary: "distcache-cli: connect, run commands, passwords and cluster mode.", Source: docsSource + "guides/04-cli.md",
 		Sections: []docSection{{"get", "Get it"}, {"connect", "Connect"}, {"run", "One command, or many"}, {"cluster", "Cluster mode"}}},
