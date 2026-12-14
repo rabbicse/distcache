@@ -63,6 +63,12 @@ func argsPreview(args [][]byte) string {
 // processCommand performs the pre-execution checks of Redis' processCommand
 // and then runs (or queues) the command.
 func (s *Server) processCommand(c *Client, args [][]byte) {
+	s.processLooked(c, s.lookupCommand(args[0]), args)
+}
+
+// processLooked is processCommand for a caller that has already looked the
+// command up: cmd is lookupCommand(args[0]), nil for an unknown command.
+func (s *Server) processLooked(c *Client, cmd *Command, args [][]byte) {
 	w := c.writer
 	switch c.replyMode {
 	case replyOff, replySkip:
@@ -73,7 +79,6 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	case replySkipNext:
 		c.replyMode = replySkip
 	}
-	cmd := s.lookupCommand(args[0])
 	if cmd == nil {
 		s.stats.errorReplies.Add(1)
 		w.WriteError("ERR unknown command '" + truncate(string(args[0]), 128) + "', with args beginning with: " + argsPreview(args[1:]))

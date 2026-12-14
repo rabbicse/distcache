@@ -45,18 +45,26 @@ func TestLoopHandOff(t *testing.T) {
 		for i, a := range tc.args {
 			args[i] = []byte(a)
 		}
-		if got := s.loopHandOff(c, args); got != tc.want {
+		if _, got := s.loopHandOff(c, args); got != tc.want {
 			t.Errorf("%v: hand-off %v, want %v", tc.args, got, tc.want)
 		}
 	}
+	for _, n := range loopHandOffCommands {
+		if cmd := s.commands[n]; cmd == nil || !cmd.loopHandOff {
+			t.Errorf("%s: not in the table or not flagged", n)
+		}
+	}
 	get := [][]byte{[]byte("GET"), []byte("k")}
+	if cmd, _ := s.loopHandOff(c, get); cmd != s.commands["get"] {
+		t.Errorf("loopHandOff returned %v, want the GET command", cmd)
+	}
 	s.pauseEnd.Store(1)
-	if !s.loopHandOff(c, get) {
+	if _, leave := s.loopHandOff(c, get); !leave {
 		t.Error("GET during CLIENT PAUSE stays on the loop")
 	}
 	s.pauseEnd.Store(0)
 	s.scripts.active.Add(1)
-	if !s.loopHandOff(c, get) {
+	if _, leave := s.loopHandOff(c, get); !leave {
 		t.Error("GET while a script runs stays on the loop")
 	}
 	s.scripts.active.Add(-1)

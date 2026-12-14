@@ -336,6 +336,7 @@ func (s *Server) registerCommands() {
 	}
 	s.buildACL(specs)
 	s.hot.initCommands(s.commands)
+	markLoopHandOff(s.commands)
 }
 
 // lockKeysFor returns the LockKeys of commands that read a key named only

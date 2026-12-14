@@ -5,39 +5,60 @@
 
 package server
 
-// loopHandOff reports whether c must leave its event loop before running
-// args, because the request, or the server's state, could make it wait:
-// CLIENT PAUSE, a failover pause or a running script (a command would wait
-// for them holding up the loop), a blocking command, WAIT, Pub/Sub, MONITOR,
-// replication, scripts, DEBUG, MIGRATE, SAVE, SHUTDOWN, a paced AUTH or
-// HELLO, and CLIENT and CLUSTER subcommands other than the quick ones
-// clients send when they connect. An unknown command stays: it only gets an
-// error reply.
-func (s *Server) loopHandOff(c *Client, args [][]byte) bool {
-	if s.pauseEnd.Load() != 0 || s.failoverPaused.Load() || s.scripts.active.Load() > 0 {
-		return true
+// loopHandOffCommands are the commands that always leave the event loop,
+// besides the blocking ones: WAIT, Pub/Sub, MONITOR, replication, scripts,
+// DEBUG, MIGRATE, SAVE and SHUTDOWN. markLoopHandOff flags them by their
+// original names, so a renamed command keeps its policy.
+var loopHandOffCommands = []string{"wait", "waitaof", "subscribe", "psubscribe", "ssubscribe", "monitor",
+	"sync", "psync", "replicaof", "slaveof", "failover", "migrate", "debug",
+	"eval", "evalsha", "eval_ro", "evalsha_ro", "fcall", "fcall_ro",
+	"save", "shutdown"}
+
+// markLoopHandOff sets Command.loopHandOff on the blocking commands and on
+// loopHandOffCommands; registerCommands calls it once the table is built.
+func markLoopHandOff(table map[string]*Command) {
+	for _, cmd := range table {
+		if cmd.Has(FlagBlocking) {
+			cmd.loopHandOff = true
+			continue
+		}
+		for _, n := range loopHandOffCommands {
+			if cmd.Name == n {
+				cmd.loopHandOff = true
+				break
+			}
+		}
 	}
+}
+
+// loopHandOff looks up the command of args, returned for the caller to run
+// (nil when unknown), and reports whether c must leave its event loop before
+// running it, because the request, or the server's state, could make it
+// wait: CLIENT PAUSE, a failover pause or a running script (a command would
+// wait for them holding up the loop), a command flagged by markLoopHandOff,
+// a paced AUTH or HELLO, and CLIENT and CLUSTER subcommands other than the
+// quick ones clients send when they connect. An unknown command stays: it
+// only gets an error reply.
+func (s *Server) loopHandOff(c *Client, args [][]byte) (*Command, bool) {
 	cmd := s.lookupCommand(args[0])
-	if cmd == nil {
-		return false
+	if s.pauseEnd.Load() != 0 || s.failoverPaused.Load() || s.scripts.active.Load() > 0 {
+		return cmd, true
 	}
-	if cmd.Has(FlagBlocking) {
-		return true
+	if cmd == nil {
+		return nil, false
+	}
+	if cmd.loopHandOff {
+		return cmd, true
 	}
 	switch cmd.Name {
-	case "wait", "waitaof", "subscribe", "psubscribe", "ssubscribe", "monitor",
-		"sync", "psync", "replicaof", "slaveof", "failover", "migrate", "debug",
-		"eval", "evalsha", "eval_ro", "evalsha_ro", "fcall", "fcall_ro",
-		"save", "shutdown":
-		return true
 	case "auth", "hello":
-		return s.cfg.AuthThrottle.Load() && s.authThrottle.pacedNow(c.authSrc)
+		return cmd, s.cfg.AuthThrottle.Load() && s.authThrottle.pacedNow(c.authSrc)
 	case "client":
-		return len(args) < 2 || !loopClientSub(args[1])
+		return cmd, len(args) < 2 || !loopClientSub(args[1])
 	case "cluster":
-		return len(args) < 2 || !loopClusterSub(args[1])
+		return cmd, len(args) < 2 || !loopClusterSub(args[1])
 	}
-	return false
+	return cmd, false
 }
 
 // loopClientSub reports whether a CLIENT subcommand runs on the loop: the

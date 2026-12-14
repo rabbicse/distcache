@@ -452,6 +452,12 @@ func (s *Server) serveClientFrom(c *Client, first [][]byte) {
 // batch ends (flushBatch). It reports false when the connection must close
 // or has been handed to replication streaming.
 func (s *Server) serveCommand(c *Client, args [][]byte) bool {
+	return s.serveLooked(c, s.lookupCommand(args[0]), args)
+}
+
+// serveLooked is serveCommand for a caller that has already looked the
+// command up (the event loop's loopHandOff): cmd is lookupCommand(args[0]).
+func (s *Server) serveLooked(c *Client, cmd *Command, args [][]byte) bool {
 	// Seconds are enough for idle time, so use the cron's cached clock.
 	c.lastInteraction.Store(s.unixTime.Load())
 	// Pace AUTH after repeated failures before admitting it, outside
@@ -475,7 +481,7 @@ func (s *Server) serveCommand(c *Client, args [][]byte) bool {
 	if tracked {
 		c.trackBusy()
 	}
-	s.processCommand(c, args)
+	s.processLooked(c, cmd, args)
 	s.endCommand(c)
 	if tracked {
 		s.trackAfterCommand(c, args[0])

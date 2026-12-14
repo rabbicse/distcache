@@ -155,6 +155,9 @@ type Command struct {
 	// statIdx numbers the command for its striped call counters, from 1
 	// (stripedStats.initCommands); 0 means it counts in Calls and Nanos.
 	statIdx int32
+	// loopHandOff marks a command that always moves its client from an
+	// event loop to a goroutine first (net-mode epoll; markLoopHandOff).
+	loopHandOff bool
 	// acl is the command's ACL view (categories, key and channel specs,
 	// subcommands), under its original name; set by buildACL.
 	acl *acl.Command

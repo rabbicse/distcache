@@ -62,6 +62,10 @@ type netLoop struct {
 	// conns maps each registered descriptor to its connection (guarded by
 	// mu: accept adds, the loop removes).
 	conns map[int32]*loopConn
+	// byFD is conns as a table indexed by descriptor, for the loop's lookup
+	// of every event without taking mu. Writers hold mu; a table that must
+	// grow is copied and the copy published.
+	byFD atomic.Pointer[[]atomic.Pointer[loopConn]]
 	// lastSweep is when the idle-timeout sweep last ran (loop only).
 	lastSweep time.Time
 }
@@ -155,14 +159,37 @@ func (l *netLoop) register(h *loopConn) error {
 	ev := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Published before epoll can report it, so its first event finds it.
+	l.slotLocked(fd).Store(h)
 	if err := syscall.EpollCtl(l.epfd, syscall.EPOLL_CTL_ADD, fd, &ev); err != nil {
+		l.slotLocked(fd).Store(nil)
 		return err
 	}
 	l.conns[int32(fd)] = h
 	return nil
 }
 
-// unregister removes h from the epoll set and the loop. Loop only.
+// slotLocked returns fd's entry in byFD, growing the table to hold it. The
+// caller holds mu.
+func (l *netLoop) slotLocked(fd int) *atomic.Pointer[loopConn] {
+	var tab []atomic.Pointer[loopConn]
+	if p := l.byFD.Load(); p != nil {
+		tab = *p
+	}
+	if fd >= len(tab) {
+		grown := make([]atomic.Pointer[loopConn], max(fd+1, 2*len(tab), 64))
+		for i := range tab {
+			grown[i].Store(tab[i].Load())
+		}
+		l.byFD.Store(&grown)
+		tab = grown
+	}
+	return &tab[fd]
+}
+
+// unregister removes h from the epoll set and the loop. Loop only. The
+// entry is cleared before the descriptor is closed, so a reused descriptor
+// number never finds h.
 func (l *netLoop) unregister(h *loopConn) {
 	fd := h.fd
 	if fd < 0 {
@@ -173,15 +200,18 @@ func (l *netLoop) unregister(h *loopConn) {
 	if l.conns[int32(fd)] == h {
 		delete(l.conns, int32(fd))
 	}
+	l.slotLocked(fd).CompareAndSwap(h, nil)
 	l.mu.Unlock()
 }
 
-// lookup returns the connection registered on fd, or nil.
+// lookup returns the connection registered on fd, or nil, without taking
+// mu: one atomic load of the table and one of the entry.
 func (l *netLoop) lookup(fd int32) *loopConn {
-	l.mu.Lock()
-	h := l.conns[fd]
-	l.mu.Unlock()
-	return h
+	p := l.byFD.Load()
+	if p == nil || int(fd) < 0 || int(fd) >= len(*p) {
+		return nil
+	}
+	return (*p)[fd].Load()
 }
 
 // run is the loop: wait for readable sockets, serve each, sweep idle
@@ -282,11 +312,12 @@ func (l *netLoop) serve(h *loopConn) {
 		args, res := c.reader.TryReadCommand()
 		switch res {
 		case resp.TryOK:
-			if s.loopHandOff(c, args) {
+			cmd, leave := s.loopHandOff(c, args)
+			if leave {
 				l.handOff(h, args)
 				return
 			}
-			if !s.serveCommand(c, args) {
+			if !s.serveLooked(c, cmd, args) {
 				l.teardown(h)
 				return
 			}
