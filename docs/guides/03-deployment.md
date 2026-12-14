@@ -9,6 +9,9 @@ Compose stack, and Kubernetes. It ends with a checklist for production.
 | Linux (amd64, arm64) | `distcache-<version>-linux-<arch>.tar.gz` | tested in CI |
 | macOS (Intel, Apple silicon) | `distcache-<version>-darwin-<arch>.tar.gz` | tested in CI |
 | Windows (amd64, arm64) | `distcache-<version>-windows-<arch>.zip` | preview: it builds and is expected to work, but the test suite does not gate on Windows yet |
+| Client only, any of the above | `distcache-cli-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows) | the same `distcache-cli` binary as in the full archive |
+| Homebrew (macOS, Linux) | `distcache.rb`, `distcache-cli.rb` release assets | generated at release; needs a tap, see below |
+| Scoop (Windows) | `distcache.json`, `distcache-cli.json` release assets | generated at release; installable from the asset URL |
 | Docker | `deploy/docker/Dockerfile`, `docker-compose.yml` | built and smoke-tested in CI |
 | Kubernetes | `deploy/kubernetes` (kustomize) | manifests render in CI; apply them to a test cluster before production |
 
@@ -18,18 +21,107 @@ Tagged releases attach the archives and a `SHA256SUMS` file to the GitHub
 release. To build them yourself you need only Go 1.27:
 
 ```sh
-make dist              # all six archives, in dist/
+make dist              # six full and six CLI-only archives, in dist/
 TARGETS="linux/amd64" make dist
 ```
 
 Each archive holds `distcache-server`, `distcache-cli` (the command-line
 client, see [guide 4](04-cli.md)), `distcache-bench` (the load tool), a
-commented `distcache.conf`, and on Linux a systemd unit.
+commented `distcache.conf`, and on Linux a systemd unit. Next to each one,
+`distcache-cli-<version>-<os>-<arch>` holds only `distcache-cli`, the
+LICENSE, NOTICE and a short README, for machines that only need the client.
 
 Check a download before you run it:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing      # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+### Homebrew (macOS, Linux)
+
+Each release carries two bottle-free formulae that download the prebuilt
+archives above: `distcache.rb` (server, client and bench, a config in
+`$(brew --prefix)/etc/distcache.conf` and a `brew services` entry) and
+`distcache-cli.rb` (the client only). They conflict with each other, since
+both install `distcache-cli`.
+
+Homebrew installs formulae only from taps. Current Homebrew (checked with
+7.0) refuses a formula given as a URL or a file path, `brew install
+https://.../distcache.rb` and `brew install ./distcache.rb` alike, with
+"Loading formulae from paths or URLs is not supported; use a formula name".
+There is no `rabbicse/tap` yet. Until there is, put the release's formula in
+a local tap of your own:
+
+```sh
+VERSION=2.1.0
+brew tap-new --no-git "$USER/local"
+curl -fsSL -o "$(brew --repository "$USER/local")/Formula/distcache.rb" \
+  "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache.rb"
+brew install "$USER/local/distcache"
+brew services start distcache       # 127.0.0.1:7390, web console on 127.0.0.1:7380
+distcache-cli PING
+```
+
+Use `distcache-cli.rb` and `"$USER/local/distcache-cli"` for the client
+alone. Upgrades work the same way: fetch the newer formula over the old one
+and run `brew upgrade`. Under Homebrew the server listens on 127.0.0.1 and
+keeps its data in `$(brew --prefix)/var/distcache`; the log is
+`$(brew --prefix)/var/log/distcache.log`.
+
+Once the tap exists, this becomes `brew install rabbicse/tap/distcache` (or
+`rabbicse/tap/distcache-cli`).
+
+### Scoop (Windows)
+
+Scoop installs straight from a manifest URL, so the release assets work
+today:
+
+```powershell
+$v = "2.1.0"
+scoop install "https://github.com/rabbicse/distcache/releases/download/v$v/distcache.json"
+# or, the client alone:
+scoop install "https://github.com/rabbicse/distcache/releases/download/v$v/distcache-cli.json"
+```
+
+A manifest installed from a URL stays at that version; `scoop update`
+follows new releases only once it comes from a bucket. The full manifest
+keeps `distcache.conf` in Scoop's persist folder across updates; start the
+server with a data folder of its own, for example
+`distcache-server "$(scoop prefix distcache)\distcache.conf" --dir C:\distcache-data`
+(create the folder first). It listens on port 7390.
+
+### Publishing a tap or bucket (maintainers)
+
+`.github/workflows/release.yml` runs `scripts/gen-homebrew.sh <version>
+dist/SHA256SUMS` and `scripts/gen-scoop.sh <version> dist/SHA256SUMS` after
+`make dist` and attaches the four files to the release. It pushes nothing
+to any other repository. To publish them:
+
+- **Homebrew tap.** Create the repository `rabbicse/homebrew-tap` (the
+  `homebrew-` prefix is what makes `brew install rabbicse/tap/...` work) with
+  a `Formula/` directory. For each release, download `distcache.rb` and
+  `distcache-cli.rb` from the release into `Formula/` and commit. This can be
+  automated in the tap repository itself: a workflow on a schedule or a
+  `repository_dispatch` that runs
+  `gh release download --repo rabbicse/distcache --pattern '*.rb' --dir Formula --clobber`
+  and commits the result. Pushing from this repository's release workflow
+  instead would need a token with write access to the tap.
+- **Scoop bucket.** Create a repository such as `rabbicse/scoop-bucket` with
+  a `bucket/` directory and copy `distcache.json` and `distcache-cli.json`
+  into it once. After that the manifests' `checkver` and `autoupdate`
+  sections let the bucket update itself: Scoop's bucket template runs
+  `checkver.ps1 -Update` on a schedule, which reads the latest GitHub release,
+  rewrites the URLs and takes the hashes from the release's `SHA256SUMS`.
+  Users then run `scoop bucket add rabbicse https://github.com/rabbicse/scoop-bucket`
+  and `scoop install rabbicse/distcache`.
+
+The generators read only `SHA256SUMS`, so they can be run by hand against a
+published release too:
+
+```sh
+gh release download v2.1.0 --repo rabbicse/distcache --pattern SHA256SUMS --dir /tmp/dc
+scripts/gen-homebrew.sh 2.1.0 /tmp/dc/SHA256SUMS     # dist/homebrew/
+scripts/gen-scoop.sh 2.1.0 /tmp/dc/SHA256SUMS        # dist/scoop/
 ```
 
 ## 2. Settings that matter everywhere

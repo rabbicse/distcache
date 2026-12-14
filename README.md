@@ -259,6 +259,47 @@ Client examples in Go, Java, Python, Node, C#, Kotlin, Ruby, PHP and Rust, and f
 The [Quick Start on the wiki](https://github.com/rabbicse/distcache/wiki/Quick-Start) goes step by step, with Compose, config files and
 settings for production. The [wiki](https://github.com/rabbicse/distcache/wiki) has all the documentation in one place.
 
+### Install from a release
+
+Each [GitHub release](https://github.com/rabbicse/distcache/releases) has, for
+Linux, macOS and Windows on amd64 and arm64, a full archive
+(`distcache-<version>-<os>-<arch>`: server, client, bench, sample config) and a
+CLI-only archive (`distcache-cli-<version>-<os>-<arch>`), `.tar.gz` or `.zip`
+on Windows, plus `SHA256SUMS`, a Homebrew formula and a Scoop manifest.
+
+**Homebrew (macOS, Linux).** Current Homebrew installs formulae only from a
+tap; it refuses a formula URL or file. There is no `rabbicse/tap` yet, so for
+now put the release's formula into a local tap:
+
+```sh
+VERSION=2.1.0
+brew tap-new --no-git "$USER/local"
+curl -fsSL -o "$(brew --repository "$USER/local")/Formula/distcache.rb" \
+  "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache.rb"
+brew install "$USER/local/distcache"     # or distcache-cli.rb / distcache-cli for the client only
+brew services start distcache            # listens on 127.0.0.1:7390
+```
+
+Once the tap exists, this becomes `brew install rabbicse/tap/distcache`.
+
+**Scoop (Windows).** Scoop installs from the release's manifest URL:
+
+```powershell
+scoop install https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache.json
+scoop install https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache-cli.json   # client only
+```
+
+**CLI-only download.**
+
+```sh
+curl -fsSLO https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache-cli-2.1.0-linux-amd64.tar.gz
+tar -xzf distcache-cli-2.1.0-linux-amd64.tar.gz
+./distcache-cli-2.1.0-linux-amd64/distcache-cli -p 7390 PING
+```
+
+[The deployment guide](docs/guides/03-deployment.md#1-get-the-binaries) covers
+each of these, checksums, and how a tap or bucket would be published.
+
 ### distcache-cli
 
 `make build` also writes `bin/distcache-cli`, a client that takes the same
@@ -272,7 +313,9 @@ else installed, runs on Windows, and is in the container image as
 docker exec -it <container> /distcache-cli      # inside the image
 ```
 
-See [the distcache-cli guide](docs/guides/04-cli.md).
+Releases also ship it alone, as `distcache-cli-<version>-<os>-<arch>`
+archives, a `distcache-cli` Homebrew formula and a Scoop manifest (see
+"Install from a release" above). See [the distcache-cli guide](docs/guides/04-cli.md).
 
 ## Web console
 

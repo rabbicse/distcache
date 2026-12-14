@@ -18,7 +18,48 @@ replies (see "How it is tested" below).
 |---|---|
 | Source checkout | `make build` writes `bin/distcache-cli`; or `go run ./src/cmd/distcache-cli` |
 | Release archive | Every archive from `make dist` holds `distcache-cli` (`distcache-cli.exe` on Windows) |
+| CLI-only download | `distcache-cli-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows): the client, LICENSE, NOTICE and a README |
+| Homebrew | the `distcache-cli.rb` release asset, through a tap (below) |
+| Scoop | the `distcache-cli.json` release asset |
 | Container image | `/distcache-cli`, next to `/distcache-server` |
+
+The client alone, from a release (`<os>` is `linux` or `darwin`, `<arch>`
+`amd64` or `arm64`):
+
+```sh
+VERSION=2.1.0
+curl -fsSLO "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache-cli-$VERSION-linux-amd64.tar.gz"
+tar -xzf "distcache-cli-$VERSION-linux-amd64.tar.gz"
+sudo install "distcache-cli-$VERSION-linux-amd64/distcache-cli" /usr/local/bin/
+distcache-cli --version
+```
+
+On macOS, a binary downloaded by a browser is quarantined:
+`xattr -d com.apple.quarantine distcache-cli`.
+
+With Homebrew: current Homebrew only installs formulae from a tap and
+refuses `brew install <formula URL>`, and there is no `rabbicse/tap` yet.
+Until there is, use a local tap:
+
+```sh
+brew tap-new --no-git "$USER/local"
+curl -fsSL -o "$(brew --repository "$USER/local")/Formula/distcache-cli.rb" \
+  "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache-cli.rb"
+brew install "$USER/local/distcache-cli"
+```
+
+Once the tap exists, this is `brew install rabbicse/tap/distcache-cli`. The
+`distcache` formula installs the client too, with the server; install one or
+the other.
+
+With Scoop on Windows, straight from the release:
+
+```powershell
+scoop install "https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache-cli.json"
+```
+
+[Guide 3](03-deployment.md#1-get-the-binaries) has the details of both, and
+of how a tap or bucket would be published.
 
 In a running container:
 
