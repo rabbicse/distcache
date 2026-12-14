@@ -9,6 +9,9 @@ the same Redis code:
   the htmx SSE extension. No JavaScript build step: htmx is vendored in
   `go-htmx/static` and embedded in the binary.
 
+A native Android client, [`android`](android/README.md) (Kotlin, Jetpack
+Compose), plays the same game against `backend-go`'s JSON API and live stream.
+
 Players log in with a name, submit scores and chat. Every score and message
 appears live in every open browser, in both apps.
 
