@@ -167,6 +167,38 @@ jobs:
               test -s /etc/distcache/password
               test -d /var/lib/distcache
             '
+      - name: install.sh installs from a local copy of the release
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          (cd dist && exec python3 -m http.server 8765 --bind 127.0.0.1) &
+          sleep 1
+          export DISTCACHE_BASE_URL=http://127.0.0.1:8765
+          # dash, as /bin/sh on Debian and Ubuntu, catches bash-isms.
+          dash scripts/install.sh --prefix "$RUNNER_TEMP/full"
+          "$RUNNER_TEMP/full/bin/distcache-server" --version
+          dash scripts/install.sh "$version" --cli-only --prefix "$RUNNER_TEMP/cli"
+          test "$(ls "$RUNNER_TEMP/cli/bin")" = distcache-cli
+          # A corrupted archive is refused.
+          mkdir "$RUNNER_TEMP/bad"
+          cp dist/SHA256SUMS "$RUNNER_TEMP/bad/"
+          cp "dist/distcache-cli-$version-linux-amd64.tar.gz" "$RUNNER_TEMP/bad/"
+          printf x >> "$RUNNER_TEMP/bad/distcache-cli-$version-linux-amd64.tar.gz"
+          if DISTCACHE_BASE_URL="file://$RUNNER_TEMP/bad" dash scripts/install.sh --cli-only --prefix "$RUNNER_TEMP/bad-out"; then
+            echo "a corrupted archive was installed"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/bad-out/bin/distcache-cli"
+          # --systemd: user, config, password, unit, started. The package step
+          # above left /etc/distcache/password, which is kept.
+          dash scripts/install.sh --systemd
+          systemctl is-active --quiet distcache
+          export REDISCLI_AUTH="$(sudo cat /etc/distcache/password)"
+          echo "::add-mask::$REDISCLI_AUTH"
+          for i in $(seq 1 20); do
+            if [ "$(/usr/local/bin/distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
+            sleep 0.5
+          done
+          test "$(/usr/local/bin/distcache-cli PING)" = PONG
+          sudo systemctl disable --now distcache
       - name: Container image builds and answers
         run: |
           make docker

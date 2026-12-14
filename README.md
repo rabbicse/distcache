@@ -268,6 +268,15 @@ CLI-only archive (`distcache-cli-<version>-<os>-<arch>`), `.tar.gz` or `.zip`
 on Windows, plus `SHA256SUMS`, a Homebrew formula, a Scoop manifest and Linux
 packages.
 
+**Install script (Linux, macOS).** Downloads the archive for this machine,
+checks it against `SHA256SUMS` and installs to `/usr/local/bin`
+(`--prefix DIR`, `--version X.Y.Z`, `--cli-only`; `--systemd` also sets up
+and starts the service on Linux):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh
+```
+
 **Debian, Ubuntu, Fedora, RHEL.** The `.deb` and `.rpm` packages (`distcache`,
 or `distcache-cli` alone) set up a systemd service with its own user, a
 config in `/etc/distcache` and a generated password, and leave it stopped:

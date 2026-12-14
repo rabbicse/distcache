@@ -39,6 +39,30 @@ Check a download before you run it:
 sha256sum -c SHA256SUMS --ignore-missing      # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
+### Install script (Linux, macOS)
+
+[scripts/install.sh](../../scripts/install.sh) does the download, the
+checksum check and the copy for you. It is plain POSIX `sh` and needs `curl`
+or `wget`, `tar`, and `sha256sum` or `shasum`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh -s -- --version 2.1.0 --cli-only
+```
+
+| Option | Effect |
+|---|---|
+| `--version X.Y.Z` | That release instead of the latest. |
+| `--prefix DIR` | Binaries go to `DIR/bin` (default `/usr/local/bin`). `--prefix "$HOME/.local"` needs no root. |
+| `--cli-only` | Only `distcache-cli`, from the CLI-only archive. |
+| `--systemd` | Linux: also what the header of `deploy/systemd/distcache.service` lists: the `distcache` user, `/var/lib/distcache`, `/etc/distcache/distcache.conf` (loopback, data in `/var/lib/distcache`), a generated `/etc/distcache/password`, the unit, and `systemctl enable --now distcache`. An existing config or password is kept. |
+
+It runs `sudo` only for what the current user cannot write, and installs
+nothing if the checksum does not match. `DISTCACHE_BASE_URL` points it at
+another copy of a release (the directory with `SHA256SUMS` and the
+archives), for example `http://127.0.0.1:8000` or `file:///tmp/dist`. To
+read it before running it, download it first and run `sh install.sh`.
+
 ### Homebrew (macOS, Linux)
 
 Each release carries two bottle-free formulae that download the prebuilt
