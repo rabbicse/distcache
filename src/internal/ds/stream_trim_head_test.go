@@ -10,12 +10,14 @@ import (
 )
 
 // rebuilt returns a fresh stream holding copies of s's entries, as a snapshot
-// load or RESTORE would build it.
+// load or RESTORE would build it. It shares s's consumer groups, which Bytes
+// also counts, so that only the entries' share can differ.
 func rebuilt(s *Stream) *Stream {
 	n := NewStream()
 	for _, e := range s.Entries {
 		n.Append(e.ID, slices.Clone(e.Fields))
 	}
+	n.Groups = s.Groups
 	return n
 }
 
