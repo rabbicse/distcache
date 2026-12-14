@@ -119,7 +119,7 @@ and network traffic as well as disk space.
 ## 3. Linux
 
 ```sh
-tar -xzf distcache-2.0.0-linux-amd64.tar.gz && cd distcache-2.0.0-linux-amd64
+tar -xzf distcache-2.1.0-linux-amd64.tar.gz && cd distcache-2.1.0-linux-amd64
 ./distcache-server distcache.conf            # foreground, Ctrl-C to stop
 ```
 
@@ -150,7 +150,7 @@ config file, and the unit sets `UMask=0077`.
 ## 4. macOS
 
 ```sh
-tar -xzf distcache-2.0.0-darwin-arm64.tar.gz && cd distcache-2.0.0-darwin-arm64
+tar -xzf distcache-2.1.0-darwin-arm64.tar.gz && cd distcache-2.1.0-darwin-arm64
 xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/dev/null   # downloaded binaries are not notarized
 ./distcache-server distcache.conf
 ```
@@ -160,7 +160,7 @@ xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/
 Unzip the archive, then in PowerShell:
 
 ```powershell
-cd distcache-2.0.0-windows-amd64
+cd distcache-2.1.0-windows-amd64
 .\distcache-server.exe distcache.conf --dir C:\distcache-data
 ```
 
@@ -223,10 +223,10 @@ It then serves HTTPS with a generated certificate (the browser will warn). See
 For several CPU architectures in one image:
 
 ```sh
-make docker-multiarch IMAGE=registry.example.com/distcache:2.0.0 DOCKER_FLAGS=--push
+make docker-multiarch IMAGE=registry.example.com/distcache:2.1.0 DOCKER_FLAGS=--push
 ```
 
-Pushing a tag such as `v2.0.0` to GitHub runs `.github/workflows/release.yml`,
+Pushing a tag such as `v2.1.0` to GitHub runs `.github/workflows/release.yml`,
 which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
 
 ### Compose
@@ -268,7 +268,7 @@ password is in `args` or in an environment variable.
 Before you apply it, set three things:
 
 1. **The image.** `kustomization.yaml` points at
-   `ghcr.io/rabbicse/distcache:2.0.0`. Change `newName` and `newTag` to an
+   `ghcr.io/rabbicse/distcache:2.1.0`. Change `newName` and `newTag` to an
    image you have pushed.
 2. **Memory.** The container limit is 2 Gi, `GOMEMLIMIT` is 1800 MiB and
    `maxmemory` is 1 GB. Raise all three together and keep the same

@@ -28,7 +28,7 @@ import (
 // Version is the DistCache version. It is a variable so release builds can
 // set it with -ldflags "-X .../internal/server.Version=x.y.z" (see
 // scripts/release.sh).
-var Version = "2.0.0"
+var Version = "2.1.0"
 
 // RedisVersion is the Redis version whose command set and replies DistCache
 // implements (reported to clients).

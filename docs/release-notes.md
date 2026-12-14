@@ -1,14 +1,90 @@
 # Release notes
 
-## Unreleased
+## 2.1.0
 
-### Default port
+This release adds cluster mode, an HTTPS gateway for browsers and mobile
+apps, vector sets, ACL users, the probabilistic data types of Redis 8.4,
+client-side caching, compression and a redesigned web console. Data files
+and replies stay compatible with 2.0.0. Read the upgrade notes first: the
+default port changed, and some redis.conf settings that 2.0.0 ignored now
+take effect.
 
-- The default port is now 7390 instead of 6379, so DistCache no longer
+### Upgrade notes
+
+- **The default port is now 7390 instead of 6379**, so DistCache no longer
   collides with Redis. To keep the old port, start the server with
   `--port 6379` (or `port 6379` in the config file). `distcache-cli`,
   `distcache-bench`, the container image, the Compose and Kubernetes files
   and the examples use 7390. The web console is still on 7380.
+- **Settings that 2.0.0 accepted and ignored now act.** Check a config file
+  copied from Redis for these:
+  - `io-threads N` (N above 1) now sets `threads`, the number of threads
+    that run requests. Remove it to keep automatic sizing (one per CPU).
+    `io-threads 1`, Redis's default, still means automatic.
+  - `rdbcompression yes` now compresses snapshots, the AOF rewrite preamble
+    and full syncs. 2.0.0 cannot read a compressed snapshot.
+  - `cluster-enabled yes` now starts the server in cluster mode.
+- **Downgrading to 2.0.0** works with the same data files unless you used
+  `rdbcompression` or value compression. In that case rewrite the data
+  plain first, as described in
+  [guides/08-compression.md](guides/08-compression.md), section 5.
+
+### New
+
+- **Cluster mode** (`cluster-enabled yes`): Redis Cluster's slots, node
+  table, `nodes.conf`, cluster bus, failure detection and failover, so
+  Redis Cluster clients work unchanged. See
+  [guides/07-cluster.md](guides/07-cluster.md).
+- **HTTPS gateway** (`distcache-gateway`, its own Go module): a JSON API for
+  browsers and mobile apps over HTTP/1.1, HTTP/2 and HTTP/3, with a token
+  file, per-token rate limits, Server-Sent Events subscriptions and cluster
+  redirects. Examples for the browser, Android and iOS are in
+  `examples/gateway`. See [guides/09-gateway.md](guides/09-gateway.md).
+- **Vector sets**: `VADD`, `VSIM` and the other `V*` commands of Redis 8.4.
+- **Probabilistic types**: Bloom filters (`BF.*`), cuckoo filters (`CF.*`),
+  t-digest (`TDIGEST.*`), count-min sketch (`CMS.*`) and Top-K (`TOPK.*`).
+- **ACL users** as in Redis 8.4: `ACL SETUSER` and the other `ACL`
+  commands, rules, selectors, `aclfile`, `user` lines in the config file,
+  `acl-pubsub-default`, `acllog-max-len` and `masteruser`. The web console
+  signs in through the ACL users.
+- **Client-side caching**: `CLIENT TRACKING` and `tracking-table-max-keys`.
+- **Compression**, off by default: string values (`value-compression`, LZ4
+  or DEFLATE, per key pattern or per connection) and snapshots
+  (`rdbcompression`). See [guides/08-compression.md](guides/08-compression.md).
+- **Protobuf port** (`protobuf-port`, off by default): a second listener for
+  programs that already speak protobuf, with typed requests for the common
+  string and key commands. See [guides/06-protobuf.md](guides/06-protobuf.md).
+- **Lua debugger**: `SCRIPT DEBUG YES|SYNC` with the redis-cli `--ldb`
+  protocol, EVAL shebang lines and script flags.
+- **More Redis 8.4 commands**: `DIGEST`, `DELEX`, `MSETEX`,
+  `SET IFEQ/IFNE/IFDEQ/IFDNE`, `XDELEX`, `XACKDEL`, `KEEPREF`/`DELREF`/`ACKED`
+  on `XADD` and `XTRIM`, `XREADGROUP ... CLAIM`, `MIGRATE`, `FAILOVER`,
+  `PFDEBUG`, `PFSELFTEST`, `ASKING`, `RESTORE-ASKING`, `TRIMSLOTS`, and
+  `COMMAND INFO`/`COMMAND DOCS` with Redis 8.4's key specs, tips and history.
+- **Web console**: a live dashboard with charts, a Settings page that
+  changes the server live, a Playground of guided tutorials, a Connect page
+  with client snippets, a Docs menu, a Cluster tab and a consistent design.
+- **`net-mode epoll`** (Linux, default `goroutine`): serves TCP clients from
+  event loops.
+- **`threads`** sets how many threads run requests (default: one per CPU).
+
+### Performance
+
+- Pipelines of writes to one key run as one batch (`SET`, `LPOP`/`RPOP`,
+  `SPOP` and others); requests are parsed in place and a repeated request
+  once.
+- `SET` overwrites an existing key's entry in place; connection buffers
+  start small; the garbage collector runs less often while the heap is
+  small (`gc-heap-floor`).
+- `reply-coalesce` (default no) reads a split pipeline before replying.
+- Write propagation encodes outside its lock into pooled buffers.
+- Scripts waiting for the keyspace run under one lock acquisition and reuse
+  their reply buffers.
+- Vector search uses AVX2 for the Q8 dot product, and `VADD ... CAS`
+  searches for neighbours in parallel.
+- The release binaries are built with profile-guided optimization.
+
+Measurements are in [benchmarks.md](benchmarks.md).
 
 ### Replication
 

@@ -84,7 +84,7 @@ docker:
 
 # Multi-architecture image (linux/amd64 + linux/arm64). Needs docker buildx;
 # add "--push" through DOCKER_FLAGS to publish, for example:
-#   make docker-multiarch IMAGE=ghcr.io/rabbicse/distcache:2.0.0 DOCKER_FLAGS=--push
+#   make docker-multiarch IMAGE=ghcr.io/rabbicse/distcache:2.1.0 DOCKER_FLAGS=--push
 IMAGE ?= distcache:dev
 DOCKER_FLAGS ?=
 docker-multiarch:

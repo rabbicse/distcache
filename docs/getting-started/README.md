@@ -48,8 +48,8 @@ Pick one of the three ways. You need the server and `distcache-cli`.
    change the version and the system to match your download.
 
    ```sh
-   tar -xzf distcache-2.0.0-linux-amd64.tar.gz
-   cd distcache-2.0.0-linux-amd64
+   tar -xzf distcache-2.1.0-linux-amd64.tar.gz
+   cd distcache-2.1.0-linux-amd64
    ls
    ```
 
@@ -69,7 +69,7 @@ Pick one of the three ways. You need the server and `distcache-cli`.
    You should see a line like:
 
    ```text
-   DistCache server v=2.0.0 redis-compat=8.4.0 go=go1.27.3
+   DistCache server v=2.1.0 redis-compat=8.4.0 go=go1.27.3
    ```
 
 The rest of this page writes `./bin/distcache-server`. With an archive, use
@@ -96,7 +96,7 @@ You need Go 1.27 or newer and `make`.
    ```
 
    ```text
-   DistCache server v=2.0.0 redis-compat=8.4.0 go=go1.27.3
+   DistCache server v=2.1.0 redis-compat=8.4.0 go=go1.27.3
    ```
 
 Without `make`, `go install` puts the two programs in `$(go env GOPATH)/bin`
@@ -160,7 +160,7 @@ To build the image yourself instead of pulling it, run `make docker` and use
 
    ```text
    time=2026-12-11T10:15:02.123+01:00 level=WARN msg="no password is set, so clients from other hosts are refused (protected mode). Set requirepass-file or DISTCACHE_PASSWORD_FILE to serve them."
-   time=2026-12-11T10:15:02.124+01:00 level=INFO msg="DistCache ready to accept connections" version=2.0.0 addr=0.0.0.0:7390 shards=256 databases=16
+   time=2026-12-11T10:15:02.124+01:00 level=INFO msg="DistCache ready to accept connections" version=2.1.0 addr=0.0.0.0:7390 shards=256 databases=16
    time=2026-12-11T10:15:02.125+01:00 level=INFO msg="web console at http://127.0.0.1:7380"
    ```
 
