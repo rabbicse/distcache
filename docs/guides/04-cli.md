@@ -30,10 +30,10 @@ docker exec distcache /distcache-cli INFO server    # one command
 ## 2. Connect
 
 ```sh
-distcache-cli                                  # 127.0.0.1:7390
-distcache-cli -h cache.internal -p 6380 -n 2   # host, port, database
+distcache-cli                                  # 127.0.0.1:7390, the default port
+distcache-cli -h cache.internal -p 6380 -n 2   # another host, a non-default port, database 2
 distcache-cli -s /run/distcache.sock           # Unix socket
-distcache-cli -u redis://alice:secret@cache.internal:6380/2   # distcache:// works too
+distcache-cli -u redis://alice:secret@cache.internal:6380/2   # the same as a URI; distcache:// works too
 distcache-cli -3                               # RESP3 (sends HELLO 3)
 distcache-cli --name backup-job                # CLIENT SETNAME after connecting
 ```
@@ -88,12 +88,12 @@ printed as plain text.
 Run it without a command:
 
 ```
-$ distcache-cli -p 6380
-127.0.0.1:6380> SET user:1 alice
+$ distcache-cli
+127.0.0.1:7390> SET user:1 alice
 OK
-127.0.0.1:6380> SELECT 2
+127.0.0.1:7390> SELECT 2
 OK
-127.0.0.1:6380[2]> help GET
+127.0.0.1:7390[2]> help GET
 ```
 
 | Key | Action |
