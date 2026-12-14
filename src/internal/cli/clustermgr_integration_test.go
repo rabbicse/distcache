@@ -73,10 +73,19 @@ func (s cmServer) myID(t *testing.T) string {
 // eventuallyCheckOK runs --cluster check until it passes.
 func eventuallyCheckOK(t *testing.T, addr string) result {
 	t.Helper()
+	return eventuallyCheck(t, addr, "")
+}
+
+// eventuallyCheck runs --cluster check against addr until it passes and,
+// when want is not empty, its output contains want. A node that has just
+// joined reaches addr through gossip, so a check can pass before addr
+// lists it.
+func eventuallyCheck(t *testing.T, addr, want string) result {
+	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		r := runCM(t, "", "--cluster", "check", addr)
-		if r.status == 0 {
+		if r.status == 0 && strings.Contains(r.stdout, want) {
 			return r
 		}
 		if time.Now().After(deadline) {
@@ -157,8 +166,10 @@ func TestClusterManagerAgainstDistCache(t *testing.T) {
 	if r.status != 0 || !strings.Contains(r.stdout, "[OK] New node added correctly.\n") {
 		t.Fatalf("add-node: %+v", r)
 	}
-	eventuallyCheckOK(t, addrs[0])
 	id6 := nodes[6].myID(t)
+	for _, a := range addrs[:6] { // every node must know it before slots move
+		eventuallyCheck(t, a, "M: "+id6+" ")
+	}
 	r = runCM(t, "", "--cluster", "reshard", addrs[0], "--cluster-from", "all", "--cluster-to", id6,
 		"--cluster-slots", "50", "--cluster-yes")
 	if r.status != 0 {
