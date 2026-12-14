@@ -170,6 +170,8 @@ file < environment < flags.
 | `max-key` | `512` | Longest key or channel name in bytes, before the prefix. |
 | `max-mget` | `100` | Most keys in one `/v1/mget`, and in one `mget` op of a batch. |
 | `max-batch` | `100` | Most operations in one `/v1/batch`. |
+| `compress` | `true` | Gzip JSON and protobuf responses for clients that accept gzip (`true` or `false`). Gzip request bodies are accepted either way. |
+| `compress-min` | `1kb` | Smallest response body that is gzipped. |
 | `max-ttl` | `0` (no cap) | Largest `?ttl=` in seconds. |
 | `request-timeout` | `5s` | Timeout of each upstream call. |
 | `sse-keepalive` | `15s` | Interval of keep-alive comments on event streams. |
@@ -405,6 +407,51 @@ on `encoding/binary`, checks every length before it slices, and has a fuzz
 target (`make fuzz`). Size and speed against JSON have not been measured
 yet.
 
+### Compression
+
+Responses are gzipped when the request's `Accept-Encoding` accepts gzip
+(`gzip`, `x-gzip` or `*` with a `q` above 0; `gzip;q=0` refuses it) and
+the body is at least `compress-min` bytes (default 1 KiB). Only JSON and
+protobuf bodies are compressed: never event streams, never the raw bytes
+of `GET /v1/kv/{key}` with `Accept: application/octet-stream`, and never
+`POST /v1/tickets` (below). A compressible response carries `Vary:
+Accept-Encoding`, whatever its size; a gzipped one has no
+`Content-Length`. Browsers, `fetch` and most HTTP libraries (Go's
+`net/http`, OkHttp, URLSession) ask for gzip and decompress on their own,
+so `gateway-bench` is measuring gzipped responses for large bodies.
+
+Request bodies may be gzipped too, with `Content-Encoding: gzip`:
+
+```sh
+curl --compressed -H "Authorization: Bearer $TOKEN" https://localhost:8443/v1/kv/report
+
+gzip -c body.json > body.gz
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H 'Content-Encoding: gzip' --data-binary @body.gz https://localhost:8443/v1/batch
+```
+
+Limits:
+
+- **`max-body` caps both sides.** The compressed body is limited to
+  `max-body`, and so is the decompressed body: a byte past it ends the
+  request with `413 too_large`, so a small "zip bomb" that inflates to
+  gigabytes is read only up to `max-body` before it is refused.
+- **gzip or nothing.** `Content-Encoding` must be `gzip`, `x-gzip` or
+  `identity`; any other coding, a list (`gzip, gzip`) or two headers is
+  `415 unsupported_media_type`. A body that is not valid gzip (bad header,
+  bad checksum, truncated) is `400 bad_request`.
+- The gzip level is `BestSpeed`, and writers and readers are pooled.
+  Neither the CPU cost nor the bytes saved have been measured yet.
+
+**BREACH.** Compressing a response that holds both a secret and text an
+attacker controls lets the attacker recover the secret from response
+sizes. Bearer tokens never appear in a response; subscription tickets do,
+so `POST /v1/tickets` is never compressed. The API uses no cookies, so
+another site cannot make a browser send authenticated requests to measure.
+What remains is a value that mixes a secret with text another writer chose:
+if several users share one key prefix and that matters to you, set
+`compress false`.
+
 ### Event streams
 
 `GET /v1/subscribe/{channel}` subscribes on a connection of its own to
@@ -454,8 +501,8 @@ client that accepts protobuf, an `Error` message with the same fields):
 | 405 | `method_not_allowed` | With an `Allow` header. |
 | 409 | `wrong_type`, `not_integer` | The key holds a non-string; incr on a non-integer or overflow. |
 | 412 | `precondition_failed` | `nx` or `xx` not met. |
-| 413 | `too_large` | Body over `max-body`, value or message over `max-value`. |
-| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/batch` without `application/json` or `application/x-protobuf`; `/v1/tickets` without `application/json`. |
+| 413 | `too_large` | Body over `max-body` (compressed or decompressed), value or message over `max-value`. |
+| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/batch` without `application/json` or `application/x-protobuf`; `/v1/tickets` without `application/json`; a `Content-Encoding` other than `gzip` or `identity`. |
 | 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds; in a batch, per op); stream cap reached. |
 | 502 | `upstream_unavailable`, `upstream_error`, `upstream_auth` | DistCache unreachable, refused for another reason, or the gateway's credentials are wrong. |
 | 503 | `upstream_unavailable`, `too_many_streams` | DistCache loading, busy, down or read-only; the gateway's stream cap reached. |
@@ -494,6 +541,9 @@ an app and craft requests.
   API uses bearer tokens, not cookies). Responses carry `nosniff`,
   `no-store`, `Referrer-Policy: no-referrer` and a `default-src 'none'`
   content security policy. Subscription tickets keep tokens out of URLs.
+- **Compression.** Tokens never appear in a response and ticket responses
+  are never gzipped, so compression gives no BREACH-style size oracle on
+  them; a gzip request body is capped at `max-body` after decompression.
 - **No secrets in logs.** One line per request (log/slog): method, route
   pattern, status, size, duration, protocol, token *name* and client IP.
   Never the path (keys may be personal data), the query (tickets), headers

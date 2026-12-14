@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -27,13 +26,15 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-// writeJSON writes v as JSON with status.
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	h := w.Header()
-	h.Set("Content-Type", "application/json")
-	h.Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v) // a failed write means the client left
+// writeJSON writes v as JSON with status, gzipped as writeBody decides.
+func writeJSON(w http.ResponseWriter, status int, v any) { writeJSONAs(w, status, v, true) }
+
+// writeJSONAs is writeJSON; compress false never compresses.
+func writeJSONAs(w http.ResponseWriter, status int, v any, compress bool) {
+	buf := getBuffer()
+	_ = json.NewEncoder(buf).Encode(v) // the API's own types always encode
+	writeBodyAs(w, status, ctypeJSON, buf.b, compress)
+	putBuffer(buf)
 }
 
 // buffer is a pooled byte slice in which response bodies are built.
@@ -59,16 +60,6 @@ func putBuffer(b *buffer) {
 	}
 	b.b = b.b[:0]
 	buffers.Put(b)
-}
-
-// writeBody writes a complete body with status and content type.
-func writeBody(w http.ResponseWriter, status int, ctype string, body []byte) {
-	h := w.Header()
-	h.Set("Content-Type", ctype)
-	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(status)
-	_, _ = w.Write(body) // a failed write means the client left
 }
 
 // writeError writes the error shape: an Error message when the client asked

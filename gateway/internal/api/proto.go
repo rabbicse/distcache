@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/rabbicse/distcache/gateway/internal/pbcodec"
 )
@@ -37,18 +36,10 @@ func mediaType(r *http.Request) string {
 }
 
 // wantsProto reports whether the response written to w is to be protobuf:
-// whether the request's Accept header names application/x-protobuf. It
-// works it out once per request.
+// whether the request's Accept header names application/x-protobuf.
 func wantsProto(w http.ResponseWriter) bool {
-	sw, ok := w.(*statusWriter)
-	if !ok {
-		return false
-	}
-	if !sw.negotiated {
-		sw.negotiated = true
-		sw.proto = strings.Contains(sw.req.Get("Accept"), ctypeProto)
-	}
-	return sw.proto
+	sw := negotiated(w)
+	return sw != nil && sw.proto
 }
 
 // errProtoBody is the answer to a protobuf body that does not decode.
@@ -60,9 +51,15 @@ func unsupportedMedia(types string) *apiError {
 	return &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be " + types}
 }
 
-// readBody reads the whole request body, at most MaxBody bytes.
+// readBody reads the whole request body, at most MaxBody bytes (after
+// decompression, for a gzip-encoded body).
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *apiError) {
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBody))
+	src, e := s.openBody(w, r)
+	if e != nil {
+		return nil, e
+	}
+	defer src.close()
+	b, err := io.ReadAll(src.Reader)
 	if err != nil {
 		if isTooLarge(err) {
 			return nil, tooLarge("request body", s.cfg.MaxBody)

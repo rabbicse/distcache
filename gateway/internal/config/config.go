@@ -52,6 +52,8 @@ type Config struct {
 	MaxKey         int
 	MaxMGet        int
 	MaxBatch       int
+	Compress       bool
+	CompressMin    Size
 	MaxTTL         int64
 	RequestTimeout time.Duration
 	KeepAlive      time.Duration
@@ -130,6 +132,9 @@ func (c *Config) flags(fs *flag.FlagSet) {
 	fs.IntVar(&c.MaxKey, "max-key", 512, "longest client key or channel name, in bytes, before the prefix")
 	fs.IntVar(&c.MaxMGet, "max-mget", 100, "most keys in one /v1/mget or one mget op of a batch")
 	fs.IntVar(&c.MaxBatch, "max-batch", 100, "most operations in one /v1/batch")
+	fs.BoolVar(&c.Compress, "compress", true, "gzip JSON and protobuf responses for clients that accept it")
+	c.CompressMin = 1 << 10
+	fs.Var(&c.CompressMin, "compress-min", "smallest response body to gzip")
 	fs.Int64Var(&c.MaxTTL, "max-ttl", 0, "largest ?ttl= in seconds; 0 for no cap")
 	fs.DurationVar(&c.RequestTimeout, "request-timeout", 5*time.Second, "timeout of each upstream call")
 	fs.DurationVar(&c.KeepAlive, "sse-keepalive", 15*time.Second, "interval of keep-alive comments on event streams")

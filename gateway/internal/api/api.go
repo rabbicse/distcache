@@ -44,6 +44,12 @@ type Config struct {
 	MaxMGet int
 	// MaxBatch caps the operations of one /v1/batch (default 100).
 	MaxBatch int
+	// CompressMin is the smallest JSON or protobuf response body gzipped
+	// for a client that accepts gzip (default 1024 bytes).
+	CompressMin int
+	// DisableCompression turns response compression off. Gzip request
+	// bodies are still accepted.
+	DisableCompression bool
 	// MaxTTL caps ?ttl= in seconds; 0 means no cap.
 	MaxTTL int64
 	// RequestTimeout bounds each upstream call (default 5 s).
@@ -80,6 +86,7 @@ type Server struct {
 	anyOrig bool
 	closing chan struct{}
 	once    sync.Once
+	gzipMin int // smallest body to gzip; 0 turns compression off
 }
 
 // New returns an API server over up, authorizing with tokens.
@@ -98,6 +105,9 @@ func New(cfg Config, up Upstream, tokens *auth.Store) *Server {
 	}
 	if cfg.MaxBatch <= 0 {
 		cfg.MaxBatch = 100
+	}
+	if cfg.CompressMin <= 0 {
+		cfg.CompressMin = 1024
 	}
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 5 * time.Second
@@ -130,6 +140,9 @@ func New(cfg Config, up Upstream, tokens *auth.Store) *Server {
 		streams: make(chan struct{}, cfg.MaxStreams),
 		origins: map[string]bool{},
 		closing: make(chan struct{}),
+	}
+	if !cfg.DisableCompression {
+		s.gzipMin = cfg.CompressMin
 	}
 	for _, o := range cfg.CORSOrigins {
 		if o == "*" {

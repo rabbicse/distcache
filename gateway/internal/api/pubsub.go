@@ -78,7 +78,9 @@ func (s *Server) issueTicket(w http.ResponseWriter, r *http.Request, g *auth.Gra
 		writeError(w, http.StatusServiceUnavailable, "too_many_tickets", "too many outstanding tickets; retry shortly")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ticket": id, "expires_in": int(s.tickets.TTL().Seconds())})
+	// A ticket is a secret: never compressed, so no BREACH-style length
+	// oracle can recover it (see compress.go).
+	writeJSONAs(w, http.StatusOK, map[string]any{"ticket": id, "expires_in": int(s.tickets.TTL().Seconds())}, false)
 }
 
 // subscribe answers GET /v1/subscribe/{channel} with an event stream. It

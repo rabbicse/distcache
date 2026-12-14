@@ -23,7 +23,8 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8443" || c.HTTP3 != "auto" || c.Upstreams.String() != "127.0.0.1:7390" ||
-		c.MaxBody != 1<<20 || c.MaxValue != 512<<10 || c.MaxKey != 512 || c.MaxMGet != 100 || c.MaxBatch != 100 {
+		c.MaxBody != 1<<20 || c.MaxValue != 512<<10 || c.MaxKey != 512 || c.MaxMGet != 100 || c.MaxBatch != 100 ||
+		!c.Compress || c.CompressMin != 1<<10 {
 		t.Errorf("defaults = %+v", c)
 	}
 }
@@ -31,7 +32,7 @@ func TestDefaults(t *testing.T) {
 func TestPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "gw.conf")
-	body := "# gateway\nlisten :9000\nmax-value 64kb\nupstream a:1, b:2\ncors-origins \"https://x.example\"\nlog-level debug\n"
+	body := "# gateway\nlisten :9000\nmax-value 64kb\ncompress false\ncompress-min 4kb\nupstream a:1, b:2\ncors-origins \"https://x.example\"\nlog-level debug\n"
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +46,9 @@ func TestPrecedence(t *testing.T) {
 	}
 	if c.MaxValue != 64<<10 || c.Upstreams.String() != "a:1,b:2" || c.CORSOrigins.String() != "https://x.example" {
 		t.Errorf("file values = %v %v %v", c.MaxValue, c.Upstreams, c.CORSOrigins)
+	}
+	if c.Compress || c.CompressMin != 4<<10 {
+		t.Errorf("compress = %v, compress-min = %d, want the file's", c.Compress, c.CompressMin)
 	}
 	if c.MaxMGet != 7 {
 		t.Errorf("max-mget = %d, want 7 from the environment", c.MaxMGet)

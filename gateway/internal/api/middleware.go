@@ -39,11 +39,14 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
-	// req holds the request headers; negotiated and proto cache whether
-	// they ask for protobuf, worked out on the first body written.
+	// req holds the request headers. gzipMin is the smallest body to gzip
+	// (0: never). negotiated, proto and gzip cache what the headers ask
+	// for, worked out on the first body written (compress.go).
 	req        http.Header
+	gzipMin    int
 	negotiated bool
 	proto      bool
+	gzip       bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -77,7 +80,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		info := &reqInfo{}
 		r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
-		sw := &statusWriter{ResponseWriter: w, req: r.Header}
+		sw := &statusWriter{ResponseWriter: w, req: r.Header, gzipMin: s.gzipMin}
 		_ = http.NewResponseController(w).SetWriteDeadline(start.Add(2*s.cfg.RequestTimeout + 10*time.Second)) // unsupported writers keep the server's
 		next.ServeHTTP(sw, r)
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -156,7 +159,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Expose-Headers", "Retry-After")
 		if preflight {
 			h.Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, Accept")
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return

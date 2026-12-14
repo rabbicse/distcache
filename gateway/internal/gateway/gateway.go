@@ -68,18 +68,20 @@ func New(cfg *config.Config, log *slog.Logger) (*Gateway, error) {
 		return nil, err
 	}
 	g.api = api.New(api.Config{
-		Credentials:    creds,
-		MaxBody:        int64(cfg.MaxBody),
-		MaxValue:       int(cfg.MaxValue),
-		MaxKey:         cfg.MaxKey,
-		MaxMGet:        cfg.MaxMGet,
-		MaxBatch:       cfg.MaxBatch,
-		MaxTTL:         cfg.MaxTTL,
-		RequestTimeout: cfg.RequestTimeout,
-		KeepAlive:      cfg.KeepAlive,
-		MaxStreams:     cfg.MaxStreams,
-		CORSOrigins:    cfg.CORSOrigins,
-		Logger:         log,
+		Credentials:        creds,
+		MaxBody:            int64(cfg.MaxBody),
+		MaxValue:           int(cfg.MaxValue),
+		MaxKey:             cfg.MaxKey,
+		MaxMGet:            cfg.MaxMGet,
+		MaxBatch:           cfg.MaxBatch,
+		CompressMin:        int(cfg.CompressMin),
+		DisableCompression: !cfg.Compress,
+		MaxTTL:             cfg.MaxTTL,
+		RequestTimeout:     cfg.RequestTimeout,
+		KeepAlive:          cfg.KeepAlive,
+		MaxStreams:         cfg.MaxStreams,
+		CORSOrigins:        cfg.CORSOrigins,
+		Logger:             log,
 	}, g.up, g.tokens)
 	if g.srv, err = transport.Listen(transport.Options{
 		Addr:    cfg.Listen,

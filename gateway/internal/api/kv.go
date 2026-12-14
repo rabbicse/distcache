@@ -296,7 +296,12 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) *apiE
 	if !isJSON(r) {
 		return &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be application/json"}
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBody))
+	src, e := s.openBody(w, r)
+	if e != nil {
+		return e
+	}
+	defer src.close()
+	dec := json.NewDecoder(src.Reader)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		if isTooLarge(err) {
