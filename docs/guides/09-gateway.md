@@ -401,6 +401,18 @@ REPS=3 DURATION=30s CLIENTS=32 scripts/gateway-netem.sh   # medians of three
 
 Results: see [docs/benchmarks.md](../benchmarks.md).
 
+### Load test with k6
+
+[examples/gateway/k6/gateway.js](../../examples/gateway/k6/gateway.js) is a
+k6 script for the key-value API (GET, PUT, incr and mget with a bearer
+token, `insecureSkipTLSVerify` for `--dev-self-signed`), with a Trend and
+thresholds per operation. `TARGETS=gateway scripts/k6-showcase.sh` runs it
+in Docker against DistCache, or with `BACKENDS="distcache redis"` against
+DistCache and then Redis 8.4, and writes `k6 --summary-export` JSON per run.
+The load-test token gets its own `rate` and `burst` in the token file, so the
+test measures the gateway rather than the per-token limiter. Details and how
+to read the results: [examples/gateway/README.md](../../examples/gateway/README.md#load-test-with-k6).
+
 ## 10. Examples
 
 [examples/gateway](../../examples/gateway/README.md) has a browser page

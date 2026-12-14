@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -24,6 +24,11 @@ docker-gateway:
 # HTTP/3 vs HTTP/2 vs HTTP/1.1 under emulated latency and loss (Linux, Docker).
 gateway-netem:
 	./scripts/gateway-netem.sh
+
+# k6 load tests of the fullstack demo and the gateway, against DistCache or
+# Redis (Linux, Docker); BACKENDS="distcache redis" for a side by side.
+k6-showcase:
+	./scripts/k6-showcase.sh
 
 # Test suites (see docs/testing.md):
 #   unit         package tests beside the code, no server
