@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -244,6 +245,45 @@ func TestReplStream_WakeOnlyWithWaiters(t *testing.T) {
 	}
 	if s.wakes.Load() != 0 {
 		t.Fatalf("wakes = %d", s.wakes.Load())
+	}
+}
+
+// TestReplStream_OneWakePerPark checks that the appends made after a
+// broadcast, while the woken reader has not run yet and so still counts as
+// parked, do not broadcast again; once the reader has looked at the stream
+// and parked again, the next append broadcasts.
+func TestReplStream_OneWakePerPark(t *testing.T) {
+	s := newTestStream(0)
+	s.waiters.Store(1) // a reader that was woken but has not been scheduled
+	for i := 0; i < 1000; i++ {
+		s.append([]byte{1}, 1<<20)
+		s.wake()
+	}
+	if got := s.wakes.Load(); got != 1 {
+		t.Fatalf("wakes = %d for 1000 appends to a reader that has not run, want 1", got)
+	}
+	s.waiters.Store(0)
+
+	// A real reader parks at the end, with signaled still set by the
+	// broadcast above; the next append must still reach it.
+	var dead atomic.Bool
+	pos := s.end.Load()
+	parked := make(chan struct{})
+	go func() {
+		s.wait(pos, &dead)
+		close(parked)
+	}()
+	for s.waiters.Load() == 0 {
+		runtime.Gosched()
+	}
+	s.append([]byte{1}, 1<<20)
+	s.wake()
+	select {
+	case <-parked:
+	case <-time.After(10 * time.Second):
+		dead.Store(true)
+		s.wakeAll()
+		t.Fatal("the reader that parked after a broadcast was not woken")
 	}
 }
 

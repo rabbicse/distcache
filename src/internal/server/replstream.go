@@ -39,8 +39,13 @@ type replStream struct {
 	// waiters counts parked readers; wakes counts broadcasts (for tests).
 	waiters atomic.Int32
 	wakes   atomic.Int64
-	wakeMu  sync.Mutex
-	cond    sync.Cond
+	// signaled is set by the wake that broadcasts and cleared by a waiter
+	// before each look at end, so the appends that follow a broadcast do not
+	// broadcast again while the woken readers have yet to run (they still
+	// count in waiters until they do).
+	signaled atomic.Bool
+	wakeMu   sync.Mutex
+	cond     sync.Cond
 }
 
 // newReplStream returns a stream with its condition variable wired to its
@@ -119,10 +124,14 @@ func (s *replStream) cursorAt(pos int64) (replCursor, bool) {
 	return replCursor{blk: s.window[i], pos: pos}, true
 }
 
-// wake broadcasts to parked readers if there are any. Call it after
-// propagator.mu is released.
+// wake broadcasts to parked readers if there are any and no broadcast is
+// already on its way to them. Call it after propagator.mu is released.
+//
+// Without the signaled check, every append made between a broadcast and the
+// moment the woken reader gets a CPU would take wakeMu and broadcast again,
+// which on a loaded machine is one broadcast per command.
 func (s *replStream) wake() {
-	if s.waiters.Load() > 0 {
+	if s.waiters.Load() > 0 && s.signaled.CompareAndSwap(false, true) {
 		s.wakeAll()
 	}
 }
@@ -137,11 +146,18 @@ func (s *replStream) wakeAll() {
 
 // wait parks until end moves past pos or dead is set. The atomics are
 // sequentially consistent: either the waiter sees the new end or the
-// appender sees the waiter, so no wake-up is lost.
+// appender sees the waiter. The waiter clears signaled before it loads end,
+// so an appender whose end it did not see finds signaled clear (or set by a
+// later appender) and one of them broadcasts once it can take wakeMu, which
+// is only after the waiter is inside cond.Wait. No wake-up is lost.
 func (s *replStream) wait(pos int64, dead *atomic.Bool) {
 	s.wakeMu.Lock()
 	s.waiters.Add(1)
-	for s.end.Load() == pos && !dead.Load() {
+	for {
+		s.signaled.Store(false)
+		if s.end.Load() != pos || dead.Load() {
+			break
+		}
 		s.cond.Wait()
 	}
 	s.waiters.Add(-1)
