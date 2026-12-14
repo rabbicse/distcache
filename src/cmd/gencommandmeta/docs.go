@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
-	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -403,7 +402,7 @@ func writeDoc(out *bytes.Buffer, name string, v resp.Value, subs []string, depth
 
 // writeArgs writes the moduleArg literals of an "arguments" array, checking
 // that the server's writeArgs will reproduce each argument exactly.
-func writeArgs(out io.Writer, args resp.Value, depth int) error {
+func writeArgs(out *bytes.Buffer, args resp.Value, depth int) error {
 	in := strings.Repeat("\t", depth)
 	for _, a := range args.Elems {
 		f, err := fields(a, argFieldOrder)
