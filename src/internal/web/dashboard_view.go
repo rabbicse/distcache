@@ -883,7 +883,8 @@ func heatLevel(ops, peak int64) int {
 // for their lock in that interval (a cumulative total would stay lit forever).
 func buildHeat(cur server.StatsSnapshot, prev *server.StatsSnapshot) heatView {
 	n := len(cur.Shards)
-	cols := int(math.Ceil(math.Sqrt(float64(n))))
+	// A 4:1 grid (32 x 8 for 256 shards) fills the wide main card with large cells.
+	cols := min(n, int(math.Ceil(math.Sqrt(float64(4*n)))))
 	rows := 0
 	if cols > 0 {
 		rows = (n + cols - 1) / cols

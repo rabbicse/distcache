@@ -18,7 +18,6 @@
     <svg class="meter" viewBox="0 0 {{.W}} 4" preserveAspectRatio="none" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><rect class="meter-bg" width="{{.W}}" height="4" rx="2"/><rect class="meter-fill{{if .Class}} {{.Class}}{{end}}" width="{{.Fill}}" height="4" rx="2"/></svg>{{end}}</div>{{end}}
 </section>
 <div class="dash-main">
-{{template "ts" .Main}}
 <section class="heat"><h2>Shard activity</h2>
   <p class="heat-sum"><b class="mono">{{.Heat.Active}}</b> of {{.Heat.Total}} shards served <b class="mono">{{.Heat.Ops}}</b> keyed ops in the last second{{if .Heat.Waited}}; <b class="mono">{{.Heat.Waited}}</b> waited on a lock{{end}}.</p>
   <div class="heat-body">
@@ -29,6 +28,7 @@
       <tbody>{{range .Heat.Top}}{{if .Ops}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{end}}{{end}}{{if not .Heat.Ops}}<tr><td colspan="4" class="muted">No operations in the last second.</td></tr>{{end}}</tbody></table>
   </div>
 </section>
+{{template "ts" .Main}}
 </div>
 <div class="dash-charts">{{range .Charts}}
 {{template "ts" .}}{{end}}

@@ -298,9 +298,10 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 .minor-sub a:hover { text-decoration: underline; }
 .minor .meter { margin-top: 6px; max-width: 12rem; }
 
-/* Main row: the throughput chart, wide and tall, beside the shard heatmap. */
+/* Main row: the shard map, the page's centrepiece, wide on the left; the
+   throughput chart beside it. */
 .dash-main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--dash-gap); align-items: stretch; }
-.ts-throughput .ts-plot { flex: 1 1 200px; min-height: 200px; }
+.ts-throughput .ts-plot { flex: 1 1 160px; min-height: 160px; }
 .ts-throughput .ts-legend b { font-size: 1.25rem; }
 .dash-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--dash-gap); }
 
@@ -334,34 +335,38 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 .ts-row::before { content: ""; display: inline-block; width: 10px; height: 2px; margin-right: 6px; vertical-align: middle; background: var(--s); }
 .ts-row b { color: var(--text); font-weight: 600; }
 
-/* Shard heatmap: the multi-threading story, one cell per shard; the map and
-   the busiest-shards table sit side by side so the card stays short. */
-.heat { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px 16px; }
+/* Shard heatmap: the multi-threading story, one cell per shard in a wide
+   grid, with the legend and the busiest-shards table side by side below. */
+.heat { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px 18px 16px; background: radial-gradient(120% 90% at 0% 0%, rgba(124, 58, 237, 0.10), transparent 60%), var(--surface); border-color: var(--border-strong); }
 .heat h2 { margin: 0; }
-.heat-sum { margin: 0; color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.heat-sum { margin: 0; color: var(--muted); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 .heat-sum b { color: var(--text); font-weight: 600; }
-.heat-body { display: flex; flex-direction: column; gap: 14px; }
-.heat-figure { width: 100%; }
-.heat-map { display: block; width: 100%; max-width: 30rem; height: auto; }
-.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 0.72rem; }
-.heat-key .hk { display: inline-block; width: 12px; height: 12px; margin: 0; border-radius: 3px; }
-.heat-key .hk-wait { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); margin-left: 8px; }
-.heat-top { flex: 1 1 12rem; min-width: 0; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.heat-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 18rem); gap: 12px 24px; align-items: start; }
+.heat-figure { display: contents; }
+.heat-map { grid-column: 1 / -1; display: block; width: 100%; height: auto; }
+.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 0.74rem; }
+.heat-key .hk { display: inline-block; width: 18px; height: 12px; margin: 0; border-radius: 3px; }
+.heat-key .hk-wait { width: 12px; background: transparent; box-shadow: inset 0 0 0 2px #f8fafc; margin-left: 10px; }
+.heat-top { min-width: 0; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .heat-top caption { text-align: left; padding: 0 0 4px; color: var(--muted); font-size: 0.76rem; font-weight: 500; }
-.heat-top th { text-align: left; padding: 4px 8px; color: var(--muted); font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
-.heat-top td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.heat-top th { text-align: left; padding: 3px 8px; color: var(--muted); font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
+.heat-top td { padding: 3px 8px; border-bottom: 1px solid var(--border); }
 .heat-top th:not(:first-child), .heat-top td:not(:first-child) { text-align: right; }
 .heat-top td[colspan] { text-align: left; }
-/* Six steps from an idle slate to a bright cyan: lightness rises with load, so
-   the map reads in greyscale too. Waiting on a lock is a separate amber ring. */
-.hl0 { fill: #1b2431; background: #1b2431; }
-.hl1 { fill: #164e63; background: #164e63; }
-.hl2 { fill: #0e7490; background: #0e7490; }
-.hl3 { fill: #06a3c4; background: #06a3c4; }
-.hl4 { fill: #22d3ee; background: #22d3ee; }
-.hl5 { fill: #cffafe; background: #cffafe; }
-.shard { stroke: rgba(255, 255, 255, 0.04); stroke-width: 1; }
-.shard[data-wait] { stroke: var(--warn); stroke-width: 1.5; }
+/* A plasma-style ramp, idle slate to indigo, violet, magenta, orange and gold:
+   lightness rises with load, so it reads in greyscale and for colour-blind
+   readers. The two busiest steps glow. Waiting on a lock is a white ring. */
+.hl0 { fill: #1a2030; background: #1a2030; }
+.hl1 { fill: #3b2a7a; background: #3b2a7a; }
+.hl2 { fill: #7b2fa8; background: #7b2fa8; }
+.hl3 { fill: #c2378f; background: #c2378f; }
+.hl4 { fill: #f2704a; background: #f2704a; }
+.hl5 { fill: #fcd34d; background: #fcd34d; }
+.shard { stroke: rgba(255, 255, 255, 0.05); stroke-width: 1; transition: fill 400ms ease-out; }
+.shard.hl4 { filter: drop-shadow(0 0 3px rgba(242, 112, 74, 0.55)); }
+.shard.hl5 { filter: drop-shadow(0 0 5px rgba(252, 211, 77, 0.7)); }
+.shard[data-wait] { stroke: #f8fafc; stroke-width: 2; }
+@media (prefers-reduced-motion: reduce) { .shard { transition: none; } }
 
 /* Below the charts: the memory control and, in cluster mode, the cluster tile. */
 .dash-foot { display: grid; grid-template-columns: minmax(0, 40rem) minmax(0, 18rem); gap: var(--dash-gap); align-items: start; }
@@ -375,6 +380,7 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 }
 @media (max-width: 75rem) {
   .dash-main { grid-template-columns: minmax(0, 1fr); }
+  .heat-body { grid-template-columns: minmax(0, 1fr); }
   .dash-charts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 64rem) {
