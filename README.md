@@ -11,7 +11,15 @@
   <a href="https://github.com/rabbicse/distcache/releases/latest"><img src="https://img.shields.io/github/v/release/rabbicse/distcache?label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/github/go-mod/go-version/rabbicse/distcache?logo=go" alt="Go version">
   <img src="https://img.shields.io/badge/Redis-8.4%20compatible-DC382D?logo=redis&logoColor=white" alt="Redis 8.4 compatible">
+  <a href="#vector-search-for-ai"><img src="https://img.shields.io/badge/AI-vector%20search-8B5CF6" alt="AI: vector search"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/rabbicse/distcache" alt="License"></a>
+</p>
+
+<p align="center">
+  <b>AI-ready: built-in vector search.</b> Redis 8's vector sets (<code>VADD</code>, <code>VSIM</code>)
+  for RAG, semantic search, recommendations and agent memory.<br>
+  <b>12,441 searches/s</b> against 6,621 for Redis 8.4.8 on the same machine
+  (100,000 vectors × 384 dims, top 10, 50 clients). <a href="#vector-search-for-ai">How to use it</a>
 </p>
 
 <p align="center">
@@ -54,6 +62,33 @@
 
 When Redis is still the better choice, and how to try DistCache in its place:
 [docs/why-distcache.md](docs/why-distcache.md).
+
+## Vector search for AI
+
+Store an embedding per item, then ask for the nearest ones. The commands are
+Redis 8's vector sets, so any Redis client sends them as plain commands, and
+searches on different keys run on different cores at the same time.
+
+```
+VADD docs VALUES 3 0.12 0.80 0.31 doc:1 SETATTR '{"lang":"en","year":2026}'
+VADD docs VALUES 3 0.10 0.75 0.40 doc:2 SETATTR '{"lang":"de","year":2025}'
+VSIM docs VALUES 3 0.11 0.79 0.33 COUNT 5 WITHSCORES FILTER '.lang == "en"'
+1) "doc:1"
+2) "0.9995766878128052"
+```
+
+DistCache and Redis 8.4.8 give the same replies to these three lines.
+
+- **Use it for** retrieval for RAG, semantic search and caching, recommendations,
+  agent memory and finding near-duplicates.
+- **What is there:** HNSW indexes with cosine similarity, `Q8`, `BIN` or full
+  precision, `REDUCE` (random projection), JSON attributes with `FILTER`
+  expressions, and the other `V*` commands (`VREM`, `VEMB`, `VLINKS`, `VINFO`,
+  `VCARD`, `VDIM`, `VISMEMBER`, `VRANGE`, `VRANDMEMBER`, `VGETATTR`,
+  `VSETATTR`).
+- **Speed:** with 100,000 vectors of 384 dims, 50 clients ran 12,441 top-10
+  searches/s on DistCache, 6,621 on Redis 8.4.8 and 4,886 on Redis with 4 I/O
+  threads ([method and every run](docs/benchmarks.md#vector-search)).
 
 ## Get started in 60 seconds
 
