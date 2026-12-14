@@ -108,6 +108,14 @@ jobs:
           go-version: 1.27.x
       - name: Release archives build for every platform
         run: make dist
+      - name: Homebrew formulae and Scoop manifests generate and parse
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          scripts/gen-homebrew.sh "$version" dist/SHA256SUMS
+          scripts/gen-scoop.sh "$version" dist/SHA256SUMS
+          for f in dist/homebrew/*.rb; do ruby -c "$f"; done
+          for f in dist/scoop/*.json; do python3 -m json.tool "$f" >/dev/null; done
+          tar -tzf "dist/distcache-cli-$version-linux-amd64.tar.gz"
       - name: Container image builds and answers
         run: |
           make docker
