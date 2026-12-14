@@ -218,7 +218,12 @@ type Ctx struct {
 	// signalModifiedKey: WATCH, client-side caching, blocked clients and
 	// keyspace events are left alone (XACK, an XACKDEL that deleted nothing).
 	noSignal bool
-	keys     []string
+	// memAccounted marks a write whose handler left every key's Entry.Mem
+	// current (MSET stores whole new values through DB.Put), so runHandler
+	// skips recomputing it with DB.Updated, a second hash and map lookup per
+	// key made while the shard locks are held.
+	memAccounted bool
+	keys         []string
 	// keyFirst and keyStep describe keys when it was taken straight from the
 	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then
 	// returns the string already built instead of converting again. keyStep
@@ -542,4 +547,19 @@ func (c *Ctx) Lookup(key string) *storage.Entry {
 		}
 	}
 	return e
+}
+
+// countLookups adds to the keyspace hit and miss counters what a read-only
+// command that looked keys up through DB.Lookup found, as Lookup does one key
+// at a time: once per command, since every connection adds to them.
+func (c *Ctx) countLookups(hits, misses int64) {
+	if !c.Cmd.Has(FlagReadonly) || c.inScript {
+		return
+	}
+	if hits > 0 {
+		c.server.stats.keyspaceHits.Add(hits)
+	}
+	if misses > 0 {
+		c.server.stats.keyspaceMisses.Add(misses)
+	}
 }

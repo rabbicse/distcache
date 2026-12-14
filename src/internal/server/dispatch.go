@@ -261,7 +261,16 @@ func keysInto(cmd *Command, args [][]byte, buf []string) (keys []string, lockAll
 			if last < 0 {
 				last = len(args) + last
 			}
-			for i := cmd.First; i <= last && i < len(args); i += cmd.Step {
+			last = min(last, len(args)-1)
+			// One allocation for a command with more keys than buf holds
+			// (MGET, MSET, DEL of many keys), instead of append doubling it
+			// from the two the context provides.
+			if n := len(buf); cmd.Step > 0 && last >= cmd.First {
+				if want := (last-cmd.First)/cmd.Step + 1; want > cap(buf)-n {
+					buf = append(make([]string, 0, n+want), buf...)
+				}
+			}
+			for i := cmd.First; i <= last; i += cmd.Step {
 				buf = append(buf, string(args[i]))
 			}
 		}
@@ -363,7 +372,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.keyspace.HoldSnapshots()
 		}
 		var idx []int
-		var shardBuf [8]int
+		// Room for the shards of a ten-key MGET or MSET without a heap
+		// allocation; the slice stays on the stack.
+		var shardBuf [16]int
 		hasLocks, combined := false, false
 		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 && !cmd.Has(FlagNoCombine) {
 			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
@@ -673,8 +684,10 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if ctx.dirty > 0 {
-		for _, k := range ctx.keys {
-			ctx.DB.Updated(k)
+		if !ctx.memAccounted {
+			for _, k := range ctx.keys {
+				ctx.DB.Updated(k)
+			}
 		}
 		if s.keyObservers != nil {
 			s.observeKeys(ctx.DB, ctx.keys)

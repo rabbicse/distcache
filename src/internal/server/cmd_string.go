@@ -427,22 +427,33 @@ func cmdGetEx(c *Ctx) {
 	}
 }
 
+// cmdMGet is MGET key [key ...]. The key names come from c.Arg, which hands
+// back the strings the dispatcher built for locking instead of converting
+// each argument again, and the keyspace hit and miss counters, shared by
+// every connection, are added to once per command instead of once per key.
 func cmdMGet(c *Ctx) {
 	c.W.WriteArrayLen(len(c.Args) - 1)
-	for _, k := range c.Args[1:] {
-		e := c.Lookup(string(k))
+	var hits, misses int64
+	for i := 1; i < len(c.Args); i++ {
+		e := c.DB.Lookup(c.Arg(i))
 		if e == nil {
+			misses++
 			c.W.WriteNull()
 			continue
 		}
+		hits++
 		if b, ok := storage.StringBytes(e.Value); ok {
 			c.W.WriteBulk(b)
 		} else {
 			c.W.WriteNull()
 		}
 	}
+	c.countLookups(hits, misses)
 }
 
+// cmdMSet is MSET key value [key value ...]. Each value goes in through
+// DB.Put, which overwrites an existing key's entry in place and keeps its
+// memory accounting current, so runHandler need not look every key up again.
 func cmdMSet(c *Ctx) {
 	if len(c.Args)%2 != 1 {
 		c.WrongArgs()
@@ -450,12 +461,15 @@ func cmdMSet(c *Ctx) {
 	}
 	for i := 1; i < len(c.Args); i += 2 {
 		key := c.Arg(i)
-		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
+		c.DB.Put(key, c.stringValue(key, c.Args[i+1]))
 	}
+	c.memAccounted = true
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteOK()
 }
 
+// cmdMSetNX is MSETNX key value [key value ...]: like MSET, but only when no
+// key exists.
 func cmdMSetNX(c *Ctx) {
 	if len(c.Args)%2 != 1 {
 		c.WrongArgs()
@@ -469,8 +483,9 @@ func cmdMSetNX(c *Ctx) {
 	}
 	for i := 1; i < len(c.Args); i += 2 {
 		key := c.Arg(i)
-		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
+		c.DB.Put(key, c.stringValue(key, c.Args[i+1]))
 	}
+	c.memAccounted = true
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteInt(1)
 }
