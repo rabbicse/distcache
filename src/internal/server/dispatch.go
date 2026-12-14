@@ -622,6 +622,7 @@ func (s *Server) callBlocking(c *Client, cmd *Command, args [][]byte, w *resp.Wr
 		ctx.DB.Now = s.Now().UnixMilli()
 		ctx.blocked = false
 		ctx.dirty = 0
+		ctx.memExact = false
 		ctx.prop = nil
 		ctx.propSet = false
 		ctx.unit = &executionUnit{db: -1}
@@ -688,8 +689,10 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if ctx.dirty > 0 {
-		for _, k := range ctx.keys {
-			ctx.DB.Updated(k)
+		if !ctx.memExact {
+			for _, k := range ctx.keys {
+				ctx.DB.Updated(k)
+			}
 		}
 		if s.keyObservers != nil {
 			s.observeKeys(ctx.DB, ctx.keys)

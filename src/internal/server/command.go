@@ -227,6 +227,11 @@ type Ctx struct {
 	// signalModifiedKey: WATCH, client-side caching, blocked clients and
 	// keyspace events are left alone (XACK, an XACKDEL that deleted nothing).
 	noSignal bool
+	// memExact marks a write whose handler stored every key it changed with
+	// a storage call that accounts memory itself (Set, SetValue, Overwrite,
+	// Delete) and changed no value after that, so runHandler skips the
+	// recount with DB.Updated (a second map lookup per key).
+	memExact bool
 	keys     []string
 	// keyFirst and keyStep describe keys when it was taken straight from the
 	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then

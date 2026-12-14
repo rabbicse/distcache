@@ -286,6 +286,8 @@ func cmdSet(c *Ctx) {
 		c.DB.SetExpire(key, ne, exp.at)
 	}
 	c.Dirty(1)
+	// Overwrite and SetValue accounted the memory; SetExpire changes none.
+	c.memExact = true
 	// Propagate without NX, XX, GET and conditions, and with the
 	// compression decision when the write made one (compression.go). A
 	// plain SET is already in its propagated form.
@@ -321,6 +323,7 @@ func cmdSetNX(c *Ctx) {
 	}
 	c.DB.Add(key, c.stringValue(key, c.Args[2]))
 	c.Dirty(1)
+	c.memExact = true // Add accounted the memory
 	c.W.WriteInt(1)
 }
 
@@ -334,6 +337,8 @@ func setexGeneric(c *Ctx, unit string) {
 	e := c.DB.SetValue(key, stored, false)
 	c.DB.SetExpire(key, e, at)
 	c.Dirty(1)
+	c.memExact = true // SetValue accounted the memory
+
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
 		c.Rewrite([]byte("SET"), c.Args[1], c.Args[3], []byte("PXAT"), formatInt(at), tok)
 	} else {
