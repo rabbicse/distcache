@@ -11,6 +11,7 @@
 <script src="{{asset "htmx.min.js"}}" defer></script>
 <script src="{{asset "htmx-ext-sse.js"}}" defer></script>
 {{if eq .Active "console"}}<script src="{{asset "console.js"}}" defer></script>
+{{end}}{{if or (eq .Active "docs") (eq .Active "connect") (eq .Active "explore")}}<script src="{{asset "highlight.js"}}" defer></script>
 {{end}}{{if eq .Active "explore"}}<script src="{{asset "explore.js"}}" defer></script>
 {{end}}{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "server") (eq .Active "settings")}}<script src="{{asset "edit.js"}}" defer></script>
 {{end}}{{if eq .Active "server"}}<script src="{{asset "monitor.js"}}" defer></script>

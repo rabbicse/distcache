@@ -33,10 +33,32 @@ func TestDocs_PagesRender(t *testing.T) {
 		if !strings.Contains(gb, `id="nav-docs" data-current="true"`) {
 			t.Errorf("%s: Docs menu not current", g.Slug)
 		}
+		// Every outline entry lands on a heading of the page, and the index
+		// card lists it.
+		if len(g.Sections) == 0 {
+			t.Errorf("%s: no sections for the outline", g.Slug)
+		}
+		for _, s := range g.Sections {
+			if !strings.Contains(gb, `<h2 id="`+s.ID+`">`+s.Title+`</h2>`) || !strings.Contains(gb, `<a href="#`+s.ID+`">`+s.Title+`</a>`) {
+				t.Errorf("%s: section #%s missing from the page or its outline", g.Slug, s.ID)
+			}
+			if !strings.Contains(body, s.Title) {
+				t.Errorf("index card of %s lacks section %q", g.Slug, s.Title)
+			}
+		}
 	}
 	for _, p := range []string{"/docs/start", "/docs"} {
-		if !strings.Contains(connectBody(t, e.c, p, "localhost:7380", e.ck), `/static/connect.js?v=`) {
-			t.Errorf("%s does not load connect.js", p)
+		pb := connectBody(t, e.c, p, "localhost:7380", e.ck)
+		for _, js := range []string{"connect.js", "docs.js", "highlight.js"} {
+			if !strings.Contains(pb, `/static/`+js+`?v=`) {
+				t.Errorf("%s does not load %s", p, js)
+			}
+		}
+	}
+	for _, js := range []string{"docs.js", "highlight.js"} {
+		rec := connectGet(e.c, "/static/"+js, "localhost:7380", nil)
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
+			t.Errorf("%s: %d %s", js, rec.Code, rec.Header().Get("Content-Type"))
 		}
 	}
 	if rec := connectGet(e.c, "/docs/nope", "localhost:7380", e.ck); rec.Code != http.StatusNotFound {
@@ -53,10 +75,30 @@ func TestDocs_StartStepsAndSnippets(t *testing.T) {
 			t.Errorf("step %s missing", id)
 		}
 	}
-	for _, id := range []string{"run-docker", "run-binary", "cli-open", "first-strings", "first-hash", "first-list"} {
+	for _, id := range []string{"run-docker", "run-binary", "run-compose", "cli-open", "first-strings", "first-hash", "first-list"} {
 		if !strings.Contains(body, `data-copy="doc-`+id+`"`) || !strings.Contains(body, `<pre id="doc-`+id+`"`) {
 			t.Errorf("snippet %s has no Copy button", id)
 		}
+	}
+	// The ways to run it are tabs: a tab list (shown by docs.js) whose tabs
+	// control panels that also stand alone without JavaScript.
+	if !strings.Contains(body, `role="tablist" aria-label="Ways to run DistCache" hidden`) {
+		t.Error("Run DistCache has no tab list")
+	}
+	for _, p := range []string{"docker", "binary", "compose"} {
+		if !strings.Contains(body, `role="tab" id="run-tab-`+p+`" aria-controls="run-panel-`+p+`"`) || !strings.Contains(body, `<section class="docs-tabpanel" id="run-panel-`+p+`"`) {
+			t.Errorf("tab or panel %s missing", p)
+		}
+	}
+	// Code blocks name their language for the highlighter.
+	for _, want := range []string{`<pre id="doc-run-docker" tabindex="0" data-lang="shell">`, `<pre id="doc-first-hash" tabindex="0" data-lang="redis">`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	// The "You are here" card shows both addresses.
+	if !strings.Contains(body, `<dt>Console</dt><dd class="mono">http://cache.example.com:7380</dd>`) || !strings.Contains(body, `<dt>Client address (RESP)</dt><dd class="mono">cache.example.com:`+port+`</dd>`) {
+		t.Error("You are here card lacks the console or client address")
 	}
 	for _, l := range connLangs(connTarget{Host: "h", Port: 1}) {
 		if !strings.Contains(body, `href="/connect?lang=`+l.ID+`"`) {
@@ -160,6 +202,9 @@ func TestDocs_NavMenu(t *testing.T) {
 	}
 	if !strings.Contains(body, `<a href="/docs/start"><b>Getting started</b></a>`) {
 		t.Error("welcome strip lacks Getting started")
+	}
+	if !strings.Contains(body, `<a href="/connect"><b>Connect your app</b></a>`) {
+		t.Error("welcome strip lacks Connect your app")
 	}
 	// The current page is marked inside the menu.
 	start := connectBody(t, e.c, "/docs/start", "localhost:7380", e.ck)

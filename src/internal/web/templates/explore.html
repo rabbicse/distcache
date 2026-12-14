@@ -19,7 +19,7 @@
 {{define "explore-panel"}}<article class="explore-op" data-op="{{.Name}}">
   <h2 class="mono">{{.Name}}</h2>
   <p>{{.Summary}}</p>
-  <pre class="mono explore-syntax">{{.Syntax}}</pre>
+  <pre class="mono explore-syntax" data-lang="syntax">{{.Syntax}}</pre>
   {{if .Demo}}
   {{if gt (len .Tabs) 1}}<nav class="explore-tabs" aria-label="Examples">{{range .Tabs}}<a href="{{.Href}}" hx-get="{{.Href}}" hx-target="#explore-panel"{{if .Active}} aria-current="true"{{end}}>{{.Title}}</a>{{end}}</nav>{{end}}
   {{if .Setup}}<details class="explore-setup"><summary>Setup ({{len .Setup}})</summary>

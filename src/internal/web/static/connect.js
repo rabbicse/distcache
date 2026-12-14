@@ -83,14 +83,23 @@
 
   var status = document.getElementById("connect-status");
 
-  function feedback(button, text) {
-    button.textContent = text;
+  // feedback shows the result on the button (its label, and data-copied
+  // for the check mark when copying worked) and announces it.
+  function feedback(button, text, ok) {
+    var label = button.querySelector(".snippet-copy-label") || button;
+    label.textContent = text;
+    if (ok) {
+      button.setAttribute("data-copied", "");
+    } else {
+      button.removeAttribute("data-copied");
+    }
     if (status) {
       status.textContent = text;
     }
     window.clearTimeout(button._connectTimer);
     button._connectTimer = window.setTimeout(function () {
-      button.textContent = "Copy";
+      label.textContent = "Copy";
+      button.removeAttribute("data-copied");
     }, 1600);
   }
 
@@ -106,15 +115,15 @@
     var text = pre.textContent;
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(function () {
-        feedback(button, "Copied");
+        feedback(button, "Copied", true);
       }, function () {
         selectCode(pre);
-        feedback(button, "Press Ctrl+C");
+        feedback(button, "Press Ctrl+C", false);
       });
     } else {
       // No clipboard API (plain HTTP beyond localhost): select the code.
       selectCode(pre);
-      feedback(button, "Selected: press Ctrl+C");
+      feedback(button, "Selected: press Ctrl+C", false);
     }
   });
 })();

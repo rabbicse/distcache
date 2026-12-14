@@ -1,5 +1,7 @@
 {{/* Docs: the top-bar Docs menu, Getting started, the guide index and the
-guide page frame. Guide bodies are in docs_guides.html. */}}
+guide page frame. Guide bodies are in docs_guides.html. Every docs page is a
+reading column beside a sticky outline (.docs-layout); below 60rem the
+outline drops away and the related links follow the content. */}}
 
 {{define "nav-docs"}}<details class="nav-menu" id="nav-docs"{{if or (eq .Active "docs") (eq .Active "connect")}} data-current="true"{{end}}>
       <summary>Docs</summary>
@@ -12,73 +14,158 @@ guide page frame. Guide bodies are in docs_guides.html. */}}
     </details>
     <script src="{{asset "nav.js"}}" defer></script>{{end}}
 
-{{define "docpage"}}<div class="docs">
+{{define "docpage"}}<div class="docs docs-{{if eq .Page "start"}}start{{else if eq .Page "index"}}index{{else}}guide{{end}}">
   {{if eq .Page "start"}}{{template "docs-start" .}}{{else if eq .Page "index"}}{{template "docs-index" .}}{{else}}{{template "docs-guide" .}}{{end}}
 </div>
 <p class="sr-only" role="status" id="connect-status"></p>
-<script src="{{asset "connect.js"}}" defer></script>{{end}}
+<script src="{{asset "connect.js"}}" defer></script>
+<script src="{{asset "docs.js"}}" defer></script>{{end}}
+
+{{/* Icons: authored 16px line icons, one stroke weight; colour comes from
+currentColor. */}}
+{{define "icon-copy"}}<svg class="icon icon-copy" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg><svg class="icon icon-check" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5"/></svg>{{end}}
+{{define "icon-tip"}}<svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.25V11.5M8 4.75v.01"/></svg>{{end}}
+{{define "icon-lock"}}<svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2M8 10v1.75"/></svg>{{end}}
+{{define "icon-external"}}<svg class="icon icon-ext" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg>{{end}}
 
 {{define "docs-index"}}<p class="docs-lead">Short pages on the parts of DistCache you set up once. Each links to its full guide.</p>
-<ul class="docs-cards">
-  <li><a href="/docs/start"><b>Getting started</b><span>Run DistCache, log in, connect your app and run your first commands.</span></a></li>
-  <li><a href="/connect"><b>Connect your app</b><span>Install line and a short program for your language, filled in for this server.</span></a></li>
-  {{range .Guides}}<li><a href="/docs/{{.Slug}}"><b>{{.Title}}</b><span>{{.Summary}}</span></a></li>
-  {{end}}
-</ul>{{end}}
+<section class="docs-group" aria-labelledby="docs-start-here">
+  <h2 id="docs-start-here">Start here</h2>
+  <ul class="docs-cards docs-cards-lead">
+    <li><a href="/docs/start"><b class="docs-card-title">Getting started</b><span class="docs-card-text">Run DistCache, log in, connect your app and run your first commands.</span><span class="docs-card-meta">Six steps</span></a></li>
+    <li><a href="/connect"><b class="docs-card-title">Connect your app</b><span class="docs-card-text">Install line and a short program for your language, filled in for this server.</span><span class="docs-card-meta">Languages, frameworks and tools</span></a></li>
+  </ul>
+</section>
+<section class="docs-group" aria-labelledby="docs-guides">
+  <h2 id="docs-guides">Guides</h2>
+  <ul class="docs-cards">
+    {{range .Guides}}<li><a href="/docs/{{.Slug}}"><b class="docs-card-title">{{.Title}}</b><span class="docs-card-text">{{.Summary}}</span>{{with .Sections}}<span class="docs-card-meta"><span class="sr-only">Sections: </span>{{range $i, $s := .}}{{if $i}}<span class="docs-card-sep" aria-hidden="true"> · </span>{{end}}{{$s.Title}}{{end}}</span>{{end}}</a></li>
+    {{end}}
+  </ul>
+</section>{{end}}
 
-{{define "docs-guide"}}<nav class="docs-crumbs" aria-label="Breadcrumb"><a href="/docs">Guides</a></nav>
-<article class="docs-article">
-  {{if eq .Page "persistence"}}{{template "guide-persistence" .}}{{else if eq .Page "security"}}{{template "guide-security" .}}{{else if eq .Page "cluster"}}{{template "guide-cluster" .}}{{else if eq .Page "compression"}}{{template "guide-compression" .}}{{else if eq .Page "vectors"}}{{template "guide-vectors" .}}{{else if eq .Page "cli"}}{{template "guide-cli" .}}{{end}}
-  <p class="docs-more"><a href="{{.Guide.Source}}" target="_blank" rel="noopener noreferrer">Full guide on GitHub<span class="sr-only"> (opens in a new tab)</span></a></p>
-</article>
-<nav class="docs-others" aria-label="Other guides">
-  <h2>Other guides</h2>
-  <ul>{{$cur := .Page}}{{range .Guides}}{{if ne .Slug $cur}}<li><a href="/docs/{{.Slug}}">{{.Title}}</a></li>{{end}}{{end}}</ul>
-</nav>{{end}}
+{{define "docs-guide"}}<div class="docs-layout">
+  <div class="docs-main">
+    <nav class="docs-crumbs" aria-label="Breadcrumb"><a href="/docs">Guides</a></nav>
+    <article class="docs-article">
+      {{if eq .Page "persistence"}}{{template "guide-persistence" .}}{{else if eq .Page "security"}}{{template "guide-security" .}}{{else if eq .Page "cluster"}}{{template "guide-cluster" .}}{{else if eq .Page "compression"}}{{template "guide-compression" .}}{{else if eq .Page "vectors"}}{{template "guide-vectors" .}}{{else if eq .Page "cli"}}{{template "guide-cli" .}}{{end}}
+      <p class="docs-more"><a href="{{.Guide.Source}}" target="_blank" rel="noopener noreferrer">Full guide on GitHub{{template "icon-external"}}<span class="sr-only"> (opens in a new tab)</span></a></p>
+    </article>
+  </div>
+  <aside class="docs-aside">
+    {{with .Guide.Sections}}<nav class="docs-toc" aria-label="On this page">
+      <h2>On this page</h2>
+      <ol>{{range .}}<li><a href="#{{.ID}}">{{.Title}}</a></li>{{end}}</ol>
+    </nav>{{end}}
+    <nav class="docs-others" aria-label="Other guides">
+      <h2>Other guides</h2>
+      <ul>{{$cur := .Page}}{{range .Guides}}{{if ne .Slug $cur}}<li><a href="/docs/{{.Slug}}">{{.Title}}</a></li>{{end}}{{end}}</ul>
+    </nav>
+  </aside>
+</div>{{end}}
 
-{{define "docs-start"}}<p class="docs-lead">Six steps from nothing to an app talking to DistCache. Every code block has a Copy button, and the addresses are already this server's.</p>
+{{define "docs-start"}}<div class="docs-layout">
+<div class="docs-main">
+<p class="docs-lead">Six steps from nothing to an app talking to DistCache. Every code block has a Copy button, and the addresses are already this server's.</p>
 <ol class="docs-steps">
   <li id="run">
     <h2>Run DistCache</h2>
-    <p>Pick one. The password is read from <code>DISTCACHE_PASSWORD</code>, so it never goes on the command line or into your shell history as an argument.</p>
-    {{template "connect-block" (snip "run-docker" "Docker" (printf "read -rsp 'Choose a password: ' DISTCACHE_PASSWORD; export DISTCACHE_PASSWORD\ndocker run -d --name distcache -p 127.0.0.1:%d:7390 -p 127.0.0.1:7380:7380 \\\n  -v distcache-data:/data -e DISTCACHE_PASSWORD \\\n  ghcr.io/rabbicse/distcache:latest --dir /data --appendonly yes --web-bind 0.0.0.0" .Target.Port))}}
-    {{template "connect-block" (snip "run-binary" "Binary (Go 1.27 or a release archive)" "go install github.com/rabbicse/distcache/src/cmd/distcache-server@latest\nread -rsp 'Choose a password: ' DISTCACHE_PASSWORD; export DISTCACHE_PASSWORD\ndistcache-server --appendonly yes")}}
-    <p class="muted">The container's console is then at https://localhost:7380 with a generated certificate. Without a password the server answers only this machine. <code>--requirepass-file /path/to/file</code> reads it from a file (mode 0600) instead. More in <a href="/docs/security">Security</a>.</p>
+    <p class="docs-purpose">Start a server with a password. Pick one way to run it.</p>
+    <div class="docs-tabs" data-tabs>
+      <div class="docs-tablist" role="tablist" aria-label="Ways to run DistCache" hidden>
+        <button type="button" role="tab" id="run-tab-docker" aria-controls="run-panel-docker" aria-selected="true">Docker</button>
+        <button type="button" role="tab" id="run-tab-binary" aria-controls="run-panel-binary" aria-selected="false" tabindex="-1">Binary</button>
+        <button type="button" role="tab" id="run-tab-compose" aria-controls="run-panel-compose" aria-selected="false" tabindex="-1">Docker Compose</button>
+      </div>
+      <section class="docs-tabpanel" id="run-panel-docker" aria-labelledby="run-panel-docker-h">
+        <h3 class="docs-panel-title" id="run-panel-docker-h">Docker</h3>
+        {{template "connect-block" (snip "run-docker" "Choose a password, start the container" (printf "read -rsp 'Choose a password: ' DISTCACHE_PASSWORD; export DISTCACHE_PASSWORD\ndocker run -d --name distcache -p 127.0.0.1:%d:7390 -p 127.0.0.1:7380:7380 \\\n  -v distcache-data:/data -e DISTCACHE_PASSWORD \\\n  ghcr.io/rabbicse/distcache:latest --dir /data --appendonly yes --web-bind 0.0.0.0" .Target.Port) "shell")}}
+        <p class="docs-after">The container's console is then at <span class="mono">https://localhost:7380</span> with a generated certificate.</p>
+      </section>
+      <section class="docs-tabpanel" id="run-panel-binary" aria-labelledby="run-panel-binary-h">
+        <h3 class="docs-panel-title" id="run-panel-binary-h">Binary</h3>
+        {{template "connect-block" (snip "run-binary" "Install, choose a password, start" "go install github.com/rabbicse/distcache/src/cmd/distcache-server@latest\nread -rsp 'Choose a password: ' DISTCACHE_PASSWORD; export DISTCACHE_PASSWORD\ndistcache-server --appendonly yes" "shell")}}
+        <p class="docs-after">Needs Go 1.27. A release archive has the same binary.</p>
+      </section>
+      <section class="docs-tabpanel" id="run-panel-compose" aria-labelledby="run-panel-compose-h">
+        <h3 class="docs-panel-title" id="run-panel-compose-h">Docker Compose</h3>
+        {{template "connect-block" (snip "run-compose" "From a clone of the repository" "git clone https://github.com/rabbicse/distcache\ncd distcache/deploy/docker\nmkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password\ndocker compose up -d   # one node on 127.0.0.1:7390" "shell")}}
+        <p class="docs-after">The password is the file <span class="mono">secrets/distcache_password</span>, mounted as a Compose secret, so it is on no command line. Only the client port is published; the console's port line is commented out in <a href="https://github.com/rabbicse/distcache/blob/master/deploy/docker/docker-compose.yml" target="_blank" rel="noopener noreferrer">docker-compose.yml<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+      </section>
+    </div>
+    <div class="docs-note note-security">{{template "icon-lock"}}<p><strong>Keep the password off the command line.</strong> Docker and Binary read it from <code>DISTCACHE_PASSWORD</code>, so it never goes on the command line or into your shell history as an argument. <code>--requirepass-file /path/to/file</code> reads it from a file (mode 0600) instead. Without a password the server answers only this machine. More in <a href="/docs/security">Security</a>.</p></div>
   </li>
   <li id="console">
     <h2>Open the console and log in</h2>
-    <p>You are here: <span class="mono">{{.WebURL}}</span>. With a password, sign in as <span class="mono">default</span> with that password, or as an ACL user. Without one, browsers on the same machine get straight in.</p>
+    <p class="docs-purpose">This page is part of the console, so you are already in.</p>
+    <section class="docs-here" aria-labelledby="docs-here-h">
+      <h3 id="docs-here-h"><span class="docs-here-dot" aria-hidden="true"></span>You are here</h3>
+      <dl>
+        <div><dt>Console</dt><dd class="mono">{{.WebURL}}</dd></div>
+        <div><dt>Client address (RESP)</dt><dd class="mono">{{.Target.Addr}}</dd></div>
+        {{if .Target.User}}<div><dt>User</dt><dd class="mono">{{.Target.User}}</dd></div>{{end}}
+        <div><dt>Password</dt><dd>{{if .Target.Auth}}required{{else}}none{{end}}</dd></div>
+      </dl>
+    </section>
+    <p>With a password, sign in as <code>default</code> with that password, or as an ACL user. Without one, browsers on the same machine get straight in.</p>
   </li>
   <li id="app">
     <h2>Connect from your app</h2>
-    <p>Choose your language for the install line and a short program, filled in for <span class="mono">{{.Target.Addr}}</span>:</p>
+    <p class="docs-purpose">Choose your language for the install line and a short program, filled in for <code>{{.Target.Addr}}</code>.</p>
     <ul class="docs-langs">{{range .Langs}}<li><a href="/connect?lang={{.ID}}">{{.Name}}</a></li>{{end}}</ul>
   </li>
   <li id="commands">
     <h2>First commands</h2>
-    <p>Type them in the <a href="/console">Console</a>, or in <span class="mono">distcache-cli</span> (redis-cli works too):</p>
-    {{template "connect-block" (snip "cli-open" "Connect with the CLI" (printf "%sdistcache-cli -h %s -p %d" (or (and .Target.Auth "export REDISCLI_AUTH=\"$DISTCACHE_PASSWORD\"\n") "") .Target.Host .Target.Port))}}
-    {{template "connect-block" (snip "first-strings" "Strings and expiry" "SET greeting \"hello\"\nGET greeting\nEXPIRE greeting 60\nTTL greeting")}}
-    {{template "connect-block" (snip "first-hash" "A hash" "HSET user:1 name ann age 30\nHGET user:1 name\nHGETALL user:1")}}
-    {{template "connect-block" (snip "first-list" "A list" "RPUSH tasks write test ship\nLPOP tasks\nLRANGE tasks 0 -1")}}
+    <p class="docs-purpose">Type them in the <a href="/console">Console</a>, or in <code>distcache-cli</code> (redis-cli works too).</p>
+    {{template "connect-block" (snip "cli-open" "Connect with the CLI" (printf "%sdistcache-cli -h %s -p %d" (or (and .Target.Auth "export REDISCLI_AUTH=\"$DISTCACHE_PASSWORD\"\n") "") .Target.Host .Target.Port) "shell")}}
+    <div class="docs-snippet-row">
+      {{template "connect-block" (snip "first-strings" "Strings and expiry" "SET greeting \"hello\"\nGET greeting\nEXPIRE greeting 60\nTTL greeting" "redis")}}
+      {{template "connect-block" (snip "first-hash" "A hash" "HSET user:1 name ann age 30\nHGET user:1 name\nHGETALL user:1" "redis")}}
+      {{template "connect-block" (snip "first-list" "A list" "RPUSH tasks write test ship\nLPOP tasks\nLRANGE tasks 0 -1" "redis")}}
+    </div>
   </li>
   <li id="tour">
     <h2>Explore the console</h2>
+    <p class="docs-purpose">Four pages to open next.</p>
     <ul class="docs-tour">
-      <li><a href="/keys"><b>Keys</b></a> browse what you just made, open <span class="mono">user:1</span>, edit a value.</li>
-      <li><a href="/console"><b>Console</b></a> any command, with completion and history.</li>
-      <li><a href="/playground"><b>Playground</b></a> guided tutorials, from first steps to vector search.</li>
-      <li><a href="/"><b>Dashboard</b></a> live operations, memory and clients.</li>
+      <li><a href="/keys">Keys</a><span>Browse what you just made, open <code>user:1</code>, edit a value.</span></li>
+      <li><a href="/console">Console</a><span>Any command, with completion and history.</span></li>
+      <li><a href="/playground">Playground</a><span>Guided tutorials, from first steps to vector search.</span></li>
+      <li><a href="/">Dashboard</a><span>Live operations, memory and clients.</span></li>
     </ul>
   </li>
   <li id="production">
     <h2>Go to production</h2>
+    <p class="docs-purpose">Five things to set up before you rely on it.</p>
     <ul class="docs-tour">
-      <li><a href="/docs/security#password"><b>Password</b></a> from a file or secret, and an ACL user per application.</li>
-      <li><a href="/docs/security#tls"><b>TLS</b></a> the console serves HTTPS; put client traffic on a private network or a TLS proxy.</li>
-      <li><a href="/docs/persistence#aof"><b>Persistence</b></a> turn on the append-only file and back up the data directory.</li>
-      <li><a href="/docs/persistence#memory"><b>maxmemory</b></a> cap the data set and pick an eviction policy.</li>
-      <li><a href="/docs/cluster"><b>Cluster mode</b></a> spread keys over several nodes with failover.</li>
+      <li><a href="/docs/security#password">Password</a><span>From a file or secret, and an ACL user per application.</span></li>
+      <li><a href="/docs/security#tls">TLS</a><span>The console serves HTTPS; put client traffic on a private network or a TLS proxy.</span></li>
+      <li><a href="/docs/persistence#aof">Persistence</a><span>Turn on the append-only file and back up the data directory.</span></li>
+      <li><a href="/docs/persistence#memory">maxmemory</a><span>Cap the data set and pick an eviction policy.</span></li>
+      <li><a href="/docs/cluster">Cluster mode</a><span>Spread keys over several nodes with failover.</span></li>
     </ul>
   </li>
-</ol>{{end}}
+</ol>
+</div>
+<aside class="docs-aside">
+  <nav class="docs-toc docs-toc-steps" aria-label="On this page">
+    <h2>On this page</h2>
+    <ol>
+      <li><a href="#run">Run DistCache</a></li>
+      <li><a href="#console">Open the console and log in</a></li>
+      <li><a href="#app">Connect from your app</a></li>
+      <li><a href="#commands">First commands</a></li>
+      <li><a href="#tour">Explore the console</a></li>
+      <li><a href="#production">Go to production</a></li>
+    </ol>
+  </nav>
+  <nav class="docs-others" aria-label="Related">
+    <h2>Related</h2>
+    <ul>
+      <li><a href="/connect">Connect your app</a></li>
+      <li><a href="/docs">All guides</a></li>
+      <li><a href="{{.StartSource}}" target="_blank" rel="noopener noreferrer">Full guide on GitHub{{template "icon-external"}}<span class="sr-only"> (opens in a new tab)</span></a></li>
+    </ul>
+  </nav>
+</aside>
+</div>{{end}}
