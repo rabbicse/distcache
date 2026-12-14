@@ -95,6 +95,17 @@ func newEventLoops(s *Server) (eventLoops, error) {
 // name is INFO's multiplexing_api.
 func (ls *netLoops) name() string { return "epoll" }
 
+// clients is INFO's loop_clients: the clients registered on every loop.
+func (ls *netLoops) clients() int {
+	n := 0
+	for _, l := range ls.loops {
+		l.mu.Lock()
+		n += len(l.conns)
+		l.mu.Unlock()
+	}
+	return n
+}
+
 // accept takes a plain TCP connection: it moves the socket to a raw
 // descriptor outside Go's poller, creates the client and registers it with
 // the next loop. Other connection types are left to the goroutine path. A
@@ -312,9 +323,9 @@ func (l *netLoop) serve(h *loopConn) {
 		args, res := c.reader.TryReadCommand()
 		switch res {
 		case resp.TryOK:
-			cmd, leave := s.loopHandOff(c, args)
-			if leave {
-				l.handOff(h, args)
+			cmd, why := s.loopHandOff(c, args)
+			if why != loopStay {
+				l.handOff(h, args, why)
 				return
 			}
 			if !s.serveLooked(c, cmd, args) {
@@ -325,7 +336,7 @@ func (l *netLoop) serve(h *loopConn) {
 				// The request left the client needing pushes or a debugger,
 				// or with output its socket cannot take yet: each wants a
 				// goroutine.
-				l.handOff(h, nil)
+				l.handOff(h, nil, loopLeaveWait)
 				return
 			}
 		case resp.TryMore:
@@ -349,7 +360,7 @@ func (l *netLoop) serve(h *loopConn) {
 			l.teardown(h)
 			return
 		default: // resp.TrySlow: let ReadCommand parse it
-			l.handOff(h, nil)
+			l.handOff(h, nil, loopLeaveWait)
 			return
 		}
 	}
@@ -367,7 +378,7 @@ func (l *netLoop) flush(h *loopConn) {
 		return
 	}
 	if h.backlogged() {
-		l.handOff(h, nil)
+		l.handOff(h, nil, loopLeaveWait)
 	}
 }
 
@@ -377,9 +388,10 @@ func (l *netLoop) flush(h *loopConn) {
 // then runs first (when not nil) and the client's input from where the loop
 // left it (serveClientFrom). The client's write mutex is held from before
 // the hand-over until the backlog is out, so no other output (a push)
-// overtakes it.
-func (l *netLoop) handOff(h *loopConn, first [][]byte) {
+// overtakes it. why is counted in INFO stats.
+func (l *netLoop) handOff(h *loopConn, first [][]byte, why loopReason) {
 	s, c := l.s, h.c
+	s.countHandOff(why)
 	l.unregister(h)
 	c.writeMu.Lock()
 	backlog, err := h.detach()

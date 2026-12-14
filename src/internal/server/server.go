@@ -65,6 +65,10 @@ type stats struct {
 	// replyCoalesced counts reply writes deferred by reply-coalesce
 	// because more input had arrived (INFO reply_coalesced).
 	replyCoalesced atomic.Int64
+	// loopHandoffsPredicted and loopHandoffsOther count clients moved from
+	// an event loop to a goroutine, by loopReason (INFO loop_handoffs_*).
+	loopHandoffsPredicted atomic.Int64
+	loopHandoffsOther     atomic.Int64
 }
 
 // Server is a DistCache instance.

@@ -664,6 +664,8 @@ func (s *Server) resetStats() {
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
 	st.replyCoalesced.Store(0)
+	st.loopHandoffsPredicted.Store(0)
+	st.loopHandoffsOther.Store(0)
 	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
 	s.obufDisconnections.Store(0)
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
@@ -1253,6 +1255,9 @@ func cmdInfo(c *Ctx) {
 			"acl_access_denied_channel", s.acl.deniedChannel.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 			"reply_coalesced", s.stats.replyCoalesced.Load(),
+			"loop_clients", s.loopClients(),
+			"loop_handoffs_predicted", s.stats.loopHandoffsPredicted.Load(),
+			"loop_handoffs_other", s.stats.loopHandoffsOther.Load(),
 		)
 	}
 	if want("replication", true) {

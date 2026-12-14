@@ -155,9 +155,13 @@ type Command struct {
 	// statIdx numbers the command for its striped call counters, from 1
 	// (stripedStats.initCommands); 0 means it counts in Calls and Nanos.
 	statIdx int32
-	// loopHandOff marks a command that always moves its client from an
-	// event loop to a goroutine first (net-mode epoll; markLoopHandOff).
-	loopHandOff bool
+	// loopLeave says whether, and why, the command always moves its client
+	// from an event loop to a goroutine first (net-mode epoll;
+	// markLoopHandOff).
+	loopLeave loopReason
+	// loopAOF marks the commands whose reply waits for the AOF when they
+	// write (writes and EXEC): under appendfsync always they leave the loop.
+	loopAOF bool
 	// acl is the command's ACL view (categories, key and channel specs,
 	// subcommands), under its original name; set by buildACL.
 	acl *acl.Command

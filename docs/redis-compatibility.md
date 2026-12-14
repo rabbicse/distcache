@@ -173,8 +173,13 @@ Subcommands that reply with an error:
   request that can wait (blocking commands, `WAIT`, Pub/Sub, `MONITOR`,
   scripts, `DEBUG`, pauses, replication) or input the loop does not parse
   (inline commands, requests over 16 KiB), and when its socket is full, a
-  client moves to a goroutine of its own for good. `INFO server` reports
-  `multiplexing_api:epoll`.
+  client moves to a goroutine of its own for good. So does a client about
+  to run a command whose cost grows with the data (`KEYS`, `FLUSHALL`,
+  `SORT`, the set and sorted-set union, intersection and difference
+  commands), so it cannot hold up the other clients on its loop, and,
+  under `appendfsync always`, a client about to write. `INFO server`
+  reports `multiplexing_api:epoll`; `INFO stats` adds `loop_clients`,
+  `loop_handoffs_predicted` and `loop_handoffs_other`.
 - Value compression (off by default; [guide](guides/08-compression.md)) adds
   options and subcommands Redis does not have: `SET ... COMPRESS|NOCOMPRESS`,
   `CLIENT COMPRESSION ON|OFF|DEFAULT`, `OBJECT COMPRESSION`, the
