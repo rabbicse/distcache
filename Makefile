@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -105,6 +105,12 @@ dist:
 # Regenerate docs/commands.md from the command table.
 docs-commands:
 	go run ./src/cmd/gencommands > docs/commands.md
+
+# Generate the GitHub wiki pages from docs/ into WIKI_OUT (see scripts/wiki.sh).
+# To publish, point WIKI_OUT at a clone of the wiki repository and push it.
+WIKI_OUT ?= bin/wiki
+wiki:
+	./scripts/wiki.sh $(WIKI_OUT)
 
 # Web console screenshots and the README demo GIF (need Chrome; the GIF needs ffmpeg).
 screenshots:
