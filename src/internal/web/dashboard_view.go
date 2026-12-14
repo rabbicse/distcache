@@ -93,6 +93,7 @@ type kpi struct {
 	Gauge *meterView // semicircle gauge beside the value
 	Meter *meterView // thin bar under the value
 	Split *splitView // reads vs writes bar under the value
+	Idle  bool       // nothing to report yet; drawn muted so real activity stands out
 }
 
 // splitView is a two-part bar: reads and writes as shares of the last
@@ -626,6 +627,7 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		// has done so the tile still carries information.
 		ops.Sub = "idle · " + fmtCount(float64(cur.Commands)) + " commands since start"
 		ops.Split = nil
+		ops.Idle = true
 	}
 	ops.Peak = peak(peakOf(hist, opsRate), fmtCount)
 	lat.Value = statOf(lastRate(hist, latencyMicros), fmtMicros)
@@ -640,27 +642,39 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	lat.Peak = peak(peakOf(hist, latencyMicros), fmtMicros)
 	mem.Value = stat(humanBytes(cur.UsedMemory))
 	mem.Sub = "no maxmemory limit"
+	mem.Idle = cur.UsedMemory == 0
 	if cur.MaxMemory > 0 {
 		frac := float64(cur.UsedMemory) / float64(cur.MaxMemory)
 		mem.Gauge = newMeter("Memory used, percent of maxmemory", frac)
 		mem.Sub = "of " + humanBytes(cur.MaxMemory)
 	}
 	hit.Value = stat(hitRate(cur.Hits, cur.Misses))
+	hit.Idle = cur.Hits+cur.Misses == 0
 	if cur.Hits+cur.Misses > 0 {
 		hit.Gauge = newMeter("Keyspace hit rate, percent", float64(cur.Hits)/float64(cur.Hits+cur.Misses))
 		hit.Gauge.Class = "" // a high hit rate is good, not a warning
 		hit.Sub = fmt.Sprintf("of %s lookups", fmtCount(float64(cur.Hits+cur.Misses)))
 	} else {
-		hit.Sub = "no reads yet"
+		hit.Sub = "appears after the first lookup"
 	}
 	cli.Value = stat(strconv.FormatInt(cur.Clients, 10))
 	cli.Sub = fmt.Sprintf("%d blocked", cur.Blocked)
+	cli.Idle = cur.Clients == 0
 	var k int64
 	for _, sh := range cur.Shards {
 		k += sh.Keys
 	}
 	keys.Value = stat(fmtCount(float64(k)))
 	keys.Sub = strconv.FormatInt(k, 10)
+	keys.Idle = k == 0
+	if k == 0 {
+		keys.Sub = "empty"
+	} else {
+		if cur.UsedMemory > 0 && cur.MaxMemory == 0 {
+			mem.Sub = "about " + humanBytes(cur.UsedMemory/k) + " per key"
+		}
+		keys.Sub = fmtCount(float64(cur.Expired)) + " expired · " + fmtCount(float64(cur.Evicted)) + " evicted"
+	}
 	cores := max(1, cur.Cores)
 	if cpuReported(cur) {
 		one := lastRate(hist, func(a, b point) float64 {
@@ -817,6 +831,7 @@ func buildStatus(cur server.StatsSnapshot, now time.Time) []badge {
 		save.Tone = "bad"
 	}
 	out = append(out, save)
+	out = append(out, badge{Text: "up " + fmtAge(int64(cur.Uptime.Seconds())), Title: "Time since the server started"})
 	out = append(out, badge{Text: fmtCount(float64(cur.ChangesSinceSave)) + " changes since save",
 		Title: strconv.FormatInt(cur.ChangesSinceSave, 10) + " writes not yet in a snapshot"})
 	return out

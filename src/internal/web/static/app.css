@@ -988,3 +988,7 @@ button.snippet-copy[data-copied] { color: var(--ok); }
   .snippet pre { padding: 12px 14px; font-size: 0.8rem; }
 }
 
+
+/* A figure with nothing to report yet (empty server, no lookups): muted, so
+   a real value stands out the moment one appears. */
+.is-idle { opacity: 0.5; }

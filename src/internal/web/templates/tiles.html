@@ -8,13 +8,13 @@
 </div>
 <section class="hero" aria-label="Key figures">{{range .Hero}}
   <div class="hero-card{{if .Gauge}} has-gauge{{end}}">
-    <div class="hero-text"><h2>{{.Label}}</h2><p class="hero-value mono">{{template "stat" .Value}}</p>{{with .Split}}<p class="hero-sub split-key"><span class="key-read"></span>{{.Reads}} reads <span class="key-write"></span>{{.Writes}} writes</p>{{else}}{{if .Sub}}<p class="hero-sub">{{.Sub}}</p>{{end}}{{end}}{{if .Peak}}<p class="hero-peak">{{.Peak}}</p>{{end}}{{with .Split}}
+    <div class="hero-text"><h2>{{.Label}}</h2><p class="hero-value mono{{if .Idle}} is-idle{{end}}">{{template "stat" .Value}}</p>{{with .Split}}<p class="hero-sub split-key"><span class="key-read"></span>{{.Reads}} reads <span class="key-write"></span>{{.Writes}} writes</p>{{else}}{{if .Sub}}<p class="hero-sub">{{.Sub}}</p>{{end}}{{end}}{{if .Peak}}<p class="hero-peak">{{.Peak}}</p>{{end}}{{with .Split}}
       <svg class="split" viewBox="0 0 {{.W}} 6" preserveAspectRatio="none" role="img" aria-label="{{.Label}}"><rect class="split-bg" width="{{.W}}" height="6" rx="3"/>{{if .ReadW}}<rect class="split-read" width="{{.ReadW}}" height="6" rx="3"/>{{end}}{{if .WriteW}}<rect class="split-write" x="{{.WriteX}}" width="{{.WriteW}}" height="6" rx="3"/>{{end}}</svg>{{end}}</div>{{with .Gauge}}
     <svg class="gauge" viewBox="0 0 100 58" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><path class="gauge-track" d="M10 50 A40 40 0 0 1 90 50" pathLength="100"/>{{if .Pct}}<path class="gauge-fill{{if .Class}} {{.Class}}{{end}}" d="M10 50 A40 40 0 0 1 90 50" pathLength="100" stroke-dasharray="{{.Pct}} 100"/>{{end}}<text class="gauge-pct" x="50" y="48" text-anchor="middle">{{.Pct}}%</text></svg>{{end}}
   </div>{{end}}
 </section>
 <section class="minor" aria-label="Clients, keys, CPU and network">{{range .Minor}}
-  <div class="minor-item"><h2>{{.Label}}</h2><p class="minor-value mono">{{template "stat" .Value}}</p>{{if .Sub}}<p class="minor-sub">{{.Sub}}{{if .Href}} · <a href="{{.Href}}">{{.Link}}</a>{{end}}</p>{{else if .Href}}<p class="minor-sub"><a href="{{.Href}}">{{.Link}}</a></p>{{end}}{{with .Meter}}
+  <div class="minor-item"><h2>{{.Label}}</h2><p class="minor-value mono{{if .Idle}} is-idle{{end}}">{{template "stat" .Value}}</p>{{if .Sub}}<p class="minor-sub">{{.Sub}}{{if .Href}} · <a href="{{.Href}}">{{.Link}}</a>{{end}}</p>{{else if .Href}}<p class="minor-sub"><a href="{{.Href}}">{{.Link}}</a></p>{{end}}{{with .Meter}}
     <svg class="meter" viewBox="0 0 {{.W}} 4" preserveAspectRatio="none" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><rect class="meter-bg" width="{{.W}}" height="4" rx="2"/><rect class="meter-fill{{if .Class}} {{.Class}}{{end}}" width="{{.Fill}}" height="4" rx="2"/></svg>{{end}}</div>{{end}}
 </section>
 <div class="dash-main">

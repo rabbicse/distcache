@@ -220,7 +220,7 @@ func TestDashView_TilesNoReadsUnlimitedMemory(t *testing.T) {
 		t.Fatalf("no reads: got %q with gauge %v, want the dash and no gauge", hit.Value, hit.Gauge)
 	}
 	mem := kpiByLabel(t, v, "memory")
-	if mem.Gauge != nil || mem.Sub != "no maxmemory limit" {
+	if mem.Gauge != nil || mem.Sub != "about 170 B per key" {
 		t.Fatalf("unlimited: got %+v", mem)
 	}
 	if k := kpiByLabel(t, v, "keys"); k.Value != "12" {

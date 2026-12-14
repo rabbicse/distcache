@@ -36,7 +36,8 @@ type StatsSnapshot struct {
 	Expired    int64
 	NetIn      int64
 	NetOut     int64
-	Role       string // "master" | "replica"
+	Role       string        // "master" | "replica"
+	Uptime     time.Duration // since the server started
 	Shards     []ShardStat
 
 	// Writes counts write commands processed (INFO total_writes_processed);
@@ -102,6 +103,7 @@ func (s *Server) Stats() StatsSnapshot {
 		NetIn:            s.stats.netInput.Load(),
 		NetOut:           s.stats.netOutput.Load(),
 		Role:             role,
+		Uptime:           time.Since(s.startTime),
 		Shards:           shards,
 		Writes:           s.stats.totalWritesProc.Load(),
 		CmdCalls:         calls,
