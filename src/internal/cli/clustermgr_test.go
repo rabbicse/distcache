@@ -334,9 +334,8 @@ func TestParseNodeAddress(t *testing.T) {
 
 func TestComputeReshardTable(t *testing.T) {
 	a := withSlots(testNode("a", "h", 1), 0, 5460)
-	b := withSlots(testNode("b", "h", 2), 5461, 10922)
-	c := withSlots(testNode("c", "h", 3), 10923, 16383) // 5461 slots too
-	c.setSlot(5000, false)
+	b := withSlots(testNode("b", "h", 2), 5461, 10921)
+	c := withSlots(testNode("c", "h", 3), 10922, 16381)
 	// a and b have 5461 slots, c 5460: a (first of the largest) rounds up.
 	table := computeReshardTable([]*cmNode{c, a, b}, 100)
 	if len(table) != 100 {
@@ -347,9 +346,9 @@ func TestComputeReshardTable(t *testing.T) {
 		per[it.source] = append(per[it.source], it.slot)
 	}
 	if len(per[a]) != 34 || len(per[b]) != 33 || len(per[c]) != 33 {
-		t.Errorf("a %d, b %d, c %d", len(per[a]), len(per[b]), len(per[c]))
+		t.Fatalf("a %d, b %d, c %d", len(per[a]), len(per[b]), len(per[c]))
 	}
-	if per[a][0] != 0 || per[a][33] != 33 || per[b][0] != 5461 || per[c][0] != 10923 {
+	if per[a][0] != 0 || per[a][33] != 33 || per[b][0] != 5461 || per[c][0] != 10922 {
 		t.Errorf("lowest slots first: %v %v %v", per[a][:2], per[b][:2], per[c][:2])
 	}
 	// One source gives exactly the number asked for.
