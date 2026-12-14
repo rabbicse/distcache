@@ -168,7 +168,8 @@ file < environment < flags.
 | `max-body` | `1mb` | Largest request body. |
 | `max-value` | `512kb` | Largest stored value or published message. |
 | `max-key` | `512` | Longest key or channel name in bytes, before the prefix. |
-| `max-mget` | `100` | Most keys in one `/v1/mget`. |
+| `max-mget` | `100` | Most keys in one `/v1/mget`, and in one `mget` op of a batch. |
+| `max-batch` | `100` | Most operations in one `/v1/batch`. |
 | `max-ttl` | `0` (no cap) | Largest `?ttl=` in seconds. |
 | `request-timeout` | `5s` | Timeout of each upstream call. |
 | `sse-keepalive` | `15s` | Interval of keep-alive comments on event streams. |
@@ -250,6 +251,7 @@ relative to the token's prefix: with `key_prefix` `app:alice:`,
 | `POST /v1/kv/{key}/incr?by=N` | write | `200 {"value": n}`; `409 not_integer` when the value is not an integer. `by` defaults to 1 and may be negative. |
 | `POST /v1/mget` `{"keys": [...]}` | read | `200 {"values": [{"key","value","encoding"} \| null, ...]}`, in order. |
 | `POST /v1/publish/{channel}` | publish | `200 {"receivers": n}`. Body: the raw message, or JSON `{"message": "...", "encoding": ...}`. On a cluster, `n` counts the receiving node's subscribers. |
+| `POST /v1/batch` `{"ops": [...]}` | per op | `200 {"results": [...]}`, one result per op, in order. See [Batches](#batches). |
 | `GET /v1/subscribe/{channel}` | subscribe | `text/event-stream`, see below. |
 | `POST /v1/tickets` `{"channel": "..."}` | subscribe | `200 {"ticket": "...", "expires_in": 30}` for `GET /v1/subscribe/{channel}?ticket=...`. |
 | `GET /healthz` | none | `200 {"status": "ok", "protocol": "HTTP/2.0"}` when DistCache answers PING, else `503`. |
@@ -257,6 +259,86 @@ relative to the token's prefix: with `key_prefix` `app:alice:`,
 Unknown query parameters are refused (`400`), so a misspelt `?TTL=` cannot
 store a key forever. Paths with `.` or `..` segments, even percent-encoded,
 are cleaned by the router and answered with a redirect, never served.
+
+### Batches
+
+`POST /v1/batch` runs many operations in one request, so an app that needs
+ten keys at start-up pays one round trip instead of ten. The body lists the
+operations; each is one of the requests above, written as JSON:
+
+```json
+{"ops": [
+  {"op": "get",     "key": "profile"},
+  {"op": "put",     "key": "seen", "value": "1", "ttl": 3600, "nx": true},
+  {"op": "put",     "key": "avatar", "value": "/9j/4AAQ", "encoding": "base64"},
+  {"op": "delete",  "key": "draft"},
+  {"op": "incr",    "key": "visits", "by": 1},
+  {"op": "mget",    "keys": ["a", "b"]},
+  {"op": "publish", "channel": "room", "message": "hi"}
+]}
+```
+
+| Op | Fields | Stands for |
+|---|---|---|
+| `get` | `key` | `GET /v1/kv/{key}` |
+| `put` | `key`, `value`, `encoding`, `ttl`, `nx`, `xx` | `PUT /v1/kv/{key}?ttl=&nx&xx` with a JSON body; `value` is required |
+| `delete` | `key` | `DELETE /v1/kv/{key}` |
+| `incr` | `key`, `by` (default 1) | `POST /v1/kv/{key}/incr?by=` |
+| `mget` | `keys` | `POST /v1/mget` |
+| `publish` | `channel`, `message`, `encoding` | `POST /v1/publish/{channel}` with a JSON body; `message` is required |
+
+The answer is `200` with one result per op, in the order of the ops. A
+result is the body that op's own route would answer, with `status`, the
+HTTP status that route would have used, in front:
+
+```json
+{"results": [
+  {"status": 200, "key": "profile", "value": "{\"name\":\"Alice\"}", "encoding": "utf8"},
+  {"status": 412, "error": {"code": "precondition_failed", "message": "the key exists (nx)"}},
+  {"status": 200, "stored": true},
+  {"status": 200, "deleted": 1},
+  {"status": 200, "value": 42},
+  {"status": 200, "values": [{"key": "a", "value": "1", "encoding": "utf8"}, null]},
+  {"status": 200, "receivers": 3}
+]}
+```
+
+```sh
+curl -k -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"ops":[{"op":"put","key":"a","value":"1"},{"op":"incr","key":"n"},{"op":"mget","keys":["a","n"]}]}' \
+  https://localhost:8443/v1/batch
+```
+
+Rules:
+
+- **Nothing a run of single requests could not do.** Each op goes through
+  the same code as its route: the token must grant its operation (`403
+  forbidden` in its result otherwise), its key or channel gets the token's
+  prefix and the same checks, and `max-value`, `max-key`, `max-mget` and
+  `max-ttl` apply to it as to its route. A field that does not apply to an
+  op (`ttl` on a `get`) is refused like an unknown query parameter.
+- **Rate limit per op.** Each op takes one token from the token's bucket,
+  as its own request would; the request's admission takes the first op's.
+  Ops past an empty bucket are not run and get `429 rate_limited` in their
+  result, and the response carries `Retry-After`. A batch of 50 ops
+  therefore needs a `burst` of at least 50 to run whole.
+- **One op failing does not fail the batch.** Refusals, `404`, `409`,
+  `412` and upstream errors appear in that op's result; the others run.
+- **Malformed batches are refused whole with `400`**, and nothing runs:
+  invalid JSON, a field of the wrong type, an unknown field or op name,
+  no ops, or more than `max-batch` ops. The body is limited by `max-body`.
+- **Pipelined, in order, not atomic.** The ops are sent to DistCache as one
+  pipeline on one connection, in request order, so later ops see the
+  effects of earlier ones. On a cluster the ops are grouped by node (an
+  `mget` is split by slot), each node gets one pipeline, the nodes are
+  asked in parallel, and the results are put back in request order; ops on
+  different nodes run in no fixed order relative to each other, and an op
+  redirected with `MOVED` or `ASK` is sent again after its node's pipeline.
+  Other clients' commands may run between the ops: a batch is not a
+  transaction.
+
+Batches are new: their latency and throughput against single requests
+have not been measured yet (`gateway-bench -op batch`, section 9).
 
 ### Event streams
 
@@ -298,7 +380,7 @@ Every error has the same shape and an HTTP status that matches:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `bad_request` | Invalid key, channel, query parameter, JSON or base64. |
+| 400 | `bad_request` | Invalid key, channel, query parameter, JSON or base64; a malformed batch. |
 | 401 | `unauthorized`, `invalid_ticket` | Missing or unknown token (with `WWW-Authenticate: Bearer`); bad ticket. |
 | 403 | `forbidden` | The token lacks the operation, or DistCache's ACL refused it. |
 | 403 | `origin_not_allowed` | CORS preflight from an origin not in `cors-origins`. |
@@ -307,8 +389,8 @@ Every error has the same shape and an HTTP status that matches:
 | 409 | `wrong_type`, `not_integer` | The key holds a non-string; incr on a non-integer or overflow. |
 | 412 | `precondition_failed` | `nx` or `xx` not met. |
 | 413 | `too_large` | Body over `max-body`, value or message over `max-value`. |
-| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/tickets` without `application/json`. |
-| 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds); stream cap reached. |
+| 415 | `unsupported_media_type` | `/v1/mget`, `/v1/batch` or `/v1/tickets` without `application/json`. |
+| 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds; in a batch, per op); stream cap reached. |
 | 502 | `upstream_unavailable`, `upstream_error`, `upstream_auth` | DistCache unreachable, refused for another reason, or the gateway's credentials are wrong. |
 | 503 | `upstream_unavailable`, `too_many_streams` | DistCache loading, busy, down or read-only; the gateway's stream cap reached. |
 | 504 | `upstream_timeout` | No answer within `request-timeout`. |
@@ -337,8 +419,9 @@ an app and craft requests.
   channel patterns, allowed commands) applies to each token's requests.
 - **Tokens.** Stored as SHA-256 hashes; the presented token is hashed and
   compared in constant time. 256-bit random tokens make guessing pointless.
-- **Abuse limits.** A token bucket per token (`429` with `Retry-After`),
-  `max-body` and `max-value`, `max-mget`, per-token and global event-stream
+- **Abuse limits.** A token bucket per token (`429` with `Retry-After`;
+  each op of a batch takes its own token), `max-body` and `max-value`,
+  `max-mget`, `max-batch`, per-token and global event-stream
   caps, header (10 s), body (30 s) and write deadlines, a timeout on every
   upstream call, and a bounded upstream connection pool.
 - **Browsers.** CORS only for listed origins, never with credentials (the
@@ -365,7 +448,8 @@ each key to its slot's primary (CRC16 with hash tags), follows `MOVED`
 (remembering the new owner and refreshing the map in the background) and
 `ASK` (sending `ASKING` first, without changing the map), and retries
 `TRYAGAIN`. `/v1/mget` groups keys by slot, pipelines the groups for each
-node on one connection and asks the nodes in parallel. Each event stream has
+node on one connection and asks the nodes in parallel; `/v1/batch` does the
+same with its ops, keeping each node's ops in request order. Each event stream has
 a connection of its own; `PUBLISH` reaches subscribers on every node.
 
 The gateway connects with `--upstream-user` and the upstream password for
@@ -400,6 +484,12 @@ REPS=3 DURATION=30s CLIENTS=32 scripts/gateway-netem.sh   # medians of three
 ```
 
 Results: see [docs/benchmarks.md](../benchmarks.md).
+
+`gateway-bench -op batch -batch 20` sends `POST /v1/batch` requests of 20
+ops each (80% `get`, 20% `put`); its `requests` and `rps` count batches,
+and `ops_per_request` records the size. Each op takes one token of the rate
+limit, so give the bench token a `rate` and `burst` to match. Batch numbers
+are pending: none have been measured yet.
 
 ## 10. Examples
 

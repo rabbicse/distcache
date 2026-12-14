@@ -28,6 +28,8 @@ const (
 	aliceToken  = "tok-alice-0123456789"
 	readerToken = "tok-reader-0123456789"
 	slowToken   = "tok-slow-0123456789"
+	// publisherToken may only publish.
+	publisherToken = "tok-pub-0123456789"
 )
 
 func testEntries() []auth.Entry {
@@ -37,6 +39,8 @@ func testEntries() []auth.Entry {
 		{Name: "t-reader", SHA256: auth.HashToken(readerToken), Subject: "bob", KeyPrefix: "app:{sub}:", ChannelPrefix: "chat:{sub}:",
 			Ops: []string{"read"}, Rate: 1000, Burst: 1000},
 		{Name: "t-slow", SHA256: auth.HashToken(slowToken), KeyPrefix: "slow:", Ops: []string{"read"}, Rate: 1, Burst: 2},
+		{Name: "t-pub", SHA256: auth.HashToken(publisherToken), Subject: "carol", ChannelPrefix: "chat:{sub}:",
+			Ops: []string{"publish"}, Rate: 1000, Burst: 1000},
 	}
 }
 
@@ -72,11 +76,35 @@ type harness struct {
 
 func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	t.Helper()
+	fake := startFake(t)
+	return startHarness(t, fake, mutate)
+}
+
+// startFake starts a fake RESP server stopped at the end of the test.
+func startFake(t *testing.T) *fakeresp.Server {
+	t.Helper()
 	fake, err := fakeresp.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(fake.Close)
+	return fake
+}
+
+// newClusterHarness serves the API over two fakes that split the slots in
+// half, a with 0-8191 and b with the rest; h.fake is a.
+func newClusterHarness(t *testing.T, mutate func(*Config)) (h *harness, a, b *fakeresp.Server) {
+	t.Helper()
+	a, b = startFake(t), startFake(t)
+	ranges := []fakeresp.SlotRange{{From: 0, To: 8191, Addr: a.Addr()}, {From: 8192, To: upstream.SlotCount - 1, Addr: b.Addr()}}
+	a.SetSlots(ranges)
+	b.SetSlots(ranges)
+	return startHarness(t, a, mutate), a, b
+}
+
+// startHarness serves the API over HTTP/2 with fake as the upstream seed.
+func startHarness(t *testing.T, fake *fakeresp.Server, mutate func(*Config)) *harness {
+	t.Helper()
 	up, err := upstream.New(upstream.Options{Addrs: []string{fake.Addr()}})
 	if err != nil {
 		t.Fatal(err)

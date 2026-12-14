@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
@@ -31,6 +33,41 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v) // a failed write means the client left
+}
+
+// buffer is a pooled byte slice in which response bodies are built.
+type buffer struct{ b []byte }
+
+// Write appends p, so that encoders can write into a buffer.
+func (b *buffer) Write(p []byte) (int, error) {
+	b.b = append(b.b, p...)
+	return len(p), nil
+}
+
+// buffers holds the buffers between requests.
+var buffers = sync.Pool{New: func() any { return &buffer{b: make([]byte, 0, 2048)} }}
+
+// getBuffer returns an empty buffer from the pool.
+func getBuffer() *buffer { return buffers.Get().(*buffer) }
+
+// putBuffer returns b to the pool, unless a large body made it too big to
+// keep.
+func putBuffer(b *buffer) {
+	if cap(b.b) > 1<<20 {
+		return
+	}
+	b.b = b.b[:0]
+	buffers.Put(b)
+}
+
+// writeBody writes a complete body with status and content type.
+func writeBody(w http.ResponseWriter, status int, ctype string, body []byte) {
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body) // a failed write means the client left
 }
 
 // writeError writes the error shape.
@@ -63,12 +100,19 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	if r.Context().Err() != nil {
 		return // the client is gone; nobody reads the answer
 	}
+	s.logUpstream(r, status, err)
+	writeError(w, status, code, msg)
+}
+
+// logUpstream logs an upstream failure answered with status: at info level
+// for refusals that are the client's business (409, 403), else at warn.
+// attrs are added to the line.
+func (s *Server) logUpstream(r *http.Request, status int, err error, attrs ...any) {
 	lvl := s.log.Warn
 	if status == http.StatusConflict || status == http.StatusForbidden {
 		lvl = s.log.Info
 	}
-	lvl("upstream error", "route", r.Pattern, "status", status, "err", err)
-	writeError(w, status, code, msg)
+	lvl("upstream error", append([]any{"route", r.Pattern, "status", status, "err", err}, attrs...)...)
 }
 
 // classify maps an upstream error to status, code and message.

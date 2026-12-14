@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/gateway/internal/auth"
+	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
 
 // fullChannel validates channel and returns it with g's channel prefix.
@@ -28,11 +29,7 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request, g *auth.Grant) 
 		methodNotAllowed(w, "POST")
 		return
 	}
-	if !g.Allows(auth.OpPublish) {
-		forbidden(w, auth.OpPublish)
-		return
-	}
-	full, e := s.fullChannel(g, r.PathValue("channel"))
+	full, e := s.channelFor(g, r.PathValue("channel"))
 	if e == nil {
 		e = onlyParams(r)
 	}
@@ -45,14 +42,12 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request, g *auth.Grant) 
 		e.write(w)
 		return
 	}
+	c := publishCommand(full, msg)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
 	n, err := s.up.Publish(ctx, s.creds(g), full, msg)
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]int64{"receivers": n})
+	res := s.outcome(&c, upstream.Value{Kind: upstream.KindInt, Int: n}, err)
+	s.respond(w, r, &res)
 }
 
 // issueTicket answers POST /v1/tickets {"channel": "..."} with a single-use

@@ -211,9 +211,7 @@ func unauthorized(w http.ResponseWriter, r *http.Request) {
 }
 
 // forbidden answers 403 for an operation the token does not grant.
-func forbidden(w http.ResponseWriter, op auth.Op) {
-	writeError(w, http.StatusForbidden, "forbidden", "the token does not allow "+op.String())
-}
+func forbidden(w http.ResponseWriter, op auth.Op) { forbiddenError(op).write(w) }
 
 // isTooLarge reports whether err comes from http.MaxBytesReader.
 func isTooLarge(err error) bool {

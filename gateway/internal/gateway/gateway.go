@@ -73,6 +73,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Gateway, error) {
 		MaxValue:       int(cfg.MaxValue),
 		MaxKey:         cfg.MaxKey,
 		MaxMGet:        cfg.MaxMGet,
+		MaxBatch:       cfg.MaxBatch,
 		MaxTTL:         cfg.MaxTTL,
 		RequestTimeout: cfg.RequestTimeout,
 		KeepAlive:      cfg.KeepAlive,

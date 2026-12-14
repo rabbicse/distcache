@@ -23,7 +23,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8443" || c.HTTP3 != "auto" || c.Upstreams.String() != "127.0.0.1:7390" ||
-		c.MaxBody != 1<<20 || c.MaxValue != 512<<10 || c.MaxKey != 512 || c.MaxMGet != 100 {
+		c.MaxBody != 1<<20 || c.MaxValue != 512<<10 || c.MaxKey != 512 || c.MaxMGet != 100 || c.MaxBatch != 100 {
 		t.Errorf("defaults = %+v", c)
 	}
 }
@@ -129,6 +129,7 @@ func TestValidation(t *testing.T) {
 		"empty upstream":   append([]string{"--upstream", ""}, base...),
 		"stray argument":   append([]string{"extra"}, base...),
 		"negative ttl cap": append([]string{"--max-ttl", "-1"}, base...),
+		"zero batch":       append([]string{"--max-batch", "0"}, base...),
 	}
 	for name, args := range cases {
 		if _, err := Load(args, env(nil)); err == nil {
