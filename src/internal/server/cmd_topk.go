@@ -50,7 +50,9 @@ func init() {
 			Args:    []moduleArg{argKey("key"), item.multi()},
 			Handler: cmdTopKCount, ACL: "read topk", Since: "2.0.0",
 			Complexity: "O(n) where n is the number of items",
-			Summary:    "Return the count for one or more items are in a sketch"},
+			Summary:    "Return the count for one or more items are in a sketch",
+			History: [][2]string{{"2.4.0", "As of Bloom version 2.4, this command is regarded as deprecated. " +
+				"The count value is not a representative of the number of appearances of an item"}}},
 		moduleCommand{Name: "topk.list", Arity: -2, Flags: "readonly", First: 1, Last: 1, Step: 1,
 			Args:    []moduleArg{argKey("key"), argToken("withcount", "WITHCOUNT").opt()},
 			Handler: cmdTopKList, ACL: "read topk", Since: "2.0.0",

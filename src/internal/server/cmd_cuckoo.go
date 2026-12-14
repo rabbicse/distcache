@@ -107,12 +107,10 @@ func init() {
 				argToken("nocreate", "NOCREATE").opt()}, items...),
 			Handler: cmdCFInsert, ACL: "write cuckoo", Since: "1.0.0", Complexity: manyInsert,
 			Summary: "Adds one or more items to a Cuckoo Filter. A filter will be created if it does not exist"},
-		// RedisBloom's argument table for CF.INSERTNX differs from
-		// CF.INSERT's: the CAPACITY token sits on nocreate.
 		moduleCommand{Name: "cf.insertnx", Arity: -4, Flags: "write denyoom", First: 1, Last: 1, Step: 1,
 			Args: append([]moduleArg{argKey("key"),
-				argBlock("capacity", argInt("capacity")).opt(),
-				argToken("nocreate", "CAPACITY").opt()}, items...),
+				argBlock("capacity", argToken("capacity", "CAPACITY"), argInt("capacity")).opt(),
+				argToken("nocreate", "NOCREATE").opt()}, items...),
 			Handler: cmdCFInsertNX, ACL: "write cuckoo", Since: "1.0.0", Complexity: manyInsert,
 			Summary: "Adds one or more items to a Cuckoo Filter if the items did not exist previously. A filter will be created if it does not exist"},
 		moduleCommand{Name: "cf.exists", Arity: 3, Flags: "readonly fast", First: 1, Last: 1, Step: 1,

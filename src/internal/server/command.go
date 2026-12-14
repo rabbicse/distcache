@@ -126,12 +126,17 @@ type Command struct {
 	NotifyClass int64
 	Event       string
 	// Module is the module name of a module command ("bf"), empty for a
-	// built-in. Summary, Complexity and Since are its COMMAND DOCS fields
-	// (module.go); its ACL categories are in acl.
+	// built-in. Summary, Complexity, Since and History are its COMMAND DOCS
+	// fields (module.go); its ACL categories are in acl.
 	Module                     string
 	Summary, Complexity, Since string
-	// Args is the argument table COMMAND DOCS reports (module_args.go).
+	History                    [][2]string
+	// Args is the argument table COMMAND DOCS reports for a module command
+	// (module_args.go); built-ins have theirs in redisCommandDocs.
 	Args []moduleArg
+	// docs caches the encoded COMMAND DOCS value, [0] in RESP2 and [1] in
+	// RESP3 (command_docs.go).
+	docs [2]atomic.Pointer[[]byte]
 	// noTrack keeps a read-only command's keys out of the client-side
 	// caching table: EVAL_RO, EVALSHA_RO and FCALL_RO, whose commands are
 	// remembered instead, as in Redis.

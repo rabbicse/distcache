@@ -27,24 +27,26 @@ type commandInfo struct {
 	subcommands []string
 }
 
-// groupTitles orders the families and gives them readable headings. Groups
-// the server reports that are missing here are appended alphabetically.
+// groupTitles orders the families, by the group names COMMAND DOCS reports
+// (Redis's), and gives them readable headings. Groups the server reports that
+// are missing here are appended alphabetically.
 var groupTitles = [][2]string{
 	{"string", "Strings"},
 	{"bitmap", "Bitmaps"},
 	{"list", "Lists"},
 	{"hash", "Hashes"},
 	{"set", "Sets"},
-	{"sortedset", "Sorted sets"},
+	{"sorted-set", "Sorted sets"},
 	{"stream", "Streams"},
 	{"hyperloglog", "HyperLogLog"},
 	{"geo", "Geospatial"},
-	{"keyspace", "Keys and expiry"},
-	{"transaction", "Transactions"},
+	{"generic", "Keys and expiry"},
+	{"transactions", "Transactions"},
 	{"scripting", "Scripting and functions"},
 	{"pubsub", "Pub/Sub"},
 	{"connection", "Connection"},
 	{"server", "Server and administration"},
+	{"cluster", "Cluster"},
 }
 
 func main() {

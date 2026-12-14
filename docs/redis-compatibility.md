@@ -125,9 +125,11 @@ Subcommands that reply with an error:
 - `COPY` works on vector sets, Bloom and Cuckoo filters, count-min
   sketches, top-k and t-digest keys, and makes an independent copy. Redis
   replies `ERR not supported for this module key`.
-- `COMMAND DOCS` returns Redis's summary, since, group, complexity, history
-  and subcommands for every Redis command, without argument syntax;
-  commands of this server that Redis lacks get a summary line and a link.
+- `COMMAND DOCS` returns what redis-server 8.4.8 does, argument tables and
+  Redis's group names (`generic`, `sorted-set`) included, with two
+  differences: a container's `subcommands` map lists only the subcommands
+  DistCache has (see the table above), and the vector set commands are
+  named in lower case (`vadd`) where Redis says `VADD`.
 - `SET` with `IFEQ`, `IFNE`, `IFDEQ` or `IFDNE` and no expiry propagates to
   replicas and the AOF as a plain `SET key value`, and an unconditional
   `DELEX` as `DEL`; Redis propagates the command as given. The data is the

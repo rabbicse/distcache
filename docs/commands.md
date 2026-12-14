@@ -221,20 +221,17 @@ How to read the tables:
 | `GEOSEARCH` | -7 | 1, 1, 1 | readonly |  |
 | `GEOSEARCHSTORE` | -8 | 1, 2, 1 | denyoom, write |  |
 
-## Keys and expiry (31)
+## Keys and expiry (29)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
 | `COPY` | -3 | 1, 2, 1 | denyoom, write |  |
-| `DBSIZE` | 1 | none | fast, readonly |  |
 | `DEL` | -2 | 1, -1, 1 | write |  |
 | `DUMP` | 2 | 1, 1, 1 | readonly |  |
 | `EXISTS` | -2 | 1, -1, 1 | fast, readonly |  |
 | `EXPIRE` | -3 | 1, 1, 1 | fast, write |  |
 | `EXPIREAT` | -3 | 1, 1, 1 | fast, write |  |
 | `EXPIRETIME` | 2 | 1, 1, 1 | fast, readonly |  |
-| `FLUSHALL` | -1 | none | write |  |
-| `FLUSHDB` | -1 | none | write |  |
 | `KEYS` | 2 | none | readonly |  |
 | `MIGRATE` | -6 | 3, 3, 1 | movablekeys, write |  |
 | `MOVE` | 3 | 1, 1, 1 | fast, write |  |
@@ -251,11 +248,12 @@ How to read the tables:
 | `SCAN` | -2 | none | readonly |  |
 | `SORT` | -2 | 1, 1, 1 | denyoom, movablekeys, write |  |
 | `SORT_RO` | -2 | 1, 1, 1 | movablekeys, readonly |  |
-| `SWAPDB` | 3 | none | fast, write |  |
 | `TOUCH` | -2 | 1, -1, 1 | fast, readonly |  |
 | `TTL` | 2 | 1, 1, 1 | fast, readonly |  |
 | `TYPE` | 2 | 1, 1, 1 | fast, readonly |  |
 | `UNLINK` | -2 | 1, -1, 1 | fast, write |  |
+| `WAIT` | 3 | none | blocking |  |
+| `WAITAOF` | 4 | none | blocking |  |
 
 ## Transactions (5)
 
@@ -294,34 +292,33 @@ How to read the tables:
 | `SUNSUBSCRIBE` | -1 | 1, -1, 1 | loading, noscript, pubsub, stale |  |
 | `UNSUBSCRIBE` | -1 | none | loading, noscript, pubsub, stale |  |
 
-## Connection (11)
+## Connection (8)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
-| `ASKING` | 1 | none | fast |  |
 | `AUTH` | -2 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
 | `CLIENT` | -2 | none |  | CACHING, GETNAME, GETREDIR, HELP, ID, INFO, KILL, LIST, NO-EVICT, NO-TOUCH, PAUSE, REPLY, SETINFO, SETNAME, TRACKING, TRACKINGINFO, UNBLOCK, UNPAUSE |
 | `ECHO` | 2 | none | fast, loading, stale |  |
 | `HELLO` | -1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
 | `PING` | -1 | none | fast |  |
 | `QUIT` | -1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
-| `READONLY` | 1 | none | fast, loading, stale |  |
-| `READWRITE` | 1 | none | fast, loading, stale |  |
 | `RESET` | 1 | none | allow_busy, fast, loading, no_auth, noscript, stale |  |
 | `SELECT` | 2 | none | fast, loading, stale |  |
 
-## Server and administration (29)
+## Server and administration (30)
 
 | Command | Arity | Keys | Flags | Subcommands |
 |---|---:|---|---|---|
 | `ACL` | -2 | none |  | CAT, DELUSER, DRYRUN, GENPASS, GETUSER, HELP, LIST, LOAD, LOG, SAVE, SETUSER, USERS, WHOAMI |
 | `BGREWRITEAOF` | 1 | none | admin, no_async_loading, noscript |  |
 | `BGSAVE` | -1 | none | admin, no_async_loading, noscript |  |
-| `CLUSTER` | -2 | none |  |  |
 | `COMMAND` | -1 | none | loading, stale |  |
 | `CONFIG` | -2 | none |  | GET, HELP, RESETSTAT, REWRITE, SET |
+| `DBSIZE` | 1 | none | fast, readonly |  |
 | `DEBUG` | -2 | none | admin, loading, noscript, stale |  |
 | `FAILOVER` | -1 | none | admin, noscript, stale |  |
+| `FLUSHALL` | -1 | none | write |  |
+| `FLUSHDB` | -1 | none | write |  |
 | `INFO` | -1 | none | loading, stale |  |
 | `LASTSAVE` | 1 | none | fast, loading, stale |  |
 | `LATENCY` | -2 | none |  |  |
@@ -338,11 +335,19 @@ How to read the tables:
 | `SHUTDOWN` | -1 | none | admin, allow_busy, loading, no_multi, noscript, stale |  |
 | `SLAVEOF` | 3 | none | admin, no_async_loading, noscript, stale |  |
 | `SLOWLOG` | -2 | none |  |  |
+| `SWAPDB` | 3 | none | fast, write |  |
 | `SYNC` | 1 | none | admin, no_async_loading, no_multi, noscript |  |
 | `TIME` | 1 | none | fast, loading, stale |  |
 | `TRIMSLOTS` | -5 | none | write |  |
-| `WAIT` | 3 | none | blocking |  |
-| `WAITAOF` | 4 | none | blocking |  |
+
+## Cluster (4)
+
+| Command | Arity | Keys | Flags | Subcommands |
+|---|---:|---|---|---|
+| `ASKING` | 1 | none | fast |  |
+| `CLUSTER` | -2 | none |  |  |
+| `READONLY` | 1 | none | fast, loading, stale |  |
+| `READWRITE` | 1 | none | fast, loading, stale |  |
 
 ## module (65)
 
