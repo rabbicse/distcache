@@ -186,10 +186,9 @@ func TestAutomaticFailoverAndReturnOfOldPrimary(t *testing.T) {
 	waitFor(t, 20*time.Second, "the old primary to become a replica", func() bool {
 		return old.c.Snapshot().IsReplica() && old.c.Snapshot().Route(12000).Owner == OwnerOther
 	})
-	follows, _, _, _ := old.h.snapshot()
-	if want := fmt.Sprintf("127.0.0.1:%d", repl.cfg.Port); len(follows) == 0 || follows[len(follows)-1] != want {
-		t.Errorf("old primary follows %v, want %s", follows, want)
-	}
+	// The snapshot turns before the queued FollowPrimary call is made (after
+	// nodes.conf is synced), so wait for the host call rather than read it.
+	waitForHostFollow(t, old, fmt.Sprintf("127.0.0.1:%d", repl.cfg.Port))
 	waitFor(t, 10*time.Second, "the cluster to show the old primary as a replica", func() bool {
 		l := repl.lines()[oldID]
 		return strings.Contains(l.flags, "slave") && l.primary == replID && !strings.Contains(l.flags, "fail")
@@ -267,6 +266,13 @@ func TestManualFailoverDefault(t *testing.T) {
 	repl.h.setOffset(100)
 	waitFor(t, 20*time.Second, "the replica to take over", func() bool {
 		return !repl.c.Snapshot().IsReplica() && repl.c.Snapshot().Route(100).Owner == OwnerSelf
+	})
+	// The snapshot shows the new role before the queued BecomePrimary call is
+	// made (after nodes.conf is synced); only the snapshot's ok state waits
+	// for that call.
+	waitFor(t, 10*time.Second, "the replica's host to be promoted", func() bool {
+		_, prim, _, _ := repl.h.snapshot()
+		return prim >= 1
 	})
 	waitFor(t, 20*time.Second, "the old primary to follow", func() bool {
 		return old.c.Snapshot().IsReplica() && old.c.Snapshot().Route(100).Owner == OwnerOther
@@ -610,6 +616,12 @@ func TestResetReplicaBecomesPrimary(t *testing.T) {
 	if err != nil || !flush {
 		t.Fatalf("flush=%v err=%v", flush, err)
 	}
+	// Reset makes the queued Host calls itself unless another goroutine is
+	// already making them, so the call may land just after Reset returns.
+	waitFor(t, 5*time.Second, "BecomePrimary to be called", func() bool {
+		_, prim, _, _ := r.h.snapshot()
+		return prim >= 1
+	})
 	if _, prim, _, _ := r.h.snapshot(); prim != 1 {
 		t.Errorf("BecomePrimary calls = %d", prim)
 	}

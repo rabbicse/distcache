@@ -249,6 +249,34 @@ func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
 	}
 }
 
+// waitForHostFollow waits until n's host was last told to follow addr. The
+// cluster makes Host calls after it publishes the snapshot and saves
+// nodes.conf, so a test that has seen the new role must still wait for them.
+func waitForHostFollow(t *testing.T, n *tnode, addr string) {
+	t.Helper()
+	waitFor(t, 10*time.Second, "the host to be told to follow "+addr, func() bool {
+		follows, _, _, _ := n.h.snapshot()
+		return len(follows) > 0 && follows[len(follows)-1] == addr
+	})
+}
+
+// logStateOnFailure logs every node's CLUSTER NODES and host calls if the
+// test fails, so a flaky failover shows which node saw what. Registered
+// after the nodes' own cleanups, it runs before they close (a restarted
+// node is already closed by then, but keeps its last view).
+func logStateOnFailure(t *testing.T, nodes ...*tnode) {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, n := range nodes {
+			follows, prim, pauses, resumes := n.h.snapshot()
+			t.Logf("node port %d (%s): follows=%v becamePrimary=%d pauses=%d resumes=%d\n%s",
+				n.cfg.Port, n.id(), follows, prim, pauses, resumes, n.c.NodesText())
+		}
+	})
+}
+
 // waitConverged waits until every node knows exactly the others, with no
 // handshake pending.
 func waitConverged(t *testing.T, nodes ...*tnode) {
@@ -328,6 +356,7 @@ func buildCluster(t *testing.T, primaries, replicas int, mutate ...func(*Config)
 		rs = append(rs, startNode(t, mutate...))
 	}
 	all := append(append([]*tnode(nil), ps...), rs...)
+	logStateOnFailure(t, all...)
 	for _, n := range all[1:] {
 		all[0].meet(n)
 	}
