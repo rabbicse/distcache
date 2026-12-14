@@ -191,13 +191,92 @@ the new node. The client keeps no slot map. Unlike `redis-cli`, which would
 follow two nodes that keep redirecting to each other for ever, it gives up
 after 16 redirections for one command and prints the last error. `--pipe`
 does not follow redirections (neither does `redis-cli`): they count as
-errors. `--cluster` (the cluster manager) is not implemented.
+errors.
 
 Against a single DistCache node `-c` changes nothing; it is for talking to a
 DistCache cluster ([cluster mode](07-cluster.md)) or a cluster of Redis
-nodes. To create, check or reshard a cluster, use `redis-cli --cluster`.
+nodes. To create, check or reshard a cluster, use `--cluster`, below.
 
-## 8. TLS
+## 8. The cluster manager (--cluster)
+
+`--cluster <subcommand> [args...] [--cluster-* options]` is `redis-cli
+--cluster`: it builds, checks, repairs and reshards a DistCache cluster with
+the same subcommands, options, prompts and messages. The arguments of the
+subcommand run up to the first option, so options go after them.
+`--cluster help` lists everything.
+
+| Subcommand | What it does |
+|---|---|
+| `create host:port... [--cluster-replicas N]` | Build a cluster from empty nodes: the first nodes (taken round-robin across hosts) become masters with equal slot ranges, the others their replicas, kept off their master's host where possible |
+| `check host:port [--cluster-search-multiple-owners]` | Per-master summary, then: do all nodes agree on the slot map, are any slots open (migrating or importing), are all 16384 slots covered. Exit status 1 on any problem |
+| `info host:port` | Keys, slots and replicas per master |
+| `fix host:port` | `check`, then repair: close open slots, cover uncovered ones (asking first), give a slot with several owners to one |
+| `reshard host:port [--cluster-from ids\|all] [--cluster-to id] [--cluster-slots N]` | Move N slots and their keys; asks for what the options leave out |
+| `rebalance host:port [--cluster-weight id=w...] [--cluster-use-empty-masters] [--cluster-threshold pct] [--cluster-simulate]` | Move slots until every master holds its weighted share |
+| `add-node new:port existing:port [--cluster-slave [--cluster-master-id id]]` | Join an empty node as a master (it gets the cluster's functions) or as a replica |
+| `del-node host:port node-id` | Remove an empty node: its replicas move to another master, every node forgets it, and it is reset |
+| `call host:port command args... [--cluster-only-masters\|--cluster-only-replicas]` | Run a command on every node and print each reply |
+| `set-timeout host:port ms` | `CONFIG SET cluster-node-timeout` and `CONFIG REWRITE` on every node |
+
+Any node of the cluster will do as `host:port` (or `host port`); the
+manager reads the rest from its `CLUSTER NODES`. Node IDs can be abbreviated
+in `--cluster-weight` only.
+
+```sh
+# Six empty nodes on ports 7000-7005 become three masters with a replica each.
+distcache-cli --cluster create 127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \
+  127.0.0.1:7003 127.0.0.1:7004 127.0.0.1:7005 --cluster-replicas 1
+distcache-cli --cluster check 127.0.0.1:7000
+distcache-cli --cluster add-node 127.0.0.1:7006 127.0.0.1:7000
+distcache-cli --cluster rebalance 127.0.0.1:7000 --cluster-use-empty-masters
+distcache-cli --cluster reshard 127.0.0.1:7000 --cluster-from all \
+  --cluster-to <node-id> --cluster-slots 1000 --cluster-yes
+distcache-cli --cluster call 127.0.0.1:7000 CONFIG GET maxmemory --cluster-only-masters
+```
+
+`create` ends with the report of `check`:
+
+```
+>>> Performing hash slots allocation on 6 nodes...
+Master[0] -> Slots 0 - 5460
+Master[1] -> Slots 5461 - 10922
+Master[2] -> Slots 10923 - 16383
+Adding replica 127.0.0.1:7004 to 127.0.0.1:7000
+Adding replica 127.0.0.1:7005 to 127.0.0.1:7001
+Adding replica 127.0.0.1:7003 to 127.0.0.1:7002
+>>> Trying to optimize slaves allocation for anti-affinity
+[WARNING] Some slaves are in the same host as their master
+M: 2d6f... 127.0.0.1:7000
+   slots:[0-5460] (5461 slots) master
+...
+Can I set the above configuration? (type 'yes' to accept): yes
+>>> Nodes configuration updated
+>>> Assign a different config epoch to each node
+>>> Sending CLUSTER MEET messages to join the cluster
+Waiting for the cluster to join
+.
+>>> Performing Cluster Check (using node 127.0.0.1:7000)
+...
+[OK] All nodes agree about slots configuration.
+>>> Check for open slots...
+>>> Check slots coverage...
+[OK] All 16384 slots covered.
+```
+
+| Option | Meaning |
+|---|---|
+| `--cluster-yes` | Answer yes to the prompts of `create` and `reshard`. As in `redis-cli`, `fix` always asks before covering slots |
+| `--cluster-timeout ms` | `MIGRATE` timeout and connect timeout (default 60000) |
+| `--cluster-pipeline n` | Keys fetched and moved per `MIGRATE` (default 10) |
+| `--cluster-replace` | Overwrite keys that already exist on the target of a move |
+| `--cluster-fix-with-unreachable-masters` | Let `fix` reassign slots of masters it cannot reach |
+
+The password and user (`-a`, `--pass`, `--user`, `--askpass`,
+`DISTCACHECLI_AUTH`, `REDISCLI_AUTH`, a `-u` URI) are sent to every node,
+and passed on to `MIGRATE` as `AUTH` or `AUTH2`, so every node needs the
+same credentials. The TLS options apply to every connection.
+
+## 9. TLS
 
 DistCache's server does not terminate TLS, but the client can speak it, for
 instance to a TLS proxy such as stunnel in front of DistCache, or to a
@@ -223,11 +302,16 @@ distcache-cli -u rediss://:secret@cache.internal:7391 --cert c.pem --key c.key
 A handshake failure prints `Could not connect to DistCache at host:port: ...`
 and exits with status 1.
 
-## 9. Where it differs from redis-cli
+## 10. Where it differs from redis-cli
 
 | Difference | Why |
 |---|---|
-| `--cluster` (the cluster manager) is refused with "DistCache does not support the cluster manager" | Not implemented yet |
+| `--cluster import` and `--cluster backup` are refused | Both move RDB payloads; DistCache's `DUMP` and snapshot formats are its own |
+| `--cluster` moves with `--cluster-replace` unset stop at a key that exists on both nodes: `redis-cli` compares the two values with `DEBUG DIGEST-VALUE`, which DistCache does not have, so the check reports "Value check failed!" | Use `--cluster-replace` to overwrite the target's copy |
+| `--cluster create` fails when a master refuses its slots | `redis-cli` goes on and waits for a join that cannot happen |
+| `--cluster` stops when the input ends at a prompt | `redis-cli` asks again for ever on a closed stdin |
+| `--cluster` colours its output only when stdout is a terminal (and `TERM` names an xterm) | `redis-cli` looks at `TERM` alone, so it also colours a pipe |
+| `--cluster` messages say DistCache and distcache-cli where `redis-cli`'s say Redis and redis-cli | Branding |
 | `-c` stops after 16 redirections per command and keeps no slot map | `redis-cli` has no limit; see "Cluster mode" |
 | `--rdb`, `--functions-rdb` save a DCSNAP snapshot, not an RDB file; `--functions-rdb` saves everything | DistCache's snapshot format is its own |
 | `--tls-ciphersuites` is validated but cannot restrict the TLS 1.3 suites; `--cacertdir` takes every PEM file in the directory, not only OpenSSL hash-named links | Go's `crypto/tls` |
@@ -241,7 +325,7 @@ and exits with status 1.
 | No `~/.redisclirc` | Use `:set hints` / `:set nohints` per session |
 | Argument hints and `help` syntax need `COMMAND DOCS` to list arguments. DistCache's reply lists only a summary today, so against DistCache the hints are empty and `help` shows the summary and group | A server-side gap, not a client one; against Redis the hints are complete |
 
-## 10. How it is tested
+## 11. How it is tested
 
 - Reply formatting: `src/internal/cli/testdata/format.golden` holds, for 42
   commands, the raw RESP2 and RESP3 replies of `redis-server` 8.4.8
@@ -259,3 +343,8 @@ and exits with status 1.
   (`cluster_test.go`), TLS against an in-test TLS listener with generated
   certificates (`tls_test.go`), and the replication tools and the debugger
   against an in-process server (`tools_test.go`).
+- The cluster manager: its arithmetic (slot allocation, replica placement,
+  reshard table, rebalance plan) in `clustermgr_test.go`; every subcommand
+  against a fake cluster of small RESP servers in `clustermgr_fake_test.go`;
+  and create, reshard, add-node, rebalance and del-node against seven
+  in-process DistCache cluster nodes in `clustermgr_integration_test.go`.
