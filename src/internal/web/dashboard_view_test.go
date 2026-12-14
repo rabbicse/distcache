@@ -73,21 +73,59 @@ func TestDashView_CPUPct(t *testing.T) {
 	}
 }
 
-func TestDashView_Bucket(t *testing.T) {
-	nan := math.NaN()
-	got := bucket([]float64{1, 5, 2, nan, nan, 3, 4}, 3)
-	// Aligned to the newest value: [1] [5 2 NaN] [NaN 3 4].
-	if len(got) != 3 || got[0] != 1 || got[1] != 5 || got[2] != 4 {
-		t.Fatalf("got %v, want [1 5 4]", got)
+// gaugeHist is samples at the given seconds whose Used gauge is vals.
+func gaugeHist(secs []int, vals []int64) []point {
+	h := make([]point, len(secs))
+	for i := range secs {
+		h[i] = at(secs[i], point{Used: vals[i]})
 	}
-	if got := bucket([]float64{nan, nan}, 2); len(got) != 1 || !math.IsNaN(got[0]) {
-		t.Fatalf("all-NaN bucket: got %v, want [NaN]", got)
+	return h
+}
+
+var usedGauge = gauge(func(p point) int64 { return p.Used })
+
+func TestDashView_SeriesMissedTick(t *testing.T) {
+	// The tick at second 2 was missed: the interval 1..3 covers seconds 2
+	// and 3, so the line has no gap and second 3 stays at its own place.
+	got := series(gaugeHist([]int{0, 1, 3}, []int64{0, 10, 30}), usedGauge, 1, 60)
+	if len(got) != 3 || got[0] != 10 || got[1] != 30 || got[2] != 30 {
+		t.Fatalf("got %v, want [10 30 30]", got)
 	}
-	if got := bucket([]float64{1, 2}, 1); len(got) != 2 {
-		t.Fatalf("size 1 must not change the values: %v", got)
+}
+
+func TestDashView_SeriesStableAsSamplesArrive(t *testing.T) {
+	// Buckets of two seconds are fixed to the clock: adding a sample must not
+	// change any bucket it does not fall in.
+	secs := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	vals := []int64{0, 9, 1, 8, 2, 7, 3, 6}
+	h := gaugeHist(secs, vals)
+	for n := 3; n < len(h); n++ {
+		a, b := series(h[:n], usedGauge, 2, 150), series(h[:n+1], usedGauge, 2, 150)
+		// a's newest bucket may still be filling; every older one must match.
+		for i := 0; i < len(a)-1; i++ {
+			if a[i] != b[i] {
+				t.Fatalf("n=%d: bucket %d changed from %v to %v (a=%v b=%v)", n, i, a[i], b[i], a, b)
+			}
+		}
 	}
-	if got := bucket(nil, 4); len(got) != 0 {
-		t.Fatalf("empty: got %v", got)
+}
+
+func TestDashView_SeriesWindowAndNaN(t *testing.T) {
+	h := gaugeHist([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+	if got := series(h, usedGauge, 1, 3); len(got) != 3 || got[0] != 7 || got[2] != 9 {
+		t.Fatalf("got %v, want the newest three [7 8 9]", got)
+	}
+	nan := func(a, b point) float64 { return math.NaN() }
+	if got := series(h[:3], nan, 1, 60); len(got) != 2 || !math.IsNaN(got[0]) || !math.IsNaN(got[1]) {
+		t.Fatalf("no values: got %v, want [NaN NaN]", got)
+	}
+	if got := series(h[:1], usedGauge, 1, 60); got != nil {
+		t.Fatalf("one sample: got %v, want nil", got)
+	}
+	// Two samples in the same second share it.
+	same := []point{at(0, point{Used: 1}), at(1, point{Used: 2}), {T: at(1, point{}).T.Add(500 * time.Millisecond), Used: 5}}
+	if got := series(same, usedGauge, 1, 60); len(got) != 1 || got[0] != 5 {
+		t.Fatalf("same second: got %v, want [5]", got)
 	}
 }
 

@@ -122,11 +122,10 @@ func newMini(label string, hist []point, fs ...pairRate) *miniView {
 	if len(hist) < 3 {
 		return nil
 	}
-	h := hist[max(0, len(hist)-1-miniSecs):]
 	all := make([][]float64, len(fs))
 	hi := 0.0
 	for i, f := range fs {
-		all[i] = rates(h, f)
+		all[i] = series(hist, f, 1, miniSecs)
 		for _, v := range all[i] {
 			if !math.IsNaN(v) {
 				hi = max(hi, v)
@@ -401,26 +400,48 @@ func rates(hist []point, f pairRate) []float64 {
 	return out
 }
 
-// bucket shrinks vals to at most ceil(len/size) values, each the highest of
-// size consecutive values (so a one-second spike survives a long window).
-// Buckets are aligned to the newest value; NaN is skipped, and a bucket of
-// only NaN stays NaN.
-func bucket(vals []float64, size int) []float64 {
-	if size <= 1 {
-		return vals
+// series turns hist into per-bucket values of f on the wall clock: bucket k
+// holds the Unix seconds k*size to k*size+size-1, and each value is the
+// highest f of the sample intervals that cover one of those seconds (so a
+// one-second spike survives a long window). Buckets are fixed to the clock,
+// not counted back from the newest sample, so a past moment keeps its value
+// and its place as new samples arrive, and a late or missed sampler tick
+// does not shift the history: an interval longer than a second covers every
+// second it spans. The result ends at the newest sample's bucket and holds
+// at most slots values, oldest first; NaN means no value.
+func series(hist []point, f pairRate, size, slots int) []float64 {
+	if len(hist) < 2 || slots < 1 {
+		return nil
 	}
-	n := (len(vals) + size - 1) / size
-	out := make([]float64, n)
+	size = max(1, size)
+	sz := int64(size)
+	last := hist[len(hist)-1].T.Unix() / sz
+	first := max(last-int64(slots)+1, (hist[0].T.Unix()+1)/sz)
+	if first > last {
+		return nil
+	}
+	out := make([]float64, last-first+1)
 	for i := range out {
-		hi := len(vals) - (n-1-i)*size
-		lo := max(0, hi-size)
-		v := math.NaN()
-		for _, x := range vals[lo:hi] {
-			if !math.IsNaN(x) && (math.IsNaN(v) || x > v) {
-				v = x
+		out[i] = math.NaN()
+	}
+	for i := 1; i < len(hist); i++ {
+		v := f(hist[i-1], hist[i])
+		if math.IsNaN(v) {
+			continue
+		}
+		s1 := hist[i].T.Unix()
+		// Two samples in one second (a late tick, then a prompt one) share it.
+		s0 := min(hist[i-1].T.Unix(), s1-1)
+		s0 = max(s0, first*sz-1) // skip seconds before the window
+		for sec := s0 + 1; sec <= s1; sec++ {
+			j := sec/sz - first
+			if j < 0 || j >= int64(len(out)) {
+				continue
+			}
+			if math.IsNaN(out[j]) || v > out[j] {
+				out[j] = v
 			}
 		}
-		out[i] = v
 	}
 	return out
 }
@@ -481,7 +502,7 @@ func buildChart(spec chartSpec, hist []point, win window) tsChart {
 	all := make([][]float64, len(spec.series))
 	hi := 0.0
 	for i, s := range spec.series {
-		all[i] = bucket(rates(hist, s.f), size)
+		all[i] = series(hist, s.f, size, c.Slots)
 		for _, v := range all[i] {
 			if !math.IsNaN(v) {
 				hi = max(hi, v)
@@ -904,7 +925,7 @@ func addMaxMemoryLine(c *tsChart, hist []point) {
 	// Rescale so the limit is the top of the chart.
 	top := niceCeilBytes(float64(lim))
 	size := c.Step
-	vals := bucket(rates(hist, gauge(func(p point) int64 { return p.Used })), size)
+	vals := series(hist, gauge(func(p point) int64 { return p.Used }), size, c.Slots)
 	c.Series[0].Path, c.Series[0].Area = linePath(vals, c.Slots, top, true)
 	c.YMax = fmtBytes(top)
 	c.RefY = strconv.FormatFloat(round2(yAt(float64(lim), top)), 'f', -1, 64)
