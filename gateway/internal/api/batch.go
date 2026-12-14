@@ -170,18 +170,29 @@ func (s *Server) checkBatchLen(n int) *apiError {
 	return nil
 }
 
-// readBatch reads and decodes a batch body.
+// readBatch reads and decodes a batch body: JSON, or a protobuf
+// BatchRequest.
 func (s *Server) readBatch(w http.ResponseWriter, r *http.Request) ([]batchOp, *apiError) {
-	var body struct {
-		Ops []opJSON `json:"ops"`
+	switch mediaType(r) {
+	case ctypeJSON:
+		var body struct {
+			Ops []opJSON `json:"ops"`
+		}
+		if e := s.decodeJSON(w, r, &body); e != nil {
+			return nil, e
+		}
+		if e := s.checkBatchLen(len(body.Ops)); e != nil {
+			return nil, e
+		}
+		return jsonOps(body.Ops)
+	case ctypeProto:
+		raw, e := s.readBody(w, r)
+		if e != nil {
+			return nil, e
+		}
+		return s.protoOps(raw)
 	}
-	if e := s.decodeJSON(w, r, &body); e != nil {
-		return nil, e
-	}
-	if e := s.checkBatchLen(len(body.Ops)); e != nil {
-		return nil, e
-	}
-	return jsonOps(body.Ops)
+	return nil, unsupportedMedia("application/json or application/x-protobuf")
 }
 
 // prepare checks op as its own route would, in the same order, and
@@ -267,8 +278,8 @@ func (s *Server) prepare(g *auth.Grant, op *batchOp) (command, *apiError) {
 	return command{}, badRequest("unknown op") // the decoders refuse unknown ops first
 }
 
-// batch answers POST /v1/batch {"ops": [...]} with {"results": [...]}, one
-// result per op in request order. A refused or failed op does not fail the
+// batch answers POST /v1/batch {"ops": [...]} with {"results": [...]} (or a
+// BatchRequest with a BatchResponse), one result per op in request order. A refused or failed op does not fail the
 // batch: the answer is 200 with that op's error. A malformed batch is 400.
 func (s *Server) batch(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 	if r.Method != http.MethodPost {
@@ -336,6 +347,14 @@ func (s *Server) batch(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
 	}
 	buf := getBuffer()
+	if wantsProto(w) {
+		for i := range results {
+			buf.b = results[i].appendProtoResult(buf.b)
+		}
+		writeBody(w, http.StatusOK, ctypeProto, buf.b)
+		putBuffer(buf)
+		return
+	}
 	b := append(buf.b, `{"results":[`...)
 	for i := range results {
 		if i > 0 {
@@ -344,6 +363,6 @@ func (s *Server) batch(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 		b = results[i].appendJSON(b)
 	}
 	buf.b = append(b, "]}\n"...)
-	writeBody(w, http.StatusOK, "application/json", buf.b)
+	writeBody(w, http.StatusOK, ctypeJSON, buf.b)
 	putBuffer(buf)
 }

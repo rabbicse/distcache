@@ -1,0 +1,147 @@
+// The protobuf bodies of distcache-gateway's HTTP API. See
+// docs/guides/09-gateway.md, section "Protobuf".
+//
+// A request body is protobuf when it is sent with
+// "Content-Type: application/x-protobuf"; a response body is protobuf when
+// the request carries "Accept: application/x-protobuf". JSON stays the
+// default. A body is exactly one message, without a length prefix: HTTP
+// carries the length. Which message a body holds follows from the route and
+// the status:
+//
+//   Route                          Request body   Response body (2xx)
+//   GET    /v1/kv/{key}            -              Value
+//   PUT    /v1/kv/{key}            Payload        PutResponse
+//   DELETE /v1/kv/{key}            -              DeleteResponse
+//   POST   /v1/kv/{key}/incr       -              IncrResponse
+//   POST   /v1/mget                MGetRequest    MGetResponse
+//   POST   /v1/publish/{channel}   Payload        PublishResponse
+//   POST   /v1/batch               BatchRequest   BatchResponse
+//   any error status               -              Error
+//
+// /healthz and /v1/tickets answer JSON; /v1/subscribe stays
+// text/event-stream.
+//
+// The gateway skips fields it does not know, so fields can be added; field
+// numbers never change. Keys and channels are the client's names, without
+// the token's prefix, as in the JSON API.
+
+syntax = "proto3";
+
+package distcache.gateway.v1;
+
+// Value is a key and its value: the answer to GET /v1/kv/{key} and an
+// element of MGetResponse.
+message Value {
+  string key = 1;
+  bytes value = 2;
+  // found is false for a key of an mget that does not exist; then value is
+  // empty. A GET of a missing key answers 404 with an Error instead.
+  bool found = 3;
+}
+
+// Payload is the body of PUT /v1/kv/{key} (the value to store) and of POST
+// /v1/publish/{channel} (the message). The options of a PUT (ttl, nx, xx)
+// stay in the query string.
+message Payload {
+  bytes data = 1;
+}
+
+message PutResponse {
+  bool stored = 1;
+}
+
+message DeleteResponse {
+  int64 deleted = 1;  // keys removed: 0 or 1
+}
+
+message IncrResponse {
+  int64 value = 1;  // the value after the increment
+}
+
+message PublishResponse {
+  int64 receivers = 1;  // on a cluster, the receiving node's subscribers
+}
+
+message MGetRequest {
+  repeated string keys = 1;
+}
+
+message MGetResponse {
+  repeated Value values = 1;  // one per key, in order
+}
+
+// Error is the body of every error status, with the code and message of
+// the JSON error shape.
+message Error {
+  string code = 1;
+  string message = 2;
+}
+
+// BatchRequest is the body of POST /v1/batch.
+message BatchRequest {
+  repeated Op ops = 1;
+}
+
+// Op is one operation of a batch. An Op without a known member is a
+// malformed batch (400). When several members are sent, the last one wins.
+message Op {
+  oneof op {
+    GetOp get = 1;
+    PutOp put = 2;
+    DeleteOp delete = 3;
+    IncrOp incr = 4;
+    MGetOp mget = 5;
+    PublishOp publish = 6;
+  }
+}
+
+message GetOp {
+  string key = 1;
+}
+
+message PutOp {
+  string key = 1;
+  bytes value = 2;
+  optional int64 ttl = 3;  // seconds; when present it must be positive
+  bool nx = 4;             // only if the key does not exist
+  bool xx = 5;             // only if the key exists
+}
+
+message DeleteOp {
+  string key = 1;
+}
+
+message IncrOp {
+  string key = 1;
+  optional int64 by = 2;  // 1 when absent
+}
+
+message MGetOp {
+  repeated string keys = 1;
+}
+
+message PublishOp {
+  string channel = 1;
+  bytes message = 2;
+}
+
+// BatchResponse is the answer to POST /v1/batch: one result per op, in the
+// order of the ops.
+message BatchResponse {
+  repeated OpResult results = 1;
+}
+
+// OpResult is the answer to one op: the HTTP status its own route would
+// have answered, and either the error or that route's result.
+message OpResult {
+  uint32 status = 1;
+  oneof result {
+    Error error = 2;
+    Value value = 3;           // get
+    bool stored = 4;           // put
+    int64 deleted = 5;         // delete
+    int64 counter = 6;         // incr: the value after the increment
+    MGetResponse mget = 7;     // mget
+    int64 receivers = 8;       // publish
+  }
+}

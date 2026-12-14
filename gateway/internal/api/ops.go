@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"github.com/rabbicse/distcache/gateway/internal/auth"
+	"github.com/rabbicse/distcache/gateway/internal/pbcodec"
 	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
 
@@ -21,12 +22,12 @@ type opKind uint8
 
 // The operations, numbered as the Op oneof of gateway.proto.
 const (
-	opGet opKind = iota + 1
-	opPut
-	opDelete
-	opIncr
-	opMGet
-	opPublish
+	opGet     = opKind(pbcodec.OpGet)
+	opPut     = opKind(pbcodec.OpPut)
+	opDelete  = opKind(pbcodec.OpDelete)
+	opIncr    = opKind(pbcodec.OpIncr)
+	opMGet    = opKind(pbcodec.OpMGet)
+	opPublish = opKind(pbcodec.OpPublish)
 )
 
 // The words of the upstream commands. They are shared and never modified.
@@ -248,8 +249,9 @@ func (s *Server) outcome(c *command, v upstream.Value, err error) opResult {
 	return res
 }
 
-// respond writes the result of a single-operation route. An upstream
-// failure is logged first, unless the client has gone.
+// respond writes the result of a single-operation route, as protobuf when
+// the client asked for it, else as JSON. An upstream failure is logged
+// first, unless the client has gone.
 func (s *Server) respond(w http.ResponseWriter, r *http.Request, res *opResult) {
 	if res.err != nil {
 		if res.cause != nil {
@@ -259,6 +261,13 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, res *opResult) 
 			s.logUpstream(r, res.status, res.cause)
 		}
 		res.err.write(w)
+		return
+	}
+	if wantsProto(w) {
+		buf := getBuffer()
+		buf.b = res.appendProto(buf.b)
+		writeBody(w, http.StatusOK, ctypeProto, buf.b)
+		putBuffer(buf)
 		return
 	}
 	switch res.kind {

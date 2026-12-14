@@ -239,9 +239,10 @@ from DistCache even if the token file is wrong.
 All endpoints but `/healthz` need `Authorization: Bearer <token>` (the scheme
 is case-insensitive). Keys and channels in paths are percent-encoded and
 relative to the token's prefix: with `key_prefix` `app:alice:`,
-`/v1/kv/greeting` is the key `app:alice:greeting`. Responses are JSON with
-`Cache-Control: no-store`; values that are valid UTF-8 come back as text
-(`"encoding": "utf8"`), others as standard base64 (`"encoding": "base64"`).
+`/v1/kv/greeting` is the key `app:alice:greeting`. Responses are JSON (or
+[protobuf](#protobuf) on request) with `Cache-Control: no-store`; in JSON,
+values that are valid UTF-8 come back as text (`"encoding": "utf8"`),
+others as standard base64 (`"encoding": "base64"`).
 
 | Request | Op | Answer |
 |---|---|---|
@@ -340,6 +341,70 @@ Rules:
 Batches are new: their latency and throughput against single requests
 have not been measured yet (`gateway-bench -op batch`, section 9).
 
+### Protobuf
+
+JSON is the default. A client can use protobuf instead, chosen per request
+and per direction:
+
+- `Content-Type: application/x-protobuf` makes the request body protobuf;
+- `Accept: application/x-protobuf` makes the response body protobuf.
+
+The messages are in
+[gateway/proto/gateway.proto](../../gateway/proto/gateway.proto); generate
+classes from it with `protoc` (Swift, Kotlin, Java, and so on). A body is one
+message without a length prefix.
+
+| Route | Request body | Response body (2xx) |
+|---|---|---|
+| `GET /v1/kv/{key}` | | `Value` |
+| `PUT /v1/kv/{key}` | `Payload` | `PutResponse` |
+| `DELETE /v1/kv/{key}` | | `DeleteResponse` |
+| `POST /v1/kv/{key}/incr` | | `IncrResponse` |
+| `POST /v1/mget` | `MGetRequest` | `MGetResponse` |
+| `POST /v1/publish/{channel}` | `Payload` | `PublishResponse` |
+| `POST /v1/batch` | `BatchRequest` | `BatchResponse` |
+| any error | | `Error` (`code`, `message`, as in JSON) |
+
+Values are `bytes`, so there is no `encoding` field and no base64. In an
+`MGetResponse` a missing key is a `Value` with its key and `found` false. A
+`BatchResponse` holds one `OpResult` per op: `status` and a `oneof` with the
+error or the op's result; a result that is zero (`deleted: 0`) is still
+sent, because it is a `oneof` member. Query parameters (`ttl`, `nx`, `xx`,
+`by`) are the same as for JSON; in a batch they are fields of the op.
+
+```sh
+P=gateway/proto/gateway.proto
+printf 'keys: "a"\nkeys: "b"\n' | protoc --encode=distcache.gateway.v1.MGetRequest $P > mget.bin
+curl -sk -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/x-protobuf' -H 'Accept: application/x-protobuf' \
+  --data-binary @mget.bin https://localhost:8443/v1/mget |
+  protoc --decode=distcache.gateway.v1.MGetResponse $P
+```
+
+Rules:
+
+- **The same limits as JSON.** `max-body`, `max-value`, `max-key`,
+  `max-mget` and `max-batch` apply as they do to JSON bodies; every check
+  of the JSON route runs.
+- **Unknown fields are skipped**, so clients built from a newer
+  `gateway.proto` keep working. A body that is not well-formed protobuf (a
+  length past the end, a truncated varint, a known field with the wrong
+  wire type, a group) is `400 bad_request`. An `Op` with no known member
+  refuses its batch. When an `Op` holds several members, the last one wins.
+- **The media type decides.** A `PUT` or publish with `Content-Type:
+  application/x-protobuf` is read as a `Payload` message. To store bytes
+  that happen to be protobuf as they are, send them as
+  `application/octet-stream` (or without a type), as before.
+- **Not everything.** `/healthz` and `/v1/tickets` answer JSON; event
+  streams stay `text/event-stream`; `GET /v1/kv/{key}` with `Accept:
+  application/octet-stream` still answers the raw bytes.
+
+The gateway has no protobuf library: the codec in
+[gateway/internal/pbcodec](../../gateway/internal/pbcodec) is hand-written
+on `encoding/binary`, checks every length before it slices, and has a fuzz
+target (`make fuzz`). Size and speed against JSON have not been measured
+yet.
+
 ### Event streams
 
 `GET /v1/subscribe/{channel}` subscribes on a connection of its own to
@@ -372,7 +437,8 @@ browser history is worthless. Native apps send the bearer header directly.
 
 ### Errors
 
-Every error has the same shape and an HTTP status that matches:
+Every error has the same shape and an HTTP status that matches (for a
+client that accepts protobuf, an `Error` message with the same fields):
 
 ```json
 {"error": {"code": "rate_limited", "message": "too many requests for this token"}}
@@ -389,7 +455,7 @@ Every error has the same shape and an HTTP status that matches:
 | 409 | `wrong_type`, `not_integer` | The key holds a non-string; incr on a non-integer or overflow. |
 | 412 | `precondition_failed` | `nx` or `xx` not met. |
 | 413 | `too_large` | Body over `max-body`, value or message over `max-value`. |
-| 415 | `unsupported_media_type` | `/v1/mget`, `/v1/batch` or `/v1/tickets` without `application/json`. |
+| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/batch` without `application/json` or `application/x-protobuf`; `/v1/tickets` without `application/json`. |
 | 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds; in a batch, per op); stream cap reached. |
 | 502 | `upstream_unavailable`, `upstream_error`, `upstream_auth` | DistCache unreachable, refused for another reason, or the gateway's credentials are wrong. |
 | 503 | `upstream_unavailable`, `too_many_streams` | DistCache loading, busy, down or read-only; the gateway's stream cap reached. |

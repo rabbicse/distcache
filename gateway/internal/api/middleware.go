@@ -30,13 +30,20 @@ func infoFrom(ctx context.Context) *reqInfo {
 	return i
 }
 
-// statusWriter records the status and size of a response. Unwrap lets
+// statusWriter records the status and size of a response, and carries
+// what the request asked of the response's encoding, for the helpers that
+// write bodies with only the writer at hand (writeError). Unwrap lets
 // http.ResponseController reach the underlying writer's Flush and
 // deadlines.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
+	// req holds the request headers; negotiated and proto cache whether
+	// they ask for protobuf, worked out on the first body written.
+	req        http.Header
+	negotiated bool
+	proto      bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -70,7 +77,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		info := &reqInfo{}
 		r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &statusWriter{ResponseWriter: w, req: r.Header}
 		_ = http.NewResponseController(w).SetWriteDeadline(start.Add(2*s.cfg.RequestTimeout + 10*time.Second)) // unsupported writers keep the server's
 		next.ServeHTTP(sw, r)
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)

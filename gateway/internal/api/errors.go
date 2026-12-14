@@ -1,5 +1,5 @@
 // JSON responses and the error shape: {"error":{"code":"...","message":"..."}}
-// with a matching HTTP status. Upstream errors are mapped to codes; their
+// with a matching HTTP status (an Error message for protobuf clients). Upstream errors are mapped to codes; their
 // text goes to the log, not to the client.
 
 package api
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/rabbicse/distcache/gateway/internal/pbcodec"
 	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
 
@@ -70,8 +71,16 @@ func writeBody(w http.ResponseWriter, status int, ctype string, body []byte) {
 	_, _ = w.Write(body) // a failed write means the client left
 }
 
-// writeError writes the error shape.
+// writeError writes the error shape: an Error message when the client asked
+// for protobuf, else JSON.
 func writeError(w http.ResponseWriter, status int, code, msg string) {
+	if wantsProto(w) {
+		buf := getBuffer()
+		buf.b = pbcodec.AppendError(buf.b, code, msg)
+		writeBody(w, status, ctypeProto, buf.b)
+		putBuffer(buf)
+		return
+	}
 	writeJSON(w, status, errorBody{errorDetail{Code: code, Message: msg}})
 }
 

@@ -9,14 +9,13 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
-	"io"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/gateway/internal/auth"
+	"github.com/rabbicse/distcache/gateway/internal/pbcodec"
 	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
 
@@ -244,7 +243,7 @@ func (s *Server) incr(w http.ResponseWriter, r *http.Request, g *auth.Grant, key
 }
 
 // mget answers POST /v1/mget {"keys":[...]} with {"values":[...]}, null
-// for missing keys.
+// for missing keys; or an MGetRequest with an MGetResponse.
 func (s *Server) mget(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "POST")
@@ -258,19 +257,32 @@ func (s *Server) mget(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 		e.write(w)
 		return
 	}
-	var body struct {
-		Keys []string `json:"keys"`
+	var keys []string
+	switch mediaType(r) {
+	case ctypeJSON:
+		var body struct {
+			Keys []string `json:"keys"`
+		}
+		e = s.decodeJSON(w, r, &body)
+		keys = body.Keys
+	case ctypeProto:
+		var raw []byte
+		if raw, e = s.readBody(w, r); e == nil {
+			keys, e = s.decodeProtoKeys(raw)
+		}
+	default:
+		e = unsupportedMedia("application/json or application/x-protobuf")
 	}
-	if e := s.decodeJSON(w, r, &body); e != nil {
-		e.write(w)
-		return
-	}
-	full, e := s.mgetKeys(g, body.Keys)
 	if e != nil {
 		e.write(w)
 		return
 	}
-	c := mgetCommand(body.Keys, full)
+	full, e := s.mgetKeys(g, keys)
+	if e != nil {
+		e.write(w)
+		return
+	}
+	c := mgetCommand(keys, full)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
 	vals, err := s.up.MGet(ctx, s.creds(g), full)
@@ -299,21 +311,20 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) *apiE
 }
 
 // isJSON reports whether the request body is declared as JSON.
-func isJSON(r *http.Request) bool {
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return err == nil && mt == "application/json"
-}
+func isJSON(r *http.Request) bool { return mediaType(r) == ctypeJSON }
 
 // tooLarge is the answer to a body, value or message over its limit.
 func tooLarge(what string, limit int64) *apiError {
 	return &apiError{http.StatusRequestEntityTooLarge, "too_large", what + " is larger than " + strconv.FormatInt(limit, 10) + " bytes"}
 }
 
-// readPayload reads a stored value or a message: the raw body, or with a
-// JSON content type {"<field>": "...", "encoding": "utf8"|"base64"}.
+// readPayload reads a stored value or a message: the raw body; with a JSON
+// content type {"<field>": "...", "encoding": "utf8"|"base64"}; with a
+// protobuf content type a Payload message.
 func (s *Server) readPayload(w http.ResponseWriter, r *http.Request, field string) ([]byte, *apiError) {
 	var val []byte
-	if isJSON(r) {
+	switch mediaType(r) {
+	case ctypeJSON:
 		var body map[string]json.RawMessage
 		if e := s.decodeJSON(w, r, &body); e != nil {
 			return nil, e
@@ -341,13 +352,20 @@ func (s *Server) readPayload(w http.ResponseWriter, r *http.Request, field strin
 			return nil, e
 		}
 		val = b
-	} else {
-		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBody))
+	case ctypeProto:
+		body, e := s.readBody(w, r)
+		if e != nil {
+			return nil, e
+		}
+		b, err := pbcodec.DecodePayload(body)
 		if err != nil {
-			if isTooLarge(err) {
-				return nil, tooLarge("request body", s.cfg.MaxBody)
-			}
-			return nil, badRequest("could not read the body")
+			return nil, errProtoBody
+		}
+		val = b
+	default:
+		b, e := s.readBody(w, r)
+		if e != nil {
+			return nil, e
 		}
 		val = b
 	}
