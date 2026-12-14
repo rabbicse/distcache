@@ -79,7 +79,8 @@ take effect.
 - `reply-coalesce` (default no) reads a split pipeline before replying.
 - Write propagation encodes outside its lock into pooled buffers.
 - Scripts waiting for the keyspace run under one lock acquisition and reuse
-  their reply buffers.
+  their reply buffers. They run in the order they arrived, so a short
+  script no longer waits behind a later one that runs long.
 - Vector search uses AVX2 for the Q8 dot product, and `VADD ... CAS`
   searches for neighbours in parallel.
 - The release binaries are built with profile-guided optimization.

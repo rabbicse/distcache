@@ -102,18 +102,16 @@ Core commands: none.
 `RESTORE-ASKING` work in cluster mode and, without it, behave as in a
 standalone Redis.
 
-Module commands (143):
+Module commands (89 of the 154 in Redis 8.4's bundled modules):
 
 | Family | Commands |
 |---|---:|
 | Search and query (`FT.*`) | 45 |
 | JSON (`JSON.*`) | 25 |
 | Time series (`TS.*`) | 19 |
-| Cuckoo filter (`CF.*`) | 14 |
-| t-digest (`TDIGEST.*`) | 14 |
-| Vector sets (`VADD`, `VSIM`, …) | 13 |
-| Top-K (`TOPK.*`) | 7 |
-| Count-min sketch (`CMS.*`) | 6 |
+
+Vector sets, Bloom and cuckoo filters, t-digest, Top-K and count-min sketch
+are implemented.
 
 Subcommands that reply with an error:
 
