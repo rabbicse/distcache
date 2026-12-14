@@ -146,6 +146,10 @@ type Stream struct {
 	EntriesAdded uint64
 	Groups       map[string]*ConsumerGroup
 	bytes        int64
+	// dead counts the slots before Entries[0] in its backing array, left
+	// there by trims and deletes at the head (dropHead). It can overcount,
+	// never undercount, which at worst compacts early.
+	dead int
 }
 
 // NewStream creates an empty stream.
@@ -182,6 +186,11 @@ func entryBytes(e *StreamEntry) int64 {
 // Append adds an entry with an ID strictly greater than LastID.
 func (s *Stream) Append(id StreamID, fields [][]byte) {
 	e := StreamEntry{ID: id, Fields: fields}
+	if len(s.Entries) == cap(s.Entries) {
+		// append moves the live entries to a new array, without the dead
+		// slots in front of them.
+		s.dead = 0
+	}
 	s.Entries = append(s.Entries, e)
 	s.bytes += entryBytes(&e)
 	s.LastID = id
@@ -202,16 +211,25 @@ func (s *Stream) Get(id StreamID) (*StreamEntry, bool) {
 	return nil, false
 }
 
-// Delete removes the entry with id; returns true if found.
+// Delete removes the entry with id; returns true if found. It shifts
+// whichever side of the entry is shorter, so deleting the oldest entries (a
+// consumer that XDELs what it has processed) costs O(1), not a copy of the
+// whole stream.
 func (s *Stream) Delete(id StreamID) bool {
 	i := s.Seek(id)
 	if i >= len(s.Entries) || s.Entries[i].ID != id {
 		return false
 	}
 	s.bytes -= entryBytes(&s.Entries[i])
-	copy(s.Entries[i:], s.Entries[i+1:])
-	s.Entries[len(s.Entries)-1] = StreamEntry{}
-	s.Entries = s.Entries[:len(s.Entries)-1]
+	if i < len(s.Entries)/2 {
+		copy(s.Entries[1:i+1], s.Entries[:i])
+		s.dropHead(1)
+	} else {
+		copy(s.Entries[i:], s.Entries[i+1:])
+		s.Entries[len(s.Entries)-1] = StreamEntry{}
+		s.Entries = s.Entries[:len(s.Entries)-1]
+		s.compactIfSparse()
+	}
 	if id.Cmp(s.MaxDeletedID) > 0 {
 		s.MaxDeletedID = id
 	}
@@ -231,9 +249,41 @@ func (s *Stream) TrimHead(n int) {
 	for i := 0; i < n; i++ {
 		s.bytes -= entryBytes(&s.Entries[i])
 	}
-	rest := make([]StreamEntry, len(s.Entries)-n)
-	copy(rest, s.Entries[n:])
-	s.Entries = rest
+	s.dropHead(n)
+}
+
+// dropHead removes the first n entries by slicing them off, which costs
+// O(n) instead of a copy of the entries kept. A capped stream (XADD ...
+// MAXLEN) trims on every add, and copying what remains each time made every
+// such XADD O(length) with its shard lock held.
+//
+// The removed slots are cleared, so they keep no field data alive, and
+// counted in dead. They stay in the backing array until Append outgrows it,
+// which moves only the live entries, or until they outnumber the live
+// entries, when dropHead moves the live entries to an array of their own.
+// So at most about half of a trimmed array is dead, and each entry is moved
+// O(1) times on average. A stream trimmed to nothing lets its array go.
+func (s *Stream) dropHead(n int) {
+	clear(s.Entries[:n])
+	s.Entries = s.Entries[n:]
+	s.dead += n
+	s.compactIfSparse()
+}
+
+// compactIfSparse moves the live entries to an array of their own once the
+// dead slots in front of them outnumber them (see dropHead).
+func (s *Stream) compactIfSparse() {
+	if s.dead <= len(s.Entries) {
+		return
+	}
+	s.dead = 0
+	if len(s.Entries) == 0 {
+		s.Entries = nil
+		return
+	}
+	live := make([]StreamEntry, len(s.Entries), len(s.Entries)+len(s.Entries)/4)
+	copy(live, s.Entries)
+	s.Entries = live
 }
 
 // DeleteStrategy says how deleting or trimming stream entries treats the
@@ -357,10 +407,10 @@ func (s *Stream) TrimWithStrategy(d DeleteStrategy, stop func(id StreamID, lengt
 	if removed == 0 {
 		return 0
 	}
-	rest := make([]StreamEntry, n-removed)
-	copy(rest, s.Entries[:kept])
-	copy(rest[kept:], s.Entries[i:])
-	s.Entries = rest
+	// The kept entries were gathered at the front; move them up against the
+	// rest of the stream and slice off the removed ones in front of them.
+	copy(s.Entries[i-kept:i], s.Entries[:kept])
+	s.dropHead(i - kept)
 	return removed
 }
 
