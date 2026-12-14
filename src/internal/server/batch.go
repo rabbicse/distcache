@@ -35,10 +35,13 @@ const (
 // batchableCommands are the writes that may be batched: commands whose only
 // key is their first argument, that cannot block, and whose reply is either
 // small whatever the data or, for the pops, bounded by what they remove.
+// XADD replies with one ID (or a null with NOMKSTREAM); it rewrites itself
+// for propagation and fires its own events, which runBatch does per command
+// as the handler is run per command.
 var batchableCommands = []string{
 	"sadd", "srem", "zadd", "zrem", "zincrby", "hset", "hsetnx", "hincrby",
 	"incr", "incrby", "decr", "decrby", "lpush", "rpush", "lpop", "rpop",
-	"spop",
+	"spop", "xadd",
 }
 
 // batchHook, set only by tests, sees the size of each batch that ran.
