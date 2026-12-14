@@ -635,11 +635,13 @@ func (db *DB) SetValue(key string, v any, keepTTL bool) *Entry {
 }
 
 // Overwrite replaces the value of e, the live entry of key, keeping its TTL
-// when keepTTL is true. The keyspace ends up as after SetValue, without
-// allocating a new entry or writing the map slot, which is what an overwriting
-// SET spends most of its storage time on. Callers must not rely on e's old
-// value afterwards, and must have called Preserve if a snapshot is active (as
-// runHandler does).
+// when keepTTL is true, without allocating a new entry or writing the map
+// slot, which is what an overwriting SET spends most of its storage time on.
+// The access data (LRU clock and LFU counter) stays as the caller's lookup
+// left it, as Redis's dbSetValue carries old->lru over to the new value:
+// OBJECT IDLETIME and FREQ after an overwrite reflect that lookup's touch,
+// not a fresh key. Callers must not rely on e's old value afterwards, and
+// must have called Preserve if a snapshot is active (as runHandler does).
 func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	if !keepTTL && e.ExpireAt != 0 {
 		db.SetExpire(key, e, 0)
@@ -647,11 +649,42 @@ func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	db.KS.compression.count(e.Value, -1)
 	db.KS.compression.count(v, 1)
 	e.Value = v
-	e.lru.Store(db.KS.Clock.Load())
-	e.lfu.Store(db.KS.lfuMinutes()<<8 | lfuInitVal)
 	if m := EntryOverhead + int64(len(key)) + ValueBytes(v); m != e.Mem {
 		db.KS.used.Add(m - e.Mem)
 		e.Mem = m
+	}
+}
+
+// Put stores v under key the way Redis's setKey does without existence
+// flags: a write lookup (which touches the entry and drops an expired one),
+// then an in-place Overwrite of a live entry, which keeps its access data, or
+// a new entry otherwise. keepTTL keeps the TTL of a live entry.
+func (db *DB) Put(key string, v any, keepTTL bool) *Entry {
+	if e := db.Lookup(key); e != nil {
+		db.Overwrite(key, e, v, keepTTL)
+		return e
+	}
+	e := db.KS.NewEntry(v)
+	db.Set(key, e)
+	return e
+}
+
+// Touch updates e's access data as a lookup does, unless NoTouch is set. It
+// stands for the second lookup Redis makes of the same key in one command
+// (SET GET, GETSET, a SET condition), so the LFU counter sees as many
+// increments as it would there.
+func (db *DB) Touch(e *Entry) {
+	if !db.NoTouch {
+		db.KS.touch(e)
+	}
+}
+
+// TouchLRU stores the current LRU clock in e unless NoTouch is set. It is the
+// part of a touch that is observable (OBJECT IDLETIME) when the policy is not
+// LFU, for callers that skipped the full touch of the lookup.
+func (db *DB) TouchLRU(e *Entry) {
+	if !db.NoTouch {
+		e.lru.Store(db.KS.Clock.Load())
 	}
 }
 
