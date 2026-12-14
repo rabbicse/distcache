@@ -320,8 +320,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
 	var ctx *Ctx
-	if !locked && c != nil && c.spareCtx != nil {
-		// Taken, not shared: a nested top-level call would allocate.
+	if (!locked || inScript) && c != nil && c.spareCtx != nil {
+		// Taken, not shared: a nested top-level call would allocate. A
+		// command a script runs (c is the script client) takes it too, and
+		// redisCall hands it back once it has read the result.
 		ctx, c.spareCtx = c.spareCtx, nil
 		// The spare is already cleared (see the end of call), so only the
 		// fields set here are written instead of the whole struct again.

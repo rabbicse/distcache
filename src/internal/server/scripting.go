@@ -60,14 +60,27 @@ type luaLibrary struct {
 	funcs map[string]*luaFunction
 }
 
+// cachedScript is one script of the EVAL cache: its body, SHA-1 and parsed
+// shebang line. An entry is never changed once it is in the cache, so it is
+// used without the engine's lock.
+type cachedScript struct {
+	sha, body string
+	// code is body without its shebang line (parseShebang), flags the
+	// flags that line gives.
+	code  string
+	flags scriptFlags
+}
+
 type scriptEngine struct {
 	s *Server
 
-	mu      sync.Mutex
-	scripts map[string]string // sha -> body
-	// shas maps a body EVAL has run back to its sha, so repeating it costs
+	// mu guards the maps below. A script found in the cache costs a read
+	// lock and a map lookup: EVAL and EVALSHA never write to it then.
+	mu      sync.RWMutex
+	scripts map[string]*cachedScript // by sha
+	// bodies maps a body EVAL has run to its entry, so repeating it costs
 	// one map lookup instead of a copy of the body and a SHA-1.
-	shas   map[string]string
+	bodies map[string]*cachedScript
 	libs   map[string]*luaLibrary
 	funcs  map[string]*luaFunction
 	libVer atomic.Int64
@@ -106,6 +119,12 @@ type luaVM struct {
 	loading   *luaLibrary
 	// ldb is the debugging session of this run, nil for ordinary runs.
 	ldb *ldbSession
+	// client and runState back sc and run: the script client and the run
+	// record are reset for each run instead of allocated, since nothing
+	// keeps either once the run has ended (scriptClient, startRun). They were
+	// the largest allocations of a short EVAL.
+	client   *Client
+	runState scriptRun
 	// reply captures what a command run by redis.call replies, and replyIn
 	// reads it back from replySrc. All three are reused from call to call;
 	// see replyWriter and readReply.
@@ -155,12 +174,56 @@ func (vm *luaVM) readReply(b []byte) (resp.Value, error) {
 }
 
 func newScriptEngine(s *Server) *scriptEngine {
-	e := &scriptEngine{s: s, scripts: map[string]string{}, shas: map[string]string{},
+	e := &scriptEngine{s: s, scripts: map[string]*cachedScript{}, bodies: map[string]*cachedScript{},
 		libs: map[string]*luaLibrary{}, funcs: map[string]*luaFunction{}, running: map[*scriptRun]struct{}{}}
 	e.pool.Store(e.newPool())
 	return e
 }
 
+// cached returns the cached script that arg names, or nil: the body EVAL
+// sends (bySha false) or the SHA-1 EVALSHA sends, in any case. It neither
+// copies arg nor writes to the cache.
+func (e *scriptEngine) cached(arg []byte, bySha bool) *cachedScript {
+	if !bySha {
+		e.mu.RLock()
+		sc := e.bodies[string(arg)]
+		e.mu.RUnlock()
+		return sc
+	}
+	if len(arg) != 40 {
+		return nil
+	}
+	var lower [40]byte
+	for i, ch := range arg {
+		if ch >= 'A' && ch <= 'Z' {
+			ch += 'a' - 'A'
+		}
+		lower[i] = ch
+	}
+	e.mu.RLock()
+	sc := e.scripts[string(lower[:])]
+	e.mu.RUnlock()
+	return sc
+}
+
+// remember adds sc to the cache, under its SHA-1 and, when byBody is set (a
+// script EVAL ran), under its body. A script already cached under the same
+// SHA-1 (SCRIPT LOAD, or another client's EVAL) is kept and returned instead.
+func (e *scriptEngine) remember(sc *cachedScript, byBody bool) *cachedScript {
+	e.mu.Lock()
+	if old := e.scripts[sc.sha]; old != nil {
+		sc = old
+	} else {
+		e.scripts[sc.sha] = sc
+	}
+	if byBody {
+		e.bodies[sc.body] = sc
+	}
+	e.mu.Unlock()
+	return sc
+}
+
+// sha1hex returns the SHA-1 of s in lower-case hex, the name of a script.
 func sha1hex(s string) string {
 	h := sha1.Sum([]byte(s))
 	return hex.EncodeToString(h[:])
@@ -676,6 +739,11 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if ctx.dirty > 0 && cmd.Has(FlagWrite) {
 		vm.run.wrote.Store(true)
 	}
+	// The context goes back to the script client for the next command, as a
+	// top-level call's goes back to its connection: cleared, so it keeps
+	// nothing of this command alive.
+	*ctx = Ctx{}
+	vm.sc.spareCtx = ctx
 	val, err := vm.readReply(w.Bytes())
 	if err != nil {
 		return fail("ERR internal reply conversion error")
@@ -726,8 +794,12 @@ func (e *scriptEngine) putVM(vm *luaVM) {
 	}
 }
 
-func (e *scriptEngine) startRun(isWrite bool) *scriptRun {
-	run := &scriptRun{start: time.Now(), isWrite: isWrite, slot: -1}
+// startRun registers a run of vm for SCRIPT KILL and the BUSY state. The run
+// record is vm's own, reset here: the previous run's left the running set in
+// endRun, so nothing else refers to it any more.
+func (e *scriptEngine) startRun(vm *luaVM, isWrite bool) *scriptRun {
+	vm.runState = scriptRun{start: time.Now(), isWrite: isWrite, slot: -1}
+	run := &vm.runState
 	e.runMu.Lock()
 	e.running[run] = struct{}{}
 	e.active.Add(1)
@@ -771,8 +843,29 @@ func (vm *luaVM) livePerms() *acl.User {
 	return vm.sc.perms.Load()
 }
 
-func (e *scriptEngine) scriptClient(c *Ctx) *Client {
-	sc := &Client{s: e.s, proto: 2, authed: true, unblockCh: make(chan int, 1)}
+// scriptClient returns the client the commands of a script run by c run as:
+// vm's own, reset to the state a fresh one has, with c's user, database and
+// settings. Nothing keeps a script client once its run ends (it is never
+// registered with the server, and the commands a script may run neither
+// block nor subscribe), so reusing it across runs is safe and saves the
+// largest allocation of a short script.
+func (e *scriptEngine) scriptClient(c *Ctx, vm *luaVM) *Client {
+	sc := vm.client
+	var unblock chan int
+	if sc != nil {
+		unblock = sc.unblockCh
+		select {
+		case <-unblock:
+		default:
+		}
+	} else {
+		sc = &Client{}
+		vm.client = sc
+		unblock = make(chan int, 1)
+	}
+	// The spare context (left cleared by redisCall) is kept too, so the
+	// first command of the next run does not allocate one.
+	*sc = Client{s: e.s, proto: 2, authed: true, unblockCh: unblock, spareCtx: sc.spareCtx}
 	if c.client != nil {
 		// The script runs as the caller's user: redis.call checks its perms.
 		sc.userRef.Store(c.client.userRef.Load())
@@ -837,7 +930,7 @@ func (c *Ctx) scriptSelect(n int) {
 
 // runScript executes fn (already compiled for vm) and writes its reply.
 func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Value, sha string, readOnly bool) {
-	run := e.startRun(!readOnly)
+	run := e.startRun(vm, !readOnly)
 	defer e.endRun(run)
 	run.crossSlot = vm.crossSlot
 	if c.server.cluster != nil && len(c.keys) > 0 {
@@ -845,7 +938,7 @@ func (e *scriptEngine) runScript(c *Ctx, vm *luaVM, fn lua.Value, args []lua.Val
 		run.slot = int(cluster.Slot(c.keys[0]))
 	}
 	vm.ctx = c
-	vm.sc = e.scriptClient(c)
+	vm.sc = e.scriptClient(c, vm)
 	vm.run = run
 	if vm.ldb != nil {
 		run.rollback.Store(vm.ldb.yes)
@@ -916,34 +1009,22 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	if !ok {
 		return
 	}
-	var body, sha string
-	if bySha {
-		sha = strings.ToLower(c.Arg(1))
-		e.mu.Lock()
-		b, found := e.scripts[sha]
-		e.mu.Unlock()
-		if !found {
+	script := e.cached(c.Args[1], bySha)
+	fresh := script == nil
+	if fresh {
+		if bySha {
 			c.Err("NOSCRIPT No matching script. Please use EVAL.")
 			return
 		}
-		body = b
-	} else {
-		e.mu.Lock()
-		known, found := e.shas[string(c.Args[1])]
-		if found {
-			sha, body = known, e.scripts[known]
+		body := c.Arg(1)
+		flags, code, err := parseShebang(body)
+		if err != nil {
+			c.Err(err.Error())
+			return
 		}
-		e.mu.Unlock()
-		if !found {
-			body = c.Arg(1)
-			sha = sha1hex(body)
-		}
+		script = &cachedScript{sha: sha1hex(body), body: body, code: code, flags: flags}
 	}
-	flags, code, err := parseShebang(body)
-	if err != nil {
-		c.Err(err.Error())
-		return
-	}
+	sha, code, flags := script.sha, script.code, script.flags
 	vm := e.getVM()
 	defer e.putVM(vm)
 	var fn *lua.Closure
@@ -968,12 +1049,9 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		fn = cl
 		vm.compiled[sha] = cl
 	}
-	e.mu.Lock()
-	e.scripts[sha] = body
-	if !bySha {
-		e.shas[body] = sha
+	if fresh {
+		e.remember(script, true)
 	}
-	e.mu.Unlock()
 	if !scriptPrepare(c, flags, readOnly) {
 		return
 	}
@@ -1062,7 +1140,7 @@ func cmdScript(c *Ctx) {
 			return
 		}
 		body := c.Arg(2)
-		_, code, err := parseShebang(body)
+		flags, code, err := parseShebang(body)
 		if err != nil {
 			c.Err(err.Error())
 			return
@@ -1074,17 +1152,14 @@ func cmdScript(c *Ctx) {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
 		}
-		sha := sha1hex(body)
-		e.mu.Lock()
-		e.scripts[sha] = body
-		e.mu.Unlock()
-		c.W.WriteBulkString(sha)
+		sc := e.remember(&cachedScript{sha: sha1hex(body), body: body, code: code, flags: flags}, false)
+		c.W.WriteBulkString(sc.sha)
 	case "exists":
 		if len(c.Args) < 3 {
 			c.WrongSubArgs()
 			return
 		}
-		e.mu.Lock()
+		e.mu.RLock()
 		c.W.WriteArrayLen(len(c.Args) - 2)
 		for _, a := range c.Args[2:] {
 			if _, ok := e.scripts[strings.ToLower(string(a))]; ok {
@@ -1093,15 +1168,15 @@ func cmdScript(c *Ctx) {
 				c.W.WriteInt(0)
 			}
 		}
-		e.mu.Unlock()
+		e.mu.RUnlock()
 	case "flush":
 		if len(c.Args) > 3 || (len(c.Args) == 3 && !c.Is(2, "async") && !c.Is(2, "sync")) {
 			c.Err("ERR SCRIPT FLUSH only support SYNC|ASYNC option")
 			return
 		}
 		e.mu.Lock()
-		e.scripts = map[string]string{}
-		e.shas = map[string]string{}
+		e.scripts = map[string]*cachedScript{}
+		e.bodies = map[string]*cachedScript{}
 		e.mu.Unlock()
 		// Drop compiled caches by replacing the pool.
 		e.pool.Store(e.newPool())
@@ -1334,9 +1409,9 @@ func fcallGeneric(c *Ctx, readOnly bool) {
 	if !ok {
 		return
 	}
-	e.mu.Lock()
-	f := e.funcs[c.Arg(1)]
-	e.mu.Unlock()
+	e.mu.RLock()
+	f := e.funcs[string(c.Args[1])]
+	e.mu.RUnlock()
 	if f == nil {
 		c.Err("ERR Function not found")
 		return
