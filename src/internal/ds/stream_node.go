@@ -73,21 +73,26 @@ func uvarintLen(v uint64) int {
 	return n
 }
 
-// encodedSize is the size of fields encoded without the master's names.
-func encodedSize(fields [][]byte) int {
-	n := 1 + 2*binaryMaxShortVarint + uvarintLen(uint64(len(fields)))
-	for _, f := range fields {
-		n += uvarintLen(uint64(len(f))) + len(f)
+// encodedSize estimates the encoded size of an entry like id with fields in
+// a node whose master entry it is: the flags, a one-byte ms delta, the
+// sequence, and the values (or, with an odd count, all items).
+func encodedSize(id StreamID, fields [][]byte) int {
+	n := 2 + uvarintLen(id.Seq)
+	step := 2
+	if len(fields)%2 != 0 {
+		n += uvarintLen(uint64(len(fields)))
+		step = 1
+	}
+	for i := step - 1; i < len(fields); i += step {
+		n += uvarintLen(uint64(len(fields[i]))) + len(fields[i])
 	}
 	return n
 }
 
-// binaryMaxShortVarint is a typical ID delta's encoded length, for sizing.
-const binaryMaxShortVarint = 2
-
 // newNode returns an empty node whose master entry will be id with fields.
 // Its slices are sized for streamNodeMaxEntries entries like this one, up to
-// streamNodeMaxBytes, so a node of small entries is allocated once.
+// streamNodeMaxBytes, so a node of similar entries is allocated once; seal
+// trims what was not used.
 func newNode(id StreamID, fields [][]byte) *node {
 	n := &node{first: id}
 	if len(fields)%2 == 0 {
@@ -102,7 +107,7 @@ func newNode(id StreamID, fields [][]byte) *node {
 		}
 		n.nnames = len(fields) / 2
 	}
-	sz := encodedSize(fields)
+	sz := encodedSize(id, fields)
 	room := min(streamNodeMaxEntries, streamNodeMaxBytes/sz+1)
 	n.data = make([]byte, 0, min(room*sz, streamNodeMaxBytes+sz))
 	n.offs = make([]uint16, 0, room)
@@ -112,6 +117,19 @@ func newNode(id StreamID, fields [][]byte) *node {
 // full reports whether the node takes no more entries.
 func (n *node) full() bool {
 	return len(n.offs) >= streamNodeMaxEntries || len(n.data) >= streamNodeMaxBytes
+}
+
+// seal is called when the node is full and a new tail node starts. If more
+// than an eighth of the data's capacity went unused, it moves the data to a
+// slice of its exact size, so a stream holds about its packed bytes. Fields
+// views keep the old slice, which is unchanged.
+func (n *node) seal() {
+	if cap(n.data)-len(n.data) > len(n.data)/8 {
+		n.data = append(make([]byte, 0, len(n.data)), n.data...)
+	}
+	if cap(n.offs)-len(n.offs) > len(n.offs)/8 {
+		n.offs = append(make([]uint16, 0, len(n.offs)), n.offs...)
+	}
 }
 
 // sameNames reports whether fields has the master entry's field names.

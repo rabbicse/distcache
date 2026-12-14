@@ -154,12 +154,13 @@ func TestStream_CappedStreamIsAmortized(t *testing.T) {
 		t.Fatalf("len %d, first %v", s.Len(), s.FirstID())
 	}
 	checkNodes(t, s)
-	// A new node (four allocations: the node, its names, data and offsets)
-	// per 100 adds, and now and then a new node array.
+	// A new node (four allocations: the node, its names, data and offsets,
+	// and at most two more when the full one is sealed) per 100 adds, and
+	// now and then a new node array.
 	if n := testing.AllocsPerRun(10000, func() {
 		s.Append(StreamID{s.LastID.Ms + 1, 0}, f)
 		s.TrimHead(1)
-	}); n > 0.06 {
+	}); n > 0.08 {
 		t.Errorf("%v allocations per capped add", n)
 	}
 }

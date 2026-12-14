@@ -230,6 +230,9 @@ func (s *Stream) Append(id StreamID, fields [][]byte) {
 		tail = s.nodes[k-1]
 	}
 	if tail == nil || tail.full() {
+		if tail != nil {
+			tail.seal()
+		}
 		tail = newNode(id, fields)
 		if len(s.nodes) == cap(s.nodes) {
 			// append moves the nodes to a new array, without the dead slots

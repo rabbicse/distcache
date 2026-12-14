@@ -121,6 +121,31 @@ func TestNode_Full(t *testing.T) {
 	}
 }
 
+// TestNode_Seal checks that sealing a node whose entries came out smaller
+// than its first one trims the unused capacity, and keeps the entries.
+func TestNode_Seal(t *testing.T) {
+	n := newNode(StreamID{1, 0}, bs("f", "a long first value"))
+	for i := 0; !n.full(); i++ {
+		n.append(StreamID{1, uint64(i)}, bs("f", fmt.Sprint(i%10)))
+	}
+	_, view := n.entryAt(3)
+	if cap(n.data) <= len(n.data) {
+		t.Fatalf("expected slack: cap %d len %d", cap(n.data), len(n.data))
+	}
+	n.seal()
+	if cap(n.data) != len(n.data) || cap(n.offs) != len(n.offs) {
+		t.Fatalf("after seal: data %d/%d offs %d/%d", len(n.data), cap(n.data), len(n.offs), cap(n.offs))
+	}
+	for i := range n.offs {
+		if id, f := n.entryAt(i); id != (StreamID{1, uint64(i)}) || fmt.Sprint(itemsOf(f)) != fmt.Sprintf("[f %d]", i%10) {
+			t.Fatalf("entry %d: %v %v", i, id, itemsOf(f))
+		}
+	}
+	if fmt.Sprint(itemsOf(view)) != "[f 3]" {
+		t.Fatal("an earlier view changed")
+	}
+}
+
 // TestNode_RemoveCompact checks that removal keeps views valid and that
 // compaction keeps exactly the live entries.
 func TestNode_RemoveCompact(t *testing.T) {
