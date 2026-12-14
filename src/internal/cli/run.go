@@ -85,6 +85,8 @@ func Main(args []string, env Env) int {
 	c.conn = NewConn(opts, env.Stderr)
 
 	switch {
+	case opts.ClusterManager.Name != "":
+		return c.clusterManagerMode()
 	case opts.LDB:
 		return c.ldb()
 	case opts.RDBFile != "" || opts.FunctionsRDBFile != "":

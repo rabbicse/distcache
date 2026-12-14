@@ -126,8 +126,8 @@ func TestCLIErrors(t *testing.T) {
 	if _, errOut, code := runCLI(t, s.Addr(), "", "-e", "NOSUCHCOMMAND"); code != 1 || !strings.Contains(errOut, "unknown command") {
 		t.Errorf("-e: exit %d, stderr %q", code, errOut)
 	}
-	if _, errOut, code := runCLI(t, s.Addr(), "", "--cluster", "info"); code != 1 || !strings.Contains(errOut, "DistCache does not support the cluster manager") {
-		t.Errorf("--cluster: exit %d, stderr %q", code, errOut)
+	if out, _, code := runCLI(t, s.Addr(), "", "--cluster", "check", s.Addr()); code != 1 || !strings.Contains(out, "is not configured as a cluster node.") {
+		t.Errorf("--cluster check of a standalone node: exit %d, stdout %q", code, out)
 	}
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")

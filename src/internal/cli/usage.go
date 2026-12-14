@@ -103,13 +103,15 @@ const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
   --intrinsic-latency <sec> Measure this machine's own latency for <sec>
                      seconds (no server involved).
   --eval <file>      Run the Lua script in <file> with EVAL.
+  --cluster <command> [args...] [opts...]
+                     Cluster Manager command and arguments (see below).
   --no-auth-warning  Do not warn about a password on the command line.
-  --verbose          Accepted for compatibility.
+  --verbose          Verbose mode (rebalance prints every node's balance).
   --help             Print this help and exit.
   --version          Print the version and exit.
 
-Not supported, because DistCache has no such mode: --cluster (the cluster
-manager).
+Cluster Manager Commands:
+  Use --cluster help to list all available cluster manager commands.
 
 Examples:
   distcache-cli -u redis://default:PASSWORD@localhost:7390/0

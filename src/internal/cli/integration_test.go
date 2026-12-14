@@ -603,7 +603,7 @@ func TestVersionAndHelp(t *testing.T) {
 		t.Errorf("help %q", r.stdout)
 	}
 	r = runCLIEnv(t, Env{}, "--cluster", "info")
-	if r.status != 1 || !strings.Contains(r.stderr, "DistCache does not support the cluster manager") {
-		t.Errorf("--cluster: %+v", r)
+	if r.status != 1 || r.stderr != "[ERR] Wrong number of arguments for specified --cluster sub command\n" {
+		t.Errorf("--cluster info without a node: %+v", r)
 	}
 }

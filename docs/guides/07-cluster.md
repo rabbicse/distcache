@@ -65,11 +65,20 @@ with N = cores ÷ 6 (at least 1), or pin each node to its own cores with
 Each node starts alone, with no slots: key commands answer
 `CLUSTERDOWN Hash slot not served` until the cluster is built.
 
-## 3. Build the cluster with redis-cli
+## 3. Build the cluster with distcache-cli or redis-cli
 
-`distcache-cli` has no `--cluster` mode yet, so use `redis-cli` from Redis
-8.4 (any recent one works). Without a local Redis, the `redis:8.4.8` image
-has it:
+`distcache-cli --cluster` is `redis-cli --cluster` (see the
+[CLI guide](04-cli.md)), so either builds the cluster:
+
+```sh
+distcache-cli --cluster create \
+  127.0.0.1:7000 127.0.0.1:7001 127.0.0.1:7002 \
+  127.0.0.1:7003 127.0.0.1:7004 127.0.0.1:7005 \
+  --cluster-replicas 1 --cluster-yes
+```
+
+The same with `redis-cli` from Redis 8.4 (any recent one works); without a
+local Redis, the `redis:8.4.8` image has it:
 
 ```sh
 docker run --rm --network host redis:8.4.8 redis-cli --cluster create \
@@ -79,14 +88,15 @@ docker run --rm --network host redis:8.4.8 redis-cli --cluster create \
 ```
 
 It gives each of the first three nodes a third of the slots, makes the other
-three their replicas, and introduces the nodes to each other. Then:
+three their replicas, and introduces the nodes to each other. Then (the
+`redis-cli` commands are the same):
 
 ```sh
-redis-cli --cluster check 127.0.0.1:7000
-redis-cli -c -p 7000 set user:1 alice      # -c follows MOVED and ASK
-redis-cli -c -p 7000 get user:1
-redis-cli -p 7000 cluster nodes
-redis-cli -p 7000 cluster info             # cluster_state:ok
+distcache-cli --cluster check 127.0.0.1:7000
+distcache-cli -c -p 7000 set user:1 alice      # -c follows MOVED and ASK
+distcache-cli -c -p 7000 get user:1
+distcache-cli -p 7000 cluster nodes
+distcache-cli -p 7000 cluster info             # cluster_state:ok
 ```
 
 ## 4. Build it by hand
@@ -151,14 +161,19 @@ after the node timeout (`CLUSTERDOWN The cluster is down`).
 
 ## 7. Adding nodes and moving slots
 
-The `redis-cli --cluster` tools work as with Redis:
+The `--cluster` tools of `distcache-cli` and `redis-cli` work as with Redis:
 
 ```sh
-redis-cli --cluster add-node 127.0.0.1:7006 127.0.0.1:7000             # new primary
-redis-cli --cluster add-node 127.0.0.1:7007 127.0.0.1:7000 --cluster-slave
-redis-cli --cluster reshard 127.0.0.1:7000                              # move slots
-redis-cli --cluster del-node 127.0.0.1:7000 <node-id>                   # an empty node
+distcache-cli --cluster add-node 127.0.0.1:7006 127.0.0.1:7000             # new primary
+distcache-cli --cluster add-node 127.0.0.1:7007 127.0.0.1:7000 --cluster-slave
+distcache-cli --cluster reshard 127.0.0.1:7000                              # move slots
+distcache-cli --cluster rebalance 127.0.0.1:7000 --cluster-use-empty-masters
+distcache-cli --cluster del-node 127.0.0.1:7000 <node-id>                   # an empty node
 ```
+
+To take a primary out, drain it first with
+`--cluster rebalance 127.0.0.1:7000 --cluster-weight <node-id>=0`, then
+`del-node` it.
 
 Resharding moves a slot with `CLUSTER SETSLOT ... IMPORTING` and `MIGRATING`
 and `MIGRATE ... KEYS`, which sends `RESTORE-ASKING`; clients asking for a key
@@ -177,8 +192,8 @@ masterauth s3cret
 ```
 
 The bus uses `requirepass` to authenticate the nodes to each other.
-`redis-cli --cluster` and cluster clients take the password as usual
-(`-a s3cret`, `Password:`).
+`distcache-cli --cluster`, `redis-cli --cluster` and cluster clients take
+the password as usual (`-a s3cret` or `DISTCACHECLI_AUTH`, `Password:`).
 
 ## 9. Docker Compose
 
@@ -220,6 +235,10 @@ two.
   `cluster-announce-hostname`, `cluster-preferred-endpoint-type` and the
   other Redis cluster directives not in section 1 are accepted and ignored.
 - Automatic replica migration between primaries. A replica whose primary
-  has been emptied stays with it: move it with `CLUSTER REPLICATE` before
-  `redis-cli --cluster del-node`.
+  has been emptied stays with it until `--cluster del-node` removes the
+  emptied primary, which moves the replica to another one (or move it
+  yourself with `CLUSTER REPLICATE`).
+- `DEBUG DIGEST-VALUE`, which `--cluster reshard`, `rebalance` and `fix` use
+  to compare a key that exists on both ends of a move: such a move stops
+  with "Value check failed!" unless `--cluster-replace` is given.
 - Shard-channel subscribers are not unsubscribed when their slot moves.
