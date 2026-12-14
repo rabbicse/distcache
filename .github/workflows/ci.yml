@@ -89,13 +89,48 @@ jobs:
         run: |
           go build ./...
           go vet ./...
-      # Windows binaries are shipped as a preview. The tests run so problems
-      # are visible, but they do not block a merge yet.
-      - name: Test (Windows, informational)
+      # install.ps1 against a local copy of a release: a CLI-only zip laid
+      # out as scripts/release.sh makes it, and its SHA256SUMS.
+      - name: install.ps1 installs from a local copy of the release (Windows)
         if: matrix.os == 'windows-latest'
-        continue-on-error: true
+        shell: pwsh
+        run: |
+          $rel = Join-Path $env:RUNNER_TEMP "release"
+          $stage = Join-Path $rel "distcache-cli-0.0.1-windows-amd64"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          go build -o (Join-Path $stage "distcache-cli.exe") ./src/cmd/distcache-cli
+          Copy-Item LICENSE, NOTICE $stage
+          Compress-Archive -Path $stage -DestinationPath (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip")
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip")).Hash.ToLowerInvariant()
+          "$hash  distcache-cli-0.0.1-windows-amd64.zip" | Set-Content -Encoding ascii (Join-Path $rel "SHA256SUMS")
+          $dest = Join-Path $env:RUNNER_TEMP "dc"
+          ./scripts/install.ps1 -CliOnly -BaseUrl $rel -InstallDir $dest
+          & (Join-Path $dest "distcache-cli.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "distcache-cli --version failed" }
+          if (-not ([Environment]::GetEnvironmentVariable("Path", "User") -split ";" -contains $dest)) { throw "user PATH was not updated" }
+          # A corrupted zip is refused and installs nothing.
+          Add-Content -Path (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip") -Value "x"
+          $bad = Join-Path $env:RUNNER_TEMP "dc-bad"
+          $failed = $false
+          try { ./scripts/install.ps1 -CliOnly -BaseUrl $rel -InstallDir $bad -NoPath } catch { $failed = $true; Write-Host $_ }
+          if (-not $failed -or (Test-Path (Join-Path $bad "distcache-cli.exe"))) { throw "a corrupted zip was installed" }
+
+  # Windows binaries are shipped as a preview. The unit and integration tests
+  # run so problems are visible, but the job does not block a merge yet
+  # (continue-on-error) until the suite passes there reliably.
+  test-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+      - name: Unit and integration tests
         shell: bash
-        run: go test -count=1 ./...
+        run: go test -count=1 ./src/internal/... ./src/cmd/...
 
   package:
     runs-on: ubuntu-latest
@@ -108,13 +143,15 @@ jobs:
           go-version: 1.27.x
       - name: Release archives build for every platform
         run: make dist
-      - name: Homebrew formulae and Scoop manifests generate and parse
+      - name: Homebrew formulae, Scoop and winget manifests generate and parse
         run: |
           version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
           scripts/gen-homebrew.sh "$version" dist/SHA256SUMS
           scripts/gen-scoop.sh "$version" dist/SHA256SUMS
+          scripts/gen-winget.sh "$version" dist/SHA256SUMS
           for f in dist/homebrew/*.rb; do ruby -c "$f"; done
           for f in dist/scoop/*.json; do python3 -m json.tool "$f" >/dev/null; done
+          for f in dist/winget/*/*.yaml; do ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); abort "#{ARGV[0]}: no ManifestType" unless y["ManifestType"]' "$f"; done
           tar -tzf "dist/distcache-cli-$version-linux-amd64.tar.gz"
       # nfpm is pinned in scripts/gen-packages.sh and run with `go run`.
       - name: Linux packages build, install and remove

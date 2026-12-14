@@ -302,9 +302,15 @@ brew services start distcache            # listens on 127.0.0.1:7390
 
 Once the tap exists, this becomes `brew install rabbicse/tap/distcache`.
 
-**Scoop (Windows).** Scoop installs from the release's manifest URL:
+**Windows.** `install.ps1` checks the zip against `SHA256SUMS`, installs to
+`%LOCALAPPDATA%\Programs\distcache` and adds it to your `PATH` (`-Version`,
+`-CliOnly`); Scoop installs from the release's manifest URL. The release
+also carries winget manifests, which are not in winget-pkgs yet (install them
+with `winget install --manifest`). The server does not run as a Windows
+service yet: use Docker, or Task Scheduler as the deployment guide shows.
 
 ```powershell
+irm https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.ps1 | iex
 scoop install https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache.json
 scoop install https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache-cli.json   # client only
 ```
