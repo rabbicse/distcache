@@ -11,9 +11,13 @@
 //		argString("item").multi(),
 //	}
 //
-// docs/internals/module-types.md lists where the data comes from.
+// docs/internals/module-types.md lists where the data comes from. The same
+// representation holds the argument tables of Redis's built-in commands,
+// generated into command_docs_gen.go.
 
 package server
+
+import "github.com/rabbicse/distcache/src/internal/resp"
 
 // Argument types, as the strings COMMAND DOCS reports (ARG_TYPE_STR in
 // Redis).
@@ -29,8 +33,9 @@ const (
 	argTypeBlock   = "block"
 )
 
-// moduleArg is one entry of a module command's argument table, the fields of
-// RedisModuleCommandArg that COMMAND DOCS shows.
+// moduleArg is one entry of a command's argument table, the fields of
+// RedisModuleCommandArg (redisCommandArg for a built-in command) that
+// COMMAND DOCS shows.
 type moduleArg struct {
 	// Name is the argument name ("error_rate").
 	Name string
@@ -42,12 +47,18 @@ type moduleArg struct {
 	// Token is the literal that introduces the argument ("EXPANSION"), or
 	// for a pure-token the argument itself.
 	Token string
+	// EmptyToken reports a token that is the empty string, which Token
+	// alone cannot tell from none: MIGRATE's empty-string key selector.
+	EmptyToken bool
 	// Summary, Since and DeprecatedSince document the argument.
 	Summary, Since, DeprecatedSince string
-	// KeySpec is the index into the command's key specs of a key argument.
-	// Every module command DistCache registers has one key spec, so it is
-	// 0 for the key arguments argKey makes.
+	// KeySpec is the index into the command's key specs of a key argument,
+	// as the module declares it: 0 for the key arguments argKey makes, 1
+	// for TDIGEST.MERGE's sources.
 	KeySpec int
+	// HasKeySpec reports KeySpec for an argument that is not a key: SORT's
+	// BY and GET patterns name keys through key spec 1.
+	HasKeySpec bool
 	// Optional, Multiple and MultipleToken are the "flags" of the argument:
 	// it may be left out, it may repeat, and its token repeats with it.
 	Optional, Multiple, MultipleToken bool
@@ -107,6 +118,9 @@ func (a moduleArg) since(v string) moduleArg { a.Since = v; return a }
 // doc sets the argument's summary.
 func (a moduleArg) doc(summary string) moduleArg { a.Summary = summary; return a }
 
+// keySpec binds a key argument to the command's key spec i.
+func (a moduleArg) keySpec(i int) moduleArg { a.KeySpec = i; return a }
+
 // display sets the text shown for the argument in command syntax.
 func (a moduleArg) display(text string) moduleArg { a.DisplayText = text; return a }
 
@@ -138,15 +152,17 @@ func validateModuleArgs(cmd string, args []moduleArg) {
 	}
 }
 
-// writeModuleArgs writes args as the "arguments" value of COMMAND DOCS, with
-// the field order and presence rules of addReplyCommandArgList: name, type,
-// display_text (not for oneof and block), key_spec_index (keys), token,
-// summary, since, deprecated_since, flags, arguments.
-func (c *Ctx) writeModuleArgs(args []moduleArg) {
-	c.W.WriteArrayLen(len(args))
+// writeArgs writes args as the "arguments" value of COMMAND DOCS, with the
+// field order and presence rules of addReplyCommandArgList: name, type,
+// display_text (not for oneof and block), key_spec_index (keys and
+// HasKeySpec), token, summary, since, deprecated_since, flags, arguments.
+func writeArgs(w *resp.Writer, args []moduleArg) {
+	w.WriteArrayLen(len(args))
 	for i := range args {
 		a := &args[i]
 		hasDisplay := a.Type != argTypeOneOf && a.Type != argTypeBlock
+		hasKeySpec := a.Type == argTypeKey || a.HasKeySpec
+		hasToken := a.Token != "" || a.EmptyToken
 		flags := 0
 		for _, f := range [...]bool{a.Optional, a.Multiple, a.MultipleToken} {
 			if f {
@@ -154,47 +170,51 @@ func (c *Ctx) writeModuleArgs(args []moduleArg) {
 			}
 		}
 		n := 2
-		for _, present := range [...]bool{hasDisplay, a.Type == argTypeKey, a.Token != "", a.Summary != "",
+		for _, present := range [...]bool{hasDisplay, hasKeySpec, hasToken, a.Summary != "",
 			a.Since != "", a.DeprecatedSince != "", flags > 0, !hasDisplay} {
 			if present {
 				n++
 			}
 		}
-		c.W.WriteMapLen(n)
-		c.W.WriteBulkString("name")
-		c.W.WriteBulkString(a.Name)
-		c.W.WriteBulkString("type")
-		c.W.WriteBulkString(a.Type)
+		w.WriteMapLen(n)
+		w.WriteBulkString("name")
+		w.WriteBulkString(a.Name)
+		w.WriteBulkString("type")
+		w.WriteBulkString(a.Type)
 		if hasDisplay {
-			c.W.WriteBulkString("display_text")
-			c.W.WriteBulkString(cmpOr(a.DisplayText, a.Name))
+			w.WriteBulkString("display_text")
+			w.WriteBulkString(cmpOr(a.DisplayText, a.Name))
 		}
-		if a.Type == argTypeKey {
-			c.W.WriteBulkString("key_spec_index")
-			c.W.WriteInt(int64(a.KeySpec))
+		if hasKeySpec {
+			w.WriteBulkString("key_spec_index")
+			w.WriteInt(int64(a.KeySpec))
 		}
-		for _, kv := range [...][2]string{{"token", a.Token}, {"summary", a.Summary}, {"since", a.Since}, {"deprecated_since", a.DeprecatedSince}} {
+		if hasToken {
+			w.WriteBulkString("token")
+			w.WriteBulkString(a.Token)
+		}
+		for _, kv := range [...][2]string{{"summary", a.Summary}, {"since", a.Since}, {"deprecated_since", a.DeprecatedSince}} {
 			if kv[1] != "" {
-				c.W.WriteBulkString(kv[0])
-				c.W.WriteBulkString(kv[1])
+				w.WriteBulkString(kv[0])
+				w.WriteBulkString(kv[1])
 			}
 		}
 		if flags > 0 {
-			c.W.WriteBulkString("flags")
-			c.W.WriteSetLen(flags)
+			w.WriteBulkString("flags")
+			w.WriteSetLen(flags)
 			if a.Optional {
-				c.W.WriteSimple("optional")
+				w.WriteSimple("optional")
 			}
 			if a.Multiple {
-				c.W.WriteSimple("multiple")
+				w.WriteSimple("multiple")
 			}
 			if a.MultipleToken {
-				c.W.WriteSimple("multiple_token")
+				w.WriteSimple("multiple_token")
 			}
 		}
 		if !hasDisplay {
-			c.W.WriteBulkString("arguments")
-			c.writeModuleArgs(a.Args)
+			w.WriteBulkString("arguments")
+			writeArgs(w, a.Args)
 		}
 	}
 }

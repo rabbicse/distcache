@@ -484,10 +484,6 @@ func cmdCommand(c *Ctx) {
 		c.W.WriteMapLen(len(found))
 		for _, e := range found {
 			c.W.WriteBulkString(e.name)
-			if e.cmd.Module != "" {
-				c.writeModuleDocs(e.cmd)
-				continue
-			}
 			c.writeCommandDocs(e.cmd, e.sub)
 		}
 	case "list":

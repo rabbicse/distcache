@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/rabbicse/distcache/src/internal/acl"
+	"github.com/rabbicse/distcache/src/internal/resp"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
@@ -88,6 +89,8 @@ type moduleCommand struct {
 	// Summary, Complexity and Since are the COMMAND DOCS fields; empty for a
 	// command the module gives no command info.
 	Summary, Complexity, Since string
+	// History lists the (version, change) pairs COMMAND DOCS reports.
+	History [][2]string
 	// Args is the argument table COMMAND DOCS reports as "arguments", from
 	// the module's command info (module_args.go); nil for a command the
 	// module gives no command info.
@@ -165,7 +168,7 @@ func newModuleCommand(module string, mc moduleCommand) *Command {
 		Name: mc.Name, Arity: mc.Arity, Flags: parseFlags(mc.Flags) | FlagModule,
 		First: mc.First, Last: mc.Last, Step: mc.Step, Group: "module", Handler: mc.Handler,
 		Keys: mc.Keys, Module: module, prepare: mc.Prepare,
-		Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, Args: mc.Args,
+		Summary: mc.Summary, Complexity: mc.Complexity, Since: mc.Since, History: mc.History, Args: mc.Args,
 	}
 	if cmd.Has(FlagWrite) && mc.Notify != 0 {
 		cmd.NotifyClass = mc.Notify
@@ -202,9 +205,9 @@ func (s *Server) moduleInfoLines() []any {
 }
 
 // writeModuleDocs writes a module command's COMMAND DOCS map: the documented
-// fields it has, then group "module", the module name and the argument
-// table, in the order of Redis's addReplyCommandDocs.
-func (c *Ctx) writeModuleDocs(cmd *Command) {
+// fields it has, then group "module", the module name, the history and the
+// argument table, in the order of Redis's addReplyCommandDocs.
+func writeModuleDocs(w *resp.Writer, cmd *Command) {
 	var kv []string
 	if cmd.Summary != "" {
 		kv = append(kv, "summary", cmd.Summary)
@@ -218,16 +221,28 @@ func (c *Ctx) writeModuleDocs(cmd *Command) {
 	}
 	kv = append(kv, "module", cmd.Module)
 	n := len(kv) / 2
+	if len(cmd.History) > 0 {
+		n++
+	}
 	if len(cmd.Args) > 0 {
 		n++
 	}
-	c.W.WriteMapLen(n)
+	w.WriteMapLen(n)
 	for _, s := range kv {
-		c.W.WriteBulkString(s)
+		w.WriteBulkString(s)
+	}
+	if len(cmd.History) > 0 {
+		w.WriteBulkString("history")
+		w.WriteSetLen(len(cmd.History))
+		for _, h := range cmd.History {
+			w.WriteArrayLen(2)
+			w.WriteBulkString(h[0])
+			w.WriteBulkString(h[1])
+		}
 	}
 	if len(cmd.Args) > 0 {
-		c.W.WriteBulkString("arguments")
-		c.writeModuleArgs(cmd.Args)
+		w.WriteBulkString("arguments")
+		writeArgs(w, cmd.Args)
 	}
 }
 

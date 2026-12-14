@@ -1,0 +1,2 @@
+# Raw RESP captures: keep their CRLF line ends byte for byte.
+*.resp -text

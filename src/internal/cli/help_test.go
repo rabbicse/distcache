@@ -104,8 +104,18 @@ func docsIndex(t *testing.T) *HelpIndex {
 // same input (before truncation to the terminal width).
 func TestHint(t *testing.T) {
 	h := docsIndex(t)
+	for _, tt := range hintCases() {
+		if got := h.Hint(tt.line); got != tt.want {
+			t.Errorf("Hint(%q)\n got %q\nwant %q", tt.line, got, tt.want)
+		}
+	}
+}
+
+// hintCases are typed lines and the hints redis-cli 8.4.8 drew for them
+// against redis-server 8.4.8.
+func hintCases() []struct{ line, want string } {
 	setArgs := "key value [NX|XX|IFEQ ifeq-value|IFNE ifne-value|IFDEQ ifdeq-digest|IFDNE ifdne-digest] [GET] [EX seconds|PX milliseconds|EXAT unix-time-seconds|PXAT unix-time-milliseconds|KEEPTTL]"
-	tests := []struct{ line, want string }{
+	return []struct{ line, want string }{
 		{"set", ""},
 		{"set ", setArgs},
 		{"set k", " " + setArgs},
@@ -131,11 +141,6 @@ func TestHint(t *testing.T) {
 		{"config get ", "parameter [parameter ...]"},
 		{"nosuchcommand ", ""},
 		{`get "unbalanced`, ""},
-	}
-	for _, tt := range tests {
-		if got := h.Hint(tt.line); got != tt.want {
-			t.Errorf("Hint(%q)\n got %q\nwant %q", tt.line, got, tt.want)
-		}
 	}
 }
 

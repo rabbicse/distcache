@@ -68,7 +68,7 @@ func init() {
 			Summary:    "Adds one or more observations to a t-digest sketch"},
 		moduleCommand{Name: "tdigest.merge", Arity: -4, Flags: "write denyoom", First: 1, Last: 1, Step: 1,
 			Keys: keysNumKeys(2, 1),
-			Args: []moduleArg{argKey("destination-key"), argInt("numkeys"), argKey("source-key").multi(),
+			Args: []moduleArg{argKey("destination-key"), argInt("numkeys"), argKey("source-key").keySpec(1).multi(),
 				compression, argToken("override", "OVERRIDE").opt()},
 			Handler: cmdTDMerge, ACL: "write tdigest", Since: "2.4.0",
 			Complexity: "O(N*K), where N is the number of centroids and K being the number of input sketches",

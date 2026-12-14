@@ -1,7 +1,7 @@
-// What COMMAND INFO and COMMAND DOCS report from Redis 8.4's command table:
-// key specs, tips, the entries of container commands' subcommands, and the
-// documentation fields. The data not derived from the server's own command
-// table is generated into command_meta_gen.go by src/cmd/gencommandmeta.
+// What COMMAND INFO reports from Redis 8.4's command table: key specs, tips
+// and the entries of container commands' subcommands. The data not derived
+// from the server's own command table is generated into command_meta_gen.go
+// by src/cmd/gencommandmeta; COMMAND DOCS is in command_docs.go.
 package server
 
 import (
@@ -12,8 +12,9 @@ import (
 	"github.com/rabbicse/distcache/src/internal/acl"
 )
 
-// commandMeta is Redis 8.4's description of one command or subcommand beyond
-// arity, ACL categories and key specs (those come from the ACL catalog).
+// commandMeta is Redis 8.4's COMMAND INFO description of one command or
+// subcommand beyond arity, ACL categories and key specs (those come from the
+// ACL catalog).
 type commandMeta struct {
 	// Flags are the COMMAND INFO flags of a subcommand or container, in
 	// Redis's order, without movablekeys (see legacyKeyRange).
@@ -22,12 +23,6 @@ type commandMeta struct {
 	Tips []string
 	// KeySpecNotes holds each key spec's note, "" for none.
 	KeySpecNotes []string
-
-	Summary, Since, Group, Complexity string
-	DocFlags                          []string
-	DeprecatedSince, ReplacedBy       string
-	// History lists (since, changes) pairs.
-	History [][2]string
 	// Subs describes the subcommands of a container command by name.
 	Subs map[string]*commandMeta
 }
@@ -302,100 +297,4 @@ func (s *Server) lookupSubcommand(name string) (cmd *Command, sub string, ok boo
 		return nil, "", false
 	}
 	return cmd, sub, true
-}
-
-// writeCommandDocs replies with the COMMAND DOCS value for cmd, or for its
-// subcommand sub when sub is not empty.
-func (c *Ctx) writeCommandDocs(cmd *Command, sub string) {
-	var meta *commandMeta
-	if cmd.Module == "" {
-		meta = redisCommandMeta[cmd.Name]
-	}
-	if sub != "" {
-		if meta != nil {
-			meta = meta.Subs[sub]
-		}
-	}
-	w := c.W
-	if meta == nil {
-		w.WriteMapLen(3)
-		w.WriteBulkString("summary")
-		w.WriteBulkString("See https://redis.io/commands/" + cmd.Name)
-		w.WriteBulkString("since")
-		w.WriteBulkString("1.0.0")
-		w.WriteBulkString("group")
-		w.WriteBulkString(cmd.Group)
-		return
-	}
-	n := 3 // summary, since, group
-	if meta.Complexity != "" {
-		n++
-	}
-	if len(meta.DocFlags) > 0 {
-		n++
-	}
-	if meta.DeprecatedSince != "" {
-		n++
-	}
-	if meta.ReplacedBy != "" {
-		n++
-	}
-	if len(meta.History) > 0 {
-		n++
-	}
-	subs := []string(nil)
-	if sub == "" && len(cmd.Subs) > 0 {
-		subs = cmd.Subs
-		n++
-	}
-	w.WriteMapLen(n)
-	w.WriteBulkString("summary")
-	w.WriteBulkString(meta.Summary)
-	w.WriteBulkString("since")
-	w.WriteBulkString(meta.Since)
-	w.WriteBulkString("group")
-	group := meta.Group
-	if sub == "" {
-		// The server's own group names ("keyspace", "sortedset") stay for
-		// commands: the console and docs generator group by them, and they
-		// differ from Redis's ("generic", "sorted-set") for some commands.
-		group = cmd.Group
-	}
-	w.WriteBulkString(group)
-	if meta.Complexity != "" {
-		w.WriteBulkString("complexity")
-		w.WriteBulkString(meta.Complexity)
-	}
-	if len(meta.DocFlags) > 0 {
-		w.WriteBulkString("doc_flags")
-		w.WriteSetLen(len(meta.DocFlags))
-		for _, f := range meta.DocFlags {
-			w.WriteSimple(f)
-		}
-	}
-	if meta.DeprecatedSince != "" {
-		w.WriteBulkString("deprecated_since")
-		w.WriteBulkString(meta.DeprecatedSince)
-	}
-	if meta.ReplacedBy != "" {
-		w.WriteBulkString("replaced_by")
-		w.WriteBulkString(meta.ReplacedBy)
-	}
-	if len(meta.History) > 0 {
-		w.WriteBulkString("history")
-		w.WriteSetLen(len(meta.History))
-		for _, h := range meta.History {
-			w.WriteArrayLen(2)
-			w.WriteBulkString(h[0])
-			w.WriteBulkString(h[1])
-		}
-	}
-	if subs != nil {
-		w.WriteBulkString("subcommands")
-		w.WriteMapLen(len(subs))
-		for _, s := range subs {
-			w.WriteBulkString(cmd.Name + "|" + s)
-			c.writeCommandDocs(cmd, s)
-		}
-	}
 }

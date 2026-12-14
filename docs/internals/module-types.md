@@ -184,7 +184,7 @@ Register every command with `registerModuleCommands(module, ...)`. A
 - `ACL` lists exactly the categories the module sets, for example
   `"write fast bloom"`. Redis adds no implicit `@slow` to module commands.
   The type's own category, such as `bloom`, becomes the explorer family.
-- `Summary`, `Complexity` and `Since` feed COMMAND DOCS. Leave them empty
+- `Summary`, `Complexity`, `Since` and `History` feed COMMAND DOCS. Leave them empty
   for a command the module gives no command info; such a command also has
   arity -1, like BF.DEBUG.
 - `Args` is the argument table of COMMAND DOCS, copied from the module's
@@ -192,7 +192,10 @@ Register every command with `registerModuleCommands(module, ...)`. A
   RedisJSON and RedisTimeSeries in `commands.json`). Build it with `argKey`,
   `argString`, `argInt`, `argDouble`, `argPattern`, `argTime`, `argToken`,
   `argOneOf` and `argBlock`, and the modifiers `.opt()`, `.multi()`,
-  `.multiToken()`, `.tok("TOKEN")`, `.since()`, `.doc()` and `.display()`.
+  `.multiToken()`, `.tok("TOKEN")`, `.since()`, `.doc()`, `.display()` and
+  `.keySpec(i)`. `go run ./src/cmd/gencommandmeta -docs <capture> -check`
+  compares every command's COMMAND DOCS with a redis-server 8.4.8 capture
+  (see that command's doc comment).
   Keep the module's own names, typos included (BF.INFO's `capcaity`): the
   table is compared with a real server. A command with no command info has no
   `Args`. Registration panics on a table Redis would refuse. The rendering

@@ -124,13 +124,9 @@ func TestExplore_RefErrorSwap(t *testing.T) {
 
 func TestCatalog_NonDataCoverage(t *testing.T) {
 	e := newConsoleEnv(t)
-	db := e.c.srv.NewSession()
-	defer db.Close()
 	var names []string
 	for _, g := range []string{"server", "connection", "cluster", "pubsub"} {
-		for _, n := range commandsInGroup(t, db, g) {
-			names = append(names, n)
-		}
+		names = append(names, commandsInGroup(e.c.srv, g)...)
 	}
 	if len(names) < 40 {
 		t.Fatalf("only %d commands listed", len(names))

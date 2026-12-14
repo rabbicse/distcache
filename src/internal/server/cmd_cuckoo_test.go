@@ -582,10 +582,9 @@ func TestCuckoo_CommandDocs(t *testing.T) {
 		testutil.S(`*["cf.insert", *["summary", "Adds one or more items to a Cuckoo Filter. A filter will be created if it does not exist", "since", "1.0.0", "group", "module", "complexity", "O(n * (k + i)), where n is the number of items, k is the number of sub-filters and i is maxIterations", "module", "bf", "arguments", *[`+key+
 			`, *["name", "capacity", "type", "block", "flags", *[+optional], "arguments", *[*["name", "capacity", "type", "pure-token", "display_text", "capacity", "token", "CAPACITY"], `+integer("capacity")+`]], *["name", "nocreate", "type", "pure-token", "display_text", "nocreate", "token", "NOCREATE", "flags", *[+optional]], `+items+`]]]`,
 			"COMMAND", "DOCS", "cf.insert"),
-		// RedisBloom's table for CF.INSERTNX has the CAPACITY token on the
-		// wrong argument; it is reported as it is.
+		// redis-server 8.4.8 gives CF.INSERTNX the same table as CF.INSERT.
 		testutil.S(`*["cf.insertnx", *["summary", "Adds one or more items to a Cuckoo Filter if the items did not exist previously. A filter will be created if it does not exist", "since", "1.0.0", "group", "module", "complexity", "O(n * (k + i)), where n is the number of items, k is the number of sub-filters and i is maxIterations", "module", "bf", "arguments", *[`+key+
-			`, *["name", "capacity", "type", "block", "flags", *[+optional], "arguments", *[`+integer("capacity")+`]], *["name", "nocreate", "type", "pure-token", "display_text", "nocreate", "token", "CAPACITY", "flags", *[+optional]], `+items+`]]]`,
+			`, *["name", "capacity", "type", "block", "flags", *[+optional], "arguments", *[*["name", "capacity", "type", "pure-token", "display_text", "capacity", "token", "CAPACITY"], `+integer("capacity")+`]], *["name", "nocreate", "type", "pure-token", "display_text", "nocreate", "token", "NOCREATE", "flags", *[+optional]], `+items+`]]]`,
 			"COMMAND", "DOCS", "cf.insertnx"),
 		testutil.S(`*["cf.compact", *["group", "module", "module", "bf"]]`, "COMMAND", "DOCS", "cf.compact"),
 		testutil.S(`*["cf.debug", *["group", "module", "module", "bf"]]`, "COMMAND", "DOCS", "cf.debug"),

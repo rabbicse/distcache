@@ -239,7 +239,6 @@ and exits with status 1.
 | The interactive editor scrolls a long line sideways | `redis-cli` wraps it over several lines |
 | `--bigkeys` and `--memkeys` print their report without the live progress view; `--keystats` percentiles are computed from the sampled keys, not an HDR histogram | Simpler output with the same totals |
 | No `~/.redisclirc` | Use `:set hints` / `:set nohints` per session |
-| Argument hints and `help` syntax need `COMMAND DOCS` to list arguments. DistCache's reply lists only a summary today, so against DistCache the hints are empty and `help` shows the summary and group | A server-side gap, not a client one; against Redis the hints are complete |
 
 ## 10. How it is tested
 

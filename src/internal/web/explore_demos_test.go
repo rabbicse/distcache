@@ -5,30 +5,25 @@
 package web
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/rabbicse/distcache/src/internal/server"
 )
 
-// commandsInGroup lists the commands whose COMMAND DOCS group is group, the
-// server's command family that the catalogue follows. COMMAND LIST FILTERBY
-// ACLCAT filters by ACL category instead, as in Redis.
-func commandsInGroup(t *testing.T, db *server.Session, group string) []string {
-	t.Helper()
-	v, err := db.Exec("COMMAND", "DOCS")
-	if err != nil {
-		t.Fatal(err)
-	}
+// commandsInGroup lists, sorted, the commands in the server's command family
+// group, which the catalogue follows. COMMAND DOCS reports Redis's groups,
+// which file some commands elsewhere, and COMMAND LIST FILTERBY ACLCAT
+// filters by ACL category, as in Redis.
+func commandsInGroup(srv *server.Server, group string) []string {
 	var out []string
-	for i := 0; i+1 < len(v.Elems); i += 2 {
-		doc := v.Elems[i+1].Elems
-		for j := 0; j+1 < len(doc); j += 2 {
-			if string(doc[j].Str) == "group" && string(doc[j+1].Str) == group {
-				out = append(out, string(v.Elems[i].Str))
-			}
+	for name, fam := range srv.CommandFamilies() {
+		if fam == group {
+			out = append(out, name)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -123,11 +118,9 @@ func TestDemos_StringsKeys(t *testing.T) {
 
 func TestCatalog_FamilyCoverage_StringsKeys(t *testing.T) {
 	e := newConsoleEnv(t)
-	db := e.c.srv.NewSession()
-	defer db.Close()
 	total := 0
 	for _, g := range []string{"string", "bitmap", "hyperloglog", "keyspace"} {
-		for _, n := range commandsInGroup(t, db, g) {
+		for _, n := range commandsInGroup(e.c.srv, g) {
 			total++
 			op, ok := lookupOp(n)
 			if !ok {
@@ -148,11 +141,9 @@ func TestDemos_HashList(t *testing.T) {
 
 func TestCatalog_FamilyCoverage_HashList(t *testing.T) {
 	e := newConsoleEnv(t)
-	db := e.c.srv.NewSession()
-	defer db.Close()
 	total := 0
 	for _, g := range []string{"hash", "list"} {
-		for _, n := range commandsInGroup(t, db, g) {
+		for _, n := range commandsInGroup(e.c.srv, g) {
 			total++
 			op, ok := lookupOp(n)
 			if !ok {
@@ -176,11 +167,9 @@ func TestDemos_Sets(t *testing.T) {
 // a catalogue entry in the right family.
 func TestCatalog_FamilyCoverage_Sets(t *testing.T) {
 	e := newConsoleEnv(t)
-	db := e.c.srv.NewSession()
-	defer db.Close()
 	total := 0
 	for _, g := range []string{"set", "sortedset"} {
-		for _, n := range commandsInGroup(t, db, g) {
+		for _, n := range commandsInGroup(e.c.srv, g) {
 			total++
 			op, ok := lookupOp(n)
 			if !ok {

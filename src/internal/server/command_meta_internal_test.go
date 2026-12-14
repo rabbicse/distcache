@@ -10,7 +10,7 @@ import (
 
 // TestCommandMetaCoversSubcommands checks every subcommand the server
 // implements for a Redis container command has metadata, so its COMMAND INFO
-// flags and COMMAND DOCS are Redis's.
+// flags are Redis's (TestRedisCommandDocsCoverCommands does COMMAND DOCS).
 func TestCommandMetaCoversSubcommands(t *testing.T) {
 	s := New(config.Default(), nil)
 	for name, cmd := range s.commands {

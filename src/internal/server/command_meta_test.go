@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rabbicse/distcache/src/internal/testutil"
@@ -61,13 +62,15 @@ func TestCommandInfoKeySpecs(t *testing.T) {
 }
 
 // TestCommandDocsSubcommands checks COMMAND DOCS answers with Redis's
-// summary, since, group and complexity, history, and a subcommands map for
-// container commands, and accepts a subcommand's full name.
+// summary, since, group and complexity, history, arguments, and a
+// subcommands map for container commands, and accepts a subcommand's full
+// name.
 func TestCommandDocsSubcommands(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
 	testutil.RunScript(t, c, []testutil.Step{
-		testutil.S(`*["get", *["summary", "Returns the string value of a key.", "since", "1.0.0", "group", "string", "complexity", "O(1)"]]`,
+		testutil.S(`*["get", *["summary", "Returns the string value of a key.", "since", "1.0.0", "group", "string", "complexity", "O(1)", `+
+			`"arguments", *[*["name", "key", "type", "key", "display_text", "key", "key_spec_index", :0]]]]`,
 			"COMMAND", "DOCS", "get"),
 		testutil.S(`*["client|getname", *["summary", "Returns the name of the connection.", "since", "2.6.9", "group", "connection", "complexity", "O(1)"]]`,
 			"COMMAND", "DOCS", "client|getname"),
@@ -92,8 +95,10 @@ func TestCommandDocsSubcommands(t *testing.T) {
 			`*[*["2.8.12", "Added new filter format."], *["2.8.12", "` + "`ID`" + ` option."], ` +
 			`*["3.2.0", "Added ` + "`master`" + ` type in for ` + "`TYPE`" + ` option."], ` +
 			`*["5.0.0", "Replaced ` + "`slave` `TYPE`" + ` with ` + "`replica`. `slave`" + ` still supported for backward compatibility."], ` +
-			`*["6.2.0", "` + "`LADDR`" + ` option."], *["7.4.0", "` + "`MAXAGE`" + ` option."]]]`
-		if kill != want {
+			`*["6.2.0", "` + "`LADDR`" + ` option."], *["7.4.0", "` + "`MAXAGE`" + ` option."]], "arguments", *[`
+		// The argument table itself is checked against Redis in
+		// command_docs_test.go.
+		if !strings.HasPrefix(kill, want) {
 			t.Errorf("client|kill docs = %s\nwant %s", kill, want)
 		}
 	}
