@@ -340,21 +340,27 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 .heat h2 { margin: 0; }
 .heat-sum { margin: 0; color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
 .heat-sum b { color: var(--text); font-weight: 600; }
-.heat-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 20px; }
-.heat-figure { flex: 0 1 13rem; min-width: 10rem; }
-.heat-map { display: block; width: 100%; height: auto; }
+.heat-body { display: flex; flex-direction: column; gap: 14px; }
+.heat-figure { width: 100%; }
+.heat-map { display: block; width: 100%; max-width: 30rem; height: auto; }
 .heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 0.72rem; }
-.heat-key span { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--accent-a); }
-.heat-key span:not(:first-child) { margin-left: 8px; }
-.heat-key-lo { opacity: 0.25; }
-.heat-key-wait { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--warn); }
+.heat-key .hk { display: inline-block; width: 12px; height: 12px; margin: 0; border-radius: 3px; }
+.heat-key .hk-wait { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); margin-left: 8px; }
 .heat-top { flex: 1 1 12rem; min-width: 0; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .heat-top caption { text-align: left; padding: 0 0 4px; color: var(--muted); font-size: 0.76rem; font-weight: 500; }
 .heat-top th { text-align: left; padding: 4px 8px; color: var(--muted); font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
 .heat-top td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 .heat-top th:not(:first-child), .heat-top td:not(:first-child) { text-align: right; }
 .heat-top td[colspan] { text-align: left; }
-.shard { fill: var(--accent-a); }
+/* Six steps from an idle slate to a bright cyan: lightness rises with load, so
+   the map reads in greyscale too. Waiting on a lock is a separate amber ring. */
+.hl0 { fill: #1b2431; background: #1b2431; }
+.hl1 { fill: #164e63; background: #164e63; }
+.hl2 { fill: #0e7490; background: #0e7490; }
+.hl3 { fill: #06a3c4; background: #06a3c4; }
+.hl4 { fill: #22d3ee; background: #22d3ee; }
+.hl5 { fill: #cffafe; background: #cffafe; }
+.shard { stroke: rgba(255, 255, 255, 0.04); stroke-width: 1; }
 .shard[data-wait] { stroke: var(--warn); stroke-width: 1.5; }
 
 /* Below the charts: the memory control and, in cluster mode, the cluster tile. */

@@ -841,6 +841,7 @@ func buildStatus(cur server.StatsSnapshot, now time.Time) []badge {
 type cell struct {
 	X, Y    int
 	Opacity string
+	Level   int  // 0 idle .. heatLevels-1 busiest; picks the cell's colour
 	Waited  bool // the shard waited on its lock in the last interval
 	Title   string
 }
@@ -862,6 +863,19 @@ type heatView struct {
 	Total, Active, Waited int
 	// Ops is the keyed operations of the last interval across shards.
 	Ops int64
+}
+
+// heatLevels is the number of colour steps of the shard map.
+const heatLevels = 6
+
+// heatLevel maps a shard's ops to a colour step. Any activity is at least step
+// one, so a lightly used shard never looks idle; the square root spreads a
+// map where a few shards are far busier than the rest.
+func heatLevel(ops, peak int64) int {
+	if ops <= 0 || peak <= 0 {
+		return 0
+	}
+	return 1 + int(math.Sqrt(float64(ops)/float64(peak))*float64(heatLevels-1)*0.999)
 }
 
 // buildHeat builds the shard grid. Intensity is the ops each shard served
@@ -898,7 +912,7 @@ func buildHeat(cur server.StatsSnapshot, prev *server.StatsSnapshot) heatView {
 		if peak > 0 {
 			op += (1 - idleOpacity) * float64(ops[i]) / float64(peak)
 		}
-		c := cell{X: i % cols * step, Y: i / cols * step, Opacity: strconv.FormatFloat(op, 'f', 2, 64),
+		c := cell{X: i % cols * step, Y: i / cols * step, Opacity: strconv.FormatFloat(op, 'f', 2, 64), Level: heatLevel(ops[i], peak),
 			Title: fmt.Sprintf("Shard %d: %d ops, %d keys", i, ops[i], cur.Shards[i].Keys)}
 		if waited[i] {
 			c.Waited = true

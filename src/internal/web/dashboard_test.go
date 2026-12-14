@@ -203,7 +203,7 @@ func TestDashboard_HeatmapHasCellPerShard(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	ck := loginCookieOK(t, c)
 	body := authedGet(c, "/", ck, nil).Body.String()
-	if got := strings.Count(body, `<rect class="shard"`); got != 16 {
+	if got := strings.Count(body, `<rect class="shard hl`); got != 16 {
 		t.Fatalf("got %d shard cells, want 16", got)
 	}
 }

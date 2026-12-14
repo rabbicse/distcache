@@ -428,3 +428,23 @@ func TestDashView_IdleTilesStayInformative(t *testing.T) {
 		t.Fatalf("ops sub = %q, want idle", k[0].Sub)
 	}
 }
+
+func TestDashView_HeatLevel(t *testing.T) {
+	if got := heatLevel(0, 100); got != 0 {
+		t.Fatalf("idle shard level = %d, want 0", got)
+	}
+	if got := heatLevel(1, 1_000_000); got != 1 {
+		t.Fatalf("barely used shard level = %d, want 1 (never idle)", got)
+	}
+	if got := heatLevel(100, 100); got != heatLevels-1 {
+		t.Fatalf("busiest shard level = %d, want %d", got, heatLevels-1)
+	}
+	prev := 0
+	for _, o := range []int64{1, 5, 20, 50, 100} {
+		l := heatLevel(o, 100)
+		if l < prev || l >= heatLevels {
+			t.Fatalf("level %d for %d ops is out of order or range", l, o)
+		}
+		prev = l
+	}
+}
