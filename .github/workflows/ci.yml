@@ -116,6 +116,57 @@ jobs:
           for f in dist/homebrew/*.rb; do ruby -c "$f"; done
           for f in dist/scoop/*.json; do python3 -m json.tool "$f" >/dev/null; done
           tar -tzf "dist/distcache-cli-$version-linux-amd64.tar.gz"
+      # nfpm is pinned in scripts/gen-packages.sh and run with `go run`.
+      - name: Linux packages build, install and remove
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          scripts/gen-packages.sh "$version"
+          deb="dist/packages/distcache_${version}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          # Install on this runner: user, password and owners are set up and
+          # nothing is started.
+          sudo apt-get install -y "./$deb"
+          getent passwd distcache
+          test "$(sudo stat -c '%a %U' /etc/distcache/password)" = "600 root"
+          test "$(sudo stat -c '%a %U %G' /etc/distcache/distcache.conf)" = "640 root distcache"
+          test "$(sudo stat -c '%a %U %G' /var/lib/distcache)" = "750 distcache distcache"
+          if systemctl is-enabled --quiet distcache || systemctl is-active --quiet distcache; then
+            echo "the package must not enable or start the service"; exit 1
+          fi
+          sudo systemctl start distcache
+          export REDISCLI_AUTH="$(sudo cat /etc/distcache/password)"
+          echo "::add-mask::$REDISCLI_AUTH"
+          for i in $(seq 1 20); do
+            if [ "$(distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
+            sleep 0.5
+          done
+          test "$(distcache-cli PING)" = PONG
+          distcache-cli SET pkg-check kept
+          # Removal stops the service (which saves) and deletes no data.
+          sudo apt-get remove -y distcache
+          sudo test -s /var/lib/distcache/dump.dcs
+          sudo test -s /etc/distcache/password
+          getent passwd distcache
+          # The CLI-only package on its own.
+          sudo apt-get install -y "./dist/packages/distcache-cli_${version}_amd64.deb"
+          distcache-cli --version
+          test ! -e /usr/bin/distcache-server
+          sudo apt-get remove -y distcache-cli
+          # The rpm in Fedora (no systemd in the container: only the files).
+          docker run --rm -v "$PWD/dist/packages:/p:ro" -e V="$version" \
+            fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e sh -ec '
+              dnf install -y "/p/distcache-$V-1.x86_64.rpm"
+              getent passwd distcache
+              test "$(stat -c "%a %U" /etc/distcache/password)" = "600 root"
+              test "$(stat -c "%a %U %G" /etc/distcache/distcache.conf)" = "640 root distcache"
+              test "$(stat -c "%a %U %G" /var/lib/distcache)" = "750 distcache distcache"
+              distcache-server --version
+              distcache-cli --version
+              dnf remove -y distcache
+              test -s /etc/distcache/password
+              test -d /var/lib/distcache
+            '
       - name: Container image builds and answers
         run: |
           make docker

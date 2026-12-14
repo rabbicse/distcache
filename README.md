@@ -265,7 +265,18 @@ Each [GitHub release](https://github.com/rabbicse/distcache/releases) has, for
 Linux, macOS and Windows on amd64 and arm64, a full archive
 (`distcache-<version>-<os>-<arch>`: server, client, bench, sample config) and a
 CLI-only archive (`distcache-cli-<version>-<os>-<arch>`), `.tar.gz` or `.zip`
-on Windows, plus `SHA256SUMS`, a Homebrew formula and a Scoop manifest.
+on Windows, plus `SHA256SUMS`, a Homebrew formula, a Scoop manifest and Linux
+packages.
+
+**Debian, Ubuntu, Fedora, RHEL.** The `.deb` and `.rpm` packages (`distcache`,
+or `distcache-cli` alone) set up a systemd service with its own user, a
+config in `/etc/distcache` and a generated password, and leave it stopped:
+
+```sh
+curl -fsSLO https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache_2.1.0_amd64.deb
+sudo apt install ./distcache_2.1.0_amd64.deb     # or: sudo dnf install ./distcache-2.1.0-1.x86_64.rpm
+sudo systemctl enable --now distcache
+```
 
 **Homebrew (macOS, Linux).** Current Homebrew installs formulae only from a
 tap; it refuses a formula URL or file. There is no `rabbicse/tap` yet, so for

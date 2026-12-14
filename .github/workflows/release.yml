@@ -5,8 +5,10 @@ name: Release
 # multi-architecture container image to the GitHub Container Registry.
 # The release also carries a Homebrew formula and a Scoop manifest for the
 # full archives and for the CLI-only ones (distcache.rb, distcache-cli.rb,
-# distcache.json, distcache-cli.json). Nothing is pushed to a tap or bucket
-# repository; docs/guides/03-deployment.md says how one would pick them up.
+# distcache.json, distcache-cli.json) and Linux packages (.deb and .rpm for
+# distcache and distcache-cli, amd64 and arm64), all listed in SHA256SUMS.
+# Nothing is pushed to a tap, bucket or apt/yum repository;
+# docs/guides/03-deployment.md says how one would pick them up.
 # The test and build jobs only read the repository; only publish can write.
 on:
   push:
@@ -48,6 +50,11 @@ jobs:
         run: |
           scripts/gen-homebrew.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS
           scripts/gen-scoop.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS
+      # nfpm is pinned in the script and run with `go run`; go.mod is untouched.
+      - name: Build Linux packages
+        run: |
+          scripts/gen-packages.sh "${GITHUB_REF_NAME#v}"
+          cat dist/packages/SHA256SUMS >> dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -79,7 +86,7 @@ jobs:
           awk -v v="## $version" '$0 == v {on=1; next} on && /^## / {exit} on' docs/release-notes.md \
             | sed -E "s#\]\(([^):]+\.md)\)#](${base}\1)#g" > notes.md
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
-            dist/homebrew/*.rb dist/scoop/*.json --title "DistCache $version" \
+            dist/homebrew/*.rb dist/scoop/*.json dist/packages/*.deb dist/packages/*.rpm --title "DistCache $version" \
             --notes-file notes.md --generate-notes
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

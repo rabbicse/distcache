@@ -9,6 +9,8 @@ Compose stack, and Kubernetes. It ends with a checklist for production.
 | Linux (amd64, arm64) | `distcache-<version>-linux-<arch>.tar.gz` | tested in CI |
 | macOS (Intel, Apple silicon) | `distcache-<version>-darwin-<arch>.tar.gz` | tested in CI |
 | Windows (amd64, arm64) | `distcache-<version>-windows-<arch>.zip` | preview: it builds and is expected to work, but the test suite does not gate on Windows yet |
+| Debian, Ubuntu (amd64, arm64) | `distcache_<version>_<arch>.deb`, `distcache-cli_<version>_<arch>.deb` | built at release, installed and removed in CI |
+| Fedora, RHEL and derivatives (x86_64, aarch64) | `distcache-<version>-1.<arch>.rpm`, `distcache-cli-<version>-1.<arch>.rpm` | built at release, installed in a Fedora container in CI |
 | Client only, any of the above | `distcache-cli-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows) | the same `distcache-cli` binary as in the full archive |
 | Homebrew (macOS, Linux) | `distcache.rb`, `distcache-cli.rb` release assets | generated at release; needs a tap, see below |
 | Scoop (Windows) | `distcache.json`, `distcache-cli.json` release assets | generated at release; installable from the asset URL |
@@ -89,6 +91,46 @@ keeps `distcache.conf` in Scoop's persist folder across updates; start the
 server with a data folder of its own, for example
 `distcache-server "$(scoop prefix distcache)\distcache.conf" --dir C:\distcache-data`
 (create the folder first). It listens on port 7390.
+
+### Linux packages (.deb, .rpm)
+
+Each release attaches, for amd64 and arm64, two packages per format, listed
+in `SHA256SUMS`:
+
+- `distcache`: `distcache-server`, `distcache-cli` and `distcache-bench` in
+  `/usr/bin`, the systemd unit, `/etc/distcache/distcache.conf` (listens on
+  127.0.0.1, data in `/var/lib/distcache`) and `/var/lib/distcache`.
+- `distcache-cli`: only `/usr/bin/distcache-cli`. The two packages conflict,
+  since both install it.
+
+```sh
+VERSION=2.1.0
+curl -fsSLO "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache_${VERSION}_amd64.deb"
+sudo apt install "./distcache_${VERSION}_amd64.deb"          # Debian, Ubuntu
+sudo dnf install "./distcache-$VERSION-1.x86_64.rpm"         # Fedora, RHEL (after downloading it)
+sudo systemctl enable --now distcache
+REDISCLI_AUTH="$(sudo cat /etc/distcache/password)" distcache-cli PING
+```
+
+What installing does: it creates the `distcache` system user, gives it
+`/var/lib/distcache` (0750) and read access to the config (0640, group
+`distcache`), and generates `/etc/distcache/password` (root, 0600, 64 hex
+digits from `/dev/urandom`) unless the file exists. The unit hands that file
+to the server with `LoadCredential`, as in section 3. **The service is not
+enabled or started**; the install prints the command above. An edited
+config is kept on upgrade (dpkg asks; rpm writes `distcache.conf.rpmnew`),
+and an upgrade does not restart a running server. Removing the package
+stops and disables the service, which saves on the way out; nothing is
+deleted, not even by `dpkg --purge`: the data, the password file and the
+user stay.
+
+The packages are not in any apt or yum repository, so `apt upgrade` and
+`dnf upgrade` do not see new versions; install the next release's file the
+same way. Build them yourself with `make dist` and
+`scripts/gen-packages.sh <version>` (it runs a pinned
+[nfpm](https://nfpm.goreleaser.com) with `go run`, so it needs network
+access the first time; the root module stays dependency-free). They land in
+`dist/packages/`.
 
 ### Publishing a tap or bucket (maintainers)
 
@@ -215,7 +257,8 @@ tar -xzf distcache-2.0.0-linux-amd64.tar.gz && cd distcache-2.0.0-linux-amd64
 ./distcache-server distcache.conf            # foreground, Ctrl-C to stop
 ```
 
-As a service:
+The `.deb` and `.rpm` packages (section 1) set all of this up. By hand, as a
+service:
 
 ```sh
 sudo useradd --system --home /var/lib/distcache --shell /usr/sbin/nologin distcache
