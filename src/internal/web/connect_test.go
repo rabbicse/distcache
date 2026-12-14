@@ -86,6 +86,37 @@ func TestConnect_EveryLanguageRenders(t *testing.T) {
 	}
 }
 
+// TestConnect_BlockLanguages checks every block names a language the
+// highlighter knows, from its file, an install line or its panel, and that
+// the page loads the highlighter and marks the code with it.
+func TestConnect_BlockLanguages(t *testing.T) {
+	for _, l := range connLangs(connTarget{Host: "h", Port: 1, Auth: true}) {
+		for _, b := range append(l.Blocks, derefBlock(l.Cluster)...) {
+			if b.LangLabel() == "" {
+				t.Errorf("%s: block %q has no known language (%q)", l.ID, b.Title, b.Lang)
+			}
+		}
+	}
+	for file, want := range map[string]string{"pom.xml": "xml", "build.gradle.kts": "kotlin", ".env": "conf", "appsettings.json": "json", "src/main.rs": "rust"} {
+		if got := blockLang("go", connBlock{File: file}); got != want {
+			t.Errorf("blockLang(%s) = %q, want %q", file, got, want)
+		}
+	}
+	if got := blockLang("python", connBlock{Title: "Install the client"}); got != "shell" {
+		t.Errorf("install line: %q, want shell", got)
+	}
+	if got := blockLang("laravel", connBlock{Title: "Write a key, read it back"}); got != "php" {
+		t.Errorf("Laravel code without a file: %q, want php", got)
+	}
+	c := newOpenConsole(t, nil)
+	body := connectBody(t, c, "/connect", "localhost:7380", nil)
+	for _, want := range []string{`/static/highlight.js?v=`, `<pre id="snip-go-1" tabindex="0" data-lang="go">`, `<span class="snippet-lang">Go</span>`, `class="snippet-copy" data-copy="snip-go-1"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
 func derefBlock(b *connBlock) []connBlock {
 	if b == nil {
 		return nil

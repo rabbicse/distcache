@@ -1,32 +1,40 @@
+{{/* Connect your app: this server's facts, a language list and one panel of
+copyable snippets per language, framework and tool. It shares the docs
+pages' code blocks, callouts and server card. */}}
+
 {{define "connect"}}<div class="connect" id="connect" data-default="{{.Current}}">
-  <section class="connect-target" aria-label="This server">
+  <p class="docs-lead">Pick your language, framework or tool. Each one shows how to install the client and a short program that writes a key and reads it back, already filled in for this server.</p>
+  <section class="docs-here connect-target" aria-labelledby="connect-here-h">
+    <h2 id="connect-here-h"><span class="docs-here-dot" aria-hidden="true"></span>This server</h2>
     <dl>
       <div><dt>Address</dt><dd class="mono">{{.Target.Addr}}</dd></div>
       {{if .Target.User}}<div><dt>User</dt><dd class="mono">{{.Target.User}}</dd></div>{{end}}
       <div><dt>Password</dt><dd>{{if .Target.Auth}}required{{else}}none{{end}}</dd></div>
       <div><dt>Mode</dt><dd>{{if .Target.Cluster}}cluster{{else}}single server{{end}}</dd></div>
     </dl>
-    {{if .Target.Auth}}<p class="connect-note">Set <code>DISTCACHE_PASSWORD</code> to your password before you run a snippet. The snippets read it from the environment; this page never shows it.</p>
-    {{else}}<p class="muted connect-note">This server has no password, so the snippets send none. Clients on other machines are refused until you set one.</p>{{end}}
   </section>
+  {{if .Target.Auth}}<div class="docs-note note-security connect-note">{{template "icon-lock"}}<p><strong>The password stays out of the code.</strong> Set <code>DISTCACHE_PASSWORD</code> to your password before you run a snippet. Every snippet reads it from the environment, so this page never shows it.</p></div>
+  {{else}}<div class="docs-note note-tip connect-note">{{template "icon-tip"}}<p><strong>This server has no password,</strong> so the snippets send none. Clients on other machines are refused until you set one; <a href="/docs/security#password">Security</a> shows how.</p></div>{{end}}
   <div class="connect-layout">
     <nav class="connect-picker" aria-label="Language">
-      {{range .Groups}}<h2>{{.Name}}</h2>
-      <ul>{{range .Langs}}<li><a href="/connect?lang={{.ID}}" data-lang="{{.ID}}"{{if eq .ID $.Current}} aria-current="true"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+      {{range .Groups}}<div class="connect-group">
+        <h2>{{.Name}}</h2>
+        <ul>{{range .Langs}}<li><a href="/connect?lang={{.ID}}" data-lang="{{.ID}}"{{if eq .ID $.Current}} aria-current="true"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+      </div>
       {{end}}
     </nav>
     <div class="connect-panels">
       {{range .Langs}}<section class="connect-panel" id="lang-{{.ID}}" data-lang="{{.ID}}" aria-labelledby="lang-{{.ID}}-title"{{if ne .ID $.Current}} hidden{{end}}>
         <header>
           <h2 id="lang-{{.ID}}-title">{{.Name}}</h2>
-          <p class="muted">{{.Library}}{{if .Example}} · <a href="{{.Example}}" target="_blank" rel="noopener noreferrer">Full runnable example<span class="sr-only"> (opens in a new tab)</span></a>{{end}}</p>
+          <p><span class="muted">Uses</span> {{.Library}}{{if .Example}}<span class="connect-sep" aria-hidden="true">·</span><a href="{{.Example}}" target="_blank" rel="noopener noreferrer">{{if eq .Group "Tools"}}More on GitHub{{else}}Full runnable example{{end}}{{template "icon-external"}}<span class="sr-only"> (opens in a new tab)</span></a>{{end}}</p>
         </header>
         {{range .Blocks}}{{template "connect-block" .}}{{end}}
         {{if .Cluster}}<details class="connect-cluster"{{if $.Target.Cluster}} open{{end}}>
-          <summary>{{if $.Target.Cluster}}Cluster client: this server runs in cluster mode{{else}}If you run a cluster{{end}}</summary>
-          <p class="muted">{{.ClusterNote}}</p>
+          <summary>{{if $.Target.Cluster}}Cluster client: this server runs in cluster mode{{else}}If you run a cluster: the cluster client{{end}}</summary>
+          <div class="docs-note note-tip">{{template "icon-tip"}}<p>{{.ClusterNote}}</p></div>
           {{template "connect-block" .Cluster}}
-        </details>{{else if .ClusterNote}}<p class="muted connect-cluster-note">Cluster: {{.ClusterNote}}</p>{{end}}
+        </details>{{else if .ClusterNote}}<div class="docs-note note-tip connect-cluster-note">{{template "icon-tip"}}<p><strong>Cluster:</strong> {{.ClusterNote}}</p></div>{{end}}
       </section>
       {{end}}
     </div>
@@ -35,10 +43,14 @@
 <p class="sr-only" role="status" id="connect-status"></p>
 <script src="{{asset "connect.js"}}" defer></script>{{end}}
 
+{{/* A copyable code block: a strip with the title, file and language and
+the Copy button, then the code. highlight.js colours the code by data-lang;
+Copy takes the pre's plain text either way. */}}
 {{define "connect-block"}}<div class="snippet">
   <div class="snippet-head">
-    <h3 id="{{.ID}}-title">{{.Title}}{{if .File}} <span class="mono muted">{{.File}}</span>{{end}}</h3>
-    <button type="button" class="secondary snippet-copy" data-copy="{{.ID}}" aria-describedby="{{.ID}}-title">Copy</button>
+    <h3 id="{{.ID}}-title">{{.Title}}{{if .File}} <span class="snippet-file">{{.File}}</span>{{end}}</h3>
+    {{with .LangLabel}}<span class="snippet-lang">{{.}}</span>{{end}}
+    <button type="button" class="snippet-copy" data-copy="{{.ID}}" aria-describedby="{{.ID}}-title">{{template "icon-copy"}}<span class="snippet-copy-label">Copy</span></button>
   </div>
-  <pre id="{{.ID}}" tabindex="0"><code>{{.Code}}</code></pre>
+  <pre id="{{.ID}}" tabindex="0"{{if .Lang}} data-lang="{{.Lang}}"{{end}}><code>{{.Code}}</code></pre>
 </div>{{end}}

@@ -11,6 +11,7 @@
 package web
 
 import (
+	"path"
 	"strconv"
 	"strings"
 )
@@ -35,6 +36,54 @@ type connBlock struct {
 	Title string // e.g. "Install", "Connect, SET and GET"
 	File  string // file name the code belongs in, "" when none
 	Code  string
+	// Lang is the code's language for the label strip and the highlighter
+	// (static/highlight.js): "go", "shell", "conf" and so on. connLangs
+	// fills it when a block leaves it empty; "" shows plain text.
+	Lang string
+}
+
+// langLabels names each highlighter language in the code block's strip.
+var langLabels = map[string]string{
+	"go": "Go", "java": "Java", "kotlin": "Kotlin", "python": "Python", "js": "JavaScript",
+	"php": "PHP", "ruby": "Ruby", "rust": "Rust", "csharp": "C#", "shell": "Shell",
+	"redis": "Commands", "conf": "Config", "xml": "XML", "json": "JSON", "yaml": "YAML",
+	"dockerfile": "Dockerfile",
+}
+
+// LangLabel returns the language name shown in the block's strip, or "".
+func (b connBlock) LangLabel() string { return langLabels[b.Lang] }
+
+// panelLangs is the code language of each panel's program blocks.
+var panelLangs = map[string]string{
+	"go": "go", "java": "java", "kotlin": "kotlin", "python": "python", "node": "js",
+	"php": "php", "ruby": "ruby", "rust": "rust", "csharp": "csharp",
+	"spring-boot": "java", "laravel": "php", "rails": "ruby", "aspnet-core": "csharp",
+	"cli": "shell", "docker": "shell",
+}
+
+// fileLangs maps a file name's extension to its code language.
+var fileLangs = map[string]string{
+	".go": "go", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".py": "python",
+	".mjs": "js", ".js": "js", ".ts": "js", ".php": "php", ".rb": "ruby", ".rs": "rust",
+	".cs": "csharp", ".xml": "xml", ".json": "json", ".properties": "conf", ".env": "conf",
+	".conf": "conf", ".yml": "yaml", ".yaml": "yaml",
+}
+
+// blockLang works out a block's language: its file's extension, the shell
+// for an install line without a file, else the panel's language.
+func blockLang(panel string, b connBlock) string {
+	if b.Lang != "" {
+		return b.Lang
+	}
+	if b.File != "" {
+		if l, ok := fileLangs[path.Ext(b.File)]; ok {
+			return l
+		}
+	}
+	if strings.HasPrefix(b.Title, "Install") {
+		return "shell"
+	}
+	return panelLangs[panel]
 }
 
 // exampleBase is the GitHub folder holding the runnable examples.
@@ -74,9 +123,11 @@ func connLangs(t connTarget) []connLang {
 		l := &langs[i]
 		for j := range l.Blocks {
 			l.Blocks[j].ID = "snip-" + l.ID + "-" + strconv.Itoa(j)
+			l.Blocks[j].Lang = blockLang(l.ID, l.Blocks[j])
 		}
 		if l.Cluster != nil {
 			l.Cluster.ID = "snip-" + l.ID + "-cluster"
+			l.Cluster.Lang = blockLang(l.ID, *l.Cluster)
 		}
 	}
 	return langs
@@ -128,11 +179,11 @@ func goLang(t connTarget) connLang {
 	return connLang{
 		ID: "go", Name: "Go", Group: "Languages", Library: "go-redis v9", Example: exampleBase + "examples/go",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "go get github.com/redis/go-redis/v9"},
-			{Title: "Connect, SET and GET", File: "main.go", Code: codeLines(code...)},
+			{Title: "Install the client", Code: "go get github.com/redis/go-redis/v9"},
+			{Title: "Connect, write a key, read it back", File: "main.go", Code: codeLines(code...)},
 		},
 		Cluster:     &connBlock{Title: "Cluster client", Code: codeLines(cluster...)},
-		ClusterNote: "Give the cluster client one node; it reads the slot map and follows redirections.",
+		ClusterNote: "Give the cluster client any one node. It reads the slot map from there and follows redirections.",
 	}
 }
 
@@ -185,17 +236,17 @@ func javaLang(t connTarget) connLang {
 	return connLang{
 		ID: "java", Name: "Java", Group: "Languages", Library: "Jedis 5", Example: exampleBase + "examples/java",
 		Blocks: []connBlock{
-			{Title: "Install (Maven)", File: "pom.xml", Code: codeLines(
+			{Title: "Add the dependency (Maven)", File: "pom.xml", Code: codeLines(
 				"<dependency>",
 				"  <groupId>redis.clients</groupId>",
 				"  <artifactId>jedis</artifactId>",
 				"  <version>5.2.0</version>",
 				"</dependency>",
 			)},
-			{Title: "Connect, SET and GET", File: "App.java", Code: code},
+			{Title: "Connect, write a key, read it back", File: "App.java", Code: code},
 		},
 		Cluster:     &connBlock{Title: "Cluster client", Code: cluster},
-		ClusterNote: "JedisCluster reads the slot map from the node you give it.",
+		ClusterNote: "Give JedisCluster one node; it reads the slot map from that node.",
 	}
 }
 
@@ -237,14 +288,14 @@ func kotlinLang(t connTarget) connLang {
 	return connLang{
 		ID: "kotlin", Name: "Kotlin", Group: "Languages", Library: "Lettuce 7.9 (coroutines)", Example: exampleBase + "examples/kotlin",
 		Blocks: []connBlock{
-			{Title: "Install (Gradle)", File: "build.gradle.kts", Code: codeLines(
+			{Title: "Add the dependencies (Gradle)", File: "build.gradle.kts", Code: codeLines(
 				"dependencies {",
 				`    implementation("io.lettuce:lettuce-core:7.9.0.RELEASE")`,
 				`    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")`,
 				`    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.11.0")`,
 				"}",
 			)},
-			{Title: "Connect, SET and GET", File: "Main.kt", Code: codeLines(code...)},
+			{Title: "Connect, write a key, read it back", File: "Main.kt", Code: codeLines(code...)},
 		},
 		Cluster: &connBlock{Title: "Cluster client", Code: codeLines(
 			"import io.lettuce.core.cluster.RedisClusterClient",
@@ -254,7 +305,7 @@ func kotlinLang(t connTarget) connLang {
 			"val client = RedisClusterClient.create(uri)",
 			"val redis = client.connect().coroutines()",
 		)},
-		ClusterNote: "RedisClusterClient takes the same RedisURI and discovers the other nodes.",
+		ClusterNote: "RedisClusterClient takes the same RedisURI as above and finds the other nodes by itself.",
 	}
 }
 
@@ -290,11 +341,11 @@ func pythonLang(t connTarget) connLang {
 	return connLang{
 		ID: "python", Name: "Python", Group: "Languages", Library: "redis-py 5", Example: exampleBase + "examples/python",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "pip install redis"},
-			{Title: "Connect, SET and GET", File: "main.py", Code: codeLines(code...)},
+			{Title: "Install the client", Code: "pip install redis"},
+			{Title: "Connect, write a key, read it back", File: "main.py", Code: codeLines(code...)},
 		},
 		Cluster:     &connBlock{Title: "Cluster client", Code: codeLines(cluster...)},
-		ClusterNote: "RedisCluster needs one node and finds the rest.",
+		ClusterNote: "RedisCluster needs only one node; it finds the rest.",
 	}
 }
 
@@ -331,11 +382,11 @@ func nodeLang(t connTarget) connLang {
 	return connLang{
 		ID: "node", Name: "Node.js", Group: "Languages", Library: "ioredis 5", Example: exampleBase + "examples/node",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "npm install ioredis"},
-			{Title: "Connect, SET and GET", File: "main.mjs", Code: code},
+			{Title: "Install the client", Code: "npm install ioredis"},
+			{Title: "Connect, write a key, read it back", File: "main.mjs", Code: code},
 		},
 		Cluster:     &connBlock{Title: "Cluster client", Code: cluster},
-		ClusterNote: "Redis.Cluster starts from one node and follows the slot map.",
+		ClusterNote: "Redis.Cluster starts from one node and follows the slot map from there.",
 	}
 }
 
@@ -372,11 +423,11 @@ func phpLang(t connTarget) connLang {
 	return connLang{
 		ID: "php", Name: "PHP", Group: "Languages", Library: "Predis 3", Example: exampleBase + "examples/php",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "composer require predis/predis"},
-			{Title: "Connect, SET and GET", File: "main.php", Code: code},
+			{Title: "Install the client", Code: "composer require predis/predis"},
+			{Title: "Connect, write a key, read it back", File: "main.php", Code: code},
 		},
 		Cluster:     &connBlock{Title: "Cluster client", Code: cluster},
-		ClusterNote: "With 'cluster' => 'redis' Predis asks the node for the slot map.",
+		ClusterNote: "With 'cluster' => 'redis', Predis asks the node for the slot map.",
 	}
 }
 
@@ -405,11 +456,11 @@ func rubyLang(t connTarget) connLang {
 	return connLang{
 		ID: "ruby", Name: "Ruby", Group: "Languages", Library: "redis-rb 6", Example: exampleBase + "examples/ruby",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "bundle add redis"},
-			{Title: "Connect, SET and GET", File: "main.rb", Code: code},
+			{Title: "Install the client", Code: "bundle add redis"},
+			{Title: "Connect, write a key, read it back", File: "main.rb", Code: code},
 		},
 		Cluster:     &connBlock{Title: "Cluster client (bundle add redis-clustering)", Code: cluster},
-		ClusterNote: "redis-rb 5 and later keep the cluster client in the redis-clustering gem.",
+		ClusterNote: "Since redis-rb 5 the cluster client lives in its own gem, redis-clustering.",
 	}
 }
 
@@ -449,11 +500,11 @@ func rustLang(t connTarget) connLang {
 	return connLang{
 		ID: "rust", Name: "Rust", Group: "Languages", Library: "redis-rs 1 (tokio)", Example: exampleBase + "examples/rust",
 		Blocks: []connBlock{
-			{Title: "Install", Code: codeLines(
+			{Title: "Install the client", Code: codeLines(
 				"cargo add redis --features tokio-comp,aio",
 				"cargo add tokio --features rt-multi-thread,macros",
 			)},
-			{Title: "Connect, SET and GET", File: "src/main.rs", Code: codeLines(code...)},
+			{Title: "Connect, write a key, read it back", File: "src/main.rs", Code: codeLines(code...)},
 		},
 		Cluster: &connBlock{Title: "Cluster client (cargo add redis --features tokio-comp,cluster-async)", Code: codeLines(
 			"// Build url as above, then:",
@@ -461,7 +512,7 @@ func rustLang(t connTarget) connLang {
 			"let mut con = client.get_async_connection().await?;",
 			`let _: () = con.set_ex("greeting", "hello", 10).await?;`,
 		)},
-		ClusterNote: "ClusterClient needs the cluster-async feature and one node URL.",
+		ClusterNote: "The cluster client needs the cluster-async feature and the URL of one node.",
 	}
 }
 
@@ -479,7 +530,7 @@ func seOptions(t connTarget, endpoint, pw string) []string {
 }
 
 // seClusterNote is the cluster note for StackExchange.Redis panels.
-const seClusterNote = "StackExchange.Redis detects a cluster by itself: the same code works. List more than one node in EndPoints so it can start when one is down."
+const seClusterNote = "StackExchange.Redis notices a cluster by itself, so the same code works. List more than one node in EndPoints so it can still start when one node is down."
 
 func csharpLang(t connTarget) connLang {
 	code := append([]string{"using StackExchange.Redis;", ""},
@@ -493,8 +544,8 @@ func csharpLang(t connTarget) connLang {
 	return connLang{
 		ID: "csharp", Name: "C#", Group: "Languages", Library: "StackExchange.Redis 3", Example: exampleBase + "examples/csharp",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "dotnet add package StackExchange.Redis"},
-			{Title: "Connect, SET and GET", File: "Program.cs", Code: codeLines(code...)},
+			{Title: "Install the client", Code: "dotnet add package StackExchange.Redis"},
+			{Title: "Connect, write a key, read it back", File: "Program.cs", Code: codeLines(code...)},
 		},
 		ClusterNote: seClusterNote,
 	}
@@ -514,7 +565,7 @@ func springLang(t connTarget) connLang {
 	return connLang{
 		ID: "spring-boot", Name: "Spring Boot", Group: "Frameworks", Library: "Spring Data Redis (Lettuce), Spring Boot 4", Example: exampleBase + "examples/spring-boot",
 		Blocks: []connBlock{
-			{Title: "Install (Maven)", File: "pom.xml", Code: codeLines(
+			{Title: "Add the dependencies (Maven)", File: "pom.xml", Code: codeLines(
 				"<dependency>",
 				"  <groupId>org.springframework.boot</groupId>",
 				"  <artifactId>spring-boot-starter-data-redis</artifactId>",
@@ -524,8 +575,8 @@ func springLang(t connTarget) connLang {
 				"  <artifactId>spring-boot-starter-cache</artifactId>",
 				"</dependency>",
 			)},
-			{Title: "Configure", File: "src/main/resources/application.properties", Code: props},
-			{Title: "SET and GET", File: "Greeter.java", Code: codeLines(
+			{Title: "Point it at this server", File: "src/main/resources/application.properties", Code: props},
+			{Title: "Write a key, read it back", File: "Greeter.java", Code: codeLines(
 				"import java.time.Duration;",
 				"import org.springframework.data.redis.core.StringRedisTemplate;",
 				"import org.springframework.stereotype.Service;",
@@ -549,7 +600,7 @@ func springLang(t connTarget) connLang {
 			codeIf(user, "spring.data.redis.username="+t.User),
 			codeIf(auth, "spring.data.redis.password=${DISTCACHE_PASSWORD:}"),
 		)},
-		ClusterNote: "Spring switches to its cluster connection when cluster.nodes is set.",
+		ClusterNote: "Setting cluster.nodes switches Spring to its cluster connection.",
 	}
 }
 
@@ -577,9 +628,9 @@ func laravelLang(t connTarget) connLang {
 	return connLang{
 		ID: "laravel", Name: "Laravel", Group: "Frameworks", Library: "Predis 3, Laravel 13", Example: exampleBase + "examples/laravel",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "composer require predis/predis"},
-			{Title: "Configure", File: ".env", Code: env},
-			{Title: "SET and GET", Code: codeLines(
+			{Title: "Install the client", Code: "composer require predis/predis"},
+			{Title: "Point it at this server", File: ".env", Code: env},
+			{Title: "Write a key, read it back", Code: codeLines(
 				"use Illuminate\\Support\\Facades\\Cache;",
 				"",
 				"Cache::put('greeting', 'hello', 10); // expires in 10 seconds",
@@ -598,7 +649,7 @@ func laravelLang(t connTarget) connLang {
 			"],",
 			"// .env: REDIS_CACHE_CONNECTION=default",
 		)},
-		ClusterNote: "Laravel uses a connection from 'clusters' when one has the same name; point the cache at it.",
+		ClusterNote: "Laravel uses the connection in 'clusters' that has the same name, so point the cache at it.",
 	}
 }
 
@@ -626,9 +677,9 @@ func railsLang(t connTarget) connLang {
 	return connLang{
 		ID: "rails", Name: "Rails", Group: "Frameworks", Library: "redis-rb, Rails 8 Redis cache store", Example: exampleBase + "examples/rails",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "bundle add redis"},
-			{Title: "Configure", File: "config/application.rb", Code: codeLines(cfg...)},
-			{Title: "SET and GET", Code: codeLines(
+			{Title: "Install the client", Code: "bundle add redis"},
+			{Title: "Point it at this server", File: "config/application.rb", Code: codeLines(cfg...)},
+			{Title: "Write a key, read it back", Code: codeLines(
 				`Rails.cache.write("greeting", "hello", expires_in: 10.seconds)`,
 				`Rails.cache.read("greeting")`,
 			)},
@@ -638,7 +689,7 @@ func railsLang(t connTarget) connLang {
 			`  redis: -> { Redis::Cluster.new(nodes: ["redis://`+t.Addr()+`"]`+extra+") }",
 			"}",
 		)},
-		ClusterNote: "The Redis cache store accepts a ready client through redis:.",
+		ClusterNote: "The Redis cache store takes a ready-made client through its redis: option.",
 	}
 }
 
@@ -667,13 +718,13 @@ func aspnetLang(t connTarget) connLang {
 	return connLang{
 		ID: "aspnet-core", Name: "ASP.NET Core", Group: "Frameworks", Library: "StackExchange.Redis, IDistributedCache (.NET 10)", Example: exampleBase + "examples/aspnet-core",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "dotnet add package Microsoft.Extensions.Caching.StackExchangeRedis"},
-			{Title: "Configure", File: "appsettings.json", Code: codeLines(
+			{Title: "Install the cache package", Code: "dotnet add package Microsoft.Extensions.Caching.StackExchangeRedis"},
+			{Title: "Point it at this server", File: "appsettings.json", Code: codeLines(
 				"{",
 				`  "DISTCACHE_ADDR": "`+t.Addr()+`"`,
 				"}",
 			)},
-			{Title: "Connect, SET and GET", File: "Program.cs", Code: codeLines(code...)},
+			{Title: "Connect, write a key, read it back", File: "Program.cs", Code: codeLines(code...)},
 		},
 		ClusterNote: seClusterNote,
 	}
@@ -689,8 +740,8 @@ func cliLang(t connTarget) connLang {
 		ID: "cli", Name: "distcache-cli / redis-cli", Group: "Tools", Library: "distcache-cli (redis-cli 8.4 compatible)",
 		Example: "https://github.com/rabbicse/distcache/blob/master/docs/guides/04-cli.md",
 		Blocks: []connBlock{
-			{Title: "Install", Code: "go install github.com/rabbicse/distcache/src/cmd/distcache-cli@latest"},
-			{Title: "Connect, SET and GET", Code: codeLines(
+			{Title: "Install distcache-cli", Code: "go install github.com/rabbicse/distcache/src/cmd/distcache-cli@latest"},
+			{Title: "Connect, write a key, read it back", Code: codeLines(
 				codeIf(auth, `export REDISCLI_AUTH="$DISTCACHE_PASSWORD"   # both CLIs read it`),
 				"distcache-cli "+conn+" SET greeting hello EX 10",
 				"distcache-cli "+conn+" GET greeting",
@@ -701,7 +752,7 @@ func cliLang(t connTarget) connLang {
 			codeIf(auth, `export REDISCLI_AUTH="$DISTCACHE_PASSWORD"`),
 			"distcache-cli -c "+conn+" SET greeting hello",
 		)},
-		ClusterNote: "-c follows MOVED and ASK redirections to the node that owns the key.",
+		ClusterNote: "With -c the CLI follows MOVED and ASK redirections to the node that owns the key.",
 	}
 }
 
@@ -710,7 +761,7 @@ func dockerLang(t connTarget) connLang {
 		ID: "docker", Name: "Docker", Group: "Tools", Library: "ghcr.io/rabbicse/distcache",
 		Example: "https://github.com/rabbicse/distcache/tree/master/deploy/docker",
 		Blocks: []connBlock{
-			{Title: "Run a server", Code: codeLines(
+			{Title: "Run a server in a container", Code: codeLines(
 				"# -e passes DISTCACHE_PASSWORD from your shell; without it the",
 				"# container makes a password and prints it once (docker logs distcache).",
 				"docker run -d --name distcache \\",
@@ -719,7 +770,7 @@ func dockerLang(t connTarget) connLang {
 				"  -e DISTCACHE_PASSWORD \\",
 				"  ghcr.io/rabbicse/distcache:latest",
 			)},
-			{Title: "Check it", Code: codeLines(
+			{Title: "Check that it answers", Code: codeLines(
 				`export REDISCLI_AUTH="$DISTCACHE_PASSWORD"`,
 				"redis-cli -p "+t.PortText()+" PING",
 			)},
