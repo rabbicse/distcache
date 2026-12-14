@@ -276,17 +276,6 @@ type Fields struct {
 	same bool
 }
 
-// FieldsOf returns a Fields view of a plain list of items, for callers that
-// build an entry's reply from data that is not in a stream.
-func FieldsOf(items [][]byte) Fields {
-	var b []byte
-	for _, it := range items {
-		b = binary.AppendUvarint(b, uint64(len(it)))
-		b = append(b, it...)
-	}
-	return Fields{body: b, n: len(items)}
-}
-
 // Len returns the number of items, fields and values together.
 func (f Fields) Len() int { return f.n }
 

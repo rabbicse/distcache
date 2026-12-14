@@ -197,14 +197,12 @@ func TestNode_Clone(t *testing.T) {
 	}
 }
 
-// TestFieldsOf checks the view over a plain item list.
-func TestFieldsOf(t *testing.T) {
-	f := FieldsOf(bs("a", "", "ccc", "d"))
-	if f.Len() != 4 || fmt.Sprint(itemsOf(f)) != "[a  ccc d]" {
-		t.Fatalf("%d %v", f.Len(), itemsOf(f))
-	}
-	if FieldsOf(nil).Len() != 0 || len(FieldsOf(nil).Items()) != 0 {
-		t.Fatal("empty")
+// TestFields_ZeroValue checks that the zero Fields, which a StreamEntry for
+// a deleted entry holds, has no items.
+func TestFields_ZeroValue(t *testing.T) {
+	var f Fields
+	if f.Len() != 0 || len(f.Items()) != 0 {
+		t.Fatal("the zero Fields has items")
 	}
 }
 
