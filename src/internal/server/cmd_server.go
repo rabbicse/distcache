@@ -667,6 +667,7 @@ func (s *Server) resetStats() {
 	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
 	s.obufDisconnections.Store(0)
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
+	s.hot.resetCommands()
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
 		cmd.Nanos.Store(0)
@@ -1278,11 +1279,10 @@ func cmdInfo(c *Ctx) {
 		sort.Strings(names)
 		for _, n := range names {
 			cmd := s.commands[n]
-			calls := cmd.Calls.Load()
+			calls, nanos := s.hot.callsOf(cmd)
 			if calls == 0 && cmd.Rejected.Load() == 0 {
 				continue
 			}
-			nanos := cmd.Nanos.Load()
 			usec := nanos / 1000
 			per := 0.0
 			if calls > 0 {

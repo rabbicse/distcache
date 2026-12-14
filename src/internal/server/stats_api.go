@@ -84,8 +84,9 @@ func (s *Server) Stats() StatsSnapshot {
 	}
 	var calls, nanos int64
 	for _, cmd := range s.commands {
-		calls += cmd.Calls.Load()
-		nanos += cmd.Nanos.Load()
+		c, n := s.hot.callsOf(cmd)
+		calls += c
+		nanos += n
 	}
 	user, sys := cpuTimes()
 	return StatsSnapshot{

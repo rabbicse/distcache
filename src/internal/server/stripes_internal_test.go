@@ -6,7 +6,50 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
+
+	"github.com/rabbicse/distcache/src/internal/config"
 )
+
+// TestStripedStats_CommandCalls counts calls of table commands from many
+// clients and of a command outside the table, and checks callsOf and
+// resetCommands.
+func TestStripedStats_CommandCalls(t *testing.T) {
+	s := &Server{cfg: config.Default()}
+	s.registerCommands()
+	get, set := s.commands["get"], s.commands["set"]
+	if get.statIdx == 0 || set.statIdx == 0 || get.statIdx == set.statIdx {
+		t.Fatalf("statIdx get=%d set=%d, want distinct and non-zero", get.statIdx, set.statIdx)
+	}
+	var wg sync.WaitGroup
+	for id := range int64(100) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c := &Client{id: id}
+			for range 50 {
+				s.hot.countCall(c, get, 10)
+				s.hot.countCall(c, set, 3)
+			}
+		}()
+	}
+	wg.Wait()
+	s.hot.countCall(nil, get, 10)
+	if calls, nanos := s.hot.callsOf(get); calls != 5001 || nanos != 50010 {
+		t.Errorf("get: calls=%d nanos=%d, want 5001, 50010", calls, nanos)
+	}
+	if calls, nanos := s.hot.callsOf(set); calls != 5000 || nanos != 15000 {
+		t.Errorf("set: calls=%d nanos=%d, want 5000, 15000", calls, nanos)
+	}
+	loose := &Command{Name: "loose"}
+	s.hot.countCall(&Client{id: 7}, loose, 4)
+	if calls, nanos := s.hot.callsOf(loose); calls != 1 || nanos != 4 || loose.Calls.Load() != 1 {
+		t.Errorf("command outside the table: calls=%d nanos=%d", calls, nanos)
+	}
+	s.hot.resetCommands()
+	if calls, _ := s.hot.callsOf(get); calls != 0 {
+		t.Errorf("get after reset: calls=%d", calls)
+	}
+}
 
 // TestStripedStats_SumsExactly updates the counters from many clients at
 // once and checks that every total is exact, and that reset zeroes them.

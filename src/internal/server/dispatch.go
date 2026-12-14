@@ -450,8 +450,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	// inScript is false for every ordinary command, so they never read the flag.
 	quiet := inScript && s.quiet.Load()
 	if !quiet {
-		cmd.Calls.Add(1)
-		cmd.Nanos.Add(int64(dur))
+		s.hot.countCall(c, cmd, int64(dur))
 		s.hot.of(c).commands.Add(1)
 		if ctx.errored {
 			cmd.Failed.Add(1)

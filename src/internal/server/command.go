@@ -115,7 +115,10 @@ type Command struct {
 	// prepare is moduleCommand.Prepare.
 	prepare func(*Ctx)
 	Subs    []string
-	Calls   atomic.Int64
+	// Calls and Nanos count the calls of a command outside the command
+	// table; a table command counts in the server's stripes instead
+	// (stripedStats.countCall), and callsOf adds both up.
+	Calls atomic.Int64
 	// Nanos is the total run time of the calls, in nanoseconds. INFO
 	// commandstats reports it in microseconds; keeping nanoseconds costs the
 	// same single add and lets sub-microsecond commands count.
@@ -149,6 +152,9 @@ type Command struct {
 	// trackWrites says which of a write's keys it changes, for client-side
 	// caching invalidation: all of them, or only its destination.
 	trackWrites uint8
+	// statIdx numbers the command for its striped call counters, from 1
+	// (stripedStats.initCommands); 0 means it counts in Calls and Nanos.
+	statIdx int32
 	// acl is the command's ACL view (categories, key and channel specs,
 	// subcommands), under its original name; set by buildACL.
 	acl *acl.Command

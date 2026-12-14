@@ -176,8 +176,7 @@ func (ctx *Ctx) runBatch(follow [][][]byte) int {
 // recordBatched counts a command that ran in a batch and logs it if slow.
 func (s *Server) recordBatched(ctx *Ctx, took time.Duration) {
 	cmd := ctx.Cmd
-	cmd.Calls.Add(1)
-	cmd.Nanos.Add(int64(took))
+	s.hot.countCall(ctx.client, cmd, int64(took))
 	s.hot.of(ctx.client).commands.Add(1)
 	if ctx.errored {
 		cmd.Failed.Add(1)
