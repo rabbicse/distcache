@@ -214,7 +214,7 @@ func (n *tnode) lines() map[string]nodeLine {
 			continue
 		}
 		var epoch uint64
-		fmt.Sscan(f[6], &epoch)
+		_, _ = fmt.Sscan(f[6], &epoch)
 		out[f[0]] = nodeLine{id: f[0], addr: f[1], flags: f[2], primary: f[3], epoch: epoch, link: f[7], slots: f[8:]}
 	}
 	return out

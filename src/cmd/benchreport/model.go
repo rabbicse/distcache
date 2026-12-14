@@ -142,17 +142,6 @@ func (s *Section) units() []Unit {
 	return out
 }
 
-// maxRuns returns the most runs any cell of the section has.
-func (s *Section) maxRuns() int {
-	n := 0
-	for _, r := range s.Rows {
-		for _, c := range r.cells {
-			n = max(n, len(c.Runs))
-		}
-	}
-	return n
-}
-
 // isRedis reports whether a series is a Redis variant rather than a DistCache
 // build. The scripts name Redis variants redis, redis-io and redis-cluster.
 func isRedis(series string) bool {

@@ -163,7 +163,9 @@ func (d *ldbSession) end() {
 		w.Truncate(0)
 	}
 	d.log("<endsession>")
-	d.sendLogs()
+	// The connection closes after this reply, so a failed send needs no
+	// handling here.
+	_ = d.sendLogs()
 	if tail != nil {
 		w.WriteRaw(tail)
 	}

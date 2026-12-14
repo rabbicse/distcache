@@ -21,14 +21,14 @@ import (
 const (
 	tagSimple    = 1<<3 | 2
 	tagError     = 2<<3 | 2
-	tagInteger   = 3<<3 | 0
+	tagInteger   = 3 << 3 // wire type 0
 	tagBulk      = 4<<3 | 2
-	tagNull      = 5<<3 | 0
+	tagNull      = 5 << 3 // wire type 0
 	tagArray     = 6<<3 | 2
 	tagMap       = 7<<3 | 2
 	tagSet       = 8<<3 | 2
 	tagDouble    = 9<<3 | 1
-	tagBoolean   = 10<<3 | 0
+	tagBoolean   = 10 << 3 // wire type 0
 	tagVerbatim  = 11<<3 | 2
 	tagPush      = 12<<3 | 2
 	tagBigNumber = 13<<3 | 2

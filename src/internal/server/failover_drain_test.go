@@ -153,7 +153,7 @@ func TestFailover_BlockingPopsNotLost(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			for {
 				select {
 				case <-stop:

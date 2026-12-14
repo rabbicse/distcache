@@ -32,7 +32,10 @@ func TestFailover_ShutdownWithWokenWaiterDuringPause(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Shutdown(false) }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Logf("Shutdown: %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Shutdown did not finish while woken BLPOP waiters were held by the failover pause")
 	}

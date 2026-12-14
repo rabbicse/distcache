@@ -167,7 +167,6 @@ func TestStartFollowsTheHeap(t *testing.T) {
 	big := make([]byte, 200<<20)
 	waitFor(t, "default GOGC on a large heap", func() bool { return gogc() == 100 })
 	runtime.KeepAlive(big)
-	big = nil
 
 	waitFor(t, "raised GOGC once the heap shrank", func() bool { return gogc() > 100 })
 	floor.Store(0)

@@ -530,34 +530,12 @@ func putEncodeBuf(u *pushedUnit) {
 	encodeBufs.Put(u)
 }
 
-// feedRaw forwards bytes received from our master verbatim (replica side),
-// tracking SELECTs so the database context stays consistent.
-func (p *propagator) feedRaw(buf []byte, selectDB int) {
-	inline := p.appendFsync() == "always"
-	if inline {
-		p.ioMu.Lock()
-		defer p.ioMu.Unlock()
-	}
-	p.lock()
-	if selectDB >= 0 {
-		p.lastDB = selectDB
-	}
-	if !p.active() {
-		p.offset += int64(len(buf))
-		p.unlock()
-		return
-	}
-	p.feedLocked(buf, inline)
-	p.unlock()
-	p.stream.wake()
-}
-
 // feedApplied publishes a batch of commands the replica's apply loop took
 // from its master: n is the batch's wire length and selectDB the database of
 // its last SELECT, or -1. It takes mu once. Without a consumer the offset
 // just advances by n; with one, raw, the batch re-encoded (len(raw) == n for
-// the canonical RESP masters send), is fed exactly as feedRaw feeds a
-// command. raw is nil only when everActive was false when the applier took
+// the canonical RESP masters send), is fed through feedLocked like a
+// single command. raw is nil only when everActive was false when the applier took
 // replication.applyMu for the batch; a consumer starts only inside a
 // snapshot cut, which waits for applyMu, so none can appear before the
 // batch is published.

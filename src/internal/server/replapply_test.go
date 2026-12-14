@@ -740,7 +740,7 @@ func parallelWorkload(t *testing.T, addr string, clients, total int) {
 			t.Error(err)
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		for sent.Load() < int64(total/2) {
 			time.Sleep(time.Millisecond)
 		}

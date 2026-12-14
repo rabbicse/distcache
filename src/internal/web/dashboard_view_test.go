@@ -333,7 +333,7 @@ func TestDashView_Split(t *testing.T) {
 	if sp.ReadW != 119 || sp.WriteX != 121 || sp.WriteX+sp.WriteW != sp.W {
 		t.Fatalf("3:1: got %+v, want reads 119, a 2px gap, writes to the end", sp)
 	}
-	if math.IsNaN(float64(sp.ReadW)) || !strings.Contains(sp.Label, "3 reads") {
+	if !strings.Contains(sp.Label, "3 reads") {
 		t.Fatalf("label: %q", sp.Label)
 	}
 }

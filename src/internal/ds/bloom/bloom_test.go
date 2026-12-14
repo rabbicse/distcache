@@ -255,7 +255,9 @@ func TestLoadChunkErrors(t *testing.T) {
 func TestFromHeaderRejectsCorruption(t *testing.T) {
 	f := mustNew(t, 5, 0.01, cmdOpts, 2)
 	for i := range 50 {
-		f.Add([]byte("foo" + strconv.Itoa(i)))
+		if _, err := f.Add([]byte("foo" + strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
 	}
 	hdr := f.AppendHeader(nil)
 	corrupt := func(edit func(b []byte)) []byte {
@@ -309,7 +311,9 @@ func TestEncodeDecode(t *testing.T) {
 		}
 	}
 	c := f.Clone()
-	c.Add([]byte("new item for the clone"))
+	if _, err := c.Add([]byte("new item for the clone")); err != nil {
+		t.Fatal(err)
+	}
 	if c.Count() == f.Count() || bytes.Equal(c.AppendEncoded(nil), f.AppendEncoded(nil)) {
 		t.Fatal("Clone shares state")
 	}

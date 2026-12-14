@@ -101,15 +101,6 @@ func (a moduleArg) multiToken() moduleArg { a.Multiple, a.MultipleToken = true, 
 // tok sets the token that introduces the argument.
 func (a moduleArg) tok(token string) moduleArg { a.Token = token; return a }
 
-// since records the version that added the argument.
-func (a moduleArg) since(v string) moduleArg { a.Since = v; return a }
-
-// doc sets the argument's summary.
-func (a moduleArg) doc(summary string) moduleArg { a.Summary = summary; return a }
-
-// display sets the text shown for the argument in command syntax.
-func (a moduleArg) display(text string) moduleArg { a.DisplayText = text; return a }
-
 // validModuleArgTypes is the set of Type values.
 var validModuleArgTypes = map[string]bool{
 	argTypeString: true, argTypeInteger: true, argTypeDouble: true, argTypeKey: true,

@@ -154,7 +154,7 @@ func TestVoteIsPersistedBeforeAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	c.lock()
 	c.lastVoteEpoch, c.currentEpoch = 42, 42
 	c.changedLocked()
@@ -170,7 +170,7 @@ func TestVoteIsPersistedBeforeAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	if c2.currentEpoch != 42 || c2.lastVoteEpoch != 42 {
 		t.Errorf("reloaded epochs %d/%d", c2.currentEpoch, c2.lastVoteEpoch)
 	}

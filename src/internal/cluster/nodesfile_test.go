@@ -70,7 +70,7 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	if got := c2.NodesText(); got != want {
 		t.Errorf("CLUSTER NODES differs after reload:\n got %s\nwant %s", got, want)
 	}
@@ -101,7 +101,7 @@ func TestNodesConfLeavesOutHandshakeNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if err := c.Meet("10.9.9.9", 7000, 17000); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestParseRedisFormatFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if c.myself.id != "e7d1eecce10fd6bb5eb35b9f99a514335d9ba9ca" || c.myself.numSlots != 5461 {
 		t.Errorf("myself = %s with %d slots", c.myself.id, c.myself.numSlots)
 	}
@@ -178,7 +178,7 @@ func TestEmptyNodesConfStartsFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if len(c.MyID()) != 40 {
 		t.Error("no identity created")
 	}

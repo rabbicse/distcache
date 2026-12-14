@@ -341,10 +341,6 @@ func (c *Cluster) becomePrimaryLocked() {
 	})
 }
 
-// readHost reads the replication offset from the Host. It is called without
-// locks; the caller stores the result under mu.
-func (c *Cluster) readHost() int64 { return c.host.ReplicationOffset() }
-
 // BusPort returns the port the bus listens on.
 func (c *Cluster) BusPort() int { return c.listenPort }
 

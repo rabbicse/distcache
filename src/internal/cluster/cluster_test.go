@@ -853,7 +853,7 @@ func TestBusAuthRawConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectClosed(t, conn, "unauthenticated ping")
-	conn.Close()
+	_ = conn.Close()
 
 	// A handshake with a wrong proof.
 	conn, err = net.Dial("tcp", addr)
@@ -866,7 +866,7 @@ func TestBusAuthRawConnections(t *testing.T) {
 	}
 	_ = writeAuthFrame(conn, frameAuthProof, make([]byte, macLen))
 	expectClosed(t, conn, "wrong proof")
-	conn.Close()
+	_ = conn.Close()
 
 	// The client handshake with the wrong password fails on the client side.
 	conn, err = net.Dial("tcp", addr)
@@ -876,14 +876,14 @@ func TestBusAuthRawConnections(t *testing.T) {
 	if _, err := clientHandshake(conn, "wrong"); err == nil {
 		t.Error("handshake with the wrong password succeeded")
 	}
-	conn.Close()
+	_ = conn.Close()
 
 	// The right password: frames need a valid MAC, and then get answered.
 	conn, err = net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	keys, err := clientHandshake(conn, "s3cret")
 	if err != nil {
 		t.Fatalf("handshake: %v", err)
@@ -933,14 +933,14 @@ func TestBusRejectsMalformedFrames(t *testing.T) {
 			_ = conn.(*net.TCPConn).CloseWrite()
 		}
 		expectClosed(t, conn, name)
-		conn.Close()
+		_ = conn.Close()
 	}
 	// The node is still alive and answers a valid MEET.
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_, _ = conn.Write(fakePing(t, msgPing))
 	var seq uint64
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))

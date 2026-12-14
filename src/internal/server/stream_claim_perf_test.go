@@ -71,17 +71,23 @@ func BenchmarkXReadGroupClaim(b *testing.B) {
 	c := bigPELClient(b)
 	b.Run("nothing-claimable", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			c.Do("XREADGROUP", "GROUP", "g", "c2", "CLAIM", "3600000", "STREAMS", "s", ">")
+			if _, err := c.Do("XREADGROUP", "GROUP", "g", "c2", "CLAIM", "3600000", "STREAMS", "s", ">"); err != nil {
+				b.Fatal(err)
+			}
 		}
 	})
 	b.Run("claim-one", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			c.Do("XREADGROUP", "GROUP", "g", "c2", "COUNT", "1", "CLAIM", "0", "STREAMS", "s", ">")
+			if _, err := c.Do("XREADGROUP", "GROUP", "g", "c2", "COUNT", "1", "CLAIM", "0", "STREAMS", "s", ">"); err != nil {
+				b.Fatal(err)
+			}
 		}
 	})
 	b.Run("plain-read", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			c.Do("XREADGROUP", "GROUP", "g", "c2", "COUNT", "1", "STREAMS", "s", ">")
+			if _, err := c.Do("XREADGROUP", "GROUP", "g", "c2", "COUNT", "1", "STREAMS", "s", ">"); err != nil {
+				b.Fatal(err)
+			}
 		}
 	})
 }

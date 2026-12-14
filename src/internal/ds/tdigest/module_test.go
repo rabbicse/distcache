@@ -44,7 +44,9 @@ func randomDigest(t testing.TB, compression int64, n int) *Digest {
 	d := build(t, compression)
 	r := rand.New(rand.NewPCG(1, 2))
 	for range n {
-		d.Add(r.NormFloat64() * 100)
+		if err := d.Add(r.NormFloat64() * 100); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return d
 }
@@ -69,7 +71,9 @@ func TestSingleSampleSurvivesReload(t *testing.T) {
 	if d.Size() != 1 || d.Min() != 42 || d.ByRanks([]int64{0}, false)[0] != 42 {
 		t.Fatalf("info = %+v", d.Info())
 	}
-	d.Add(43)
+	if err := d.Add(43); err != nil {
+		t.Fatal(err)
+	}
 	if got := d.Quantiles([]float64{0, 1}); got[0] != 42 || got[1] != 43 {
 		t.Fatalf("quantiles = %v", got)
 	}
@@ -177,15 +181,15 @@ func TestDecodeMutated(t *testing.T) {
 			continue
 		}
 		d := v.(*Digest)
-		d.Add(1)
+		_ = d.Add(1)
 		d.Quantiles([]float64{0, 0.3, 0.9, 1})
 		d.CDFs([]float64{-1e9, 0, 1e9})
 		d.Ranks([]float64{0}, true)
 		d.ByRanks([]int64{1, 100}, false)
 		d.TrimmedMean(0.1, 0.9)
-		build(t, 10, 1, 2).Merge(d)
+		_ = build(t, 10, 1, 2).Merge(d)
 		for i := range 100 {
-			d.Add(float64(i))
+			_ = d.Add(float64(i))
 		}
 	}
 }
@@ -195,7 +199,9 @@ func TestCloneShares(t *testing.T) {
 	c := d.CloneModule().(*Digest)
 	before := encode(t, c)
 	for i := range 2000 {
-		d.Add(float64(i))
+		if err := d.Add(float64(i)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	d.Quantiles([]float64{0.5})
 	if !bytes.Equal(before, encode(t, c)) {
@@ -265,6 +271,8 @@ func BenchmarkAdd(b *testing.B) {
 	r := rand.New(rand.NewPCG(1, 2))
 	b.ReportAllocs()
 	for b.Loop() {
-		d.Add(r.Float64())
+		if err := d.Add(r.Float64()); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

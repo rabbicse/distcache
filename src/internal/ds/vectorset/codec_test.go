@@ -177,13 +177,17 @@ func TestDigestIgnoresGraph(t *testing.T) {
 	if err := a.WriteDigest(&da); err != nil {
 		t.Fatal(err)
 	}
-	b.WriteDigest(&db)
+	if err := b.WriteDigest(&db); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(da.Bytes(), db.Bytes()) {
 		t.Fatal("same content built in another order digests differently")
 	}
 	b.SetAttr("5", `{"x":2}`)
 	db.Reset()
-	b.WriteDigest(&db)
+	if err := b.WriteDigest(&db); err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Equal(da.Bytes(), db.Bytes()) {
 		t.Fatal("digest ignores attributes")
 	}

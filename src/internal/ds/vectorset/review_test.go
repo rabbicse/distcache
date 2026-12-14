@@ -199,8 +199,12 @@ func TestDigestCoversNorm(t *testing.T) {
 	a.Add("x", []float32{1, 0}, 10, nil)
 	b.Add("x", []float32{2, 0}, 10, nil)
 	var da, db bytes.Buffer
-	a.WriteDigest(&da)
-	b.WriteDigest(&db)
+	if err := a.WriteDigest(&da); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WriteDigest(&db); err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Equal(da.Bytes(), db.Bytes()) {
 		t.Fatal("[1,0] and [2,0] digest alike")
 	}
@@ -214,7 +218,7 @@ func TestFilterCompileIsLinear(t *testing.T) {
 		strings.Repeat("(", 200000),
 	} {
 		start := time.Now()
-		CompileFilter(expr)
+		_, _ = CompileFilter(expr)
 		if d := time.Since(start); d > 2*time.Second {
 			t.Fatalf("compiling %d bytes took %v", len(expr), d)
 		}

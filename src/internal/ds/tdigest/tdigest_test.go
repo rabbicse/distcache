@@ -142,7 +142,9 @@ func TestByRankGoldens(t *testing.T) {
 func TestQuantilesAndCDF(t *testing.T) {
 	d := build(t, 500)
 	for i := 1; i < 10000; i++ {
-		d.Add(float64(i) * 0.01)
+		if err := d.Add(float64(i) * 0.01); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got := d.Quantiles([]float64{0.95, 0.99, 0.01, 0.5, 0, 1})
 	for i, want := range []float64{95, 99, 1, 50, 0.01, 99.99} {

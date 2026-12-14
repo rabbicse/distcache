@@ -131,16 +131,6 @@ func clWaitOK(t *testing.T, nodes ...*clNode) {
 	}
 }
 
-// slotKey returns a key that hashes to slot.
-func slotKey(slot uint16) string {
-	for i := 0; ; i++ {
-		k := "k" + strconv.Itoa(i)
-		if cluster.Slot(k) == slot {
-			return k
-		}
-	}
-}
-
 // keyIn returns a key whose slot is in [lo, hi].
 func keyIn(lo, hi int) string {
 	for i := 0; ; i++ {
@@ -154,7 +144,7 @@ func keyIn(lo, hi int) string {
 func TestCluster_OffUnchanged(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	for _, cmd := range [][]string{{"CLUSTER", "INFO"}, {"CLUSTER", "NODES"}, {"CLUSTER", "HELP"}, {"READONLY"}, {"READWRITE"}, {"ASKING"}} {
 		if got := c.DoS(cmd...); got != "-ERR This instance has cluster support disabled" {
 			t.Errorf("%v: %s", cmd, got)
@@ -188,9 +178,9 @@ func TestCluster_OffMatchesRedis(t *testing.T) {
 	}
 	_, addr := testutil.StartServer(t, nil)
 	d := testutil.MustDial(t, addr)
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	r := testutil.MustDial(t, raddr)
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	for _, cmd := range [][]string{{"CLUSTER", "INFO"}, {"CLUSTER", "KEYSLOT", "foo"}, {"READONLY"}, {"READWRITE"}, {"ASKING"}} {
 		if got, want := d.DoS(cmd...), r.DoS(cmd...); got != want {
 			t.Errorf("%v: got %s, Redis %s", cmd, got, want)
@@ -270,7 +260,9 @@ func TestCluster_SingleNode(t *testing.T) {
 	if v, _ = c.Do("CLUSTER", "INFO"); v.Type != '=' {
 		t.Errorf("CLUSTER INFO under RESP3 is %c", v.Type)
 	}
-	c.Do("HELLO", "2")
+	if _, err := c.Do("HELLO", "2"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Keys, slots and the database 0 rule.
 	if got := c.DoS("SET", "foo", "bar"); got != "+OK" {
@@ -352,20 +344,30 @@ func TestCluster_SingleNode(t *testing.T) {
 	}
 
 	// Transactions stay in one slot.
-	c.Do("MULTI")
+	if _, err := c.Do("MULTI"); err != nil {
+		t.Fatal(err)
+	}
 	if got := c.DoS("SET", "a", "1"); got != "+QUEUED" {
 		t.Fatalf("queued SET: %s", got)
 	}
-	c.Do("SET", "b", "1")
+	if _, err := c.Do("SET", "b", "1"); err != nil {
+		t.Fatal(err)
+	}
 	if got := c.DoS("EXEC"); got != "-CROSSSLOT Keys in request don't hash to the same slot" {
 		t.Errorf("EXEC across slots: %s", got)
 	}
 	if got := c.DoS("EXEC"); got != "-ERR EXEC without MULTI" {
 		t.Errorf("EXEC after a CROSSSLOT EXEC: %s", got)
 	}
-	c.Do("MULTI")
-	c.Do("SET", "{x}a", "1")
-	c.Do("INCR", "{x}b")
+	if _, err := c.Do("MULTI"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do("SET", "{x}a", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do("INCR", "{x}b"); err != nil {
+		t.Fatal(err)
+	}
 	if got := c.DoS("EXEC"); got != `*[+OK, :1]` {
 		t.Errorf("EXEC in one slot: %s", got)
 	}
@@ -396,7 +398,9 @@ func TestCluster_SingleNode(t *testing.T) {
 	}
 
 	// CLUSTER RESET HARD on an empty node: new ID, no slots.
-	c.Do("FLUSHALL")
+	if _, err := c.Do("FLUSHALL"); err != nil {
+		t.Fatal(err)
+	}
 	if got := c.DoS("CLUSTER", "RESET", "HARD"); got != "+OK" {
 		t.Fatalf("CLUSTER RESET HARD: %s", got)
 	}
@@ -434,7 +438,9 @@ func TestCluster_Config(t *testing.T) {
 	}
 	// With full coverage not required, a key of a served slot works while
 	// others are unassigned.
-	c.Do("CLUSTER", "ADDSLOTS", "12182")
+	if _, err := c.Do("CLUSTER", "ADDSLOTS", "12182"); err != nil {
+		t.Fatal(err)
+	}
 	clWaitOK(t, n)
 	if got := c.DoS("SET", "foo", "1"); got != "+OK" {
 		t.Errorf("SET with partial coverage: %s", got)
@@ -442,7 +448,9 @@ func TestCluster_Config(t *testing.T) {
 	if got := c.DoS("SET", "bar", "1"); got != "-CLUSTERDOWN Hash slot not served" {
 		t.Errorf("SET in an unassigned slot: %s", got)
 	}
-	c.Do("CONFIG", "SET", "cluster-require-full-coverage", "yes")
+	if _, err := c.Do("CONFIG", "SET", "cluster-require-full-coverage", "yes"); err != nil {
+		t.Fatal(err)
+	}
 	clEventually(t, "cluster_state:fail", 5*time.Second, func() bool {
 		return clField(c, "cluster_state", "CLUSTER", "INFO") == "fail"
 	})
@@ -535,11 +543,13 @@ func TestCluster_ThreeNodes(t *testing.T) {
 
 	// PUBLISH reaches subscribers on every node.
 	sub := testutil.MustDial(t, nodes[2].addr)
-	defer sub.Close()
+	defer func() { _ = sub.Close() }()
 	if v, err := sub.Do("SUBSCRIBE", "news"); err != nil || len(v.Elems) != 3 {
 		t.Fatalf("SUBSCRIBE: %v", err)
 	}
-	nodes[0].c.Do("PUBLISH", "news", "hello")
+	if _, err := nodes[0].c.Do("PUBLISH", "news", "hello"); err != nil {
+		t.Fatal(err)
+	}
 	if v, err := sub.Read(); err != nil || testutil.Render(v, false) != `*["message", "news", "hello"]` {
 		t.Errorf("message from another node: %v %s", err, testutil.Render(v, false))
 	}
@@ -551,7 +561,7 @@ func TestCluster_ThreeNodes(t *testing.T) {
 		t.Errorf("SPUBLISH on the wrong node: %s, want %s", got, want)
 	}
 	ssub := testutil.MustDial(t, nodes[2].addr)
-	defer ssub.Close()
+	defer func() { _ = ssub.Close() }()
 	if v, err := ssub.Do("SSUBSCRIBE", ch); err != nil || len(v.Elems) != 3 {
 		t.Fatalf("SSUBSCRIBE: %v %s", err, testutil.Render(v, false))
 	}
@@ -566,14 +576,18 @@ func TestCluster_ThreeNodes(t *testing.T) {
 func TestCluster_SlotMigration(t *testing.T) {
 	nodes := clStart(t, 2)
 	a, b := nodes[0], nodes[1]
-	a.c.Do("CLUSTER", "ADDSLOTSRANGE", "0", "16383")
+	if _, err := a.c.Do("CLUSTER", "ADDSLOTSRANGE", "0", "16383"); err != nil {
+		t.Fatal(err)
+	}
 	clMeet(t, nodes)
 	clWaitOK(t, a, b)
 	idA, idB := clID(t, a), clID(t, b)
 
 	slot := cluster.Slot("foo")
 	s := strconv.Itoa(int(slot))
-	a.c.Do("SET", "foo", "bar")
+	if _, err := a.c.Do("SET", "foo", "bar"); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.c.DoS("GET", "foo"); got != fmt.Sprintf("-MOVED %d %s", slot, a.addr) {
 		t.Errorf("GET on a node without slots: %s", got)
 	}
@@ -596,7 +610,9 @@ func TestCluster_SlotMigration(t *testing.T) {
 	if got := b.c.DoS("GET", "{foo}x"); got != fmt.Sprintf("-MOVED %d %s", slot, a.addr) {
 		t.Errorf("GET on the importing node without ASKING: %s", got)
 	}
-	b.c.Do("ASKING")
+	if _, err := b.c.Do("ASKING"); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.c.DoS("GET", "{foo}x"); got != "(nil)" {
 		t.Errorf("GET on the importing node after ASKING: %s", got)
 	}
@@ -611,7 +627,9 @@ func TestCluster_SlotMigration(t *testing.T) {
 	if got := a.c.DoS("GET", "foo"); got != ask {
 		t.Errorf("GET after the key left: %s", got)
 	}
-	b.c.Do("ASKING")
+	if _, err := b.c.Do("ASKING"); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.c.DoS("GET", "foo"); got != `"bar"` {
 		t.Errorf("GET of the migrated key with ASKING: %s", got)
 	}
@@ -639,7 +657,9 @@ func TestCluster_ReplicaAndFailover(t *testing.T) {
 	p1, p2, p3, r1 := nodes[0], nodes[1], nodes[2], nodes[3]
 	ranges := [][2]int{{0, 5460}, {5461, 10922}, {10923, 16383}}
 	for i, n := range nodes[:3] {
-		n.c.Do("CLUSTER", "ADDSLOTSRANGE", strconv.Itoa(ranges[i][0]), strconv.Itoa(ranges[i][1]))
+		if _, err := n.c.Do("CLUSTER", "ADDSLOTSRANGE", strconv.Itoa(ranges[i][0]), strconv.Itoa(ranges[i][1])); err != nil {
+			t.Fatal(err)
+		}
 	}
 	clMeet(t, nodes)
 	clWaitOK(t, nodes...)
@@ -661,19 +681,25 @@ func TestCluster_ReplicaAndFailover(t *testing.T) {
 	if got := p1.c.DoS("SET", k, "one"); got != "+OK" {
 		t.Fatal(got)
 	}
-	p1.c.Do("WAIT", "1", "5000")
+	if _, err := p1.c.Do("WAIT", "1", "5000"); err != nil {
+		t.Fatal(err)
+	}
 	moved := fmt.Sprintf("-MOVED %d %s", slot, p1.addr)
 	if got := r1.c.DoS("GET", k); got != moved {
 		t.Errorf("GET on the replica without READONLY: %s", got)
 	}
-	r1.c.Do("READONLY")
+	if _, err := r1.c.Do("READONLY"); err != nil {
+		t.Fatal(err)
+	}
 	if got := r1.c.DoS("GET", k); got != `"one"` {
 		t.Errorf("GET on the replica with READONLY: %s", got)
 	}
 	if got := r1.c.DoS("SET", k, "x"); got != moved {
 		t.Errorf("SET on the replica with READONLY: %s", got)
 	}
-	r1.c.Do("READWRITE")
+	if _, err := r1.c.Do("READWRITE"); err != nil {
+		t.Fatal(err)
+	}
 	if got := r1.c.DoS("GET", k); got != moved {
 		t.Errorf("GET on the replica after READWRITE: %s", got)
 	}
@@ -692,7 +718,9 @@ func TestCluster_ReplicaAndFailover(t *testing.T) {
 	clEventually(t, "the old primary to follow", 15*time.Second, func() bool {
 		return clField(p1.c, "master_link_status", "INFO", "replication") == "up"
 	})
-	r1.c.Do("WAIT", "1", "5000")
+	if _, err := r1.c.Do("WAIT", "1", "5000"); err != nil {
+		t.Fatal(err)
+	}
 	if got := p1.c.DoS("GET", k); got != fmt.Sprintf("-MOVED %d %s", slot, r1.addr) {
 		t.Errorf("GET on the demoted primary: %s", got)
 	}

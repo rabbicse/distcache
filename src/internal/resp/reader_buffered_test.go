@@ -115,7 +115,6 @@ func TestReadCommand_RetainedArgDoesNotPinSiblings(t *testing.T) {
 		weaks[i] = weak.Make(&a[0])
 	}
 	keep := args[kept]
-	args = nil
 	runtime.GC()
 	runtime.GC()
 	alive := 0

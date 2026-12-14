@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -123,9 +122,6 @@ func randomHex(n int) string {
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
-// sha1Sum returns the SHA-1 digest of b.
-func sha1Sum(b []byte) [20]byte { return sha1.Sum(b) }
 
 // isReplica reports whether this node follows a master (REPLICAOF host port).
 func (r *replication) isReplica() bool { return r.replicaMode.Load() }

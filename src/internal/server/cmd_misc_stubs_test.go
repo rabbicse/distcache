@@ -192,7 +192,7 @@ func TestMiscStubs_PFSelfTestRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
 	if _, err := conn.Write([]byte("*1\r\n$10\r\nPFSELFTEST\r\n")); err != nil {
 		t.Fatal(err)

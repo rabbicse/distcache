@@ -241,8 +241,7 @@ func TestSearchFilter(t *testing.T) {
 		}
 		for _, x := range res {
 			var n int
-			fmt.Sscanf(x.Attr, `{"n":%d}`, &n)
-			if !x.HasAttr || n%10 != 0 {
+			if _, err := fmt.Sscanf(x.Attr, `{"n":%d}`, &n); err != nil || !x.HasAttr || n%10 != 0 {
 				t.Fatalf("result %+v does not match", x)
 			}
 		}

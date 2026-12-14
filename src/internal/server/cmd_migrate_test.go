@@ -429,7 +429,7 @@ func TestMigrate_Timeout(t *testing.T) {
 			done <- err.Error()
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		done <- c.DoS("MIGRATE", host, port, "k", "0", "2000")
 	}()
 	// The handler connects while holding the shard lock, so once the target
@@ -521,7 +521,7 @@ func TestMigrate_Concurrent(t *testing.T) {
 				errs <- err.Error()
 				return
 			}
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			for i := range per {
 				k := "k" + strconv.Itoa(w*per+i)
 				if got := c.DoS("MIGRATE", host, port, k, "0", "5000"); got != "+OK" {

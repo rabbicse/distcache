@@ -61,7 +61,7 @@ func TestFailover_NoAcknowledgedWriteLost(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				for i := 0; ; i++ {
 					select {
 					case <-stop:

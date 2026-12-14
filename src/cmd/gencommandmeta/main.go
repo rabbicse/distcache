@@ -33,7 +33,6 @@ type meta struct {
 	group                                            string
 	historySym, tipsSym, keyspecsSym                 string
 	flags                                            []string
-	subs                                             []*meta
 }
 
 // visibleFlags maps commands.def flag tokens to the names COMMAND INFO
@@ -100,7 +99,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	history := map[string][][2]string{}
 	tips := map[string][]string{}
@@ -227,7 +226,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Stdout.Write(src)
+	if _, err := os.Stdout.Write(src); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }
 
 // writeMeta prints m (and its subcommands) as a map entry or a literal.

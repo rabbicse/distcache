@@ -44,13 +44,14 @@ func dial(addr string) *conn {
 	return &conn{c: c, r: bufio.NewReaderSize(c, 1<<16), w: bufio.NewWriterSize(c, 1<<16)}
 }
 
-// send buffers one command.
+// send buffers one command. Write errors stick in the bufio.Writer and
+// surface from the Flush in do.
 func (c *conn) send(args ...[]byte) {
-	fmt.Fprintf(c.w, "*%d\r\n", len(args))
+	_, _ = fmt.Fprintf(c.w, "*%d\r\n", len(args))
 	for _, a := range args {
-		fmt.Fprintf(c.w, "$%d\r\n", len(a))
-		c.w.Write(a)
-		c.w.WriteString("\r\n")
+		_, _ = fmt.Fprintf(c.w, "$%d\r\n", len(a))
+		_, _ = c.w.Write(a)
+		_, _ = c.w.WriteString("\r\n")
 	}
 }
 
@@ -138,7 +139,7 @@ func load(addr string, data [][]byte, clients int) time.Duration {
 	for w := range clients {
 		wg.Go(func() {
 			c := dial(addr)
-			defer c.c.Close()
+			defer func() { _ = c.c.Close() }()
 			for i := w; i < len(data); i += clients {
 				c.do([]byte("VADD"), []byte(key), []byte("FP32"), data[i], []byte("e"+strconv.Itoa(i)), []byte("CAS"))
 			}
@@ -156,7 +157,7 @@ func search(q []byte, count int, extra ...string) [][]byte {
 // recall is the mean share of the exact top count that VSIM finds.
 func recall(addr string, queries [][]byte, count int) float64 {
 	c := dial(addr)
-	defer c.c.Close()
+	defer func() { _ = c.c.Close() }()
 	var found, total int
 	for _, q := range queries {
 		exact := c.do(search(q, count, "TRUTH")...)
@@ -181,7 +182,7 @@ func run(addr string, queries [][]byte, count, clients int, d time.Duration) (fl
 	for w := range clients {
 		wg.Go(func() {
 			c := dial(addr)
-			defer c.c.Close()
+			defer func() { _ = c.c.Close() }()
 			var lat []time.Duration
 			for i := w; time.Since(start) < d; i++ {
 				t := time.Now()

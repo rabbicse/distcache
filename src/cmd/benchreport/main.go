@@ -46,7 +46,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	level := fs.Float64("level", 0.02, "differences within this fraction, or within the spread of the runs, count as level")
 	noisy := fs.Float64("noisy", 0.05, "mark rows whose runs spread by more than this fraction of the median")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: benchreport [flags] file... (- for standard input)")
+		_, _ = fmt.Fprintln(stderr, "usage: benchreport [flags] file... (- for standard input)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -98,7 +98,7 @@ func parseFile(rep *Report, name, source string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := rep.parse(source, f); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}

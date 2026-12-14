@@ -12,14 +12,18 @@ import (
 func TestEvalShebang(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	d := testutil.MustDial(t, addr)
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	var r *testutil.Client
 	if raddr, ok := testutil.StartRedis(t); ok {
 		r = testutil.MustDial(t, raddr)
-		defer r.Close()
-		defer r.Do("CONFIG", "SET", "maxmemory", "0")
-		r.Do("SCRIPT", "FLUSH")
-		r.Do("DEL", "k")
+		defer func() { _ = r.Close() }()
+		defer func() { _, _ = r.Do("CONFIG", "SET", "maxmemory", "0") }()
+		if _, err := r.Do("SCRIPT", "FLUSH"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Do("DEL", "k"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// check runs cmd on both servers; want, when not empty, is the reply
 	// expected (a prefix when it ends in "*").
@@ -62,20 +66,28 @@ func TestEvalShebang(t *testing.T) {
 		t.Fatalf("SCRIPT LOAD: %v %s", err, testutil.Render(v, false))
 	}
 	if r != nil {
-		r.Do("SCRIPT", "LOAD", "#!lua flags=no-writes\nreturn 2")
+		if _, err := r.Do("SCRIPT", "LOAD", "#!lua flags=no-writes\nreturn 2"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	check(":2", "EVALSHA", string(v.Str), "0")
 	check(":2", "EVALSHA_RO", string(v.Str), "0")
 
 	// Over maxmemory a script with a shebang line needs allow-oom or
 	// no-writes; one without keeps the old behaviour.
-	d.Do("CONFIG", "SET", "maxmemory", "1")
+	if _, err := d.Do("CONFIG", "SET", "maxmemory", "1"); err != nil {
+		t.Fatal(err)
+	}
 	if r != nil {
-		r.Do("CONFIG", "SET", "maxmemory", "1")
+		if _, err := r.Do("CONFIG", "SET", "maxmemory", "1"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	check("-OOM command not allowed when used memory > 'maxmemory'.", "EVAL", "#!lua\nreturn 1", "0")
 	check(":1", "EVAL", "#!lua flags=allow-oom\nreturn 1", "0")
 	check(":1", "EVAL", "#!lua flags=no-writes\nreturn 1", "0")
 	check(":1", "EVAL", "return 1", "0")
-	d.Do("CONFIG", "SET", "maxmemory", "0")
+	if _, err := d.Do("CONFIG", "SET", "maxmemory", "0"); err != nil {
+		t.Fatal(err)
+	}
 }
