@@ -339,9 +339,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	}
 	ctx.isMaster = c != nil && c.isMaster
 	ctx.inMulti = locked && !inScript
-	// Scripts always run under LockAll; EXEC may hold only the shards of the
-	// queued keys, which keysOf covers (keysLocked).
-	ctx.allLocks = locked && (inScript || unit.allLocks)
+	// Scripts run under LockAll unless they run on their declared keys'
+	// shards (unit.scriptShards); EXEC may hold only the shards of the queued
+	// keys, which keysOf covers (keysLocked).
+	ctx.allLocks = locked && ((inScript && unit.scriptShards == nil) || unit.allLocks)
 	ctx.keysLocked = locked
 	write := cmd.Has(FlagWrite)
 	s.initDB(&ctx.db, c, write, now.UnixMilli())
@@ -364,6 +365,13 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		ctx.unit = &ctx.ownUnit
 		if cmd.prepare != nil && c != nil && !c.isMaster {
 			cmd.prepare(ctx)
+		}
+		// An EVAL whose script names keys only through KEYS holds just their
+		// shards, outside the snapshot barrier and the script gate
+		// (scripting_keys.go). Every other command reads one false field.
+		onKeys := lockAll && cmd.evalScript != 0 && s.scriptOnKeys(ctx, keys)
+		if onKeys {
+			lockAll = false
 		}
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
 		// EVAL, EVALSHA and FCALL (exclusive among these) leave the barrier
@@ -408,6 +416,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 				clear(ran) // do not keep the arguments alive
 			}
+		} else if onKeys {
+			s.runScriptOnKeys(ctx, keys, lockWrite)
+			combined = true
 		} else if gated {
 			ctx.allLocks = true
 			s.scripts.gate.run(s, ctx)

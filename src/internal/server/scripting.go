@@ -29,7 +29,9 @@ import (
 // every shard lock (read locks for *_RO variants) and the snapshot barrier,
 // which lets one script run at a time, and their write commands are
 // replicated as effects, exactly like Redis 7. Those that may write take the
-// locks through the script gate (scripting_gate.go).
+// locks through the script gate (scripting_gate.go). A cached EVAL or
+// EVALSHA script that names keys only through KEYS holds just the shards of
+// its declared keys instead (scripting_keys.go).
 
 type scriptRun struct {
 	killed  atomic.Bool
@@ -44,6 +46,11 @@ type scriptRun struct {
 	// rule (clusterScriptCheck).
 	slot      int
 	crossSlot bool
+	// markedBusy is set once this run has put the server in the BUSY state
+	// (markBusy). Only that run clears it, so a short write script running
+	// beside a long one on other shards (scripting_keys.go) does not end the
+	// long one's BUSY state. Only the goroutine running the script uses it.
+	markedBusy bool
 }
 
 type luaFunction struct {
@@ -69,6 +76,10 @@ type cachedScript struct {
 	// flags that line gives.
 	code  string
 	flags scriptFlags
+	// keysOnly is set when the script can name keys only through KEYS and
+	// calls only commands with a fixed key range (lua.KeysOnly), so it may
+	// run holding its declared keys' shards (scripting_keys.go).
+	keysOnly bool
 }
 
 type scriptEngine struct {
@@ -408,10 +419,15 @@ func firstString(a []lua.Value) (string, bool) {
 	return s, ok
 }
 
+// markBusy puts the server in the BUSY state once the write script run has
+// run longer than busy-reply-threshold, unless a run already did.
 func (e *scriptEngine) markBusy(run *scriptRun) {
+	if run.markedBusy {
+		return
+	}
 	thr := time.Duration(e.s.cfg.BusyReplyThreshold.Load()) * time.Millisecond
 	if thr > 0 && time.Since(run.start) > thr {
-		e.busySince.CompareAndSwap(0, run.start.UnixMilli())
+		run.markedBusy = e.busySince.CompareAndSwap(0, run.start.UnixMilli())
 	}
 }
 
@@ -706,6 +722,11 @@ func (e *scriptEngine) redisCall(vm *luaVM, a []lua.Value, raise bool) lua.Value
 	if (cmd.Arity > 0 && len(args) != cmd.Arity) || (cmd.Arity < 0 && len(args) < -cmd.Arity) {
 		return fail("ERR Wrong number of args calling Redis command from script")
 	}
+	// A script on its declared keys holds only their shards: a command
+	// outside them is refused rather than run unlocked (scripting_keys.go).
+	if held := vm.ctx.unit.scriptShards; held != nil && !s.withinShards(cmd, args, held) {
+		return fail(errScriptUndeclared)
+	}
 	if cmd.Has(FlagNoScript) {
 		return fail("ERR This Redis command is not allowed from script")
 	}
@@ -817,12 +838,14 @@ func (e *scriptEngine) killAll() {
 	e.runMu.Unlock()
 }
 
+// endRun removes run from the running set and ends the BUSY state run put
+// the server in.
 func (e *scriptEngine) endRun(run *scriptRun) {
 	e.runMu.Lock()
 	delete(e.running, run)
 	e.active.Add(-1)
 	e.runMu.Unlock()
-	if run.isWrite {
+	if run.markedBusy {
 		e.busySince.Store(0)
 	}
 }
@@ -1009,7 +1032,10 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 	if !ok {
 		return
 	}
-	script := e.cached(c.Args[1], bySha)
+	script := c.script
+	if script == nil {
+		script = e.cached(c.Args[1], bySha)
+	}
 	fresh := script == nil
 	if fresh {
 		if bySha {
@@ -1050,6 +1076,9 @@ func evalGeneric(c *Ctx, bySha, readOnly bool) {
 		vm.compiled[sha] = cl
 	}
 	if fresh {
+		// Only a script that compiles is analysed and cached, so the analysis
+		// never sees a chunk the parser refuses.
+		script.keysOnly = e.s.scriptKeysOnly(code)
 		e.remember(script, true)
 	}
 	if !scriptPrepare(c, flags, readOnly) {
@@ -1152,7 +1181,8 @@ func cmdScript(c *Ctx) {
 			c.Err("ERR Error compiling script (new function): " + err.Error())
 			return
 		}
-		sc := e.remember(&cachedScript{sha: sha1hex(body), body: body, code: code, flags: flags}, false)
+		sc := e.remember(&cachedScript{sha: sha1hex(body), body: body, code: code, flags: flags,
+			keysOnly: e.s.scriptKeysOnly(code)}, false)
 		c.W.WriteBulkString(sc.sha)
 	case "exists":
 		if len(c.Args) < 3 {
