@@ -215,7 +215,18 @@ func cmdSet(c *Ctx) {
 	// Only GET and the value conditions care what the key holds; a plain SET
 	// replaces any type.
 	var old []byte
-	e := c.Lookup(key)
+	// A plain SET (no NX, XX, GET or condition) always replaces the entry
+	// and resets its access time and LFU counter (Overwrite, SetValue), so
+	// the lookup's touch is overwritten before anyone can see it: skip it.
+	// Under an LFU policy the lookup still touches: Redis carries the
+	// touched counter over to the new value there, which Overwrite does not
+	// do yet, and that counter is what OBJECT FREQ would then report.
+	var e *storage.Entry
+	if !nx && !xx && !get && cond == condNone && !c.server.lfuPolicy() {
+		e = c.lookupNoTouch(key)
+	} else {
+		e = c.Lookup(key)
+	}
 	if get && e != nil {
 		b, isStr := storage.StringBytes(e.Value)
 		if !isStr {

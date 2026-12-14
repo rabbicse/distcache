@@ -531,6 +531,18 @@ func parseDecimalFloat(b []byte) (float64, bool) {
 
 func formatInt(n int64) []byte { return strconv.AppendInt(nil, n, 10) }
 
+// lookupNoTouch is Lookup without the access-time and LFU update, for a
+// write that replaces the entry's access data anyway (a plain SET, see
+// cmdSet). Expiry is handled exactly as by Lookup. It is only for write
+// commands, so it counts no keyspace hit or miss.
+func (c *Ctx) lookupNoTouch(key string) *storage.Entry {
+	noTouch := c.DB.NoTouch
+	c.DB.NoTouch = true
+	e := c.DB.Lookup(key)
+	c.DB.NoTouch = noTouch
+	return e
+}
+
 // Lookup returns the live entry for key using the context DB.
 func (c *Ctx) Lookup(key string) *storage.Entry {
 	e := c.DB.Lookup(key)
