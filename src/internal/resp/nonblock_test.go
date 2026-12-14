@@ -135,6 +135,34 @@ func TestFillOnce_SplitPipeline(t *testing.T) {
 	}
 }
 
+// TestFill_Short checks Fill's short flag: false when a read fills all the
+// room in the buffer, true when it returns less or nothing, and false with
+// the full-buffer error.
+func TestFill_Short(t *testing.T) {
+	r := NewReader(&feedSource{chunks: []string{strings.Repeat("x", 20), "yy"}}, 16)
+	if short, err := r.Fill(); err != nil || short {
+		t.Fatalf("read filling the buffer: short=%v err=%v, want false, nil", short, err)
+	}
+	if short, err := r.Fill(); !errors.Is(err, bufio.ErrBufferFull) || short {
+		t.Fatalf("full buffer: short=%v err=%v, want false, ErrBufferFull", short, err)
+	}
+	_, _ = r.br.Discard(16)
+	// 4 bytes of the first chunk are left: a read of 4 into 16 bytes of room.
+	if short, err := r.Fill(); err != nil || !short {
+		t.Fatalf("short read: short=%v err=%v, want true, nil", short, err)
+	}
+	// 12 bytes of room left, 2 bytes come: short again.
+	if short, err := r.Fill(); err != nil || !short {
+		t.Fatalf("short read: short=%v err=%v, want true, nil", short, err)
+	}
+	if short, err := r.Fill(); !errors.Is(err, errAgain) || !short {
+		t.Fatalf("drained source: short=%v err=%v, want true, the would-block error", short, err)
+	}
+	if got, _ := r.br.Peek(r.Buffered()); string(got) != "xxxxyy" {
+		t.Fatalf("buffered %q, want %q", got, "xxxxyy")
+	}
+}
+
 // TestFillOnce_BufferFull checks the full-buffer error.
 func TestFillOnce_BufferFull(t *testing.T) {
 	r := NewReader(&feedSource{chunks: []string{strings.Repeat("x", 64)}}, 16)

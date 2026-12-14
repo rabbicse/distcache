@@ -270,6 +270,13 @@ func (l *netLoop) serve(h *loopConn) {
 	}()
 	c.clockBase = time.Time{} // the loop waited for this input
 	budget := loopReadBudget
+	// drained is set by a read that came back short: it took all the input
+	// that had arrived, so once that input is used up the loop writes the
+	// replies and goes back to epoll, which reports the socket again
+	// (level-triggered) when more arrives. Reading again instead would cost
+	// a system call that, without pipelining, nearly always fails with
+	// EAGAIN.
+	drained := false
 	for {
 		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
 		args, res := c.reader.TryReadCommand()
@@ -291,12 +298,13 @@ func (l *netLoop) serve(h *loopConn) {
 				return
 			}
 		case resp.TryMore:
-			if budget == 0 {
+			if budget == 0 || drained {
 				l.flush(h)
 				return
 			}
 			budget--
-			err := c.reader.FillOnce()
+			short, err := c.reader.Fill()
+			drained = short
 			if err == nil {
 				continue
 			}
