@@ -614,6 +614,11 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	ops.Value = stat(strconv.FormatInt(cur.OpsPerSec, 10))
 	if r, w := lastRate(hist, readsPerSec), lastRate(hist, perSec(func(p point) int64 { return p.Writes })); !math.IsNaN(r) {
 		ops.Sub = fmt.Sprintf("%s reads · %s writes", fmtCount(r), fmtCount(w))
+		if cur.OpsPerSec == 0 && r+w > 0 {
+			// The server's own rate has gone quiet inside the span; keep the
+			// headline consistent with the split below it.
+			ops.Value = stat(fmtCount(r + w))
+		}
 		ops.Split = newSplit(r, w)
 	}
 	if cur.OpsPerSec == 0 && ops.Split == nil {
@@ -664,7 +669,11 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		if !math.IsNaN(one) {
 			all := one / float64(cores)
 			cpu.Value = stat(fmtPct(all))
-			cpu.Sub = fmt.Sprintf("%s of %d cores", trimZero(one/100), cores)
+			used := trimZero(one / 100)
+			if one < 10 {
+				used = strconv.FormatFloat(one/100, 'f', 2, 64) // 0.04, not 0
+			}
+			cpu.Sub = fmt.Sprintf("%s of %d cores", used, cores)
 			cpu.Meter = newMeter("CPU used, percent of all cores", all/100)
 		}
 	} else {
