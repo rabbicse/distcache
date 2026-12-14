@@ -398,7 +398,17 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 && !cmd.Has(FlagNoCombine) {
 			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
 		}
-		if len(idx) == 1 {
+		if len(idx) == 1 && c.isMaster && s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+			// The master link of a read-only replica is the only writer of
+			// its shards (one applier, or one worker per shard), so there is
+			// never a queue to combine: take the lock directly. Same steps
+			// as Combine's uncontended path (RunLocked), without its
+			// request, recover and interface call.
+			s.keyspace.CountOps(idx)
+			ctx.keysLocked = true
+			s.runShardLocked(ctx, idx[0])
+			combined = true
+		} else if len(idx) == 1 {
 			// A write to one shard that cannot block may run on that shard's
 			// combiner when the shard is busy; see storage.Keyspace.Combine.
 			// It never reaches callBlocking: handlers call Ctx.Block only when
@@ -511,6 +521,15 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 	}
 	return ctx
+}
+
+// runShardLocked runs ctx's command (Ctx.RunLocked: the handler, then its
+// propagation) holding shard i's write lock, which it releases also when
+// the command panics, as Combine does before it re-raises the panic.
+func (s *Server) runShardLocked(ctx *Ctx, i int) {
+	s.keyspace.LockShard(i, true)
+	defer s.keyspace.UnlockShard(i, true)
+	ctx.RunLocked()
 }
 
 // callBlocking is the part of a top-level call for a command that can block

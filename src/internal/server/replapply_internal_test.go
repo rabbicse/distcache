@@ -92,7 +92,9 @@ func masterStreamScript() [][]string {
 // fast choosing applyMaster or processCommand, and returns the server, the
 // client and each command's reply bytes. The fast client gathers its
 // statistics (applyStats) and flushes them once at the end, as the link does
-// per batch; the other counts every command at once, as before.
+// per batch, and runs on a server in replica mode (replica-read-only yes),
+// where single-shard writes bypass the combiner; the other counts every
+// command at once and runs on a master, through the combiner, as before.
 func applyScript(t *testing.T, script [][]string, fast bool) (*Server, *Client, []string) {
 	t.Helper()
 	s := New(config.Default(), nil)
@@ -102,7 +104,11 @@ func applyScript(t *testing.T, script [][]string, fast bool) (*Server, *Client, 
 		_ = c2.Close()
 	})
 	mc := s.replication.newMasterClient(c1)
-	if !fast {
+	if fast {
+		// A read-only replica, so single-shard writes also take the direct
+		// shard lock instead of the combiner (runShardLocked).
+		s.replication.replicaMode.Store(true)
+	} else {
 		mc.applyStats = nil
 	}
 	defer func() {
@@ -222,16 +228,43 @@ func TestApplyStats_CountsMatchAfterFlush(t *testing.T) {
 	}
 }
 
-// BenchmarkApplyMasterSet measures one master-link SET through applyMaster,
-// against processCommand in the Process sub-benchmark.
+// TestRunShardLocked_ReleasesOnPanic checks that runShardLocked releases
+// the shard's write lock when the command panics outside its handler (here
+// a context without a command), as Combine does, so a failed master-link
+// command cannot leave a shard locked.
+func TestRunShardLocked_ReleasesOnPanic(t *testing.T) {
+	s := New(config.Default(), nil)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("runShardLocked did not panic")
+			}
+		}()
+		s.runShardLocked(&Ctx{server: s}, 3)
+	}()
+	locked := make(chan struct{})
+	go func() {
+		s.keyspace.LockShard(3, true)
+		s.keyspace.UnlockShard(3, true)
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shard 3 is still locked after the panic")
+	}
+}
+
+// BenchmarkApplyMasterSet measures one master-link SET: through
+// processCommand (Process), through applyMaster on a master node, which
+// still combines (Fast), and through applyMaster on a read-only replica,
+// which takes the shard lock directly (FastReplica).
 func BenchmarkApplyMasterSet(b *testing.B) {
-	for _, fast := range []bool{true, false} {
-		name := "Process"
-		if fast {
-			name = "Fast"
-		}
-		b.Run(name, func(b *testing.B) {
+	for _, mode := range []string{"Process", "Fast", "FastReplica"} {
+		fast := mode != "Process"
+		b.Run(mode, func(b *testing.B) {
 			s := New(config.Default(), nil)
+			s.replication.replicaMode.Store(mode == "FastReplica")
 			c1, c2 := net.Pipe()
 			defer c1.Close()
 			defer c2.Close()
