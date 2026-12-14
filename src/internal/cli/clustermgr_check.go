@@ -267,11 +267,12 @@ func (m *clusterManager) fixSlotsCoverage(covered *[clusterSlots]bool) int {
 		}
 	}
 
+	// Like redis-cli, every fix of coverage asks, even with --cluster-yes.
 	fixed := 0
 	if len(none) > 0 {
 		m.printf("The following uncovered slots have no keys across the cluster:\n")
 		m.printSlotsList(none)
-		if m.confirm("Fix these slots by covering with a random node?", false) {
+		if m.confirm("Fix these slots by covering with a random node?", true) {
 			for _, s := range none {
 				n := m.randomMaster()
 				if n == nil {
@@ -289,7 +290,7 @@ func (m *clusterManager) fixSlotsCoverage(covered *[clusterSlots]bool) int {
 	if len(single) > 0 {
 		m.printf("The following uncovered slots have keys in just one node:\n")
 		m.printSlotsList(single)
-		if m.confirm("Fix these slots by covering with those nodes?", false) {
+		if m.confirm("Fix these slots by covering with those nodes?", true) {
 			for _, s := range single {
 				n := holders[s][0]
 				m.log(cmInfo, ">>> Covering slot %d with %s:%d\n", s, n.ip, n.port)
@@ -304,7 +305,7 @@ func (m *clusterManager) fixSlotsCoverage(covered *[clusterSlots]bool) int {
 	if len(multi) > 0 {
 		m.printf("The following uncovered slots have keys in multiple nodes:\n")
 		m.printSlotsList(multi)
-		if m.confirm("Fix these slots by moving keys into a single node?", false) {
+		if m.confirm("Fix these slots by moving keys into a single node?", true) {
 			for _, s := range multi {
 				target := m.nodeWithMostKeysInSlot(holders[s], s, nil)
 				if target == nil {
