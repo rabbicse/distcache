@@ -863,19 +863,25 @@ type heatView struct {
 	Total, Active, Waited int
 	// Ops is the keyed operations of the last interval across shards.
 	Ops int64
+	// Max, Median and Min are the busiest, middle and quietest shard's ops
+	// in the last interval: how evenly the load spreads across shards.
+	Max, Median, Min int64
 }
 
 // heatLevels is the number of colour steps of the shard map.
 const heatLevels = 6
 
-// heatLevel maps a shard's ops to a colour step. Any activity is at least step
-// one, so a lightly used shard never looks idle; the square root spreads a
-// map where a few shards are far busier than the rest.
-func heatLevel(ops, peak int64) int {
-	if ops <= 0 || peak <= 0 {
-		return 0
+// heatLevel maps a shard's ops per second to a colour step on an absolute
+// scale of powers of ten: 1-9, 10-99, 100-999, 1k-9.9k and 10k or more. The
+// same colour means the same load on every sample and every server, so a
+// lightly used server looks cool and a busy one hot, however evenly the
+// keys spread.
+func heatLevel(ops int64) int {
+	l := 0
+	for ; ops > 0 && l < heatLevels-1; ops /= 10 {
+		l++
 	}
-	return 1 + int(math.Sqrt(float64(ops)/float64(peak))*float64(heatLevels-1)*0.999)
+	return l
 }
 
 // buildHeat builds the shard grid. Intensity is the ops each shard served
@@ -908,12 +914,17 @@ func buildHeat(cur server.StatsSnapshot, prev *server.StatsSnapshot) heatView {
 			h.Waited++
 		}
 	}
+	if n > 0 {
+		sorted := slices.Clone(ops)
+		slices.Sort(sorted)
+		h.Min, h.Median, h.Max = sorted[0], sorted[n/2], sorted[n-1]
+	}
 	for i := range n {
 		op := idleOpacity // idle shards stay visible
 		if peak > 0 {
 			op += (1 - idleOpacity) * float64(ops[i]) / float64(peak)
 		}
-		c := cell{X: i % cols * step, Y: i / cols * step, Opacity: strconv.FormatFloat(op, 'f', 2, 64), Level: heatLevel(ops[i], peak),
+		c := cell{X: i % cols * step, Y: i / cols * step, Opacity: strconv.FormatFloat(op, 'f', 2, 64), Level: heatLevel(ops[i]),
 			Title: fmt.Sprintf("Shard %d: %d ops, %d keys", i, ops[i], cur.Shards[i].Keys)}
 		if waited[i] {
 			c.Waited = true

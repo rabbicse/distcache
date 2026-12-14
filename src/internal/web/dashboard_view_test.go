@@ -430,21 +430,24 @@ func TestDashView_IdleTilesStayInformative(t *testing.T) {
 }
 
 func TestDashView_HeatLevel(t *testing.T) {
-	if got := heatLevel(0, 100); got != 0 {
-		t.Fatalf("idle shard level = %d, want 0", got)
-	}
-	if got := heatLevel(1, 1_000_000); got != 1 {
-		t.Fatalf("barely used shard level = %d, want 1 (never idle)", got)
-	}
-	if got := heatLevel(100, 100); got != heatLevels-1 {
-		t.Fatalf("busiest shard level = %d, want %d", got, heatLevels-1)
-	}
-	prev := 0
-	for _, o := range []int64{1, 5, 20, 50, 100} {
-		l := heatLevel(o, 100)
-		if l < prev || l >= heatLevels {
-			t.Fatalf("level %d for %d ops is out of order or range", l, o)
+	for _, c := range []struct {
+		ops  int64
+		want int
+	}{{0, 0}, {-3, 0}, {1, 1}, {9, 1}, {10, 2}, {99, 2}, {100, 3}, {999, 3}, {1000, 4}, {9999, 4}, {10000, 5}, {5_000_000, 5}} {
+		if got := heatLevel(c.ops); got != c.want {
+			t.Errorf("heatLevel(%d) = %d, want %d", c.ops, got, c.want)
 		}
-		prev = l
+	}
+}
+
+func TestDashView_HeatBalance(t *testing.T) {
+	prev := server.StatsSnapshot{Shards: make([]server.ShardStat, 4)}
+	cur := server.StatsSnapshot{Shards: make([]server.ShardStat, 4)}
+	for i, o := range []int64{40, 10, 30, 20} {
+		cur.Shards[i].Ops = o
+	}
+	h := buildHeat(cur, &prev)
+	if h.Max != 40 || h.Median != 30 || h.Min != 10 {
+		t.Fatalf("balance = %d/%d/%d, want 40/30/10", h.Max, h.Median, h.Min)
 	}
 }

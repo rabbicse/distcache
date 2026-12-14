@@ -22,7 +22,10 @@
   <p class="heat-sum"><b class="mono">{{.Heat.Active}}</b> of {{.Heat.Total}} shards served <b class="mono">{{.Heat.Ops}}</b> keyed ops in the last second{{if .Heat.Waited}}; <b class="mono">{{.Heat.Waited}}</b> waited on a lock{{end}}.</p>
   <div class="heat-body">
     <div class="heat-figure"><svg class="heat-map" viewBox="0 0 {{.Heat.W}} {{.Heat.H}}" role="img" aria-label="Per-shard operations heatmap">{{range .Heat.Cells}}<rect class="shard hl{{.Level}}" x="{{.X}}" y="{{.Y}}" width="{{$.Heat.Size}}" height="{{$.Heat.Size}}" rx="3"{{if .Waited}} data-wait="1"{{end}}><title>{{.Title}}</title></rect>{{end}}</svg>
-    <p class="heat-key muted" aria-hidden="true">idle <span class="hk hl0"></span><span class="hk hl1"></span><span class="hk hl2"></span><span class="hk hl3"></span><span class="hk hl4"></span><span class="hk hl5"></span> busiest <span class="hk hk-wait"></span>waited on lock</p></div>
+    <div class="heat-side">
+      <p class="heat-key muted" aria-hidden="true"><span class="hk-lab">ops/s per shard</span><span class="hk-step"><span class="hk hl0"></span>0</span><span class="hk-step"><span class="hk hl1"></span>1</span><span class="hk-step"><span class="hk hl2"></span>10</span><span class="hk-step"><span class="hk hl3"></span>100</span><span class="hk-step"><span class="hk hl4"></span>1k</span><span class="hk-step"><span class="hk hl5"></span>10k+</span><span class="hk-step hk-sep"><span class="hk hk-wait"></span>waited on lock</span></p>
+      <dl class="heat-bal"><div><dt>Busiest shard</dt><dd class="mono">{{.Heat.Max}}</dd></div><div><dt>Median</dt><dd class="mono">{{.Heat.Median}}</dd></div><div><dt>Quietest</dt><dd class="mono">{{.Heat.Min}}</dd></div><div><dt>Active shards</dt><dd class="mono">{{.Heat.Active}}<small>/{{.Heat.Total}}</small></dd></div></dl>
+    </div></div>
     <table class="heat-top"><caption>Busiest shards, last second</caption>
       <thead><tr><th scope="col">Shard</th><th scope="col">Ops</th><th scope="col">Keys</th><th scope="col">Wait</th></tr></thead>
       <tbody>{{range .Heat.Top}}{{if .Ops}}<tr><td>{{.Shard}}</td><td>{{.Ops}}</td><td>{{.Keys}}</td><td>{{if .Waited}}yes{{else}}no{{end}}</td></tr>{{end}}{{end}}{{if not .Heat.Ops}}<tr><td colspan="4" class="muted">No operations in the last second.</td></tr>{{end}}</tbody></table>

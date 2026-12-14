@@ -301,7 +301,7 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 /* Main row: the shard map, the page's centrepiece, wide on the left; the
    throughput chart beside it. */
 .dash-main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--dash-gap); align-items: stretch; }
-.ts-throughput .ts-plot { flex: 1 1 160px; min-height: 160px; }
+.ts-throughput .ts-plot { flex: 1 1 140px; min-height: 140px; max-height: 340px; }
 .ts-throughput .ts-legend b { font-size: 1.25rem; }
 .dash-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--dash-gap); }
 
@@ -337,35 +337,47 @@ main.wide { max-width: 100rem; padding-top: 14px; }
 
 /* Shard heatmap: the multi-threading story, one cell per shard in a wide
    grid, with the legend and the busiest-shards table side by side below. */
-.heat { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px 18px 16px; background: radial-gradient(120% 90% at 0% 0%, rgba(124, 58, 237, 0.10), transparent 60%), var(--surface); border-color: var(--border-strong); }
+.heat { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px 18px 16px; background: radial-gradient(120% 90% at 0% 0%, rgba(14, 165, 196, 0.09), transparent 60%), var(--surface); border-color: var(--border-strong); }
 .heat h2 { margin: 0; }
 .heat-sum { margin: 0; color: var(--muted); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 .heat-sum b { color: var(--text); font-weight: 600; }
 .heat-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 18rem); gap: 12px 24px; align-items: start; }
 .heat-figure { display: contents; }
 .heat-map { grid-column: 1 / -1; display: block; width: 100%; height: auto; }
-.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 0.74rem; }
-.heat-key .hk { display: inline-block; width: 18px; height: 12px; margin: 0; border-radius: 3px; }
-.heat-key .hk-wait { width: 12px; background: transparent; box-shadow: inset 0 0 0 2px #f8fafc; margin-left: 10px; }
+.heat-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+.heat-key .hk-lab { color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; font-size: 0.66rem; }
+.heat-key .hk-step { display: inline-flex; align-items: center; gap: 5px; }
+.heat-key .hk-sep { margin-left: 6px; }
+.heat-key .hk { display: inline-block; width: 14px; height: 14px; border-radius: 3px; }
+.heat-key .hk-wait { width: 12px; height: 12px; background: transparent; box-shadow: inset 0 0 0 2px var(--warn); }
+.heat-bal { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); font-variant-numeric: tabular-nums; }
+.heat-bal div { padding: 8px 12px; min-width: 0; }
+.heat-bal div + div { border-left: 1px solid var(--border); }
+.heat-bal dt { color: var(--muted); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.heat-bal dd { margin: 2px 0 0; font-size: 1.15rem; font-weight: 600; }
+.heat-bal small { color: var(--faint); font-size: 0.75rem; font-weight: 500; }
 .heat-top { min-width: 0; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .heat-top caption { text-align: left; padding: 0 0 4px; color: var(--muted); font-size: 0.76rem; font-weight: 500; }
 .heat-top th { text-align: left; padding: 3px 8px; color: var(--muted); font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
 .heat-top td { padding: 3px 8px; border-bottom: 1px solid var(--border); }
 .heat-top th:not(:first-child), .heat-top td:not(:first-child) { text-align: right; }
 .heat-top td[colspan] { text-align: left; }
-/* A plasma-style ramp, idle slate to indigo, violet, magenta, orange and gold:
-   lightness rises with load, so it reads in greyscale and for colour-blind
-   readers. The two busiest steps glow. Waiting on a lock is a white ring. */
-.hl0 { fill: #1a2030; background: #1a2030; }
-.hl1 { fill: #3b2a7a; background: #3b2a7a; }
-.hl2 { fill: #7b2fa8; background: #7b2fa8; }
-.hl3 { fill: #c2378f; background: #c2378f; }
-.hl4 { fill: #f2704a; background: #f2704a; }
-.hl5 { fill: #fcd34d; background: #fcd34d; }
+/* Six steps built in OKLCH for the dark theme: lightness rises evenly
+   (+0.12 to +0.13 per step, so it reads in greyscale and for colour-blind
+   readers), hue drifts from navy (263) to the accent's cyan (204), idle sits
+   just above the surface, and the top keeps its colour instead of turning
+   white. No warm hues, so the amber lock-wait ring is the only warm mark. */
+.hl0 { fill: #1d2534; background: #1d2534; }
+.hl1 { fill: #204872; background: #204872; }
+.hl2 { fill: #146ea3; background: #146ea3; }
+.hl3 { fill: #0098ca; background: #0098ca; }
+.hl4 { fill: #00c4e6; background: #00c4e6; }
+.hl5 { fill: #71ebf7; background: #71ebf7; }
 .shard { stroke: rgba(255, 255, 255, 0.05); stroke-width: 1; transition: fill 400ms ease-out; }
-.shard.hl4 { filter: drop-shadow(0 0 3px rgba(242, 112, 74, 0.55)); }
-.shard.hl5 { filter: drop-shadow(0 0 5px rgba(252, 211, 77, 0.7)); }
-.shard[data-wait] { stroke: #f8fafc; stroke-width: 2; }
+.shard.hl4 { filter: drop-shadow(0 0 3px rgba(0, 196, 230, 0.45)); }
+.shard.hl5 { filter: drop-shadow(0 0 5px rgba(113, 235, 247, 0.6)); }
+.shard[data-wait] { stroke: var(--warn); stroke-width: 2; }
 @media (prefers-reduced-motion: reduce) { .shard { transition: none; } }
 
 /* Below the charts: the memory control and, in cluster mode, the cluster tile. */

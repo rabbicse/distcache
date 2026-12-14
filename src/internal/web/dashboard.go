@@ -44,7 +44,7 @@ const (
 	meterW         = 160 // meter viewBox width
 	noValue        = "—"
 	maxSizeArg     = 32 // longest accepted maxmemory string
-	topShards      = 6  // rows in the busiest-shards table beside the heatmap
+	topShards      = 4  // rows in the busiest-shards table below the heatmap
 )
 
 // evictionPolicies are the values CONFIG SET maxmemory-policy accepts; the
