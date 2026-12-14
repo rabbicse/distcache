@@ -322,7 +322,7 @@ func stringList(v resp.Value) []string {
 
 // writeDoc writes one commandDoc literal for the entry v of the command or
 // subcommand name; subs, for a container, are the subcommands to keep.
-func writeDoc(out io.Writer, name string, v resp.Value, subs []string, depth int) error {
+func writeDoc(out *bytes.Buffer, name string, v resp.Value, subs []string, depth int) error {
 	f, err := fields(v, docFieldOrder)
 	if err != nil {
 		return err

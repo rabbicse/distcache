@@ -371,6 +371,18 @@ func TestConfigEpochCollisionIsResolved(t *testing.T) {
 
 func TestPublishReachesOtherNodes(t *testing.T) {
 	ps, rs := buildCluster(t, 3, 1)
+	// A publish goes out only over links the publisher already holds, as in
+	// Redis; the node tables can agree through gossip before node 1 has
+	// opened its own link to every peer, so wait for those links first.
+	waitFor(t, 10*time.Second, "node 1 to link to every peer", func() bool {
+		ls := ps[1].lines()
+		for _, n := range []*tnode{ps[0], ps[2], rs[0]} {
+			if ls[n.id()].link != "connected" {
+				return false
+			}
+		}
+		return true
+	})
 	ps[1].c.Publish([]byte("news"), []byte("hello"), false)
 	for _, n := range []*tnode{ps[0], ps[2], rs[0]} {
 		waitFor(t, 5*time.Second, "publish to arrive", func() bool {
@@ -386,6 +398,9 @@ func TestPublishReachesOtherNodes(t *testing.T) {
 	ps[1].h.mu.Unlock()
 
 	// A sharded message goes to the shard only: primary 0 and its replica.
+	waitFor(t, 10*time.Second, "node 0 to link to its replica", func() bool {
+		return ps[0].lines()[rs[0].id()].link == "connected"
+	})
 	ps[0].c.Publish([]byte("sh"), []byte("x"), true)
 	waitFor(t, 5*time.Second, "sharded publish to arrive", func() bool {
 		rs[0].h.mu.Lock()
