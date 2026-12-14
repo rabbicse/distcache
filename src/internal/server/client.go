@@ -196,6 +196,15 @@ type Client struct {
 	// the next command must take one; only the goroutine running the
 	// client's commands touches it.
 	clockBase time.Time
+	// clockEnd is when the client's last top-level command ended, kept for
+	// commandTime while nothing has waited since: zero once used, once the
+	// client's replies were written (flushAs), once its input was looked at
+	// again (coalesceReplies) and after a wait before a command (pause,
+	// failover, eviction, execGate). clockEndReads is in.reads at that end:
+	// a read from the socket since, which may have waited, also voids it.
+	// Same goroutine as clockBase.
+	clockEnd      time.Time
+	clockEndReads uint64
 }
 
 // clockMaxAge is how long commandTime derives times from one full clock
@@ -206,13 +215,23 @@ const clockMaxAge = time.Millisecond
 // command after a wait for input reads the system clock. The commands
 // pipelined behind it add the time elapsed on the monotonic clock to that
 // reading, which costs about half as much and gives the same time unless the
-// system clock was stepped in between.
+// system clock was stepped in between. A command that directly follows the
+// previous one, with nothing waited for in between, starts when that one
+// ended (clockEnd) and reads no clock: the time between them is the parsing
+// of a buffered request, well under a microsecond.
 func (c *Client) commandTime() time.Time {
 	if !c.clockBase.IsZero() {
+		if t := c.clockEnd; !t.IsZero() {
+			c.clockEnd = time.Time{}
+			if d := t.Sub(c.clockBase); d >= 0 && d < clockMaxAge && c.in.reads == c.clockEndReads {
+				return t
+			}
+		}
 		if d := time.Since(c.clockBase); d < clockMaxAge {
 			return c.clockBase.Add(d)
 		}
 	}
+	c.clockEnd = time.Time{} // from before the wait that cleared clockBase
 	c.clockBase = time.Now()
 	return c.clockBase
 }
@@ -268,6 +287,9 @@ type countingReader struct {
 	// spare is the buffer reply-coalesce reads into (readNow); allocated
 	// on first use, so only pipelining clients with it on carry one.
 	spare []byte
+	// reads counts the reads from the socket through Read, which may have
+	// waited (see Client.clockEnd).
+	reads uint64
 }
 
 // Read serves the bytes read ahead first, then reads the socket, adding
@@ -281,6 +303,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	if c.err != nil {
 		return 0, c.err
 	}
+	c.reads++
 	n, err := c.r.Read(p)
 	if n > 0 { // an event loop's read that would block returns 0
 		c.n.Add(int64(n))
@@ -329,8 +352,10 @@ func (c *Client) flush() error {
 }
 
 // flushAs is flush with trackUsed already read by the caller, so a command
-// costs one check of it however many places need it.
+// costs one check of it however many places need it. A write can wait for
+// the socket, so the next command reads the clock again (commandTime).
 func (c *Client) flushAs(tracked bool) error {
+	c.clockEnd = time.Time{}
 	if tracked {
 		return c.flushTracked()
 	}

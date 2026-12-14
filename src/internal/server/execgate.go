@@ -52,18 +52,19 @@ type execGateSlot struct {
 }
 
 // enter admits a command of the client with ID id, waiting while the
-// writer holds the gate. The command must call leave with the same id when
-// it is done.
-func (g *execGate) enter(id int64) {
+// writer holds the gate, and reports whether it found the gate closed. The
+// command must call leave with the same id when it is done.
+func (g *execGate) enter(id int64) (waited bool) {
 	s := &g.slots[id&(execGateSlots-1)]
 	for {
 		s.n.Add(1)
 		// Sequentially consistent atomics: either close sees this count, or
 		// this load sees closed.
 		if !g.closed.Load() {
-			return
+			return waited
 		}
 		s.n.Add(-1)
+		waited = true
 		g.mu.RLock() // waits until the writer opens the gate
 		g.mu.RUnlock()
 	}

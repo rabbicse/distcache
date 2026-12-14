@@ -595,7 +595,9 @@ func (s *Server) resetStopSignal() {
 // beginCommand admits one command of client c, which stays in execGate
 // until endCommand. It returns false once shutdown has stopped execution.
 func (s *Server) beginCommand(c *Client) bool {
-	s.execGate.enter(c.id)
+	if s.execGate.enter(c.id) {
+		c.clockEnd = time.Time{} // it waited: commandTime reads the clock
+	}
 	if s.execStopped.Load() {
 		s.execGate.leave(c.id)
 		return false
