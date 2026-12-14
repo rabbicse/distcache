@@ -82,9 +82,13 @@ func (c *Ctx) parseRangeID(b []byte, isStart bool) (ds.StreamID, bool) {
 	return id, true
 }
 
+// writeEntry writes one stream entry as [id, [field, value, ...]]. The ID is
+// formatted on the stack, so an XRANGE or XREAD reply does not allocate per
+// entry for it.
 func writeEntry(w *resp.Writer, e *ds.StreamEntry) {
 	w.WriteArrayLen(2)
-	w.WriteBulkString(e.ID.String())
+	var id [ds.StreamIDMaxLen]byte
+	w.WriteBulk(e.ID.AppendTo(id[:0]))
 	w.WriteBulks(e.Fields)
 }
 
@@ -313,6 +317,8 @@ func (c *Ctx) propagateTrim(key string, s *ds.Stream, t *trimSpec) {
 	}
 }
 
+// cmdXAdd implements XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold
+// [LIMIT count]] [KEEPREF|DELREF|ACKED] <* | id> field value [field value ...].
 func cmdXAdd(c *Ctx) {
 	key := c.Arg(1)
 	trim, xo, ok := c.parseAddOrTrim(true)
@@ -394,8 +400,11 @@ func cmdXAdd(c *Ctx) {
 	copy(fcopy, fields)
 	s.Append(id, fcopy)
 	c.Dirty(1)
-	idStr := id.String()
-	prop := [][]byte{[]byte("XADD"), c.Args[1], []byte(idStr)}
+	// The ID's bytes serve both the reply and the propagated XADD, which
+	// names the ID so that a replica or the AOF makes the same one.
+	idb := id.AppendTo(make([]byte, 0, ds.StreamIDMaxLen))
+	prop := make([][]byte, 3, 3+len(fields))
+	prop[0], prop[1], prop[2] = []byte("XADD"), c.Args[1], idb
 	prop = append(prop, fields...)
 	c.Rewrite(prop...)
 	// XADD has no NotifyClass (see addCommand): it fires its events here,
@@ -413,7 +422,7 @@ func cmdXAdd(c *Ctx) {
 			c.propagateTrim(key, s, &trim)
 		}
 	}
-	c.W.WriteBulkString(idStr)
+	c.W.WriteBulk(idb)
 }
 
 func (c *Ctx) cleanupEmptyStream(key string, s *ds.Stream) {

@@ -3,7 +3,6 @@
 package ds
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -16,8 +15,24 @@ type StreamID struct{ Ms, Seq uint64 }
 // MaxStreamID is the largest possible ID.
 var MaxStreamID = StreamID{math.MaxUint64, math.MaxUint64}
 
-// String formats the ID.
-func (a StreamID) String() string { return fmt.Sprintf("%d-%d", a.Ms, a.Seq) }
+// StreamIDMaxLen is the longest text form of an ID: two 20-digit numbers and
+// the dash between them.
+const StreamIDMaxLen = 41
+
+// String formats the ID as <ms>-<seq>.
+func (a StreamID) String() string {
+	var b [StreamIDMaxLen]byte
+	return string(a.AppendTo(b[:0]))
+}
+
+// AppendTo appends the ID's text form, <ms>-<seq>, to dst. Unlike a
+// fmt-based format it does not box the two numbers, so formatting into a
+// buffer with room allocates nothing.
+func (a StreamID) AppendTo(dst []byte) []byte {
+	dst = strconv.AppendUint(dst, a.Ms, 10)
+	dst = append(dst, '-')
+	return strconv.AppendUint(dst, a.Seq, 10)
+}
 
 // Cmp compares two IDs.
 func (a StreamID) Cmp(b StreamID) int {

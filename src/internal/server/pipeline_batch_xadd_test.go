@@ -205,3 +205,74 @@ func TestPipelineBatch_XAddWakesReader(t *testing.T) {
 		t.Errorf("the reader's first entry is %s, want 2-0", first)
 	}
 }
+
+// TestXAdd_RewritesPropagate mixes commands that rewrite what they propagate
+// once (XADD's ID, SET's relative expiry) or twice (XADD with a trim: the
+// XADD, then an XTRIM), in pipeline batches, plain calls and MULTI/EXEC. The
+// replica and a restart from the AOF must end with the master's data.
+func TestXAdd_RewritesPropagate(t *testing.T) {
+	dir := t.TempDir()
+	conf := func(c *config.Config) {
+		c.Dir = dir
+		c.AppendOnly.Store(true)
+	}
+	srv, addr := testutil.StartServer(t, conf)
+	_, raddr := testutil.StartServer(t, nil)
+	m, r := testutil.MustDial(t, addr), testutil.MustDial(t, raddr)
+	host, port, _ := net.SplitHostPort(addr)
+	if got := r.DoS("REPLICAOF", host, port); got != "+OK" {
+		t.Fatalf("REPLICAOF: %s", got)
+	}
+	waitFor(t, "the replica link", func() bool {
+		return strings.Contains(r.DoS("INFO", "replication"), "master_link_status:up")
+	})
+	var cmds [][]string
+	for i := range 40 {
+		cmds = append(cmds, []string{"XADD", "capped", "MAXLEN", "5", "*", "n", fmt.Sprint(i)})
+	}
+	for i := range 20 {
+		cmds = append(cmds, []string{"XADD", "approx", "MAXLEN", "~", "100", "*", "n", fmt.Sprint(i)})
+	}
+	batchPipeline(t, m, cmds)
+	m.DoS("SET", "ttl", "v", "EX", "1000")
+	m.DoS("XADD", "capped", "MINID", "0", "*", "n", "plain")
+	m.DoS("MULTI")
+	m.DoS("XADD", "capped", "MAXLEN", "3", "*", "n", "multi")
+	m.DoS("SET", "ttl2", "v", "EX", "1000")
+	m.DoS("XADD", "other", "*", "n", "multi")
+	if got := m.DoS("EXEC"); !strings.HasPrefix(got, "*[") {
+		t.Fatalf("EXEC = %s", got)
+	}
+	m.DoS("SET", "done", "1")
+
+	reads := [][]string{
+		{"XRANGE", "capped", "-", "+"}, {"XINFO", "STREAM", "capped"},
+		{"XRANGE", "approx", "-", "+"}, {"XINFO", "STREAM", "approx"},
+		{"XRANGE", "other", "-", "+"}, {"GET", "ttl"}, {"GET", "ttl2"},
+	}
+	want := make([]string, len(reads))
+	for i, rd := range reads {
+		want[i] = m.DoS(rd...)
+	}
+	if !strings.Contains(want[0], "multi") {
+		t.Fatalf("XRANGE capped = %s", want[0])
+	}
+	check := func(who string, c *testutil.Client) {
+		t.Helper()
+		for i, rd := range reads {
+			if got := c.DoS(rd...); got != want[i] {
+				t.Errorf("%s: %v = %s, master %s", who, rd, got, want[i])
+			}
+		}
+		if pttl := c.DoS("PTTL", "ttl"); !strings.HasPrefix(pttl, ":") || pttl == ":-1" || pttl == ":-2" {
+			t.Errorf("%s: PTTL ttl = %s", who, pttl)
+		}
+	}
+	waitFor(t, "the replica to catch up", func() bool { return r.DoS("GET", "done") == `"1"` })
+	check("replica", r)
+	if err := srv.Shutdown(false); err != nil {
+		t.Fatal(err)
+	}
+	_, addr = testutil.StartServer(t, conf)
+	check("AOF replay", testutil.MustDial(t, addr))
+}

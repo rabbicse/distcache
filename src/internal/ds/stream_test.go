@@ -67,6 +67,28 @@ func TestStreamID_IncrDecr(t *testing.T) {
 	}
 }
 
+// TestStreamID_Format checks String and AppendTo against the "%d-%d" form,
+// at the widest ID too, and that AppendTo into a buffer with room does not
+// allocate.
+func TestStreamID_Format(t *testing.T) {
+	for _, id := range []StreamID{{}, {1, 0}, {1700000000123, 42}, {0, math.MaxUint64}, MaxStreamID} {
+		want := fmt.Sprintf("%d-%d", id.Ms, id.Seq)
+		if got := id.String(); got != want {
+			t.Errorf("String() = %q, want %q", got, want)
+		}
+		if got := string(id.AppendTo([]byte("x"))); got != "x"+want {
+			t.Errorf("AppendTo = %q, want %q", got, "x"+want)
+		}
+		if len(want) > StreamIDMaxLen {
+			t.Errorf("%q is longer than StreamIDMaxLen", want)
+		}
+	}
+	buf := make([]byte, 0, StreamIDMaxLen)
+	if n := testing.AllocsPerRun(100, func() { buf = MaxStreamID.AppendTo(buf[:0]) }); n != 0 {
+		t.Errorf("AppendTo allocated %v times", n)
+	}
+}
+
 func TestParseStreamID(t *testing.T) {
 	tests := []struct {
 		in         string

@@ -263,10 +263,12 @@ type Ctx struct {
 	// Storage for values every command needs, kept inside the context so a
 	// command costs one allocation for all of them: the database handle DB
 	// points to, the execution unit of a top-level command with room for
-	// its propagated form, and the names of up to two keys.
+	// its propagated form, the first command a handler propagates in place
+	// of itself (Rewrite), and the names of up to two keys.
 	db      storage.DB
 	ownUnit executionUnit
 	unitBuf [1]propagatedCommand
+	propBuf [1][][]byte
 	keyBuf  [2]string
 }
 
@@ -332,8 +334,15 @@ func (c *Ctx) Is(i int, s string) bool { return strings.EqualFold(string(c.Args[
 // Dirty marks the command as having modified the dataset n times.
 func (c *Ctx) Dirty(n int64) { c.dirty += n }
 
-// Rewrite replaces what is propagated for this command.
+// Rewrite replaces what is propagated for this command; called again, it
+// adds another command to propagate. The first one is kept in the context, so
+// a handler that rewrites itself once (XADD's ID, SET's relative expiry)
+// does not allocate for the list. runHandler copies each command out before
+// the context is cleared or reused.
 func (c *Ctx) Rewrite(args ...[]byte) {
+	if c.prop == nil {
+		c.prop = c.propBuf[:0]
+	}
 	c.prop = append(c.prop, args)
 	c.propSet = true
 }
