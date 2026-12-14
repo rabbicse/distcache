@@ -26,7 +26,9 @@ replicas, clusters and slow commands are from
   DistCache replica applies writes more slowly. Redis also serves more reads
   across replicas.
 - **Against Redis Cluster:** with 3 or 5 masters on the same cores it beats
-  one DistCache node.
+  one DistCache node. A DistCache cluster (3 primaries, 3 replicas) measured
+  against Redis Cluster on 2026-12-11 is behind on most loads
+  ([details](#distcache-cluster-against-redis-cluster-2026-12-11)).
 - **When one client runs a slow command:** Redis stops serving everyone else
   until it finishes; DistCache keeps going.
 
@@ -860,7 +862,8 @@ All nodes sharing CPUs 0,1,4,5:
 | 4 | 267 / 420 | 84 / 94 | 1,301 / 2,192 | 12 / 11 |
 
 The 386 ms catch-up with one replica showed in all three runs (385, 386,
-471) and is not explained yet.
+471) and is not explained yet. With one or more replicas, Redis serves 1.3
+to 1.7 times more `GET`s across all the nodes.
 
 Master on one physical core (CPUs 0,4), replicas on another (1,5):
 
@@ -1028,6 +1031,11 @@ Throughput is in thousands of operations per second.
 | P16, one key | `ZADD` | 228 | 252 | 362 | 1.44 |
 | P1, one key | `ZADD` | 103 | 191 | 171 | 0.90 |
 
+With the append-only file on, DistCache is 1.25 to 1.83 times as fast as
+default Redis. Against 4 I/O threads it is 1.2 to 1.6 times faster on
+pipelined writes, except `SADD` to one key (0.95), and slower on writes
+without pipelining (down to 0.71 times on `SET`).
+
 ### Other commands, divided by Redis with `--io-threads 4`
 
 | Command | No pipelining | Pipeline 16 |
@@ -1167,6 +1175,32 @@ Latency is the p99 of a request, or of a whole batch when pipelined.
 | Searches per second, 50 clients | 6,621 | 4,886 | 12,441 |
 | Search p99 at 50 clients, ms | 16.7 | 18.8 | 15.2 |
 | Recall at 10 | 1.000 | 1.000 | 1.000 |
+
+The data is synthetic (random vectors around 200 centres), so measure with
+your own sizes:
+
+```sh
+go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -n 100000 -dim 384
+```
+
+Searches run in parallel on all cores, and the comparison of two vectors is
+written in AVX2 assembly on x86-64 (other processors use Go code); see
+[internals/vector-sets.md](internals/vector-sets.md).
+
+## DistCache cluster against Redis Cluster (2026-12-11)
+
+Measured 2026-12-11, medians of three runs: 3 primaries and 3 replicas each, all on the same four threads, driven by
+`redis-benchmark --cluster` from the other four. The raw output of this run
+is not in [bench/results](../bench/results/).
+
+- Redis Cluster is ahead on most loads.
+- Without pipelining (50 clients), `GET` is level (200,000 per second each)
+  and DistCache does 82 to 88% of Redis's `SET`, `INCR`, `LPUSH` and `HSET`.
+- With 16-command pipelines DistCache does 56 to 90% of Redis's rate, except
+  `HSET`, where it is level with 50 clients and 1.8 times faster with 200.
+- After a primary was killed (`cluster-node-timeout 2000`), writes to its
+  slots succeeded again after a median of 3.5 seconds on DistCache (6 runs,
+  3.2 to 5.0) and 4.1 seconds on Redis (3 runs, 3.0 to 4.4).
 
 ## Value compression
 
