@@ -3,6 +3,41 @@
 This document describes how DistCache works today, from the TCP socket to the
 disk and the replicas. The diagrams are written in Mermaid, so GitHub renders them inline.
 
+## In short
+
+Each connection has its own goroutine. A command is parsed, checked as Redis
+would check it (arity, auth, `MULTI` queueing, OOM, read-only replica), then
+takes read or write locks on only the shards its keys live on, in ascending
+order so two commands cannot deadlock. Commands on other shards run at the
+same time on other cores, and reads run in parallel even on the same shard.
+Writes to one hot key still take turns, and `MULTI`/`EXEC` and Lua scripts
+hold their locks until they finish, so they stay atomic. Every write then goes
+into one ordered stream that feeds the append-only file, the replication
+backlog and the replicas.
+
+```mermaid
+flowchart LR
+    C1[Client] --> G1[goroutine]
+    C2[Client] --> G2[goroutine]
+    C3[Client] --> G3[goroutine]
+    G1 --> D[Parse and check<br/>arity, auth, MULTI, OOM]
+    G2 --> D
+    G3 --> D
+    D --> L{Lock only the<br/>shards of the keys}
+    L --> S0[(shard 0)]
+    L --> S1[(shard 1)]
+    L --> SN[(... shard 255)]
+    S0 & S1 & SN --> P[Ordered write stream]
+    P --> AOF[Append-only file]
+    P --> R[Replication backlog<br/>and replicas]
+```
+
+`BGSAVE` takes a copy-on-write snapshot while writers continue, without
+`fork`. With `net-mode epoll` (Linux; the default is `goroutine`), event
+loops serve TCP clients instead and hand a client to its own goroutine before
+anything that could wait. The sections below go through each part; C4,
+sequence and data-flow diagrams are in [diagrams](diagrams/README.md).
+
 ## 1. The big picture
 
 ```mermaid
@@ -292,15 +327,8 @@ and
 
 ## 10. Where this is heading
 
-| # | Sub-project | Status |
-|---|---|---|
-| 1 | Test harness, baseline benchmarks, README | done |
-| 2 | Single-node throughput: no global propagator lock, sharded counters, pooling, lock-free reads, faster sorted set | planned, next |
-| 3 | Redis Cluster–compatible cluster mode (16384 slots, MOVED/ASK, its own cluster bus) | done: replicas per shard, automatic failover, resharding; see [guides/07-cluster.md](guides/07-cluster.md) |
-| 4 | Hardening | partly done: protected mode, protected configs, the `DEBUG` gate. Planned: ACL users, TLS, automatic AOF rewrite, `FAILOVER` |
-| 5 | Client examples (Go, Java, Python, Node) and a WebSocket gateway for browsers | examples written; gateway planned |
-| 6 | Numbered technical guides | Guides 1 (manual testing), 2 (web console), 3 (deployment) and 4 (CLI) written |
-| 7 | Built-in web console (htmx, embedded in the binary) | Started by the server on port 7380; dashboard, key browser, keyspace, operation explorer, command console and pub/sub done |
+The seven sub-projects and their status are on the
+[roadmap](roadmap.md).
 
 Today every write passes through one propagator mutex (`propagator.mu`). That
 is the main contention point sub-project 2 removes; the numbers it has to

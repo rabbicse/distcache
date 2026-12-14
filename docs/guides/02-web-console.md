@@ -15,6 +15,15 @@ distcache-server --port 7390
 # INFO web console at http://127.0.0.1:7380
 ```
 
+![DistCache web console demo](../assets/screenshots/demo.gif)
+
+The pages: a live dashboard with a per-shard heat map, the Playground
+tutorials, a key browser with a chart for each type and confirm-before-run
+editing, a keyspace overview, an operation explorer that shows what a command
+does to a sample key, a command console, live pub/sub, server pages (slow
+log, clients, config, replication, cluster, monitor), live Settings and a
+Docs menu. [Section 6](#6-a-tour-of-the-pages) goes through each.
+
 ## 1. Ports and turning it off
 
 | Setting | Default | Meaning |

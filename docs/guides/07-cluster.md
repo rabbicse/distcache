@@ -150,6 +150,12 @@ primaries mark it failed and one of its replicas is elected to replace it,
 within about twice the timeout. The old primary becomes a replica of the new
 one when it comes back.
 
+On the test machine (3 primaries, 3 replicas, `cluster-node-timeout 2000`;
+the default is 15000), writes to the dead primary's slots succeeded again
+after about 3 seconds (six runs, 2.95 to 3.29 s), and moving slots while
+clients wrote lost none of 2,613 acknowledged writes
+([why-distcache.md](../why-distcache.md#cluster-mode-with-the-tools-you-know)).
+
 `CLUSTER FAILOVER`, sent to a replica, swaps it with its primary without
 losing writes: the primary pauses writes until the replica has caught up.
 `CLUSTER FAILOVER FORCE` does not wait for the primary (use it when the

@@ -10,6 +10,30 @@ means some of it is missing, as noted; **built, not on** means the code is in
 the repository but the server does not start it yet; **planned** means not
 written.
 
+## At a glance
+
+| Area | What you get |
+|---|---|
+| Data types | Strings, lists, hashes (with field TTL), sets, sorted sets, streams, bitmaps, HyperLogLog, geo |
+| AI and probabilistic | Vector sets (`VADD`, `VSIM` and the other `V*` commands, with attribute filters); Bloom and cuckoo filters, count-min sketch, top-k, t-digest |
+| Protocol | RESP2 and RESP3, pipelining, pub/sub and sharded pub/sub, `MULTI`/`EXEC`/`WATCH`, blocking commands, client-side caching (`CLIENT TRACKING`) |
+| Scripting | `EVAL`, `EVALSHA`, `SCRIPT` and Redis 7 functions on a built-in Lua 5.1 interpreter |
+| Keys and memory | TTL, eviction (LRU, LFU, random, TTL), keyspace notifications, optional [value compression](guides/08-compression.md) (LZ4, DEFLATE) |
+| Durability | Copy-on-write snapshots (`SAVE`/`BGSAVE`, own DCSNAP format, not RDB), append-only file, optional [compressed snapshots](guides/03-deployment.md#compressed-snapshots) |
+| Scale out | Replication with partial resync, `WAIT`, `WAITAOF`; [cluster mode](guides/07-cluster.md) with the Redis Cluster protocol, replicas per shard, automatic failover and resharding; `MIGRATE` between DistCache servers |
+| Security | Protected mode, protected configs, `enable-debug-command`, limits before `AUTH`, ACL users (commands, keys, channels, selectors, `ACL LOG`, aclfile) |
+| Tools | [Web console](guides/02-web-console.md), [`distcache-cli`](guides/04-cli.md), [HTTP gateway](guides/09-gateway.md), optional [protobuf port](guides/06-protobuf.md) |
+| Partial | `LATENCY` and `MODULE` (fixed replies); Windows release archives (preview) |
+| Planned | Automatic AOF rewrite, `min-replicas-to-write`, TLS, Prometheus metrics, the Redis 8 JSON, Query Engine and time series modules |
+
+DistCache implements all 259 of Redis 8.4's core commands and 65 of the 154
+module commands, 324 in all. `COPY` also duplicates vector sets and Bloom
+filters, which Redis refuses to do. The snapshot format is not RDB, so RDB
+files and `DUMP` payloads do not move between DistCache and Redis, DistCache
+replicates only with DistCache, and a cluster is all DistCache nodes.
+Intentional differences are listed in
+[src/internal/testutil/differential.go](../src/internal/testutil/differential.go).
+
 ## Data
 
 | Facility | Status | Notes |

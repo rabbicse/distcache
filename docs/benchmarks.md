@@ -50,7 +50,15 @@ Reproduce with `make bench` (needs `redis-server` on the PATH) and
 `scripts/bench-slow-command.sh`. The exact commands for a Docker run are in
 [bench/results/README.md](../bench/results/README.md).
 [Guide 10](guides/10-benchmarking.md) walks through every script on a Linux
-machine and turns the output into a report with charts.
+machine and turns the output into a report with charts. In short:
+
+```sh
+make bench                                          # DistCache vs redis-server on PATH
+scripts/bench-compare.sh new=HEAD redis redis-io    # side by side, in Docker
+scripts/bench-cluster.sh                            # replicas and Redis Cluster
+scripts/bench-slow-command.sh                       # one slow command vs everyone else
+go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -n 100000 -dim 384
+```
 
 ## Throughput against Redis, default configuration
 
@@ -1096,6 +1104,8 @@ median of three. Raw output:
 [2026-12-11-linux-i7-4790.md](../bench/results/2026-12-11-linux-i7-4790.md#full-run-at-557dfe8).
 Throughput is in thousands of operations per second. Persistence was off;
 the append-only file was not measured again on this build.
+
+<p align="center"><img src="assets/benchmark-throughput.svg" alt="Throughput chart: DistCache is above Redis in its default configuration on all six loads. Against Redis with 4 I/O threads it is above on pipelined SET and one-key ZADD, below on the other four" width="900"></p>
 
 ### Persistence off
 

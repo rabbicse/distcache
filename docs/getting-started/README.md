@@ -435,11 +435,12 @@ the exact startup rules) and [the threat model](../threat-model.md).
 
 For a quick start, open **Connect** in the web console
 (<http://127.0.0.1:7380/connect>): it has a short program for every language
-below, filled in with your server's address. For the full walk-through, pick
-the page for your language. Each page installs the client library,
-connects with a password, and walks through strings, a counter, a hash, a
-queue, a leaderboard, pub/sub and vector search. Each ends with the matching
-project in [examples/](../../examples/README.md).
+and framework below (13 in all), filled in with your server's address. For the
+full walk-through, pick the page for your language. Each page installs the
+client library, connects with a password, and walks through strings, a
+counter, a hash, a queue, a leaderboard, pub/sub and vector search. Each ends
+with the matching project in [examples/](../../examples/README.md). Each page
+is checked step by step against a real server.
 
 | Language | Client library | Page |
 |---|---|---|
@@ -468,6 +469,9 @@ Other guides:
 - [Trying DistCache by hand](../guides/01-manual-testing.md): transactions, Lua, persistence and replication, step by step.
 - [Web console](../guides/02-web-console.md), [deployment](../guides/03-deployment.md) (config files, Docker Compose, Kubernetes, systemd), [security](../guides/05-security.md).
 - [Why DistCache](../why-distcache.md) and [Redis compatibility](../redis-compatibility.md).
+- From a browser, iOS or Android app: [examples/gateway](../../examples/gateway/README.md) and the [gateway guide](../guides/09-gateway.md).
+- Typed requests over protobuf (Go, Java, Python): [examples/protobuf](../../examples/protobuf/README.md) and the [protobuf guide](../guides/06-protobuf.md).
+- The console's **Playground** (<http://127.0.0.1:7380/playground>) has 14 click-to-run tutorials, from first steps to vector search.
 
 ## 7. Common problems
 
