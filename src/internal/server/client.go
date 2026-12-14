@@ -429,7 +429,7 @@ func (s *Server) serveCommand(c *Client, args [][]byte) bool {
 		_ = c.flush()
 		return false
 	}
-	if !s.beginCommand() {
+	if !s.beginCommand(c) {
 		// Shutting down: replies to commands already run are sent, this
 		// one gets none.
 		_ = c.flush()
@@ -442,7 +442,7 @@ func (s *Server) serveCommand(c *Client, args [][]byte) bool {
 		c.trackBusy()
 	}
 	s.processCommand(c, args)
-	s.endCommand()
+	s.endCommand(c)
 	if tracked {
 		s.trackAfterCommand(c, args[0])
 	}

@@ -136,10 +136,10 @@ type Server struct {
 	// replica to catch up; CLIENT UNPAUSE does not lift it.
 	failoverPaused atomic.Bool
 
-	// execGate is read-held by every client command while it executes;
-	// shutdown write-locks it to wait for in-flight commands before the final
-	// save, so no write is acknowledged after the save point.
-	execGate sync.RWMutex
+	// execGate is entered by every client command while it executes;
+	// shutdown closes it to wait for in-flight commands before the final
+	// save, so no write is acknowledged after the save point (execgate.go).
+	execGate execGate
 	// execStopped is set while shutdown waits for or holds execGate: client
 	// commands are refused (their connection closes without a reply) and
 	// blocked clients give up.
@@ -487,7 +487,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 		return nil
 	}
 	s.stopExecution()
-	defer s.execGate.Unlock()
+	defer s.execGate.open()
 	var err error
 	if save {
 		if e := s.saveSync(); e != nil {
@@ -534,7 +534,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 }
 
 // stopExecution refuses new client commands and returns once every in-flight
-// one has finished, holding execGate for writing. Blocked clients are woken
+// one has finished, leaving execGate closed. Blocked clients are woken
 // to give up, running scripts are killed and in-flight MIGRATEs have their
 // sockets closed, so none of them can stall shutdown.
 // It first closes the stop signal, which ends AUTH pacing waits (they run
@@ -544,7 +544,7 @@ func (s *Server) stopExecution() {
 	s.execStopped.Store(true)
 	locked := make(chan struct{})
 	go func() {
-		s.execGate.Lock()
+		s.execGate.close()
 		close(locked)
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -591,19 +591,19 @@ func (s *Server) resetStopSignal() {
 	}
 }
 
-// beginCommand admits one client command, holding execGate for reading until
-// endCommand. It returns false once shutdown has stopped execution.
-func (s *Server) beginCommand() bool {
-	s.execGate.RLock()
+// beginCommand admits one command of client c, which stays in execGate
+// until endCommand. It returns false once shutdown has stopped execution.
+func (s *Server) beginCommand(c *Client) bool {
+	s.execGate.enter(c.id)
 	if s.execStopped.Load() {
-		s.execGate.RUnlock()
+		s.execGate.leave(c.id)
 		return false
 	}
 	return true
 }
 
-// endCommand ends a command admitted by beginCommand.
-func (s *Server) endCommand() { s.execGate.RUnlock() }
+// endCommand ends a command of client c admitted by beginCommand.
+func (s *Server) endCommand(c *Client) { s.execGate.leave(c.id) }
 
 // cron runs periodic tasks: clock update, active expiry, stats, auto-save,
 // client timeouts and replication heartbeats.
