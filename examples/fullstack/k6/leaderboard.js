@@ -10,6 +10,17 @@
 // read the leaderboard and the history, without logging in, which is most of
 // the traffic of a real leaderboard.
 //
+// Sessions. k6 empties every VU's cookie jar before each iteration, but a
+// player logs in only once, so the script keeps the sid itself and puts it
+// back into the jar at the start of every iteration (useSession), as a
+// browser keeps its cookie between clicks. Without that, every request after
+// a VU's first iteration goes out without a session: score and chat posts get
+// 401 and the board has no row for the player.
+//
+// Failures. The first time a VU sees a failed check for a given action and
+// status, it logs the status, the failed checks and the first 200 bytes of
+// the body (console.warn), so the cause shows in the run's log.
+//
 //   k6 run -e BASE_URL=http://localhost:8081 -e APP=json leaderboard.js
 //   k6 run -e BASE_URL=http://localhost:8082 -e APP=htmx -e VUS=100 -e STEADY=5m leaderboard.js
 //
@@ -127,6 +138,11 @@ const thresholds = {
 for (const name of ["action_login", "action_board", "action_score", "action_chat_read", "action_chat_post", "action_status"]) {
   thresholds[name] = [`p(95)<${P95_MS}`];
 }
+// The same checks bar per action, so a failing run names the action at fault
+// (the overall rate can hide one action failing among many that pass).
+for (const action of ["login", "board", "score", "chatRead", "chatPost", "status"]) {
+  thresholds[`checks{action:${action}}`] = ["rate>0.99"];
+}
 // With per-VU addresses nothing should be limited; with one shared address
 // 429 is expected and only reported.
 if (SPOOF_IP) thresholds.rate_limited = ["rate<0.01"];
@@ -176,11 +192,45 @@ function bodyOf(r) {
 }
 
 // Per-VU state (every VU has its own copy of this module).
-let me = null; // this VU's player: { name, best }
+let me = null; // this VU's player: { name, sid, best }
 let nextScoreAt = 0;
 let nextChatAt = 0;
 let nextLoginAt = 0;
 let iter = 0;
+// "action status" pairs whose failure this VU has already logged.
+const loggedFailures = new Set();
+
+// verify runs the checks for one action (tagged with it, so the summary and
+// the checks{action:...} thresholds show which action fails) and logs the
+// first failure of each (action, status) pair.
+function verify(action, res, checks) {
+  const good = check(res, checks, { action });
+  if (!good) logFailure(action, res, checks);
+  return good;
+}
+
+function logFailure(action, res, checks) {
+  const key = `${action} ${res.status}`;
+  if (loggedFailures.has(key)) return;
+  loggedFailures.add(key);
+  const failed = Object.keys(checks).filter((name) => {
+    try {
+      return !checks[name](res);
+    } catch (_) {
+      return true;
+    }
+  });
+  const err = res.error ? ` error=${JSON.stringify(res.error)}` : "";
+  console.warn(
+    `vu=${exec.vu.idInTest} ${action}: status ${res.status}${err}, failed [${failed.join("; ")}], body: ${JSON.stringify(bodyOf(res).slice(0, 200))}`,
+  );
+}
+
+// useSession puts this player's sid into the VU's cookie jar, which k6 empties
+// before every iteration.
+function useSession() {
+  if (me) http.cookieJar().set(BASE, "sid", me.sid);
+}
 
 function vuIP() {
   const id = exec.vu.idInTest;
@@ -228,30 +278,30 @@ function login() {
     return;
   }
   const sid = res.cookies.sid && res.cookies.sid[0] ? res.cookies.sid[0].value : "";
-  const good = check(res, {
+  const good = verify("login", res, {
     "login: accepted": (r) => r.status === (APP === "json" ? 200 : 303),
     "login: sets the sid cookie": () => sid !== "",
   });
   if (!good) return;
-  // The VU's cookie jar has it already; set it explicitly so it does not
-  // depend on how the jar treats a response that is not followed.
-  http.cookieJar().set(BASE, "sid", sid);
   ok.login.add(1);
-  me = { name, best: -1 };
+  me = { name, sid, best: -1 };
+  // The jar may have it already; set it explicitly so it does not depend on
+  // how the jar treats a response that is not followed.
+  useSession();
 }
 
 function readBoard() {
   const res = get("board", routes.board);
   let good;
   if (APP === "json") {
-    good = check(res, {
+    good = verify("board", res, {
       "board: 200": (r) => r.status === 200,
       "board: top is a list": (r) => Array.isArray(js(r, "top")),
       // Once this player has a score, its own row must be there.
       "board: has my row": (r) => !me || me.best < 0 || js(r, "me.name") === me.name,
     });
   } else {
-    good = check(res, {
+    good = verify("board", res, {
       "board: 200": (r) => r.status === 200,
       "board: fragment": (r) => bodyOf(r).includes("<h2>Top 10</h2>"),
       "board: has my row": (r) => !me || me.best < 0 || bodyOf(r).includes("You are #"),
@@ -264,11 +314,11 @@ function readHistory() {
   const res = get("chatRead", routes.chatRead);
   const good =
     APP === "json"
-      ? check(res, {
+      ? verify("chatRead", res, {
           "history: 200": (r) => r.status === 200,
           "history: at most 50 messages": (r) => Array.isArray(js(r)) && js(r).length <= 50,
         })
-      : check(res, {
+      : verify("chatRead", res, {
           "history: 200": (r) => r.status === 200,
           "history: page": (r) => bodyOf(r).includes("<html") || bodyOf(r).includes("<!doctype html>"),
         });
@@ -286,13 +336,13 @@ function submitScore() {
   nextScoreAt = Date.now() + WRITE_GAP_MS;
   const good =
     APP === "json"
-      ? check(res, {
+      ? verify("score", res, {
           "score: 200": (r) => r.status === 200,
           // ZADD GT keeps the best, so it never falls below what was sent.
           "score: best >= submitted": (r) => js(r, "best") >= n,
           "score: rank >= 1": (r) => js(r, "rank") >= 1,
         })
-      : check(res, {
+      : verify("score", res, {
           "score: 200": (r) => r.status === 200,
           "score: note": (r) => /Your best is \d+, rank #\d+/.test(bodyOf(r)),
         });
@@ -313,17 +363,17 @@ function postChat() {
   nextChatAt = Date.now() + WRITE_GAP_MS;
   const good =
     APP === "json"
-      ? check(res, {
+      ? verify("chatPost", res, {
           "chat: 200": (r) => r.status === 200,
           "chat: stored": (r) => js(r, "text") === text && typeof js(r, "id") === "string",
         })
-      : check(res, { "chat: 200": (r) => r.status === 200 });
+      : verify("chatPost", res, { "chat: 200": (r) => r.status === 200 });
   if (good) ok.chatPost.add(1);
 }
 
 function readStatus() {
   const res = get("status", routes.status);
-  const good = check(res, {
+  const good = verify("status", res, {
     "status: 200": (r) => r.status === 200,
     "status: names the server": (r) => /DistCache|Redis/.test(bodyOf(r)),
   });
@@ -348,6 +398,7 @@ export function setup() {
 // player is one logged-in player's loop.
 export function player() {
   iter++;
+  useSession(); // k6 emptied the jar before this iteration
   if (!me) {
     if (Date.now() < nextLoginAt) {
       think(THINK_MIN_MS, THINK_MAX_MS);
