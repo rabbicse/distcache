@@ -38,6 +38,11 @@ type Options struct {
 	HasPassword bool
 	// AskPassword prompts for the password with a masked input (--askpass).
 	AskPassword bool
+	// PassFile names a file holding the password (--pass-file).
+	PassFile string
+	// ServerAuthDir is the data directory given to --server-auth: the
+	// password is looked up as a DistCache server in this environment would.
+	ServerAuthDir string
 	// PasswordOnCommandLine triggers redis-cli's warning (-a, --pass, -u).
 	PasswordOnCommandLine bool
 	// NoAuthWarning silences that warning.
@@ -198,7 +203,7 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 			"--name", "--pipe-timeout", "--pattern", "--quoted-pattern", "--count", "--memkeys-samples",
 			"--keystats-samples", "--cursor", "--top", "--eval", "--intrinsic-latency", "--show-pushes",
 			"--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",
-			"--rdb", "--functions-rdb", "--lru-test":
+			"--rdb", "--functions-rdb", "--lru-test", "--pass-file", "--server-auth":
 			v, ok := value()
 			if !ok {
 				return nil, bad(arg)
@@ -288,8 +293,12 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 			return nil, err
 		}
 	}
-	// The password sources in order of precedence: -a/--pass/-u, then the
-	// environment. --askpass replaces them all at connect time.
+	// The password sources in order of precedence: -a/--pass/-u,
+	// --pass-file, --server-auth, then the environment. --askpass replaces
+	// them all at connect time.
+	if err := o.readPasswordOptions(getenv); err != nil {
+		return nil, err
+	}
 	if !o.HasPassword {
 		for _, name := range []string{"DISTCACHECLI_AUTH", "REDISCLI_AUTH"} {
 			if pw := getenv(name); pw != "" {
@@ -324,6 +333,10 @@ func (o *Options) setValue(opt, v string, uri *string) error {
 		o.Password, o.HasPassword, o.PasswordOnCommandLine = v, true, true
 	case "--user":
 		o.User = v
+	case "--pass-file":
+		o.PassFile = v
+	case "--server-auth":
+		o.ServerAuthDir = v
 	case "-u":
 		*uri = v
 	case "-n":

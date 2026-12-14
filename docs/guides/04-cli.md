@@ -82,11 +82,28 @@ distcache-cli --name backup-job                # CLIENT SETNAME after connecting
 Passwords, safest first:
 
 1. `--askpass` prompts for it with the input masked.
-2. `DISTCACHECLI_AUTH=secret distcache-cli` (`REDISCLI_AUTH` is read when
+2. `--pass-file FILE` reads it from a file (one line). The file must pass
+   the same check as the server's secret files: no access for group or
+   others, owned by you or root (any owner, read-only, under
+   `/run/secrets`). For example
+   `sudo distcache-cli --pass-file /etc/distcache/password` on a host set up
+   by the `.deb` or `.rpm` package. A DistCache addition; redis-cli has no
+   such option.
+3. `--server-auth DIR` uses the password a DistCache server in the same
+   environment uses: `DISTCACHE_PASSWORD`, else the file named by
+   `DISTCACHE_PASSWORD_FILE`, else `/run/secrets/distcache_password`, else
+   the generated `DIR/distcache.password`. It is meant for health checks
+   that run next to the server, such as the container image's
+   (`/distcache-cli --server-auth /data -e PING`). A password set in the
+   server's config file or arguments is not seen; use `--pass-file` then.
+4. `DISTCACHECLI_AUTH=secret distcache-cli` (`REDISCLI_AUTH` is read when
    `DISTCACHECLI_AUTH` is not set).
-3. `-a secret`, `--pass secret` or a password in `-u`. These show up in `ps`
+5. `-a secret`, `--pass secret` or a password in `-u`. These show up in `ps`
    and shell history, so the client prints the same warning as `redis-cli`;
    `--no-auth-warning` silences it. Add `--user name` for ACL users.
+
+When several are given, `-a`/`--pass`/`-u` win, then `--pass-file`, then
+`--server-auth`, then the environment; `--askpass` replaces them all.
 
 `-t 2.5` limits how long connecting may take. For TLS (`--tls`, `rediss://`)
 see "TLS" below, for `-c` see "Cluster mode".
