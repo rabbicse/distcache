@@ -545,13 +545,21 @@ func fmtAge(secs int64) string {
 	return strconv.FormatInt(secs/86400, 10) + "d"
 }
 
-// lastRate applies f to the newest pair of hist, or NaN with fewer than two
-// points.
+// kpiSpan is how many seconds the headline numbers average over. A single
+// one-second interval is empty whenever the server was idle for that second,
+// which made latency, CPU and network flicker between a value and a dash.
+const kpiSpan = 5
+
+// lastRate applies f to the newest kpiSpan seconds of hist (fewer when the
+// history is shorter), or returns NaN with fewer than two points. Rates over
+// the span are totals divided by its length, so a quiet second inside a busy
+// span no longer reads as zero.
 func lastRate(hist []point, f pairRate) float64 {
 	if len(hist) < 2 {
 		return math.NaN()
 	}
-	return f(hist[len(hist)-2], hist[len(hist)-1])
+	first := max(0, len(hist)-1-kpiSpan)
+	return f(hist[first], hist[len(hist)-1])
 }
 
 // statOf formats v, or the dash for NaN.

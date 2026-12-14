@@ -380,3 +380,30 @@ func TestDashView_HeatSummary(t *testing.T) {
 		t.Fatal("without a previous sample there is no interval to count")
 	}
 }
+
+// A quiet last second must not blank the headline latency: the figure
+// averages the newest kpiSpan seconds, and only a span with no commands at
+// all reads as no value.
+func TestDashView_LastRateAveragesOverSpan(t *testing.T) {
+	hist := []point{
+		at(0, point{CmdCalls: 0, CmdNanos: 0}),
+		at(1, point{CmdCalls: 100, CmdNanos: 2_000_000}),
+		at(2, point{CmdCalls: 100, CmdNanos: 2_000_000}), // idle second
+	}
+	if got := lastRate(hist, latencyMicros); math.IsNaN(got) || math.Abs(got-20) > 1e-6 {
+		t.Fatalf("latency over the span = %v, want 20", got)
+	}
+	idle := []point{at(0, point{CmdCalls: 5}), at(1, point{CmdCalls: 5})}
+	if got := lastRate(idle, latencyMicros); !math.IsNaN(got) {
+		t.Fatalf("idle span latency = %v, want NaN", got)
+	}
+	// Seven seconds of history: only the newest kpiSpan seconds count.
+	long := make([]point, 8)
+	for i := range long {
+		long[i] = at(i, point{NetIn: int64(i) * 100})
+	}
+	long[7].NetIn = 700
+	if got := lastRate(long, perSec(func(p point) int64 { return p.NetIn })); math.Abs(got-100) > 1e-6 {
+		t.Fatalf("rate over the span = %v, want 100", got)
+	}
+}
