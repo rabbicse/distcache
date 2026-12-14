@@ -390,9 +390,9 @@ func TestRebalancePlan(t *testing.T) {
 		}
 		got += mv.numSlots
 	}
-	// The balances sum to -1 after rounding, and redis-cli only corrects a
-	// positive sum: a ends one slot short of its 8192.
-	if got != 8192-5461-1 {
+	// a holds 5461 of its expected 8192; b (5462) and c (5461) each give
+	// down to 4096, so the balances sum to zero and a reaches 8192 exactly.
+	if got != 8192-5461 {
 		t.Errorf("a gains %d slots", got)
 	}
 }
