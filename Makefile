@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -75,6 +75,14 @@ cover:
 
 bench:
 	./scripts/bench.sh
+
+# Markdown report with SVG charts from benchmark output (src/cmd/benchreport):
+#   make bench-report REPORT_IN="run1.csv run2.csv" REPORT_OUT=bench/report
+REPORT_IN ?=
+REPORT_OUT ?= bench-report
+bench-report:
+	@test -n "$(REPORT_IN)" || { echo 'usage: make bench-report REPORT_IN="file ..." [REPORT_OUT=dir]'; exit 2; }
+	go run ./src/cmd/benchreport -o "$(REPORT_OUT)" $(REPORT_IN)
 
 microbench:
 	go test -run '^$$' -bench . -benchmem ./src/internal/server ./src/internal/resp ./src/internal/storage
