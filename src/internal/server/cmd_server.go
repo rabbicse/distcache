@@ -656,15 +656,11 @@ func (s *Server) applyConfigChange(name string) {
 // resetStats zeroes the counters CONFIG RESETSTAT resets.
 func (s *Server) resetStats() {
 	st := &s.stats
-	st.commands.Store(0)
+	s.hot.reset() // commands, keyspace hits and misses, net input and output
 	st.connections.Store(0)
 	st.rejected.Store(0)
 	st.expiredKeys.Store(0)
 	st.evictedKeys.Store(0)
-	st.keyspaceHits.Store(0)
-	st.keyspaceMisses.Store(0)
-	st.netInput.Store(0)
-	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
 	st.replyCoalesced.Store(0)
@@ -1226,10 +1222,10 @@ func cmdInfo(c *Ctx) {
 	if want("stats", true) {
 		add("Stats",
 			"total_connections_received", s.stats.connections.Load(),
-			"total_commands_processed", s.stats.commands.Load(),
+			"total_commands_processed", s.hot.commands(),
 			"instantaneous_ops_per_sec", s.stats.instantaneousOps.Load(),
-			"total_net_input_bytes", s.stats.netInput.Load(),
-			"total_net_output_bytes", s.stats.netOutput.Load(),
+			"total_net_input_bytes", s.hot.netIn(),
+			"total_net_output_bytes", s.hot.netOut(),
 			"rejected_connections", s.stats.rejected.Load(),
 			"sync_full", s.stats.syncFull.Load(),
 			"sync_partial_ok", s.stats.syncPartialOK.Load(),
@@ -1238,8 +1234,8 @@ func cmdInfo(c *Ctx) {
 			"evicted_keys", s.stats.evictedKeys.Load(),
 			"evicted_clients", s.stats.evictedClients.Load(),
 			"total_eviction_exceeded_time", 0,
-			"keyspace_hits", s.stats.keyspaceHits.Load(),
-			"keyspace_misses", s.stats.keyspaceMisses.Load(),
+			"keyspace_hits", s.hot.hits(),
+			"keyspace_misses", s.hot.misses(),
 			"pubsub_channels", s.pubsubChannels(),
 			"pubsub_patterns", s.pubsubPatterns(),
 			"pubsubshard_channels", s.pubsubShardChannels(),

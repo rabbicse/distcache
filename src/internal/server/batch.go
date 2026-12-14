@@ -178,7 +178,7 @@ func (s *Server) recordBatched(ctx *Ctx, took time.Duration) {
 	cmd := ctx.Cmd
 	cmd.Calls.Add(1)
 	cmd.Nanos.Add(int64(took))
-	s.stats.commands.Add(1)
+	s.hot.of(ctx.client).commands.Add(1)
 	if ctx.errored {
 		cmd.Failed.Add(1)
 		s.stats.errorReplies.Add(1)

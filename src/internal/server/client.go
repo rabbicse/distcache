@@ -222,7 +222,6 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		s:         s,
 		id:        s.nextID.Add(1),
 		conn:      conn,
-		in:        &countingReader{r: conn, n: &s.stats.netInput},
 		proto:     2,
 		created:   time.Now(),
 		unblockCh: make(chan int, 1),
@@ -230,8 +229,11 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		laddr:     conn.LocalAddr().String(),
 		authSrc:   sourceKey(conn.RemoteAddr()),
 	}
+	// The byte counters are the client's stripe of the server's (stripes.go).
+	st := s.hot.of(c)
+	c.in = &countingReader{r: conn, n: &st.netIn}
 	c.reader = resp.NewGrowingReader(c.in, clientReadBufferStart, clientReadBuffer)
-	c.writer = resp.NewWriterSize(&countingWriter{conn, &s.stats.netOutput}, 2, clientWriteBufferStart)
+	c.writer = resp.NewWriterSize(&countingWriter{conn, &st.netOut}, 2, clientWriteBufferStart)
 	c.writer.Mu = &c.writeMu
 	c.boundary = make(chan struct{}, 1)
 	c.writer.OnBoundary = c.signalBoundary
@@ -268,6 +270,8 @@ type countingReader struct {
 	spare []byte
 }
 
+// Read serves the bytes read ahead first, then reads the socket, adding
+// what it reads to the client's stripe of total_net_input_bytes.
 func (c *countingReader) Read(p []byte) (int, error) {
 	if len(c.pending) > 0 {
 		n := copy(p, c.pending)
@@ -278,7 +282,9 @@ func (c *countingReader) Read(p []byte) (int, error) {
 		return 0, c.err
 	}
 	n, err := c.r.Read(p)
-	c.n.Add(int64(n))
+	if n > 0 { // an event loop's read that would block returns 0
+		c.n.Add(int64(n))
+	}
 	return n, err
 }
 
@@ -301,11 +307,14 @@ func (c *countingReader) readAhead(limit int) error {
 	return nil
 }
 
+// countingWriter is a client's socket sink; n is the client's stripe of
+// total_net_output_bytes.
 type countingWriter struct {
 	w io.Writer
 	n *atomic.Int64
 }
 
+// Write writes p to the socket and counts the bytes written.
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n.Add(int64(n))

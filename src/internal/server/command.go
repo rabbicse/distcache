@@ -536,9 +536,9 @@ func (c *Ctx) Lookup(key string) *storage.Entry {
 	e := c.DB.Lookup(key)
 	if c.Cmd.Has(FlagReadonly) && !c.inScript {
 		if e == nil {
-			c.server.stats.keyspaceMisses.Add(1)
+			c.server.hot.of(c.client).misses.Add(1)
 		} else {
-			c.server.stats.keyspaceHits.Add(1)
+			c.server.hot.of(c.client).hits.Add(1)
 		}
 	}
 	return e

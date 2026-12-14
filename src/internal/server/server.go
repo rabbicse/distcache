@@ -34,17 +34,13 @@ var Version = "2.1.0"
 // implements (reported to clients).
 const RedisVersion = "8.4.0"
 
-// stats holds the server counters INFO reports.
+// stats holds the server counters INFO reports. The ones every command or
+// socket write updates are striped instead (Server.hot, stripes.go).
 type stats struct {
-	commands          atomic.Int64
 	connections       atomic.Int64
 	rejected          atomic.Int64
 	expiredKeys       atomic.Int64
 	evictedKeys       atomic.Int64
-	keyspaceHits      atomic.Int64
-	keyspaceMisses    atomic.Int64
-	netInput          atomic.Int64
-	netOutput         atomic.Int64
 	pubsubMessages    atomic.Int64
 	errorReplies      atomic.Int64
 	totalBlocking     atomic.Int64
@@ -108,7 +104,12 @@ type Server struct {
 	clients   map[int64]*Client
 	nextID    atomic.Int64
 
-	stats       stats
+	stats stats
+	// hot holds the striped per-command counters. Its leading padding also
+	// keeps the counters at the end of stats that every write updates
+	// (totalWritesProc, dirtySinceSave) off the cache line of the pointers
+	// below, which every command reads.
+	hot         stripedStats
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry
@@ -670,7 +671,7 @@ func (s *Server) cron() {
 // sampleOps records the commands run since the last sample, for
 // instantaneous_ops_per_sec.
 func (s *Server) sampleOps() {
-	cur := s.stats.commands.Load()
+	cur := s.hot.commands()
 	d := cur - s.stats.lastOpsCount
 	s.stats.lastOpsCount = cur
 	s.stats.opsSamples[s.stats.opsSampleIdx%len(s.stats.opsSamples)] = d
