@@ -1,0 +1,190 @@
+// Internal tests of the replica's apply fast path: the reader's
+// classification of master-stream commands (classifyReplCmd) matches the
+// name checks the applier made before, and applyMaster leaves a server in
+// exactly the state processCommand does for the same master-link commands:
+// the same reply bytes per command, the same dataset, the same selected
+// database and the same command statistics, also for unknown commands, wrong
+// arities, transactions and CLIENT REPLY, which take the general path.
+
+package server
+
+import (
+	"net"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/rabbicse/distcache/src/internal/config"
+)
+
+// TestClassifyReplCmd checks the kind the reader gives each command name.
+func TestClassifyReplCmd(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want replKind
+	}{
+		{[]string{"PING"}, replSkip},
+		{[]string{"ping"}, replSkip},
+		{[]string{"REPLCONF", "GETACK", "*"}, replSkip},
+		{[]string{"replconf", "ack", "1"}, replSkip},
+		{[]string{"SELECT", "3"}, replSelect},
+		{[]string{"select", "0"}, replSelect},
+		{[]string{"SELECT"}, replRun},           // wrong arity: run, which answers the error
+		{[]string{"SELECT", "1", "2"}, replRun}, // likewise
+		{[]string{"REPLICAOF", "NO", "ONE"}, replReplicaOf},
+		{[]string{"slaveof", "h", "1"}, replReplicaOf},
+		{[]string{"SET", "k", "v"}, replRun},
+		{[]string{"PINGX"}, replRun},
+		{[]string{"nosuch"}, replRun},
+	} {
+		args := make([][]byte, len(tc.args))
+		for i, a := range tc.args {
+			args[i] = []byte(a)
+		}
+		if got := classifyReplCmd(args); got != tc.want {
+			t.Errorf("%v: kind %d, want %d", tc.args, got, tc.want)
+		}
+	}
+}
+
+// masterStreamScript is a stream as a master sends it, with the error cases
+// a fast path must hand to processCommand mixed in.
+func masterStreamScript() [][]string {
+	future := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	return [][]string{
+		{"SET", "a", "1"},
+		{"SET", "b", "2", "PXAT", future},
+		{"INCR", "c"},
+		{"MULTI"},
+		{"INCR", "c"},
+		{"SET", "d", "x"},
+		{"EXEC"},
+		{"SELECT", "3"},
+		{"SET", "e", "3"},
+		{"HSET", "h", "f", "v"},
+		{"SELECT", "0"},
+		{"RPUSH", "l", "a", "b", "c"},
+		{"DEL", "a"},
+		{"PEXPIREAT", "d", future},
+		{"nosuchcommand", "x"},
+		{"GET"},
+		{"SET", "k"},
+		{"MULTI"},
+		{"nosuchcommand"},
+		{"SET", "m", "1"},
+		{"EXEC"},
+		{"XADD", "s", "1-1", "f", "v"},
+		{"ZADD", "z", "1", "m"},
+		{"CLIENT", "REPLY", "OFF"},
+		{"SET", "r", "1"},
+		{"CLIENT", "REPLY", "ON"},
+		{"SWAPDB", "0", "3"},
+		{"SET", "after-swap", "1"},
+		{"SELECT", "3"},
+		{"MSET", "p", "1", "q", "2"},
+	}
+}
+
+// applyScript runs script on a fresh server through one master client, with
+// fast choosing applyMaster or processCommand, and returns the server, the
+// client and each command's reply bytes.
+func applyScript(t *testing.T, script [][]string, fast bool) (*Server, *Client, []string) {
+	t.Helper()
+	s := New(config.Default(), nil)
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+	mc := s.replication.newMasterClient(c1)
+	replies := make([]string, len(script))
+	for i, cmd := range script {
+		args := make([][]byte, len(cmd))
+		for j, a := range cmd {
+			args[j] = []byte(a)
+		}
+		if fast {
+			s.applyMaster(mc, s.lookupCommand(args[0]), args)
+		} else {
+			s.processCommand(mc, args)
+		}
+		replies[i] = string(mc.writer.Bytes())
+		mc.writer.Reset()
+	}
+	return s, mc, replies
+}
+
+// TestApplyMaster_MatchesProcessCommand checks that applyMaster and
+// processCommand leave the same replies, dataset, database and statistics.
+func TestApplyMaster_MatchesProcessCommand(t *testing.T) {
+	script := masterStreamScript()
+	slow, slowMC, slowReplies := applyScript(t, script, false)
+	fast, fastMC, fastReplies := applyScript(t, script, true)
+	for i := range script {
+		if fastReplies[i] != slowReplies[i] {
+			t.Errorf("%v: reply %q, processCommand %q", script[i], fastReplies[i], slowReplies[i])
+		}
+	}
+	dSlow, err := slow.digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dFast, err := fast.digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dFast != dSlow {
+		t.Errorf("dataset digest %s, processCommand %s", dFast, dSlow)
+	}
+	if fastMC.db != slowMC.db {
+		t.Errorf("selected db %d, processCommand %d", fastMC.db, slowMC.db)
+	}
+	if f, s := fast.stats.commands.Load(), slow.stats.commands.Load(); f != s {
+		t.Errorf("commands processed %d, processCommand %d", f, s)
+	}
+	if f, s := fast.stats.errorReplies.Load(), slow.stats.errorReplies.Load(); f != s {
+		t.Errorf("error replies %d, processCommand %d", f, s)
+	}
+	for name, sc := range slow.commands {
+		fc := fast.commands[name]
+		if fc.Calls.Load() != sc.Calls.Load() || fc.Failed.Load() != sc.Failed.Load() || fc.Rejected.Load() != sc.Rejected.Load() {
+			t.Errorf("%s: calls/failed/rejected %d/%d/%d, processCommand %d/%d/%d", name,
+				fc.Calls.Load(), fc.Failed.Load(), fc.Rejected.Load(), sc.Calls.Load(), sc.Failed.Load(), sc.Rejected.Load())
+		}
+	}
+}
+
+// BenchmarkApplyMasterSet measures one master-link SET through applyMaster,
+// against processCommand in the Process sub-benchmark.
+func BenchmarkApplyMasterSet(b *testing.B) {
+	for _, fast := range []bool{true, false} {
+		name := "Process"
+		if fast {
+			name = "Fast"
+		}
+		b.Run(name, func(b *testing.B) {
+			s := New(config.Default(), nil)
+			c1, c2 := net.Pipe()
+			defer c1.Close()
+			defer c2.Close()
+			mc := s.replication.newMasterClient(c1)
+			cmd := s.lookupCommand([]byte("SET"))
+			const keys = 1 << 16
+			argv := make([][][]byte, keys)
+			for i := range argv {
+				argv[i] = [][]byte{[]byte("SET"), []byte("k" + strconv.Itoa(i)), []byte("v")}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				args := argv[i&(keys-1)]
+				if fast {
+					s.applyMaster(mc, cmd, args)
+				} else {
+					s.processCommand(mc, args)
+				}
+				mc.writer.Reset()
+			}
+		})
+	}
+}

@@ -181,6 +181,36 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	}
 }
 
+// applyMaster runs args, whose command the replica's stream reader resolved
+// as cmd, for c, a master-link client (the replica's applier or one of its
+// parallel-apply workers). It does exactly what processCommand does for such
+// a client, without the steps that cannot apply to one:
+//
+//   - the command is already looked up (the table does not change after
+//     startup, so the reader's lookup is the one processCommand would make);
+//   - preExecRejection returns "" for a master client (every check in it is
+//     guarded by !c.isMaster), as do the cluster routing, enterWrite and
+//     feedMonitors steps.
+//
+// Anything else goes through processCommand unchanged: an unknown command, a
+// wrong arity (both answered with an error and counted), a client that is
+// not authenticated, has ACL permissions, is inside MULTI, has a reply mode
+// other than on, or is subscribed, and any client that is not a master
+// client. The command still waits for CLIENT PAUSE, as in processCommand.
+func (s *Server) applyMaster(c *Client, cmd *Command, args [][]byte) {
+	if cmd == nil || !c.isMaster || !c.authed || c.multi != nil || c.replyMode != replyOn ||
+		(cmd.Arity > 0 && len(args) != cmd.Arity) || (cmd.Arity < 0 && len(args) < -cmd.Arity) ||
+		c.perms.Load() != nil || (c.proto < 3 && c.inPubSub()) {
+		s.processCommand(c, args)
+		return
+	}
+	s.waitPause(cmd)
+	s.call(c, cmd, args, c.writer, nil, false, false)
+	if len(c.leftover) > 0 {
+		s.runLeftover(c)
+	}
+}
+
 func truncate(s string, n int) string {
 	if len(s) > n {
 		return s[:n]
