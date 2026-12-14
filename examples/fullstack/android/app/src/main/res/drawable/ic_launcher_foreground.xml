@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three podium bars, the leaderboard, inside the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFA78BFA"
+        android:pathData="M34,56h12v18h-12z" />
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M48,40h12v34h-12z" />
+    <path
+        android:fillColor="#FFA78BFA"
+        android:pathData="M62,50h12v24h-12z" />
+</vector>
