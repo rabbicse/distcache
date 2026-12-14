@@ -141,7 +141,12 @@ func TestParseErrors(t *testing.T) {
 		{[]string{"-p"}, "Unrecognized option or bad number of args for: '-p'"},
 		{[]string{"-p", "x"}, "Invalid server port: x"},
 		{[]string{"-r", "many"}, "Invalid value for '-r': many"},
-		{[]string{"--cluster", "create"}, "Option '--cluster' is not supported: DistCache does not support the cluster manager."},
+		{[]string{"--cluster"}, "Unrecognized option or bad number of args for: '--cluster'"},
+		{[]string{"--cluster", "check", "--cluster", "info"}, "Unrecognized option or bad number of args for: '--cluster'"},
+		{[]string{"--cluster-slots", "many"}, "Invalid value for '--cluster-slots': many"},
+		{[]string{"--cluster-replicas"}, "Unrecognized option or bad number of args for: '--cluster-replicas'"},
+		{[]string{"--cluster-weight", "a=1", "--cluster-weight", "b=2"}, "WARNING: you cannot use --cluster-weight more than once.\n" +
+			"You can set more weights by adding them as a space-separated list, ie:\n--cluster-weight n1=w n2=w"},
 		{[]string{"--lru-test", "many"}, "Invalid value for '--lru-test': many"},
 		{[]string{"--rdb"}, "Unrecognized option or bad number of args for: '--rdb'"},
 		{[]string{"-u", "http://h"}, "Invalid URI scheme"},

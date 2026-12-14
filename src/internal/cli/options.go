@@ -107,6 +107,12 @@ type Options struct {
 
 	// Cluster (-c) follows -MOVED and -ASK redirections.
 	Cluster bool
+	// ClusterManager holds the --cluster subcommand and the --cluster-*
+	// options; its Name is empty unless --cluster was given.
+	ClusterManager ClusterManagerOptions
+	// Verbose (--verbose) makes the cluster manager's rebalance print the
+	// balance of every node.
+	Verbose bool
 
 	// TLS (--tls, or a rediss:// URI) wraps the connection in TLS.
 	TLS bool
@@ -140,11 +146,54 @@ type UsageError struct{ Msg string }
 // Error returns the message.
 func (e *UsageError) Error() string { return e.Msg }
 
-// unsupported maps redis-cli options DistCache has no counterpart for to the
-// mode they would enable.
-var unsupported = map[string]string{
-	"--cluster": "the cluster manager",
+// ClusterManagerOptions is a --cluster invocation: the cluster manager
+// subcommand, its arguments and the --cluster-* options, with redis-cli's
+// defaults.
+type ClusterManagerOptions struct {
+	// Name is the subcommand (create, check, ...); empty means no --cluster.
+	Name string
+	// Args are the words after the subcommand, up to the next option.
+	Args []string
+	// Replicas is --cluster-replicas, the replicas per master for create.
+	Replicas int
+	// MasterID is --cluster-master-id for add-node --cluster-slave.
+	MasterID string
+	// From and To are --cluster-from and --cluster-to for reshard.
+	From, To string
+	// Weights are the node=weight pairs of --cluster-weight.
+	Weights []string
+	// Slots is --cluster-slots, the number of slots reshard moves.
+	Slots int
+	// Timeout is --cluster-timeout in milliseconds, for MIGRATE and dials.
+	Timeout int
+	// Pipeline is --cluster-pipeline, the keys fetched and moved per MIGRATE.
+	Pipeline int
+	// Threshold is --cluster-threshold, rebalance's tolerance in percent.
+	Threshold float64
+	// Yes (--cluster-yes) answers yes to the confirmation prompts.
+	Yes bool
+	// Simulate (--cluster-simulate) makes rebalance only print its plan.
+	Simulate bool
+	// Replace (--cluster-replace) overwrites keys that exist on the target.
+	Replace bool
+	// Slave (--cluster-slave) adds the node as a replica.
+	Slave bool
+	// UseEmptyMasters (--cluster-use-empty-masters) lets rebalance give
+	// slots to masters that have none.
+	UseEmptyMasters bool
+	// SearchMultipleOwners (--cluster-search-multiple-owners) makes check
+	// and fix look for slots claimed by more than one master.
+	SearchMultipleOwners bool
+	// FixWithUnreachableMasters (--cluster-fix-with-unreachable-masters)
+	// lets fix proceed while some masters cannot be reached.
+	FixWithUnreachableMasters bool
+	// OnlyMasters and OnlyReplicas restrict call to one role.
+	OnlyMasters, OnlyReplicas bool
 }
+
+// clusterManagerDefaults are redis-cli's defaults for the --cluster-*
+// options.
+var clusterManagerDefaults = ClusterManagerOptions{Timeout: 60000, Pipeline: 10, Threshold: 2}
 
 // ParseArgs parses args (without the program name) the way redis-cli does:
 // options come first and the first word that is not an option starts the
@@ -163,6 +212,7 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 		ScanCount:      10,
 		Top:            10,
 		Output:         OutputRaw,
+		ClusterManager: clusterManagerDefaults,
 	}
 	if stdoutIsTerminal {
 		o.Output = OutputStandard
@@ -189,11 +239,60 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			break
 		}
-		if mode, ok := unsupported[arg]; ok {
-			return nil, &UsageError{fmt.Sprintf("Option '%s' is not supported: DistCache does not support %s.", arg, mode)}
-		}
 		var err error
 		switch arg {
+		case "--cluster":
+			// The subcommand's arguments run up to the next option.
+			if i+1 >= len(args) || o.ClusterManager.Name != "" {
+				return nil, bad(arg)
+			}
+			i++
+			o.ClusterManager.Name = args[i]
+			j := i + 1
+			for j < len(args) && !strings.HasPrefix(args[j], "-") {
+				j++
+			}
+			o.ClusterManager.Args = append([]string(nil), args[i+1:j]...)
+			i = j - 1
+		case "--cluster-weight":
+			if o.ClusterManager.Weights != nil {
+				return nil, &UsageError{"WARNING: you cannot use --cluster-weight more than once.\n" +
+					"You can set more weights by adding them as a space-separated list, ie:\n" +
+					"--cluster-weight n1=w n2=w"}
+			}
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") && strings.Contains(args[i+1], "=") {
+				i++
+				o.ClusterManager.Weights = append(o.ClusterManager.Weights, args[i])
+			}
+		case "--cluster-replicas", "--cluster-master-id", "--cluster-from", "--cluster-to",
+			"--cluster-slots", "--cluster-timeout", "--cluster-pipeline", "--cluster-threshold",
+			"--cluster-from-user", "--cluster-from-pass":
+			v, ok := value()
+			if !ok {
+				return nil, bad(arg)
+			}
+			err = o.ClusterManager.setValue(arg, v)
+		case "--cluster-yes":
+			o.ClusterManager.Yes = true
+		case "--cluster-simulate":
+			o.ClusterManager.Simulate = true
+		case "--cluster-replace":
+			o.ClusterManager.Replace = true
+		case "--cluster-slave":
+			o.ClusterManager.Slave = true
+		case "--cluster-use-empty-masters":
+			o.ClusterManager.UseEmptyMasters = true
+		case "--cluster-search-multiple-owners":
+			o.ClusterManager.SearchMultipleOwners = true
+		case "--cluster-fix-with-unreachable-masters":
+			o.ClusterManager.FixWithUnreachableMasters = true
+		case "--cluster-only-masters":
+			o.ClusterManager.OnlyMasters = true
+		case "--cluster-only-replicas":
+			o.ClusterManager.OnlyReplicas = true
+		case "--cluster-from-askpass", "--cluster-copy":
+			// Options of --cluster import, which distcache-cli does not
+			// implement; accepted so that the subcommand's own error shows.
 		case "-h", "-p", "-s", "-a", "--pass", "--user", "-u", "-n", "-r", "-i", "-t", "-d", "-D", "-X",
 			"--name", "--pipe-timeout", "--pattern", "--quoted-pattern", "--count", "--memkeys-samples",
 			"--keystats-samples", "--cursor", "--top", "--eval", "--intrinsic-latency", "--show-pushes",
@@ -237,7 +336,7 @@ func ParseArgs(args []string, getenv func(string) string, stdoutIsTerminal bool)
 		case "--no-auth-warning":
 			o.NoAuthWarning = true
 		case "--verbose":
-			// Accepted for compatibility; there is nothing extra to report.
+			o.Verbose = true
 		case "--pipe":
 			o.Pipe = true
 		case "--scan":
@@ -406,6 +505,35 @@ func (o *Options) setValue(opt, v string, uri *string) error {
 		if errors.As(err, &ue) {
 			return err
 		}
+		return &UsageError{fmt.Sprintf("Invalid value for '%s': %s", opt, v)}
+	}
+	return nil
+}
+
+// setValue applies a --cluster-* option that takes a value.
+func (c *ClusterManagerOptions) setValue(opt, v string) error {
+	var err error
+	switch opt {
+	case "--cluster-replicas":
+		c.Replicas, err = strconv.Atoi(v)
+	case "--cluster-master-id":
+		c.MasterID = v
+	case "--cluster-from":
+		c.From = v
+	case "--cluster-to":
+		c.To = v
+	case "--cluster-slots":
+		c.Slots, err = strconv.Atoi(v)
+	case "--cluster-timeout":
+		c.Timeout, err = strconv.Atoi(v)
+	case "--cluster-pipeline":
+		c.Pipeline, err = strconv.Atoi(v)
+	case "--cluster-threshold":
+		c.Threshold, err = strconv.ParseFloat(v, 64)
+	case "--cluster-from-user", "--cluster-from-pass":
+		// --cluster import only; see the case in ParseArgs.
+	}
+	if err != nil {
 		return &UsageError{fmt.Sprintf("Invalid value for '%s': %s", opt, v)}
 	}
 	return nil
