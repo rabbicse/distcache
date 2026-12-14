@@ -147,9 +147,10 @@ When a primary dies, one of its replicas takes over. On the test machine
 primary's slots succeeded again after about 3 seconds (six runs, 2.95 to
 3.29 s). While slots moved between nodes under a steady stream of writes,
 2,613 writes were acknowledged and none was lost. The node-to-node bus is
-DistCache's own and is authenticated with the password. Cluster throughput
-has not been compared with Redis Cluster yet. See
-[guides/07-cluster.md](guides/07-cluster.md).
+DistCache's own and is authenticated with the password. Against Redis
+Cluster on the same cores, Redis Cluster is ahead on most loads; see
+[benchmarks.md](benchmarks.md#distcache-cluster-against-redis-cluster-2026-12-11)
+and [guides/07-cluster.md](guides/07-cluster.md).
 
 ### Simple to ship and to license
 
@@ -213,9 +214,10 @@ With two or more replicas sharing the machine, a Redis master takes more
 writes than a DistCache master, and Redis serves more reads across the
 replicas, mainly because a DistCache replica applies writes more slowly.
 Redis Cluster with 3 or 5 masters beat one DistCache node on the same cores
-(measured before DistCache had a cluster mode; DistCache's cluster has not
-been benchmarked against Redis Cluster yet). See
-[benchmarks.md](benchmarks.md#everything-re-measured-2026-12-10).
+(measured before DistCache had a cluster mode). DistCache's own cluster
+against Redis Cluster: Redis Cluster is ahead on most loads; see
+[benchmarks.md](benchmarks.md#distcache-cluster-against-redis-cluster-2026-12-11).
+Earlier results: [benchmarks.md](benchmarks.md#everything-re-measured-2026-12-10).
 
 ### Scripts and transactions over many keys
 
