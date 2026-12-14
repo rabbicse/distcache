@@ -407,3 +407,24 @@ func TestDashView_LastRateAveragesOverSpan(t *testing.T) {
 		t.Fatalf("rate over the span = %v, want 100", got)
 	}
 }
+
+// An idle server keeps showing what it knows: the window's mean latency
+// instead of a dash, and the commands served so far.
+func TestDashView_IdleTilesStayInformative(t *testing.T) {
+	win := windows[1]
+	hist := []point{
+		at(0, point{CmdCalls: 0, CmdNanos: 0}),
+		at(1, point{CmdCalls: 100, CmdNanos: 2_000_000}),
+	}
+	for i := 2; i < 12; i++ {
+		hist = append(hist, at(i, point{CmdCalls: 100, CmdNanos: 2_000_000}))
+	}
+	cur := &server.StatsSnapshot{Commands: 1234}
+	k := buildKPIs(hist, cur, win)
+	if k[1].Value == noValue || !strings.Contains(k[1].Sub, "idle now") {
+		t.Fatalf("latency tile = %q / %q, want the window mean", k[1].Value, k[1].Sub)
+	}
+	if !strings.HasPrefix(k[0].Sub, "idle") {
+		t.Fatalf("ops sub = %q, want idle", k[0].Sub)
+	}
+}

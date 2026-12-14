@@ -616,8 +616,22 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		ops.Sub = fmt.Sprintf("%s reads · %s writes", fmtCount(r), fmtCount(w))
 		ops.Split = newSplit(r, w)
 	}
+	if cur.OpsPerSec == 0 && ops.Split == nil {
+		// An idle server reads as zero everywhere; say so, and show what it
+		// has done so the tile still carries information.
+		ops.Sub = "idle · " + fmtCount(float64(cur.Commands)) + " commands since start"
+		ops.Split = nil
+	}
 	ops.Peak = peak(peakOf(hist, opsRate), fmtCount)
 	lat.Value = statOf(lastRate(hist, latencyMicros), fmtMicros)
+	if lat.Value == noValue && len(hist) >= 2 {
+		// Nothing ran in the last few seconds: show the mean over the whole
+		// window instead of a dash, and say that is what it is.
+		if v := latencyMicros(hist[0], hist[len(hist)-1]); !math.IsNaN(v) {
+			lat.Value = stat(fmtMicros(v))
+			lat.Sub = "mean in " + win.Key + " · idle now"
+		}
+	}
 	lat.Peak = peak(peakOf(hist, latencyMicros), fmtMicros)
 	mem.Value = stat(humanBytes(cur.UsedMemory))
 	mem.Sub = "no maxmemory limit"
