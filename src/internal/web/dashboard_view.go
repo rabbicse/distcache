@@ -93,7 +93,122 @@ type kpi struct {
 	Gauge *meterView // semicircle gauge beside the value
 	Meter *meterView // thin bar under the value
 	Split *splitView // reads vs writes bar under the value
-	Idle  bool       // nothing to report yet; drawn muted so real activity stands out
+	// At most one of these small figures, chosen per figure: a trend line
+	// of the last minute, a bullet on a log scale, or a per-core meter.
+	Mini   *miniView
+	Bullet *bulletView
+	Cores  *coresView
+	Idle   bool // nothing to report yet; drawn muted so real activity stands out
+}
+
+// miniSecs is the span of a tile's trend line: the last minute, whatever the
+// chart window, because the tile answers "what is it doing now".
+const miniSecs = 60
+
+// miniView is a tile's trend line: one or two series of the last minute in
+// the chart viewBox, scaled from zero so a flat line means steady, not zero.
+type miniView struct {
+	W, H  int
+	Lines []miniLine
+	Label string // accessible summary
+}
+
+// miniLine is one series of a miniView; Area is set for a single series.
+type miniLine struct{ Class, Path, Area string }
+
+// newMini builds a trend line of fs over the last miniSecs of hist; nil until
+// there are a few samples.
+func newMini(label string, hist []point, fs ...pairRate) *miniView {
+	if len(hist) < 3 {
+		return nil
+	}
+	h := hist[max(0, len(hist)-1-miniSecs):]
+	all := make([][]float64, len(fs))
+	hi := 0.0
+	for i, f := range fs {
+		all[i] = rates(h, f)
+		for _, v := range all[i] {
+			if !math.IsNaN(v) {
+				hi = max(hi, v)
+			}
+		}
+	}
+	top := hi * 1.15
+	if top <= 0 {
+		top = 1
+	}
+	m := &miniView{W: tsW, H: tsH, Label: label}
+	for i, vals := range all {
+		line, area := linePath(vals, miniSecs, top, len(fs) == 1)
+		m.Lines = append(m.Lines, miniLine{Class: "s" + strconv.Itoa(i+1), Path: line, Area: area})
+	}
+	return m
+}
+
+// bulletView places a value on a log scale of microseconds, 1 µs to 10 ms:
+// a band for the window's lowest to highest and a marker for now. Latency
+// spans decades, so a linear bar would pin every normal value to the left.
+type bulletView struct {
+	W               int
+	LoX, BandW, Now float64
+	Label           string
+}
+
+const bulletW = 300
+
+// bulletX maps us microseconds to x on the 1 µs to 10 ms log scale.
+func bulletX(us float64) float64 {
+	return round2(clamp(math.Log10(max(us, 1))/4, 0, 1) * bulletW)
+}
+
+// newBullet builds the latency bullet; nil without a current value.
+func newBullet(hist []point, now float64) *bulletView {
+	if math.IsNaN(now) {
+		return nil
+	}
+	lo, hi := now, now
+	for _, v := range rates(hist, latencyMicros) {
+		if !math.IsNaN(v) {
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	b := &bulletView{W: bulletW, LoX: bulletX(lo), Now: bulletX(now),
+		Label: fmt.Sprintf("Latency now %s; lowest %s, highest %s in the window", fmtMicros(now), fmtMicros(lo), fmtMicros(hi))}
+	b.BandW = max(2, bulletX(hi)-b.LoX)
+	return b
+}
+
+// coresView draws one segment per core (or per group of cores past
+// maxCoreCells), filled by the cores in use: user time, then system time.
+type coresView struct {
+	W     int
+	Cells []coreCell
+	Pct   int // all cores, 0..100, for the meter role
+	Label string
+}
+
+// coreCell is one segment: its box and the user and system fills inside it.
+type coreCell struct{ X, W, UserW, SysX, SysW float64 }
+
+const maxCoreCells = 32
+
+// newCores lays out cores segments for user and sys cores in use.
+func newCores(cores int, user, sys float64) *coresView {
+	cores = max(1, cores)
+	per := (cores + maxCoreCells - 1) / maxCoreCells // cores per segment
+	n := (cores + per - 1) / per
+	const gap = 2.0
+	w := (float64(meterW) - gap*float64(n-1)) / float64(n)
+	u, s := user/float64(per), sys/float64(per)
+	c := &coresView{W: meterW, Pct: int(math.Round(100 * clamp((user+sys)/float64(cores), 0, 1))),
+		Label: fmt.Sprintf("%s of %d cores in use: user %s, system %s", trimZero(user+sys), cores, trimZero(user), trimZero(sys))}
+	for i := range n {
+		x := float64(i) * (w + gap)
+		uf := clamp(u-float64(i), 0, 1)
+		sf := clamp(u+s-float64(i), 0, 1) - uf
+		c.Cells = append(c.Cells, coreCell{X: round2(x), W: round2(w), UserW: round2(uf * w), SysX: round2(x + uf*w), SysW: round2(sf * w)})
+	}
+	return c
 }
 
 // splitView is a two-part bar: reads and writes as shares of the last
@@ -630,7 +745,9 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		ops.Idle = true
 	}
 	ops.Peak = peak(peakOf(hist, opsRate), fmtCount)
-	lat.Value = statOf(lastRate(hist, latencyMicros), fmtMicros)
+	latNow := lastRate(hist, latencyMicros)
+	lat.Value = statOf(latNow, fmtMicros)
+	lat.Bullet = newBullet(hist, latNow)
 	if lat.Value == noValue && len(hist) >= 2 {
 		// Nothing ran in the last few seconds: show the mean over the whole
 		// window instead of a dash, and say that is what it is.
@@ -647,6 +764,8 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		frac := float64(cur.UsedMemory) / float64(cur.MaxMemory)
 		mem.Gauge = newMeter("Memory used, percent of maxmemory", frac)
 		mem.Sub = "of " + humanBytes(cur.MaxMemory)
+	} else {
+		mem.Mini = newMini("Memory used, last minute", hist, gauge(func(p point) int64 { return p.Used }))
 	}
 	hit.Value = stat(hitRate(cur.Hits, cur.Misses))
 	hit.Idle = cur.Hits+cur.Misses == 0
@@ -660,6 +779,7 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	cli.Value = stat(strconv.FormatInt(cur.Clients, 10))
 	cli.Sub = fmt.Sprintf("%d blocked", cur.Blocked)
 	cli.Idle = cur.Clients == 0
+	cli.Mini = newMini("Connected clients, last minute", hist, gauge(func(p point) int64 { return p.Clients }))
 	var k int64
 	for _, sh := range cur.Shards {
 		k += sh.Keys
@@ -667,6 +787,7 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	keys.Value = stat(fmtCount(float64(k)))
 	keys.Sub = strconv.FormatInt(k, 10)
 	keys.Idle = k == 0
+	keys.Mini = newMini("Keys, last minute", hist, gauge(func(p point) int64 { return p.Keys }))
 	if k == 0 {
 		keys.Sub = "empty"
 	} else {
@@ -689,6 +810,11 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 			}
 			cpu.Sub = fmt.Sprintf("%s of %d cores", used, cores)
 			cpu.Meter = newMeter("CPU used, percent of all cores", all/100)
+			u := lastRate(hist, cpuPct(func(p point) float64 { return p.CPUUser }))
+			sy := lastRate(hist, cpuPct(func(p point) float64 { return p.CPUSys }))
+			if !math.IsNaN(u) && !math.IsNaN(sy) {
+				cpu.Cores = newCores(cores, u/100, sy/100)
+			}
 		}
 	} else {
 		cpu.Sub = "not reported"
@@ -697,6 +823,8 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	if !math.IsNaN(in) {
 		net.Value = stat(fmtByteRate(in))
 		net.Sub = "out " + fmtByteRate(outB)
+		net.Mini = newMini("Network in and out, last minute", hist,
+			perSec(func(p point) int64 { return p.NetIn }), perSec(func(p point) int64 { return p.NetOut }))
 	}
 	return []kpi{ops, lat, mem, hit, cli, keys, cpu, net}
 }

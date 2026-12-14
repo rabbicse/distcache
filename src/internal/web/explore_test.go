@@ -58,7 +58,7 @@ func TestExplore_PageListsFamilies(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `<a href="/explore" aria-current="page">Explore</a>`) {
+	if !strings.Contains(body, `<a href="/explore" aria-current="page"><b>Explore</b>`) {
 		t.Errorf("nav link not active")
 	}
 	prev := -1

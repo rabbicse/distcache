@@ -47,7 +47,7 @@ func TestSettings_PageRendersGroups(t *testing.T) {
 	e := newConsoleEnv(t)
 	body := settingsPage(t, e)
 	wantAll(t, "settings page", body,
-		`<a href="/settings" aria-current="page">Settings</a>`,
+		`<a href="/settings" aria-current="page"><b>Settings</b>`,
 		`id="settings-memory"`, `id="settings-persistence"`, `id="settings-slowlog"`, `id="settings-clients"`,
 		`id="settings-security"`, `id="settings-replication"`, `id="settings-performance"`,
 		`href="#settings-memory"`, "Memory and eviction",
@@ -65,7 +65,7 @@ func TestSettings_PageRendersGroups(t *testing.T) {
 		`hx-post="/settings/action"`, `name="card" value="memory"`,
 	)
 	// The other pages link here too.
-	if _, other := e.get("/server/slowlog", nil); !strings.Contains(other, `<a href="/settings">Settings</a>`) {
+	if _, other := e.get("/server/slowlog", nil); !strings.Contains(other, `<a href="/settings"><b>Settings</b>`) {
 		t.Error("the main nav lacks Settings")
 	}
 }

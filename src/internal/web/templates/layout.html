@@ -24,14 +24,29 @@
   <a class="brand" href="/"><img src="{{asset "logo-mark.svg"}}" alt="" width="28" height="28"><span>DistCache</span></a>
   <nav aria-label="Main">
     <a href="/"{{if eq .Active "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
-    <a href="/playground"{{if eq .Active "playground"}} aria-current="page"{{end}}>Playground</a>
-    <a href="/keys"{{if eq .Active "keys"}} aria-current="page"{{end}}>Keys</a>
-    <a href="/keyspace"{{if eq .Active "keyspace"}} aria-current="page"{{end}}>Keyspace</a>
-    <a href="/explore"{{if eq .Active "explore"}} aria-current="page"{{end}}>Explore</a>
-    <a href="/console"{{if eq .Active "console"}} aria-current="page"{{end}}>Console</a>
-    <a href="/pubsub"{{if eq .Active "pubsub"}} aria-current="page"{{end}}>Pub/Sub</a>
-    <a href="/server"{{if eq .Active "server"}} aria-current="page"{{end}}>Server</a>
-    <a href="/settings"{{if eq .Active "settings"}} aria-current="page"{{end}}>Settings</a>
+    <details class="nav-menu" id="nav-data"{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "pubsub")}} data-current="true"{{end}}>
+      <summary>Data</summary>
+      <div class="nav-menu-list">
+        <a href="/keys"{{if eq .Active "keys"}} aria-current="page"{{end}}><b>Keys</b><span>Browse, search, view and edit keys</span></a>
+        <a href="/keyspace"{{if eq .Active "keyspace"}} aria-current="page"{{end}}><b>Keyspace</b><span>Databases, types, sizes and expiry</span></a>
+        <a href="/pubsub"{{if eq .Active "pubsub"}} aria-current="page"{{end}}><b>Pub/Sub</b><span>Channels, subscribers, publish and listen</span></a>
+      </div>
+    </details>
+    <details class="nav-menu" id="nav-tools"{{if or (eq .Active "playground") (eq .Active "console") (eq .Active "explore")}} data-current="true"{{end}}>
+      <summary>Tools</summary>
+      <div class="nav-menu-list">
+        <a href="/playground"{{if eq .Active "playground"}} aria-current="page"{{end}}><b>Playground</b><span>Guided tries of every data type</span></a>
+        <a href="/console"{{if eq .Active "console"}} aria-current="page"{{end}}><b>Console</b><span>Run commands like redis-cli</span></a>
+        <a href="/explore"{{if eq .Active "explore"}} aria-current="page"{{end}}><b>Explore</b><span>Every operation, its arguments and a form to run it</span></a>
+      </div>
+    </details>
+    <details class="nav-menu" id="nav-server"{{if or (eq .Active "server") (eq .Active "settings")}} data-current="true"{{end}}>
+      <summary>Server</summary>
+      <div class="nav-menu-list">
+        <a href="/server"{{if eq .Active "server"}} aria-current="page"{{end}}><b>Server</b><span>Slow log, clients, config, replication, cluster, monitor</span></a>
+        <a href="/settings"{{if eq .Active "settings"}} aria-current="page"{{end}}><b>Settings</b><span>Password, memory, persistence and the console</span></a>
+      </div>
+    </details>
     {{template "nav-docs" .}}
     {{if .Logout}}<form class="nav-form" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Logout</button></form>
     {{end}}  </nav>

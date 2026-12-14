@@ -36,7 +36,7 @@ func TestServer_SlowlogShowsEntries(t *testing.T) {
 	if !strings.Contains(body, "&lt;script&gt;x") || strings.Contains(body, "<script>x") {
 		t.Errorf("command is not escaped:\n%s", body)
 	}
-	for _, want := range []string{`href="/server/config?q=slowlog"`, `<span class="mono">0</span>`, `Reset`, `aria-current="page">Server</a>`, `sse-connect="/events/server?page=slowlog"`, `id="edit-panel"`} {
+	for _, want := range []string{`href="/server/config?q=slowlog"`, `<span class="mono">0</span>`, `Reset`, `aria-current="page"><b>Server</b>`, `sse-connect="/events/server?page=slowlog"`, `id="edit-panel"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %s", want)
 		}

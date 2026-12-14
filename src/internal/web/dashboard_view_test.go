@@ -451,3 +451,50 @@ func TestDashView_HeatBalance(t *testing.T) {
 		t.Fatalf("balance = %d/%d/%d, want 40/30/10", h.Max, h.Median, h.Min)
 	}
 }
+
+func TestDashView_Mini(t *testing.T) {
+	if newMini("x", make([]point, 2), gauge(func(p point) int64 { return p.Keys })) != nil {
+		t.Fatal("a trend line from two samples, want nil")
+	}
+	hist := make([]point, 100)
+	for i := range hist {
+		hist[i] = point{T: time.Unix(int64(i), 0), Keys: int64(i)}
+	}
+	m := newMini("keys", hist, gauge(func(p point) int64 { return p.Keys }))
+	if m == nil || len(m.Lines) != 1 || m.Lines[0].Area == "" || !strings.HasPrefix(m.Lines[0].Path, "M") {
+		t.Fatalf("got %+v, want one line with an area", m)
+	}
+	two := newMini("net", hist, gauge(func(p point) int64 { return p.Keys }), gauge(func(p point) int64 { return 1 }))
+	if len(two.Lines) != 2 || two.Lines[0].Area != "" || two.Lines[1].Class != "s2" {
+		t.Fatalf("got %+v, want two lines without areas", two)
+	}
+}
+
+func TestDashView_Bullet(t *testing.T) {
+	if newBullet(nil, math.NaN()) != nil {
+		t.Fatal("a bullet without a value, want nil")
+	}
+	for us, want := range map[float64]float64{0.5: 0, 1: 0, 10: 75, 100: 150, 1000: 225, 10000: 300, 1e6: 300} {
+		if got := bulletX(us); got != want {
+			t.Errorf("bulletX(%v) = %v, want %v", us, got, want)
+		}
+	}
+	b := newBullet(nil, 100)
+	if b.Now != 150 || b.LoX != 150 || b.BandW != 2 {
+		t.Fatalf("got %+v, want the marker at 150 and a minimal band", b)
+	}
+}
+
+func TestDashView_Cores(t *testing.T) {
+	c := newCores(4, 1.5, 0.5) // two of four cores busy
+	if len(c.Cells) != 4 || c.Pct != 50 {
+		t.Fatalf("got %d cells at %d%%, want 4 at 50%%", len(c.Cells), c.Pct)
+	}
+	w := c.Cells[0].W
+	if c.Cells[0].UserW != w || c.Cells[1].UserW != round2(w/2) || c.Cells[1].SysW != round2(w/2) || c.Cells[2].UserW+c.Cells[2].SysW != 0 {
+		t.Fatalf("fills %+v, want core 1 user, core 2 half user half system, cores 3-4 empty", c.Cells)
+	}
+	if big := newCores(128, 64, 0); len(big.Cells) != maxCoreCells || big.Pct != 50 {
+		t.Fatalf("128 cores: %d cells at %d%%, want %d at 50%%", len(big.Cells), big.Pct, maxCoreCells)
+	}
+}
