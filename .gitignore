@@ -38,6 +38,8 @@ dump.dcs
 appendonly.aof
 .claude/worktrees/
 dist/
+# Default output directory of make bench-report (src/cmd/benchreport)
+/bench-report/
 
 # Diagram build output (scripts/diagrams.sh): only the sources and SVGs are kept
 docs/diagrams/*.html

@@ -403,7 +403,8 @@ Numbered guides:
 [6 protobuf](docs/guides/06-protobuf.md) ·
 [7 cluster](docs/guides/07-cluster.md) ·
 [8 compression](docs/guides/08-compression.md) ·
-[9 gateway](docs/guides/09-gateway.md)
+[9 gateway](docs/guides/09-gateway.md) ·
+[10 benchmarking](docs/guides/10-benchmarking.md)
 
 ## Roadmap
 

@@ -49,6 +49,8 @@ pipelined writes).
 Reproduce with `make bench` (needs `redis-server` on the PATH) and
 `scripts/bench-slow-command.sh`. The exact commands for a Docker run are in
 [bench/results/README.md](../bench/results/README.md).
+[Guide 10](guides/10-benchmarking.md) walks through every script on a Linux
+machine and turns the output into a report with charts.
 
 ## Throughput against Redis, default configuration
 

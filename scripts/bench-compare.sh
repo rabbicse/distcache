@@ -48,6 +48,9 @@
 #   SIZES         set to 1 to run GET and SET with 1 KB values (100000 keys)
 #                 and 16 KB values (10000 keys) instead, at pipeline 1 and
 #                 16; GET reads what the SET run before it wrote
+#   BENCH_CSV     also write every run to this file, one line each
+#                 (cell,test,variant,value, after "# key=value" lines that
+#                 record the setup and the machine), for src/cmd/benchreport
 # CONNS, OPS, CMDS and SIZES each replace the default loads; set only one.
 set -euo pipefail
 
@@ -62,7 +65,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,51p' "$0" >&2
+  sed -n '2,54p' "$0" >&2
   exit 1
 fi
 
@@ -75,6 +78,7 @@ build() { # source-dir output-dir
 }
 
 labels=()
+builds=() # "label=ref (commit)", recorded in BENCH_CSV
 for spec in "$@"; do
   if [ "$spec" = redis ] || [ "$spec" = redis-io ]; then
     labels+=("$spec")
@@ -83,6 +87,11 @@ for spec in "$@"; do
   label="${spec%%=*}"
   ref="${spec#*=}"
   labels+=("$label")
+  if [ "$ref" = WORKTREE ]; then
+    builds+=("$label=WORKTREE ($(cd "$ROOT" && git rev-parse --short HEAD 2>/dev/null || echo unknown), uncommitted changes included)")
+  else
+    builds+=("$label=$ref ($(cd "$ROOT" && git rev-parse --short "$ref" 2>/dev/null || echo unknown))")
+  fi
   mkdir -p "$WORK/bin-$label"
   if [ "$ref" = WORKTREE ]; then
     build "$ROOT" "$WORK/bin-$label"
@@ -100,6 +109,14 @@ cat >"$WORK/inner.sh" <<'INNER'
 #!/usr/bin/env bash
 set -eo pipefail
 B=/w/bench/distcache-bench
+if [ -n "${HOSTINFO:-}" ]; then
+  # Only with BENCH_CSV: the machine the runs happened on, as "# key=value".
+  echo "# cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')"
+  echo "# cpus=$(nproc)"
+  echo "# kernel=$(uname -sr)"
+  echo "# mem=$(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+  echo "# redis=$(redis-server --version | sed 's/^Redis server //')"
+fi
 cell() { # label name bench-args...
   label="$1"; name="$2"; shift 2
   taskset -c "$CLIENT_CPUS" $B -p 6395 -c 1 -n 1 -t flushall -q >/dev/null
@@ -171,7 +188,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 INNER
 
-run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}" -e CMDS="${CMDS:-}" -e SIZES="${SIZES:-}")
+run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}" -e CMDS="${CMDS:-}" -e SIZES="${SIZES:-}" -e HOSTINFO="${BENCH_CSV:+1}")
 [ -n "${CONNS:-}" ] && run_args+=(--ulimit nofile=65536:65536 --sysctl net.core.somaxconn=16384)
 if [ -n "$BENCH_SSH" ]; then
   remote="/tmp/bench-compare.$$"
@@ -181,8 +198,29 @@ else
   docker run "${run_args[@]}" -v "$WORK":/w:ro "$IMAGE" bash /w/inner.sh "${labels[@]}" >"$WORK/raw.csv"
 fi
 
+if [ -n "${BENCH_CSV:-}" ]; then
+  {
+    echo "# tool=bench-compare"
+    echo "# date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "# command=scripts/bench-compare.sh $*"
+    for b in ${builds[@]+"${builds[@]}"}; do echo "# build=$b"; done
+    echo "# reps=$REPS"
+    echo "# server_cpus=$SERVER_CPUS"
+    echo "# client_cpus=$CLIENT_CPUS"
+    echo "# image=$IMAGE"
+    echo "# aof=${AOF:-off}"
+    for v in CONNS OPS CMDS SIZES; do
+      [ -z "${!v:-}" ] || echo "# $(echo "$v" | tr 'A-Z' 'a-z')=${!v}"
+    done
+    awk '/^#/' "$WORK/raw.csv"
+    echo "cell,test,variant,value"
+    awk '!/^#/' "$WORK/raw.csv"
+  } >"$BENCH_CSV"
+  echo "wrote every run to $BENCH_CSV" >&2
+fi
+
 # One line per cell, test and variant: the median and every run.
-sort -t, -k1,1 -k2,2 -k3,3 -k4,4n "$WORK/raw.csv" | awk -F, '
+awk '!/^#/' "$WORK/raw.csv" | sort -t, -k1,1 -k2,2 -k3,3 -k4,4n | awk -F, '
   function flush() {
     if (n == 0) return
     printf "%s,%s,%s,%d,%s\n", cell, test, label, v[int((n + 1) / 2)], runs
