@@ -479,7 +479,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	// A command of a rolled-back debugging session leaves no statistics.
 	// inScript is false for every ordinary command, so they never read the flag.
 	quiet := inScript && s.quiet.Load()
-	if !quiet {
+	if !quiet && c != nil && c.applyStats != nil {
+		// A master-link client gathers its counts and flushes them per
+		// applied run; error replies are counted at once.
+		c.applyStats.count(cmd, dur, ctx.errored)
+		if ctx.errored {
+			s.stats.errorReplies.Add(1)
+		}
+	} else if !quiet {
 		cmd.Calls.Add(1)
 		cmd.Nanos.Add(int64(dur))
 		s.stats.commands.Add(1)
@@ -712,7 +719,11 @@ func (s *Server) runHandler(ctx *Ctx) {
 		if quiet {
 			return
 		}
-		s.stats.dirtySinceSave.Add(ctx.dirty)
+		if as := ctx.applyStats(); as != nil {
+			as.dirty += ctx.dirty
+		} else {
+			s.stats.dirtySinceSave.Add(ctx.dirty)
+		}
 		if !cmd.Has(FlagNoPropagate) && !ctx.isMaster {
 			if ctx.propSet {
 				for _, p := range ctx.prop {
@@ -741,8 +752,21 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if write {
-		s.stats.totalWritesProc.Add(1)
+		if as := ctx.applyStats(); as != nil {
+			as.writes++
+		} else {
+			s.stats.totalWritesProc.Add(1)
+		}
 	}
+}
+
+// applyStats returns the statistics a master-link client gathers for the
+// shared counters (see applyStats), or nil when the command counts at once.
+func (c *Ctx) applyStats() *applyStats {
+	if cl := c.client; cl != nil {
+		return cl.applyStats
+	}
+	return nil
 }
 
 // invokeHandler runs the command handler and reports whether it returned

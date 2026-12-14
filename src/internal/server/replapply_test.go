@@ -15,7 +15,9 @@
 // check that REPLICAOF (another master or NO ONE) stops the old applier
 // before the new link's PSYNC and before +OK, so nothing is applied twice or
 // after the promotion. A sub-replica that attaches after the reader decided
-// not to forward a batch still receives that batch's bytes.
+// not to forward a batch still receives that batch's bytes. The command
+// statistics the master-link clients gather and flush per batch add up
+// exactly, with one worker and with four.
 // BenchmarkApplySet measures the loop's cost per applied SET, and
 // BenchmarkApplySetWorkers the same with 1, 2 and 4 workers.
 
@@ -909,6 +911,56 @@ func TestParallelApply_DatasetMatchesMaster(t *testing.T) {
 	}
 	waitOffsetsEqual(t, m, r)
 	sameKeyspace(t, m, r)
+}
+
+// TestApply_CommandStatsExactAfterWait checks that the command statistics a
+// replica's master-link clients gather and flush per batch add up exactly:
+// after N SETs and M INCRs on the master and a WAIT, the replica's
+// cmdstat_set and cmdstat_incr calls and its total_writes_processed have
+// grown by exactly N, M and N+M, with 1 and with 4 apply workers.
+func TestApply_CommandStatsExactAfterWait(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run(strconv.Itoa(workers), func(t *testing.T) {
+			m, r, _ := startParallelPair(t, workers)
+			calls := func(cmd string) int64 {
+				info, err := r.Do("INFO", "commandstats")
+				if err != nil {
+					t.Fatalf("INFO commandstats: %v", err)
+				}
+				for _, line := range strings.Split(string(info.Str), "\r\n") {
+					if v, ok := strings.CutPrefix(line, "cmdstat_"+cmd+":calls="); ok {
+						n, _ := strconv.ParseInt(v[:strings.IndexByte(v, ',')], 10, 64)
+						return n
+					}
+				}
+				return 0
+			}
+			set0, incr0 := calls("set"), calls("incr")
+			writes0 := infoInt(t, r, "stats", "total_writes_processed")
+			const sets, incrs = 3000, 1000
+			for i := range sets {
+				mustOK(t, m, "SET", "k"+strconv.Itoa(i), "v")
+				if i%3 == 0 {
+					if v, err := m.Do("INCR", "n"+strconv.Itoa(i%50)); err != nil || v.Type == '-' {
+						t.Fatalf("INCR: %v %s", err, v.Str)
+					}
+				}
+			}
+			if got := m.DoS("WAIT", "1", "5000"); got != ":1" {
+				t.Fatalf("WAIT 1 5000 = %s, want :1", got)
+			}
+			waitOffsetsEqual(t, m, r)
+			if d := calls("set") - set0; d != sets {
+				t.Errorf("replica cmdstat_set calls grew by %d, want %d", d, sets)
+			}
+			if d := calls("incr") - incr0; d != incrs {
+				t.Errorf("replica cmdstat_incr calls grew by %d, want %d", d, incrs)
+			}
+			if d := infoInt(t, r, "stats", "total_writes_processed") - writes0; d != sets+incrs {
+				t.Errorf("replica total_writes_processed grew by %d, want %d", d, sets+incrs)
+			}
+		})
+	}
 }
 
 // TestParallelApply_PerKeyOrder checks that with 8 workers per-key order is

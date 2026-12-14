@@ -461,6 +461,8 @@ func isReplicaOf(name []byte) bool {
 // command it publishes the commands before that one.
 func (a *replApplier) publish() {
 	b, p := a.b, a.r.server.propagator
+	// The workers flushed theirs at the end of their runs; they are idle.
+	a.mc.applyStats.flush(a.r.server)
 	var raw []byte
 	if b.forward {
 		raw = b.raw[:a.rawDone]
@@ -669,6 +671,9 @@ func (a *replApplier) work(w *replWorker) {
 	s := a.r.server
 	for b := range w.run {
 		w.apply(s, b)
+		// Before Done: the batch's publish follows the drain, and its
+		// counts must be in by then.
+		w.mc.applyStats.flush(s)
 		a.running.Done()
 	}
 }

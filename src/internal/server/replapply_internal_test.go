@@ -4,7 +4,10 @@
 // exactly the state processCommand does for the same master-link commands:
 // the same reply bytes per command, the same dataset, the same selected
 // database and the same command statistics, also for unknown commands, wrong
-// arities, transactions and CLIENT REPLY, which take the general path.
+// arities, transactions and CLIENT REPLY, which take the general path. The
+// fast client there also gathers its statistics in applyStats, and
+// TestApplyStats_CountsMatchAfterFlush checks that a flush adds exactly what
+// was gathered.
 
 package server
 
@@ -87,7 +90,9 @@ func masterStreamScript() [][]string {
 
 // applyScript runs script on a fresh server through one master client, with
 // fast choosing applyMaster or processCommand, and returns the server, the
-// client and each command's reply bytes.
+// client and each command's reply bytes. The fast client gathers its
+// statistics (applyStats) and flushes them once at the end, as the link does
+// per batch; the other counts every command at once, as before.
 func applyScript(t *testing.T, script [][]string, fast bool) (*Server, *Client, []string) {
 	t.Helper()
 	s := New(config.Default(), nil)
@@ -97,6 +102,14 @@ func applyScript(t *testing.T, script [][]string, fast bool) (*Server, *Client, 
 		_ = c2.Close()
 	})
 	mc := s.replication.newMasterClient(c1)
+	if !fast {
+		mc.applyStats = nil
+	}
+	defer func() {
+		if mc.applyStats != nil {
+			mc.applyStats.flush(s)
+		}
+	}()
 	replies := make([]string, len(script))
 	for i, cmd := range script {
 		args := make([][]byte, len(cmd))
@@ -145,12 +158,67 @@ func TestApplyMaster_MatchesProcessCommand(t *testing.T) {
 	if f, s := fast.stats.errorReplies.Load(), slow.stats.errorReplies.Load(); f != s {
 		t.Errorf("error replies %d, processCommand %d", f, s)
 	}
+	if f, s := fast.stats.totalWritesProc.Load(), slow.stats.totalWritesProc.Load(); f != s {
+		t.Errorf("writes processed %d, processCommand %d", f, s)
+	}
+	if f, s := fast.stats.dirtySinceSave.Load(), slow.stats.dirtySinceSave.Load(); f != s {
+		t.Errorf("changes since save %d, processCommand %d", f, s)
+	}
+	if slow.stats.commands.Load() == 0 || slow.stats.dirtySinceSave.Load() == 0 {
+		t.Fatal("the script counted nothing")
+	}
 	for name, sc := range slow.commands {
 		fc := fast.commands[name]
 		if fc.Calls.Load() != sc.Calls.Load() || fc.Failed.Load() != sc.Failed.Load() || fc.Rejected.Load() != sc.Rejected.Load() {
 			t.Errorf("%s: calls/failed/rejected %d/%d/%d, processCommand %d/%d/%d", name,
 				fc.Calls.Load(), fc.Failed.Load(), fc.Rejected.Load(), sc.Calls.Load(), sc.Failed.Load(), sc.Rejected.Load())
 		}
+		if (fc.Nanos.Load() == 0) != (sc.Nanos.Load() == 0) {
+			t.Errorf("%s: run time %d ns, processCommand %d ns", name, fc.Nanos.Load(), sc.Nanos.Load())
+		}
+	}
+}
+
+// TestApplyStats_CountsMatchAfterFlush checks that applyStats keeps nothing
+// back once flushed and counts every distinct command, also when they
+// alternate, and that a flush with nothing gathered adds nothing.
+func TestApplyStats_CountsMatchAfterFlush(t *testing.T) {
+	s := New(config.Default(), nil)
+	set, get, incr := s.lookupCommand([]byte("set")), s.lookupCommand([]byte("get")), s.lookupCommand([]byte("incr"))
+	var a applyStats
+	for i := range 10 {
+		a.count(set, time.Microsecond, false)
+		a.count(get, 2*time.Microsecond, i%2 == 0)
+		if i%3 == 0 {
+			a.count(incr, time.Microsecond, false)
+		}
+	}
+	a.writes, a.dirty = 7, 9
+	if set.Calls.Load() != 0 {
+		t.Fatal("counted before the flush")
+	}
+	a.flush(s)
+	a.flush(s)
+	for _, tc := range []struct {
+		cmd                  *Command
+		calls, nanos, failed int64
+	}{
+		{set, 10, 10_000, 0},
+		{get, 10, 20_000, 5},
+		{incr, 4, 4_000, 0},
+	} {
+		if c, n, f := tc.cmd.Calls.Load(), tc.cmd.Nanos.Load(), tc.cmd.Failed.Load(); c != tc.calls || n != tc.nanos || f != tc.failed {
+			t.Errorf("%s: calls/nanos/failed %d/%d/%d, want %d/%d/%d", tc.cmd.Name, c, n, f, tc.calls, tc.nanos, tc.failed)
+		}
+	}
+	if got := s.stats.commands.Load(); got != 24 {
+		t.Errorf("commands %d, want 24", got)
+	}
+	if w, d := s.stats.totalWritesProc.Load(), s.stats.dirtySinceSave.Load(); w != 7 || d != 9 {
+		t.Errorf("writes %d, dirty %d, want 7 and 9", w, d)
+	}
+	if len(a.cmds) != 0 || a.commands != 0 {
+		t.Errorf("flush kept %d entries, %d commands", len(a.cmds), a.commands)
 	}
 }
 

@@ -1253,9 +1253,12 @@ var (
 // conn: authenticated, flagged isMaster, with a reply writer that discards
 // and no reader, since the stream is read on another goroutine and nothing
 // on the apply path may touch it. The applier and each parallel-apply worker
-// have their own.
+// have their own. Its command statistics are gathered in applyStats, which
+// the applier flushes when it publishes a batch and a worker at the end of
+// each run.
 func (r *replication) newMasterClient(conn net.Conn) *Client {
-	mc := &Client{s: r.server, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true}
+	mc := &Client{s: r.server, conn: conn, isMaster: true, proto: 2, unblockCh: make(chan int, 1), created: time.Now(), authed: true,
+		applyStats: &applyStats{}}
 	mc.writer = resp.NewWriter(nil, 2)
 	mc.name.Store("")
 	mc.libName.Store("")

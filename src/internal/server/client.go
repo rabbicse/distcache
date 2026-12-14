@@ -83,9 +83,14 @@ type Client struct {
 	isMaster bool
 	// linkStop, on a master client, is its link's stop channel: REPLICAOF
 	// from that master acts only while it is still the current link's.
-	linkStop  chan struct{}
-	isReplica bool
-	isMonitor bool
+	linkStop chan struct{}
+	// applyStats, on a replica's master-link client, gathers the command
+	// statistics its commands would add to the shared counters; the link
+	// flushes them once per applied run (replstats.go). Nil on every other
+	// client, which counts each command at once.
+	applyStats *applyStats
+	isReplica  bool
+	isMonitor  bool
 	// monitorHidden keeps this client's commands out of MONITOR (set for
 	// the web console's own sessions).
 	monitorHidden atomic.Bool
