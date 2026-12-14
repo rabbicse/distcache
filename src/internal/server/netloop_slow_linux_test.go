@@ -9,6 +9,7 @@ package server_test
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,5 +114,80 @@ func TestEpoll_PredictedSlowCommandLeavesLoop(t *testing.T) {
 	}
 	if got := infoInt(t, admin, "stats", "loop_clients"); got != onLoop-1 {
 		t.Fatalf("loop_clients %d, want %d (a left the loop)", got, onLoop-1)
+	}
+}
+
+// TestEpoll_MeasuredSlowCommandLeavesLoop checks loop-slow-handoff-us: LPOS
+// scanning a large list runs on the loop, so the first one may hold up
+// another client on it, but its client then moves to a goroutine, so a
+// second one does not; INFO counts the hand-off once and LATENCY LATEST
+// shows a loop-stall. With the setting at 0 a client stays on the loop.
+func TestEpoll_MeasuredSlowCommandLeavesLoop(t *testing.T) {
+	addr := startOneLoop(t)
+	admin := testutil.MustDial(t, addr)
+	if got := admin.DoS("CONFIG", "GET", "loop-slow-handoff-us"); !strings.Contains(got, `"1000"`) {
+		t.Fatalf("CONFIG GET loop-slow-handoff-us = %s", got)
+	}
+	if got := admin.DoS("CONFIG", "SET", "loop-slow-handoff-us", "-1"); !strings.HasPrefix(got, "-ERR") {
+		t.Fatalf("CONFIG SET loop-slow-handoff-us -1 = %s", got)
+	}
+	fillList(t, admin, "big", 2_000_000)
+	a, b := testutil.MustDial(t, addr), testutil.MustDial(t, addr)
+	for _, c := range []*testutil.Client{a, b} {
+		if got := c.DoS("PING"); got != "+PONG" { // registered on the loop
+			t.Fatalf("PING = %s", got)
+		}
+	}
+	admin.DoS("LATENCY", "RESET")
+	before := infoInt(t, admin, "stats", "loop_handoffs_slow")
+	first, _, _ := stallDuring(t, a, b, "LPOS", "big", "nomatch")
+	if first < 10*time.Millisecond {
+		t.Skipf("LPOS took %v, too fast to show a stall", first)
+	}
+	if got := infoInt(t, admin, "stats", "loop_handoffs_slow"); got != before+1 {
+		t.Fatalf("loop_handoffs_slow %d after the first LPOS, want %d", got, before+1)
+	}
+	v, err := admin.Do("LATENCY", "LATEST")
+	if err != nil || len(v.Elems) != 1 || len(v.Elems[0].Elems) != 4 ||
+		string(v.Elems[0].Elems[0].Str) != "loop-stall" || v.Elems[0].Elems[3].Int < 1 {
+		t.Fatalf("LATENCY LATEST = %+v, %v", v, err)
+	}
+	took, worst, pings := stallDuring(t, a, b, "LPOS", "big", "nomatch")
+	if worst > took/4 {
+		t.Fatalf("a PING took %v while the second LPOS ran %v (%d PINGs): the loop was held up again", worst, took, pings)
+	}
+	if got := infoInt(t, admin, "stats", "loop_handoffs_slow"); got != before+1 {
+		t.Fatalf("loop_handoffs_slow %d after the second LPOS, want %d", got, before+1)
+	}
+
+	if got := admin.DoS("CONFIG", "SET", "loop-slow-handoff-us", "0"); got != "+OK" {
+		t.Fatalf("CONFIG SET loop-slow-handoff-us 0 = %s", got)
+	}
+	c := testutil.MustDial(t, addr)
+	if got := c.DoS("LPOS", "big", "nomatch"); got != "(nil)" {
+		t.Fatalf("LPOS = %s", got)
+	}
+	if got := infoInt(t, admin, "stats", "loop_handoffs_slow"); got != before+1 {
+		t.Fatalf("loop_handoffs_slow %d with the setting at 0, want %d", got, before+1)
+	}
+}
+
+// TestEpoll_DebugSleepDoesNotStallLoop checks the plainest slow command:
+// DEBUG SLEEP leaves the loop before it runs, so another client on the
+// same loop is served while it sleeps.
+func TestEpoll_DebugSleepDoesNotStallLoop(t *testing.T) {
+	addr := startOneLoop(t)
+	a, b := testutil.MustDial(t, addr), testutil.MustDial(t, addr)
+	for _, c := range []*testutil.Client{a, b} {
+		if got := c.DoS("PING"); got != "+PONG" {
+			t.Fatalf("PING = %s", got)
+		}
+	}
+	took, worst, pings := stallDuring(t, a, b, "DEBUG", "SLEEP", "0.5")
+	if took < 500*time.Millisecond {
+		t.Fatalf("DEBUG SLEEP 0.5 answered after %v", took)
+	}
+	if worst > 100*time.Millisecond || pings < 10 {
+		t.Fatalf("while DEBUG SLEEP ran, %d PINGs, the slowest %v: the loop was held up", pings, worst)
 	}
 }

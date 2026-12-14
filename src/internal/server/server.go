@@ -68,6 +68,7 @@ type stats struct {
 	// loopHandoffsPredicted and loopHandoffsOther count clients moved from
 	// an event loop to a goroutine, by loopReason (INFO loop_handoffs_*).
 	loopHandoffsPredicted atomic.Int64
+	loopHandoffsSlow      atomic.Int64
 	loopHandoffsOther     atomic.Int64
 }
 
@@ -154,6 +155,8 @@ type Server struct {
 	// loops serves TCP connections from event loops when net-mode is epoll
 	// (netloop_linux.go); nil in goroutine mode.
 	loops eventLoops
+	// latency holds the LATENCY events (latency.go).
+	latency latencyEvents
 
 	done     chan struct{}
 	doneOnce sync.Once

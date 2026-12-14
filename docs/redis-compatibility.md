@@ -177,9 +177,19 @@ Subcommands that reply with an error:
   to run a command whose cost grows with the data (`KEYS`, `FLUSHALL`,
   `SORT`, the set and sorted-set union, intersection and difference
   commands), so it cannot hold up the other clients on its loop, and,
-  under `appendfsync always`, a client about to write. `INFO server`
-  reports `multiplexing_api:epoll`; `INFO stats` adds `loop_clients`,
-  `loop_handoffs_predicted` and `loop_handoffs_other`.
+  under `appendfsync always`, a client about to write. A client whose
+  command ran on its loop for longer than `loop-slow-handoff-us`
+  (DistCache only, default `1000`, `0` turns it off, `CONFIG SET`
+  changes it) moves after it, so it holds up its loop at most once.
+  `INFO server` reports `multiplexing_api:epoll`; `INFO stats` adds
+  `loop_clients`, `loop_handoffs_predicted`, `loop_handoffs_slow` and
+  `loop_handoffs_other`.
+- `LATENCY LATEST`, `HISTORY` and `RESET` report one event, `loop-stall`
+  (a command that held up an event loop past `loop-slow-handoff-us`),
+  whatever `latency-monitor-threshold` says, which DistCache ignores. Other
+  events are not recorded; `LATENCY DOCTOR`, `GRAPH` and `HISTOGRAM`
+  answer as with no samples. In goroutine mode nothing is recorded and every
+  `LATENCY` reply is Redis's with the monitor off.
 - Value compression (off by default; [guide](guides/08-compression.md)) adds
   options and subcommands Redis does not have: `SET ... COMPRESS|NOCOMPRESS`,
   `CLIENT COMPRESSION ON|OFF|DEFAULT`, `OBJECT COMPRESSION`, the

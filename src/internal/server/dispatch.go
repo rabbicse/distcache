@@ -478,6 +478,7 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			if c.in != nil {
 				c.clockEnd, c.clockEndReads = start.Add(dur), c.in.reads
 			}
+			c.lastDur = dur
 			if cmd.transientArgs {
 				c.argsDone = true
 			}

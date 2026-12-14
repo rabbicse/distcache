@@ -665,6 +665,7 @@ func (s *Server) resetStats() {
 	st.errorReplies.Store(0)
 	st.replyCoalesced.Store(0)
 	st.loopHandoffsPredicted.Store(0)
+	st.loopHandoffsSlow.Store(0)
 	st.loopHandoffsOther.Store(0)
 	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
 	s.obufDisconnections.Store(0)
@@ -838,14 +839,35 @@ func cmdMemory(c *Ctx) {
 	}
 }
 
+// cmdLatency is LATENCY. LATEST, HISTORY and RESET answer from the events
+// recorded (latency.go: loop-stall only); DOCTOR, GRAPH and HISTOGRAM
+// answer as with no samples.
 func cmdLatency(c *Ctx) {
 	switch strings.ToLower(c.Arg(1)) {
 	case "latest":
-		c.W.WriteArrayLen(0)
+		rows := c.server.latency.latest()
+		c.W.WriteArrayLen(len(rows))
+		for _, r := range rows {
+			c.W.WriteArrayLen(4)
+			c.W.WriteBulkString(r.event)
+			c.W.WriteInt(r.time)
+			c.W.WriteInt(r.ms)
+			c.W.WriteInt(r.max)
+		}
 	case "history":
-		c.W.WriteArrayLen(0)
+		samples := c.server.latency.history(c.ArgOr(2))
+		c.W.WriteArrayLen(len(samples))
+		for _, s := range samples {
+			c.W.WriteArrayLen(2)
+			c.W.WriteInt(s.time)
+			c.W.WriteInt(s.ms)
+		}
 	case "reset":
-		c.W.WriteInt(0)
+		events := make([]string, 0, max(len(c.Args)-2, 0))
+		for i := 2; i < len(c.Args); i++ {
+			events = append(events, c.Arg(i))
+		}
+		c.W.WriteInt(int64(c.server.latency.reset(events...)))
 	case "doctor":
 		c.W.WriteVerbatim("Dave, no latency spike was observed during the lifetime of this instance, nice job.", "txt")
 	case "graph":
@@ -1257,6 +1279,7 @@ func cmdInfo(c *Ctx) {
 			"reply_coalesced", s.stats.replyCoalesced.Load(),
 			"loop_clients", s.loopClients(),
 			"loop_handoffs_predicted", s.stats.loopHandoffsPredicted.Load(),
+			"loop_handoffs_slow", s.stats.loopHandoffsSlow.Load(),
 			"loop_handoffs_other", s.stats.loopHandoffsOther.Load(),
 		)
 	}

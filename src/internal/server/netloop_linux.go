@@ -318,6 +318,10 @@ func (l *netLoop) serve(h *loopConn) {
 	// a system call that, without pipelining, nearly always fails with
 	// EAGAIN.
 	drained := false
+	// slow is loop-slow-handoff-us, read once per event: a client whose
+	// command ran longer leaves the loop after it, so it can hold up the
+	// loop's other clients once at most. 0 turns it off.
+	slow := time.Duration(s.cfg.LoopSlowHandoffUs.Load()) * time.Microsecond
 	for {
 		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
 		args, res := c.reader.TryReadCommand()
@@ -328,8 +332,14 @@ func (l *netLoop) serve(h *loopConn) {
 				l.handOff(h, args, why)
 				return
 			}
+			c.lastDur = 0
 			if !s.serveLooked(c, cmd, args) {
 				l.teardown(h)
+				return
+			}
+			if slow > 0 && c.lastDur > slow {
+				s.latency.add("loop-stall", time.Now(), c.lastDur)
+				l.handOff(h, nil, loopLeaveSlow)
 				return
 			}
 			if c.trackUsed || c.inPubSub() || c.luaDebug != ldbOff || h.backlogged() {

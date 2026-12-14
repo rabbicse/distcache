@@ -205,6 +205,11 @@ type Client struct {
 	// Same goroutine as clockBase.
 	clockEnd      time.Time
 	clockEndReads uint64
+	// lastDur is how long the client's last top-level command ran, as
+	// commandstats counts it. An event loop clears it before each request
+	// and reads it after, to move a client whose command ran long
+	// (loop-slow-handoff-us).
+	lastDur time.Duration
 }
 
 // clockMaxAge is how long commandTime derives times from one full clock
