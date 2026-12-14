@@ -56,26 +56,16 @@ type decodedGroup struct {
 	pending     []decodedPending
 }
 
-// validateStream checks the invariants of a decoded stream: entry IDs above
-// 0-0 and strictly increasing, a non-zero even field count per entry,
-// LastID at or above the last entry, MaxDeletedID at or below LastID,
-// EntriesAdded at least the entry count, unique group names, and groups that
-// pass validateGroup. It returns ErrInvalidValue for the first violation.
+// validateStream checks the invariants of a decoded stream that readStream
+// has not (it checks each entry's ID and field count as it reads it): LastID
+// at or above the last entry, MaxDeletedID at or below LastID, EntriesAdded
+// at least the entry count, unique group names, and groups that pass
+// validateGroup. It returns ErrInvalidValue for the first violation.
 func validateStream(s *ds.Stream, groups []decodedGroup) error {
-	var prev ds.StreamID
-	for i, e := range s.Entries {
-		if e.ID.IsZero() || (i > 0 && e.ID.Cmp(prev) <= 0) {
-			return ErrInvalidValue
-		}
-		if len(e.Fields) == 0 || len(e.Fields)%2 != 0 {
-			return ErrInvalidValue
-		}
-		prev = e.ID
-	}
-	if len(s.Entries) > 0 && s.LastID.Cmp(prev) < 0 {
+	if last, ok := s.LastEntryID(); ok && s.LastID.Cmp(last) < 0 {
 		return ErrInvalidValue
 	}
-	if s.MaxDeletedID.Cmp(s.LastID) > 0 || s.EntriesAdded < uint64(len(s.Entries)) {
+	if s.MaxDeletedID.Cmp(s.LastID) > 0 || s.EntriesAdded < uint64(s.Len()) {
 		return ErrInvalidValue
 	}
 	names := make(map[string]struct{}, len(groups))

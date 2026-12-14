@@ -159,7 +159,7 @@ func TestStream_SeekGetDelete(t *testing.T) {
 	if i := s.Seek(StreamID{99, 0}); i != 5 {
 		t.Errorf("Seek past end got %d, want 5", i)
 	}
-	if e, ok := s.Get(StreamID{4, 0}); !ok || string(e.Fields[1]) != "4" {
+	if e, ok := s.Get(StreamID{4, 0}); !ok || string(e.Fields.Items()[1]) != "4" {
 		t.Errorf("Get got %v,%v", e, ok)
 	}
 	if _, ok := s.Get(StreamID{4, 1}); ok {
@@ -352,12 +352,13 @@ func TestStream_Clone_IsDeep(t *testing.T) {
 	g.AddPending(&PendingEntry{ID: StreamID{2, 0}, Consumer: c, DeliveryTime: 7, DeliveryCount: 3})
 	cl := s.Clone()
 
-	s.Entries[0].Fields[1][0] = 'X'
+	e, _ := s.FirstEntry()
+	e.Fields.Items()[1][0] = 'X' // write through to the node's bytes
 	s.Append(StreamID{9, 0}, fields("z", "z"))
 	g.RemovePending(StreamID{2, 0})
 
-	if cl.Len() != 3 || string(cl.Entries[0].Fields[1]) != "1" {
-		t.Errorf("clone entries mutated: len=%d f=%q", cl.Len(), cl.Entries[0].Fields[1])
+	if f := entriesOf(cl)[0].Fields; cl.Len() != 3 || string(f[1]) != "1" {
+		t.Errorf("clone entries mutated: len=%d f=%q", cl.Len(), f)
 	}
 	cg := cl.Groups["g"]
 	if cg == nil || len(cg.PEL) != 1 {

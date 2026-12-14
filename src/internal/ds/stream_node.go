@@ -189,7 +189,7 @@ func (n *node) entryAt(i int) (StreamID, Fields) {
 	p = p[k:]
 	id := StreamID{n.first.Ms + ms, seq}
 	if n.data[start]&entrySameFields != 0 {
-		return id, Fields{names: n.names, body: p, n: 2 * n.nnames, same: true}
+		return id, Fields{nd: n, body: p, n: 2 * n.nnames, same: true}
 	}
 	cnt, k := binary.Uvarint(p)
 	return id, Fields{body: p[k:], n: int(cnt)}
@@ -252,10 +252,10 @@ func (n *node) clone() *node {
 // valid after the entry is deleted or its node compacted, as long as it is
 // used under the lock that guards the stream, before the next write.
 type Fields struct {
-	names []byte // the master names, for an entry with the same fields
-	body  []byte
-	n     int
-	same  bool
+	nd   *node // the node, whose names an entry with the same fields uses
+	body []byte
+	n    int
+	same bool
 }
 
 // FieldsOf returns a Fields view of a plain list of items, for callers that
@@ -274,7 +274,11 @@ func (f Fields) Len() int { return f.n }
 
 // Iter returns an iterator over the items.
 func (f Fields) Iter() FieldIter {
-	return FieldIter{names: f.names, body: f.body, n: f.n, same: f.same}
+	it := FieldIter{body: f.body, n: f.n, same: f.same}
+	if f.same {
+		it.names = f.nd.names
+	}
+	return it
 }
 
 // Items returns the items as slices of the node's bytes, capped so that an
