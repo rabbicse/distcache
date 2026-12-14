@@ -8,9 +8,20 @@ A one-screen app that calls each gateway endpoint once and shows a log:
 - [MainActivity.kt](app/src/main/java/dev/distcache/gatewaydemo/MainActivity.kt):
   runs them.
 
-It was not built in this repository: it needs Android Studio (or the
-Android SDK, JDK 17 and Gradle 8.9+). The Gradle wrapper is not checked in;
-Android Studio creates it, or run `gradle wrapper` once.
+## Build it
+
+Requirements: JDK 17 and the Android SDK with `platforms;android-35` and
+`build-tools;35.0.0` (Android Studio installs both). Point Gradle at the SDK
+with `ANDROID_HOME` or a `local.properties` file holding `sdk.dir=...`. The
+Gradle wrapper (Gradle 8.14.3) is checked in:
+
+```sh
+cd examples/gateway/android
+./gradlew assembleDebug     # app/build/outputs/apk/debug/app-debug.apk
+```
+
+`assembleDebug` and `lint` pass; running it against a gateway needs an
+emulator or a device (below).
 
 ## HTTP/3 on Android
 

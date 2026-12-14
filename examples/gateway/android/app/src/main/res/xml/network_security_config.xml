@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   HTTPS only. Debug builds also trust certificates the user installed on
-  the device, so the gateway's dev certificate (written with
-  --dev-cert-out) can be installed in Settings for a local try. Release
+  the device, so the gateway's dev certificate (the file its dev-cert-out
+  flag writes) can be installed in Settings for a local try. Release
   builds trust only the system CAs: give the gateway a real certificate.
 -->
 <network-security-config>
