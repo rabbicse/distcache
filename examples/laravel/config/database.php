@@ -1,9 +1,9 @@
 <?php
 
 // DISTCACHE_ADDR=host:port points every Redis connection at the server (default localhost:7390);
-// DISTCACHE_PASSWORD is the password when the server has requirepass.
+// DISTCACHE_PASSWORD (or REDIS_PASSWORD) is the password when the server has requirepass.
 [$distHost, $distPort] = array_pad(explode(':', env('DISTCACHE_ADDR', 'localhost:7390')), 2, '7390');
-$distPassword = env('DISTCACHE_PASSWORD') ?: null;
+$distPassword = env('DISTCACHE_PASSWORD') ?: env('REDIS_PASSWORD') ?: null;
 
 use Illuminate\Support\Str;
 use Pdo\Mysql;
