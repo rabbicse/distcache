@@ -15,8 +15,8 @@
 #
 # The examples are copied to $OUT/src first, so their build output (written
 # by root in the containers) stays out of the checkout. Package caches live
-# in Docker volumes named distcache-ex-*. Exits non-zero if any example fails,
-# after printing the tail of its log.
+# in Docker volumes named distcache-ex-<cache>-<example>. Exits non-zero if
+# any example fails, after printing the tail of its log.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -64,11 +64,25 @@ ENVF=$OUT/password.env
 PAR=${PAR:-4}
 NOPW=${NOPW:-}
 
-CACHES="-v distcache-ex-gomod:/go/pkg/mod -v distcache-ex-gobuild:/root/.cache/go-build \
- -v distcache-ex-m2:/root/.m2 -v distcache-ex-gradle:/root/.gradle -v distcache-ex-npm:/root/.npm \
- -v distcache-ex-pip:/root/.cache/pip -v distcache-ex-cargo:/usr/local/cargo/registry \
- -v distcache-ex-nuget:/root/.nuget -v distcache-ex-bundle:/usr/local/bundle \
- -v distcache-ex-composer:/tmp/cache"
+# caches prints the -v flags for an example's package caches: one Docker
+# volume per example and cache, so examples running at once never write the
+# same volume (a cold volume shared by two containers races on Docker's
+# first-mount copy and on unpacking packages).
+caches() {
+  local name=$1 image=$2 spec
+  case $image in
+    golang*) spec="gomod:/go/pkg/mod gobuild:/root/.cache/go-build" ;;
+    maven*) spec="m2:/root/.m2" ;;
+    gradle*) spec="gradle:/root/.gradle" ;;
+    node*) spec="npm:/root/.npm" ;;
+    python*) spec="pip:/root/.cache/pip" ;;
+    rust*) spec="cargo:/usr/local/cargo/registry" ;;
+    *dotnet*) spec="nuget:/root/.nuget" ;;
+    ruby*) spec="bundle:/usr/local/bundle" ;;
+    composer*) spec="composer:/tmp/cache" ;;
+  esac
+  for c in $spec; do printf -- '-v distcache-ex-%s-%s:%s ' "${c%%:*}" "$name" "${c#*:}"; done
+}
 
 # one runs a single "name|image|dir|command" line.
 one() {
@@ -92,7 +106,7 @@ one() {
     -e DISTCACHE_ADDR=distcache:7390 -e DISTCACHE_PB_ADDR=distcache:6390 \
     -e GOFLAGS=-buildvcs=false -e JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true \
     -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
-    $CACHES -v "$SRC":/src -w "/src/examples/$dir" "$image" sh -c "$cmd" >"$log" 2>&1
+    $(caches "$name" "$image") -v "$SRC":/src -w "/src/examples/$dir" "$image" sh -c "$cmd" >"$log" 2>&1
   rc=$?
   secs=$(( $(date +%s) - start ))
   if [ $rc -eq 0 ]; then res=PASS; else res="FAIL($rc)"; fi
@@ -100,8 +114,8 @@ one() {
   docker rm -f "$srv" >/dev/null 2>&1
   docker network rm "$net" >/dev/null 2>&1
 }
-export -f one
-export OUT ENVF CACHES SRC NOPW
+export -f one caches
+export OUT ENVF SRC NOPW
 
 echo "== building the server image (distcache:ex)"
 docker build -q -t distcache:ex -f "$ROOT/deploy/docker/Dockerfile" "$ROOT" >/dev/null || { echo "server image build failed" >&2; exit 1; }
