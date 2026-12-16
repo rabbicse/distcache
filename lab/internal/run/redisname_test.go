@@ -37,3 +37,17 @@ func TestDefaultTargetsLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestLabelWithVersion(t *testing.T) {
+	cases := []struct{ label, version, want string }{
+		{"Redis 8.12.2 default", "8.12.2", "Redis 8.12.2 default"},
+		{"Redis default", "8.12.2", "Redis default 8.12.2"},
+		{"DistCache", "2.1.0", "DistCache 2.1.0"},
+		{"DistCache", "", "DistCache"},
+	}
+	for _, c := range cases {
+		if got := labelWithVersion(c.label, c.version); got != c.want {
+			t.Errorf("labelWithVersion(%q, %q) = %q, want %q", c.label, c.version, got, c.want)
+		}
+	}
+}

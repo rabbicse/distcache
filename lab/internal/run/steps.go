@@ -145,7 +145,7 @@ func (x *execution) target(ctx context.Context, rep, i int, spec deploy.TargetSp
 		}
 		x.r.Commands = append(x.r.Commands, ep.Commands...)
 	}
-	x.status(spec.Label, fmt.Sprintf("repeat %d/%d: %s %s: running", rep, x.req.Repeats, spec.Label, ep.Version))
+	x.status(spec.Label, fmt.Sprintf("repeat %d/%d: %s: running", rep, x.req.Repeats, labelWithVersion(spec.Label, ep.Version)))
 	if x.req.Vector != nil {
 		return x.vector(ctx, rep, spec.Label, ep)
 	}
@@ -495,4 +495,14 @@ func (d *lineDecoder) line(b []byte) {
 		return
 	}
 	d.err = loadproto.Decode(bytes.NewReader(b), d.fn)
+}
+
+// labelWithVersion names a target for the status line: its label, then the
+// version the server reported unless the label already carries it (the
+// default Redis labels name the image tag).
+func labelWithVersion(label, version string) string {
+	if version == "" || strings.Contains(label, version) {
+		return label
+	}
+	return label + " " + version
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,11 @@ func TestFormatNumbers(t *testing.T) {
 		{"recall@10", 0, "0.000"},
 		{"mem bytes", 123456789, "123,456,789"},
 		{"bytes/vector", 512.25, "512.25"},
+		{"bytes/vector", 888.09416, "888.09"},
+		{"ingest s", 49.746559473, "49.75"},
+		{"ingest s", 1234.5, "1,234.50"},
+		{"ingest s", 0.0004, "0.0004"},
+		{"catch-up ms", 12, "12.00"},
 	}
 	for _, c := range cases {
 		if got := metricCell(c.metric, c.v).Text; got != c.want {
@@ -306,9 +312,10 @@ func TestLiveSummary_ShowsZeroRecallAndErrors(t *testing.T) {
 	if len(cells) != 10 {
 		t.Fatalf("%d cells in %s", len(cells), b.String())
 	}
-	for i, want := range map[int]string{2: "0<", 3: "5<", 6: "0<", 7: "<"} {
-		if !strings.HasPrefix(cells[i], want) {
-			t.Errorf("cell %d = %q, want it to start with %q", i, cells[i], want)
+	tags := regexp.MustCompile(`<[^>]*>`)
+	for i, want := range map[int]string{2: "0", 3: "5", 6: "0", 7: ""} {
+		if got := tags.ReplaceAllString(cells[i], ""); got != want {
+			t.Errorf("cell %d = %q, want text %q", i, cells[i], want)
 		}
 	}
 }

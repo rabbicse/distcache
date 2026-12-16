@@ -127,6 +127,8 @@ func parsePages() map[string]*template.Template {
 		"float": formatFloat,
 		"join":  strings.Join,
 		"ints":  joinInts,
+		"ops":   formatOps,
+		"fixed": formatFixed,
 	}
 	base := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html"))
 	pages := map[string]*template.Template{
