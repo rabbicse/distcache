@@ -296,7 +296,7 @@ func waitBackgroundIdle(addr, password string) {
 	if err != nil {
 		return
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }() // best-effort: probe connection
 	_ = c.Conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if password != "" {
 		if v, err := c.Do("AUTH", password); err != nil || v.Type == '-' {
