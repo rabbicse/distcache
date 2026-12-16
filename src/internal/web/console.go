@@ -332,7 +332,7 @@ func redactLine(args []string, line string) string {
 		if len(args) > 2 && strings.EqualFold(args[1], "SET") {
 			for _, k := range args[2:] {
 				switch strings.ToLower(k) {
-				case "requirepass", "masterauth", "masteruser":
+				case "requirepass", "masterauth", "masteruser", "tls-key-file-pass", "tls-client-key-file-pass":
 					return "CONFIG SET ...(redacted)"
 				}
 			}

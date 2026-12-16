@@ -19,7 +19,8 @@ import (
 
 // TestSecretConfig checks which settings the console treats as secrets.
 func TestSecretConfig(t *testing.T) {
-	for n, want := range map[string]bool{"requirepass": true, "masterauth": true, "MasterAuth": true, "maxmemory": false, "dir": false} {
+	for n, want := range map[string]bool{"requirepass": true, "masterauth": true, "MasterAuth": true,
+		"tls-key-file-pass": true, "tls-client-key-file-pass": true, "tls-key-file": false, "maxmemory": false, "dir": false} {
 		if got := secretConfig(n); got != want {
 			t.Errorf("secretConfig(%q) = %v, want %v", n, got, want)
 		}
