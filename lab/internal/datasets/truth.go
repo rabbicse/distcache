@@ -212,6 +212,10 @@ type TruthOptions struct {
 	K int
 	// Source computes the truth; nil means CPUTruth with one worker per CPU.
 	Source TruthSource
+	// Metric is the distance of the dataset's shipped ground truth; the
+	// agreement with it is recorded only for "angular". Empty means the
+	// metric of the known dataset named in the manifest.
+	Metric string
 }
 
 // RunTruth is the truth command: it computes the exact cosine truth for the
@@ -279,7 +283,13 @@ func RunTruth(o TruthOptions) (TruthFile, error) {
 	}
 
 	tf := TruthFile{File: TruthName(n, o.K), N: n, Queries: len(queries), K: k}
-	if d, ok := Lookup(m.Name); ok && d.Metric == "angular" && full {
+	metric := o.Metric
+	if metric == "" {
+		if d, ok := Lookup(m.Name); ok {
+			metric = d.Metric
+		}
+	}
+	if metric == "angular" && full {
 		shipped, err := readIvecsFile(filepath.Join(o.Dir, GroundTruthFile), len(queries))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return TruthFile{}, err

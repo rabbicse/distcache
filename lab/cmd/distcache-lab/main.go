@@ -4,7 +4,7 @@
 //
 //	distcache-lab serve [--listen 127.0.0.1:7480] [--data ./lab-data] ...
 //	distcache-lab load vector --addr host:port [--dataset dir|synthetic] ...
-//	distcache-lab truth --dir /data/<name> [--n N] [--queries 1000] [--k 100] [--workers n]
+//	distcache-lab truth --dir /data/<name> [--n N] [--queries 1000] [--k 100] [--workers n] [--metric m]
 //	distcache-lab version
 package main
 
@@ -84,6 +84,7 @@ func truth(args []string, stdout, stderr io.Writer) int {
 	queries := fs.Int("queries", 1000, "queries to use, the first ones")
 	k := fs.Int("k", 100, "neighbours per query")
 	workers := fs.Int("workers", runtime.NumCPU(), "goroutines computing the truth")
+	metric := fs.String("metric", "", `metric of the shipped ground truth ("angular" records the agreement with it); default from the catalog`)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -95,7 +96,7 @@ func truth(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	tf, err := datasets.RunTruth(datasets.TruthOptions{
-		Dir: *dir, N: *n, Queries: *queries, K: *k, Source: datasets.CPUTruth(*workers),
+		Dir: *dir, N: *n, Queries: *queries, K: *k, Source: datasets.CPUTruth(*workers), Metric: *metric,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "distcache-lab:", err)
@@ -146,6 +147,7 @@ commands:
             --queries Q            queries, the first Q (default 1000)
             --k K                  neighbours per query (default 100)
             --workers W            goroutines (default one per CPU)
+            --metric M             shipped truth's metric; "angular" records agreement (default from the catalog)
   version   print the version and git commit
 `)
 }
