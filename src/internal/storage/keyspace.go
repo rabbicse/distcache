@@ -634,32 +634,14 @@ func (db *DB) SetValue(key string, v any, keepTTL bool) *Entry {
 	return e
 }
 
-// Put stores v under key without a TTL and leaves the key's Entry.Mem
-// current; the keyspace ends up exactly as after SetValue(key, v, false).
-// It looks the key up once: an existing entry, live or not yet reclaimed, is
-// overwritten in place (see Overwrite, whose caveats apply), which saves the
-// new entry and the map write, and a missing key is inserted without the
-// second lookup Set makes. Requires the write lock.
-func (db *DB) Put(key string, v any) {
-	_, p := db.part(key)
-	if e := p.keys[key]; e != nil {
-		db.Overwrite(key, e, v, false)
-		return
-	}
-	e := db.KS.NewEntry(v)
-	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(v)
-	db.KS.compression.count(v, 1)
-	db.KS.used.Add(e.Mem)
-	db.KS.sizes[db.Idx].Add(1)
-	p.keys[key] = e
-}
-
 // Overwrite replaces the value of e, the live entry of key, keeping its TTL
-// when keepTTL is true. The keyspace ends up as after SetValue, without
-// allocating a new entry or writing the map slot, which is what an overwriting
-// SET spends most of its storage time on. Callers must not rely on e's old
-// value afterwards, and must have called Preserve if a snapshot is active (as
-// runHandler does).
+// when keepTTL is true, without allocating a new entry or writing the map
+// slot, which is what an overwriting SET spends most of its storage time on.
+// The access data (LRU clock and LFU counter) stays as the caller's lookup
+// left it, as Redis's dbSetValue carries old->lru over to the new value:
+// OBJECT IDLETIME and FREQ after an overwrite reflect that lookup's touch,
+// not a fresh key. Callers must not rely on e's old value afterwards, and
+// must have called Preserve if a snapshot is active (as runHandler does).
 func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	if !keepTTL && e.ExpireAt != 0 {
 		db.SetExpire(key, e, 0)
@@ -667,11 +649,61 @@ func (db *DB) Overwrite(key string, e *Entry, v any, keepTTL bool) {
 	db.KS.compression.count(e.Value, -1)
 	db.KS.compression.count(v, 1)
 	e.Value = v
-	e.lru.Store(db.KS.Clock.Load())
-	e.lfu.Store(db.KS.lfuMinutes()<<8 | lfuInitVal)
 	if m := EntryOverhead + int64(len(key)) + ValueBytes(v); m != e.Mem {
 		db.KS.used.Add(m - e.Mem)
 		e.Mem = m
+	}
+}
+
+// Put stores v under key the way Redis's setKey does without existence
+// flags: a write lookup (which touches a live entry and drops an expired
+// one), then an in-place Overwrite of a live entry, which keeps its access
+// data, or a new entry otherwise. keepTTL keeps the TTL of a live entry.
+// Entry.Mem is left current. The key is looked up once on the common paths
+// (a live key, a missing key); only an expired one goes through Lookup.
+// Requires the write lock.
+func (db *DB) Put(key string, v any, keepTTL bool) *Entry {
+	_, p := db.part(key)
+	e := p.keys[key]
+	if e != nil && db.IsExpired(e) {
+		db.Lookup(key) // deletes it and announces the expiry on a writable primary
+		if e = p.keys[key]; e != nil {
+			// Kept (a replica or a read-only view): replace it as Set does.
+			ne := db.KS.NewEntry(v)
+			db.Set(key, ne)
+			return ne
+		}
+	}
+	if e != nil {
+		db.Touch(e)
+		db.Overwrite(key, e, v, keepTTL)
+		return e
+	}
+	e = db.KS.NewEntry(v)
+	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(v)
+	db.KS.compression.count(v, 1)
+	db.KS.used.Add(e.Mem)
+	db.KS.sizes[db.Idx].Add(1)
+	p.keys[key] = e
+	return e
+}
+
+// Touch updates e's access data as a lookup does, unless NoTouch is set. It
+// stands for the second lookup Redis makes of the same key in one command
+// (SET GET, GETSET, a SET condition), so the LFU counter sees as many
+// increments as it would there.
+func (db *DB) Touch(e *Entry) {
+	if !db.NoTouch {
+		db.KS.touch(e)
+	}
+}
+
+// TouchLRU stores the current LRU clock in e unless NoTouch is set. It is the
+// part of a touch that is observable (OBJECT IDLETIME) when the policy is not
+// LFU, for callers that skipped the full touch of the lookup.
+func (db *DB) TouchLRU(e *Entry) {
+	if !db.NoTouch {
+		e.lru.Store(db.KS.Clock.Load())
 	}
 }
 
