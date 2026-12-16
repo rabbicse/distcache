@@ -32,7 +32,8 @@ What is different from Redis:
 | `cluster-node-timeout` | `15000` | Milliseconds without an answer before a node is suspected. |
 | `cluster-port` | `0` | Bus port; 0 means the client port + 10000. Startup only. |
 | `cluster-announce-ip` | empty | Address told to the other nodes; empty means the address they see. |
-| `cluster-announce-port`, `cluster-announce-bus-port` | `0` | Ports told to the other nodes, for NAT and containers. |
+| `cluster-announce-port`, `cluster-announce-bus-port` | `0` | Ports told to the other nodes, for NAT and containers. `cluster-announce-port` replaces only the plain client port. |
+| `cluster-announce-tls-port` | `0` | The TLS client port told to the other nodes, with `tls-cluster` yes or no. |
 | `cluster-require-full-coverage` | `yes` | Refuse key commands while any slot has no node. |
 | `cluster-replica-no-failover` | `no` | This replica never promotes itself. |
 

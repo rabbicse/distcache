@@ -30,10 +30,11 @@ type ClusterSettings struct {
 	// NodeTimeout is cluster-node-timeout in milliseconds.
 	NodeTimeout atomic.Int64
 	// AnnouncePort and AnnounceBusPort are cluster-announce-port and
-	// cluster-announce-bus-port; 0 means the real port.
+	// cluster-announce-bus-port; 0 means the real port. AnnouncePort
+	// replaces only the plain port, whatever tls-cluster says.
 	AnnouncePort, AnnounceBusPort atomic.Int64
 	// AnnounceTLSPort is cluster-announce-tls-port, the client port
-	// announced instead of tls-port when tls-cluster is yes; 0 means
+	// announced instead of tls-port, whatever tls-cluster says; 0 means
 	// tls-port.
 	AnnounceTLSPort atomic.Int64
 	// RequireFullCoverage is cluster-require-full-coverage.

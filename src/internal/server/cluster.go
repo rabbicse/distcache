@@ -152,22 +152,18 @@ func (s *Server) startCluster(lns []net.Listener) error {
 // clusterAnnouncePorts returns the client ports this node announces in
 // place of its real ones, 0 meaning the real port: port is the one of the
 // bus's kind (cluster.Config.AnnouncePort) and alt the other
-// (cluster.Config.AnnounceAltPort). As redis.conf documents, with
-// tls-cluster yes cluster-announce-tls-port is the TLS port and
-// cluster-announce-port the plain one, except that without
-// cluster-announce-tls-port, cluster-announce-port names the TLS port. With
-// tls-cluster no cluster-announce-port is the plain port and
-// cluster-announce-tls-port the TLS one, which TLS clients are given.
+// (cluster.Config.AnnounceAltPort). As in Redis 8.4, whatever tls-cluster
+// says, cluster-announce-port replaces only the plain port and
+// cluster-announce-tls-port only the TLS port; neither falls back to the
+// other (redis.conf says cluster-announce-port names the TLS port when
+// cluster-announce-tls-port is unset, which Redis does not do).
 func (s *Server) clusterAnnouncePorts() (port, alt int) {
 	cs := &s.cfg.Cluster
 	plain, tlsPort := int(cs.AnnouncePort.Load()), int(cs.AnnounceTLSPort.Load())
-	if !s.cfg.TLS().Cluster {
-		return plain, tlsPort
-	}
-	if tlsPort != 0 {
+	if s.cfg.TLS().Cluster {
 		return tlsPort, plain
 	}
-	return plain, 0
+	return plain, tlsPort
 }
 
 // busTLS returns f when the cluster bus uses TLS (on), else nil.

@@ -339,6 +339,62 @@ func testClusterPortPerConnection(t *testing.T, o tlsClOptions) {
 	}
 }
 
+// TestTLS_ClusterAnnouncePortIsPlainOnly checks, against what Redis 8.4
+// gives, that cluster-announce-port replaces only a node's plain port, also
+// with tls-cluster yes and no cluster-announce-tls-port: plain clients see
+// the announced port, TLS clients (asking another node or the node itself)
+// the real TLS port, CLUSTER SHARDS lists port 9001 and the real tls-port,
+// and the bus port is unchanged.
+func TestTLS_ClusterAnnouncePortIsPlainOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		o    tlsClOptions
+	}{
+		{"tls-cluster yes", tlsClOptions{}},
+		{"tls-cluster no", tlsClOptions{plainBus: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pki := testutil.NewTLSPKI(t)
+			nodes := tlsClStartOpts(t, pki, 2, tc.o)
+			mustDo(t, nodes[0].c, "+OK", "CLUSTER", "ADDSLOTSRANGE", "0", "8191")
+			mustDo(t, nodes[1].c, "+OK", "CLUSTER", "ADDSLOTSRANGE", "8192", "16383")
+			tlsClMeet(t, nodes)
+			clWaitOK(t, nodes[0].c0(), nodes[1].c0())
+			mustDo(t, nodes[0].c, "+OK", "CONFIG", "SET", "cluster-announce-port", "9001")
+			n0, bus0 := nodes[0], nodes[0].s.ClusterBusPort()
+			id0 := clID(t, n0.c0())
+			plain, overTLS := nodes[1].c, tlsClDial(t, pki, nodes[1])
+			plainWant := fmt.Sprintf("127.0.0.1:9001@%d", bus0)
+			clEventually(t, "node 1 to learn node 0's announced port", 15*time.Second, func() bool {
+				return strings.Contains(plain.DoS("CLUSTER", "NODES"), plainWant)
+			})
+			tlsWant := fmt.Sprintf("127.0.0.1:%d@%d", n0.tlsPort, bus0)
+			if text := overTLS.DoS("CLUSTER", "NODES"); !strings.Contains(text, tlsWant) {
+				t.Errorf("TLS client of node 1: CLUSTER NODES has no %s: %s", tlsWant, text)
+			}
+			self := tlsClDial(t, pki, n0).DoS("CLUSTER", "NODES")
+			if want := tlsWant + " myself"; !strings.Contains(self, want) {
+				t.Errorf("TLS client of node 0: CLUSTER NODES has no %s: %s", want, self)
+			}
+			if self := n0.c.DoS("CLUSTER", "NODES"); n0.port != 0 && !strings.Contains(self, plainWant+" myself") {
+				t.Errorf("plain client of node 0: CLUSTER NODES has no %s myself: %s", plainWant, self)
+			}
+			for name, c := range map[string]*testutil.Client{"plain": plain, "TLS": overTLS} {
+				port := int64(9001)
+				if name == "TLS" {
+					port = int64(n0.tlsPort)
+				}
+				if got := slotsPorts(t, c); len(got) != 2 || got[0] != port {
+					t.Errorf("%s client: CLUSTER SLOTS ports %v, want node 0 on %d", name, got, port)
+				}
+				if got, want := shardsPorts(t, c)[id0], [2]int64{9001, int64(n0.tlsPort)}; got != want {
+					t.Errorf("%s client: CLUSTER SHARDS port, tls-port of node 0 = %v, want %v", name, got, want)
+				}
+			}
+		})
+	}
+}
+
 // c0 returns the node as the plain cluster test helpers take it.
 func (n *tlsClNode) c0() *clNode { return &n.clNode }
 

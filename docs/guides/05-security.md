@@ -386,7 +386,7 @@ name or address the certificate lists (`--sni` overrides it). See
 | Setting | Effect |
 |---------|--------|
 | `tls-replication yes` | A replica connects to its master with TLS. Point `replicaof` at the master's `tls-port`. The master needs nothing new. |
-| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. `cluster-announce-tls-port` overrides the announced TLS port and `cluster-announce-port` the plain one; without `cluster-announce-tls-port`, `cluster-announce-port` overrides the TLS port, as redis.conf documents. |
+| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. |
 
 In cluster mode each node announces both its client ports, with
 `tls-cluster` yes or no, and, as in Redis, the port a client is given
@@ -394,8 +394,11 @@ depends only on its own connection: over TLS, `MOVED`, `ASK`,
 `CLUSTER SLOTS`, `NODES` and `REPLICAS` carry every node's TLS port; on the
 plain port, every node's plain port, and `0` for a TLS-only node (`port 0`).
 `CLUSTER SHARDS` gives both kinds of client `tls-port` and, for a node that
-has one, `port`. With `tls-cluster no`, `cluster-announce-port` overrides the
-announced plain port and `cluster-announce-tls-port` the TLS one.
+has one, `port`. As in Redis, `cluster-announce-port` overrides only the
+announced plain port and `cluster-announce-tls-port` only the TLS one, with
+`tls-cluster` yes or no: `cluster-announce-port` never stands in for the TLS
+port (redis.conf says it does when `cluster-announce-tls-port` is unset, but
+Redis 8.4 does not), and neither changes the bus port.
 
 As the client in these links DistCache presents `tls-client-cert-file` and
 `tls-client-key-file`, or the server certificate when they are not set. It
