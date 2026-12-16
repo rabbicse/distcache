@@ -197,17 +197,23 @@ func (d *Docker) ensureNetwork(ctx context.Context, name, runID string) error {
 // serverCmd returns the command line of a target's server, with extra
 // (such as --replicaof) after the target's flags.
 func serverCmd(t TargetSpec, extra []string) []string {
-	var cmd []string
+	program := "redis-server"
 	if t.Kind == KindDistCache {
-		cmd = append(cmd, BinMount+"/"+serverBinary)
-		cmd = append(cmd, serverFlags...)
-		cmd = append(cmd, distCacheFlags...)
-	} else {
-		cmd = append(cmd, "redis-server")
-		cmd = append(cmd, serverFlags...)
+		program = BinMount + "/" + serverBinary
 	}
-	cmd = append(cmd, t.Flags...)
+	cmd := append([]string{program}, ServerFlags(t)...)
 	return append(cmd, extra...)
+}
+
+// ServerFlags returns every flag a server of target t starts with: the
+// common flags, the DistCache flags for a DistCache target, then the
+// target's own flags. A replica adds --replicaof after them.
+func ServerFlags(t TargetSpec) []string {
+	flags := append([]string(nil), serverFlags...)
+	if t.Kind == KindDistCache {
+		flags = append(flags, distCacheFlags...)
+	}
+	return append(flags, t.Flags...)
 }
 
 // startNode creates and starts one server container, whose server gets

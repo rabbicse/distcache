@@ -104,8 +104,12 @@ type Scenario struct {
 // VectorParams are the parameters of a vector scenario. Truth names the
 // ground truth recall is measured against (TruthLabCosine); ShippedAgreement
 // is how well the lab's truth agrees with the dataset's own, when it has one.
+// Seed and Dims choose the synthetic dataset; for a prepared dataset Dims
+// comes from its manifest. N 0 means every base vector of a prepared
+// dataset and is replaced by the count once the dataset is prepared.
 type VectorParams struct {
 	Dataset          string  `json:"dataset"`
+	Seed             uint64  `json:"seed,omitempty"`
 	DatasetSHA256    string  `json:"dataset_sha256"`
 	Metric           string  `json:"metric"`
 	Quant            string  `json:"quant"`
