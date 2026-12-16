@@ -98,7 +98,7 @@ func (s *Server) Stats() StatsSnapshot {
 	var calls, nanos int64
 	var cmds []CmdStat
 	for _, cmd := range s.commands {
-		c, n := cmd.Calls.Load(), cmd.Nanos.Load()
+		c, n := s.hot.callsOf(cmd)
 		calls += c
 		nanos += n
 		if c > 0 {
@@ -109,16 +109,16 @@ func (s *Server) Stats() StatsSnapshot {
 	return StatsSnapshot{
 		Time:             s.Now(),
 		OpsPerSec:        s.stats.instantaneousOps.Load(),
-		Commands:         s.stats.commands.Load(),
+		Commands:         s.hot.commands(),
 		Clients:          int64(s.clientCount()),
 		UsedMemory:       s.usedMemory(),
 		MaxMemory:        s.cfg.MaxMemory.Load(),
-		Hits:             s.stats.keyspaceHits.Load(),
-		Misses:           s.stats.keyspaceMisses.Load(),
+		Hits:             s.hot.hits(),
+		Misses:           s.hot.misses(),
 		Evicted:          s.stats.evictedKeys.Load(),
 		Expired:          s.stats.expiredKeys.Load(),
-		NetIn:            s.stats.netInput.Load(),
-		NetOut:           s.stats.netOutput.Load(),
+		NetIn:            s.hot.netIn(),
+		NetOut:           s.hot.netOut(),
 		Role:             role,
 		Uptime:           time.Since(s.startTime),
 		Shards:           shards,

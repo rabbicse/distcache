@@ -62,6 +62,10 @@ type netLoop struct {
 	// conns maps each registered descriptor to its connection (guarded by
 	// mu: accept adds, the loop removes).
 	conns map[int32]*loopConn
+	// byFD is conns as a table indexed by descriptor, for the loop's lookup
+	// of every event without taking mu. Writers hold mu; a table that must
+	// grow is copied and the copy published.
+	byFD atomic.Pointer[[]atomic.Pointer[loopConn]]
 	// lastSweep is when the idle-timeout sweep last ran (loop only).
 	lastSweep time.Time
 }
@@ -90,6 +94,17 @@ func newEventLoops(s *Server) (eventLoops, error) {
 
 // name is INFO's multiplexing_api.
 func (ls *netLoops) name() string { return "epoll" }
+
+// clients is INFO's loop_clients: the clients registered on every loop.
+func (ls *netLoops) clients() int {
+	n := 0
+	for _, l := range ls.loops {
+		l.mu.Lock()
+		n += len(l.conns)
+		l.mu.Unlock()
+	}
+	return n
+}
 
 // accept takes a plain TCP connection: it moves the socket to a raw
 // descriptor outside Go's poller, creates the client and registers it with
@@ -155,14 +170,37 @@ func (l *netLoop) register(h *loopConn) error {
 	ev := syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Published before epoll can report it, so its first event finds it.
+	l.slotLocked(fd).Store(h)
 	if err := syscall.EpollCtl(l.epfd, syscall.EPOLL_CTL_ADD, fd, &ev); err != nil {
+		l.slotLocked(fd).Store(nil)
 		return err
 	}
 	l.conns[int32(fd)] = h
 	return nil
 }
 
-// unregister removes h from the epoll set and the loop. Loop only.
+// slotLocked returns fd's entry in byFD, growing the table to hold it. The
+// caller holds mu.
+func (l *netLoop) slotLocked(fd int) *atomic.Pointer[loopConn] {
+	var tab []atomic.Pointer[loopConn]
+	if p := l.byFD.Load(); p != nil {
+		tab = *p
+	}
+	if fd >= len(tab) {
+		grown := make([]atomic.Pointer[loopConn], max(fd+1, 2*len(tab), 64))
+		for i := range tab {
+			grown[i].Store(tab[i].Load())
+		}
+		l.byFD.Store(&grown)
+		tab = grown
+	}
+	return &tab[fd]
+}
+
+// unregister removes h from the epoll set and the loop. Loop only. The
+// entry is cleared before the descriptor is closed, so a reused descriptor
+// number never finds h.
 func (l *netLoop) unregister(h *loopConn) {
 	fd := h.fd
 	if fd < 0 {
@@ -173,15 +211,18 @@ func (l *netLoop) unregister(h *loopConn) {
 	if l.conns[int32(fd)] == h {
 		delete(l.conns, int32(fd))
 	}
+	l.slotLocked(fd).CompareAndSwap(h, nil)
 	l.mu.Unlock()
 }
 
-// lookup returns the connection registered on fd, or nil.
+// lookup returns the connection registered on fd, or nil, without taking
+// mu: one atomic load of the table and one of the entry.
 func (l *netLoop) lookup(fd int32) *loopConn {
-	l.mu.Lock()
-	h := l.conns[fd]
-	l.mu.Unlock()
-	return h
+	p := l.byFD.Load()
+	if p == nil || int(fd) < 0 || int(fd) >= len(*p) {
+		return nil
+	}
+	return (*p)[fd].Load()
 }
 
 // run is the loop: wait for readable sockets, serve each, sweep idle
@@ -270,33 +311,52 @@ func (l *netLoop) serve(h *loopConn) {
 	}()
 	c.clockBase = time.Time{} // the loop waited for this input
 	budget := loopReadBudget
+	// drained is set by a read that came back short: it took all the input
+	// that had arrived, so once that input is used up the loop writes the
+	// replies and goes back to epoll, which reports the socket again
+	// (level-triggered) when more arrives. Reading again instead would cost
+	// a system call that, without pipelining, nearly always fails with
+	// EAGAIN.
+	drained := false
+	// slow is loop-slow-handoff-us, read once per event: a client whose
+	// command ran longer leaves the loop after it, so it can hold up the
+	// loop's other clients once at most. 0 turns it off.
+	slow := time.Duration(s.cfg.LoopSlowHandoffUs.Load()) * time.Microsecond
 	for {
 		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
 		args, res := c.reader.TryReadCommand()
 		switch res {
 		case resp.TryOK:
-			if s.loopHandOff(c, args) {
-				l.handOff(h, args)
+			cmd, why := s.loopHandOff(c, args)
+			if why != loopStay {
+				l.handOff(h, args, why)
 				return
 			}
-			if !s.serveCommand(c, args) {
+			c.lastDur = 0
+			if !s.serveLooked(c, cmd, args) {
 				l.teardown(h)
+				return
+			}
+			if slow > 0 && c.lastDur > slow {
+				s.latency.add("loop-stall", time.Now(), c.lastDur)
+				l.handOff(h, nil, loopLeaveSlow)
 				return
 			}
 			if c.trackUsed || c.inPubSub() || c.luaDebug != ldbOff || h.backlogged() {
 				// The request left the client needing pushes or a debugger,
 				// or with output its socket cannot take yet: each wants a
 				// goroutine.
-				l.handOff(h, nil)
+				l.handOff(h, nil, loopLeaveWait)
 				return
 			}
 		case resp.TryMore:
-			if budget == 0 {
+			if budget == 0 || drained {
 				l.flush(h)
 				return
 			}
 			budget--
-			err := c.reader.FillOnce()
+			short, err := c.reader.Fill()
+			drained = short
 			if err == nil {
 				continue
 			}
@@ -310,7 +370,7 @@ func (l *netLoop) serve(h *loopConn) {
 			l.teardown(h)
 			return
 		default: // resp.TrySlow: let ReadCommand parse it
-			l.handOff(h, nil)
+			l.handOff(h, nil, loopLeaveWait)
 			return
 		}
 	}
@@ -328,7 +388,7 @@ func (l *netLoop) flush(h *loopConn) {
 		return
 	}
 	if h.backlogged() {
-		l.handOff(h, nil)
+		l.handOff(h, nil, loopLeaveWait)
 	}
 }
 
@@ -338,9 +398,10 @@ func (l *netLoop) flush(h *loopConn) {
 // then runs first (when not nil) and the client's input from where the loop
 // left it (serveClientFrom). The client's write mutex is held from before
 // the hand-over until the backlog is out, so no other output (a push)
-// overtakes it.
-func (l *netLoop) handOff(h *loopConn, first [][]byte) {
+// overtakes it. why is counted in INFO stats.
+func (l *netLoop) handOff(h *loopConn, first [][]byte, why loopReason) {
 	s, c := l.s, h.c
+	s.countHandOff(why)
 	l.unregister(h)
 	c.writeMu.Lock()
 	backlog, err := h.detach()

@@ -119,6 +119,9 @@ type propagator struct {
 	// string that CONFIG SET rewrites, so the propagator reads this copy,
 	// stored at start and by applyConfigChange after every CONFIG SET.
 	fsyncPolicy atomic.Pointer[string]
+	// fsyncAlways is fsyncPolicy == "always", for the event loops' check
+	// on every write command (aofAlways).
+	fsyncAlways atomic.Bool
 }
 
 // appendFsync returns the current appendfsync policy: always, everysec or
@@ -126,7 +129,14 @@ type propagator struct {
 func (p *propagator) appendFsync() string { return *p.fsyncPolicy.Load() }
 
 // setAppendFsync records policy as the current appendfsync policy.
-func (p *propagator) setAppendFsync(policy string) { p.fsyncPolicy.Store(&policy) }
+func (p *propagator) setAppendFsync(policy string) {
+	p.fsyncPolicy.Store(&policy)
+	p.fsyncAlways.Store(policy == "always")
+}
+
+// aofAlways reports whether the AOF is open with appendfsync always, so
+// every write's reply waits for an fsync.
+func (p *propagator) aofAlways() bool { return p.fsyncAlways.Load() && p.aofOn.Load() }
 
 // pushedUnit is one encoded propagation unit on its way from a writer to
 // the stream. buf holds selectRoom bytes of headroom, where drainLocked

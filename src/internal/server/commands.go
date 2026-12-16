@@ -335,6 +335,8 @@ func (s *Server) registerCommands() {
 		}
 	}
 	s.buildACL(specs)
+	s.hot.initCommands(s.commands)
+	markLoopHandOff(s.commands)
 }
 
 // lockKeysFor returns the LockKeys of commands that read a key named only
@@ -620,7 +622,8 @@ func (s *Server) sortedCommandNames() []string {
 // resp.Reader.Recycle). A command belongs here only if nothing keeps its
 // argument slice or any argument's bytes after it ran: they are reads that
 // cannot block, whose handlers copy the keys into strings and reply with
-// stored data or numbers. Everything that sees every command copies what it
-// keeps (SLOWLOG, MONITOR, client-side caching), and a command queued by
-// MULTI never gets as far as call.
-var transientArgCommands = []string{"get", "strlen", "exists", "type", "ttl", "pttl"}
+// stored data or numbers, and PING and ECHO, whose replies copy their
+// argument into the reply buffer. Everything that sees every command copies
+// what it keeps (SLOWLOG, MONITOR, client-side caching), and a command queued
+// by MULTI never gets as far as call.
+var transientArgCommands = []string{"get", "strlen", "exists", "type", "ttl", "pttl", "ping", "echo"}

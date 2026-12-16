@@ -19,6 +19,51 @@ type eventLoops interface {
 	accept(conn net.Conn) bool
 	// name is the INFO multiplexing_api value.
 	name() string
+	// clients is the number of clients the loops serve now (INFO
+	// loop_clients).
+	clients() int
+}
+
+// loopReason says why a client leaves its event loop for a goroutine, or
+// that it stays (loopStay). INFO counts hand-offs by it.
+type loopReason uint8
+
+const (
+	// loopStay: the request runs on the loop.
+	loopStay loopReason = iota
+	// loopLeavePredicted: the command's cost can grow with the data and not
+	// the request (KEYS, SORT, SUNION...), or it is a write under appendfsync
+	// always, whose reply waits for an fsync (INFO loop_handoffs_predicted).
+	loopLeavePredicted
+	// loopLeaveWait: the request could wait (blocking commands, WAIT,
+	// Pub/Sub, scripts, pauses...) or the client needs a goroutine for what
+	// it left behind: pushes, a debugger, output the socket cannot take,
+	// input the non-blocking parser refuses (INFO loop_handoffs_other).
+	loopLeaveWait
+	// loopLeaveSlow: the client's last command ran on the loop for longer
+	// than loop-slow-handoff-us (INFO loop_handoffs_slow).
+	loopLeaveSlow
+)
+
+// countHandOff records a hand-off for why in INFO stats.
+func (s *Server) countHandOff(why loopReason) {
+	switch why {
+	case loopLeavePredicted:
+		s.stats.loopHandoffsPredicted.Add(1)
+	case loopLeaveSlow:
+		s.stats.loopHandoffsSlow.Add(1)
+	default:
+		s.stats.loopHandoffsOther.Add(1)
+	}
+}
+
+// loopClients is INFO loop_clients: the clients on event loops, 0 in
+// goroutine mode.
+func (s *Server) loopClients() int {
+	if s.loops != nil {
+		return s.loops.clients()
+	}
+	return 0
 }
 
 // startEventLoops starts the event loops when net-mode is epoll and the

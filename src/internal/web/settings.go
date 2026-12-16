@@ -136,6 +136,7 @@ var settingsGroups = []settingsGroupSpec{
 		{name: "reply-coalesce", help: "Batch replies to pipelined commands into fewer writes.", kind: config.KindBool},
 		{name: "repl-write-coalesce", help: "Batch writes to replicas into fewer packets.", kind: config.KindBool},
 		{name: "net-mode", help: "How client connections are served."},
+		{name: "loop-slow-handoff-us", help: "With net-mode epoll, a client whose command ran longer than this leaves its event loop. 0 turns it off.", unit: "µs", kind: config.KindInt},
 	}},
 }
 

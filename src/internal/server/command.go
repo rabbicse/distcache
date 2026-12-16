@@ -115,7 +115,10 @@ type Command struct {
 	// prepare is moduleCommand.Prepare.
 	prepare func(*Ctx)
 	Subs    []string
-	Calls   atomic.Int64
+	// Calls and Nanos count the calls of a command outside the command
+	// table; a table command counts in the server's stripes instead
+	// (stripedStats.countCall), and callsOf adds both up.
+	Calls atomic.Int64
 	// Nanos is the total run time of the calls, in nanoseconds. INFO
 	// commandstats reports it in microseconds; keeping nanoseconds costs the
 	// same single add and lets sub-microsecond commands count.
@@ -154,6 +157,16 @@ type Command struct {
 	// trackWrites says which of a write's keys it changes, for client-side
 	// caching invalidation: all of them, or only its destination.
 	trackWrites uint8
+	// statIdx numbers the command for its striped call counters, from 1
+	// (stripedStats.initCommands); 0 means it counts in Calls and Nanos.
+	statIdx int32
+	// loopLeave says whether, and why, the command always moves its client
+	// from an event loop to a goroutine first (net-mode epoll;
+	// markLoopHandOff).
+	loopLeave loopReason
+	// loopAOF marks the commands whose reply waits for the AOF when they
+	// write (writes and EXEC): under appendfsync always they leave the loop.
+	loopAOF bool
 	// acl is the command's ACL view (categories, key and channel specs,
 	// subcommands), under its original name; set by buildACL.
 	acl *acl.Command
@@ -223,6 +236,11 @@ type Ctx struct {
 	// signalModifiedKey: WATCH, client-side caching, blocked clients and
 	// keyspace events are left alone (XACK, an XACKDEL that deleted nothing).
 	noSignal bool
+	// memExact marks a write whose handler stored every key it changed with
+	// a storage call that accounts memory itself (Set, SetValue, Overwrite,
+	// Delete) and changed no value after that, so runHandler skips the
+	// recount with DB.Updated (a second map lookup per key).
+	memExact bool
 	keys     []string
 	// keyFirst and keyStep describe keys when it was taken straight from the
 	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then
@@ -541,9 +559,9 @@ func (c *Ctx) Lookup(key string) *storage.Entry {
 	e := c.DB.Lookup(key)
 	if c.Cmd.Has(FlagReadonly) && !c.inScript {
 		if e == nil {
-			c.server.stats.keyspaceMisses.Add(1)
+			c.server.hot.of(c.client).misses.Add(1)
 		} else {
-			c.server.stats.keyspaceHits.Add(1)
+			c.server.hot.of(c.client).hits.Add(1)
 		}
 	}
 	return e

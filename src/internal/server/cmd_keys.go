@@ -15,6 +15,8 @@ import (
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
+// cmdDel is DEL and UNLINK key [key ...]: it removes the live keys and
+// replies with their number.
 func cmdDel(c *Ctx) {
 	var n int64
 	for _, k := range c.Args[1:] {
@@ -25,6 +27,7 @@ func cmdDel(c *Ctx) {
 		}
 	}
 	c.Dirty(n)
+	c.memExact = true // Delete accounted the memory; nothing is left to recount
 	c.W.WriteInt(n)
 }
 

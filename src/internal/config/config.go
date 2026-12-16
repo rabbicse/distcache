@@ -146,7 +146,12 @@ type Config struct {
 	// ReplyCoalesce is reply-coalesce: before writing a pipelining client's
 	// replies, read without waiting any input that arrived meanwhile and run
 	// it first, so a split pipeline gets one write. Default no.
-	ReplyCoalesce     atomic.Bool
+	ReplyCoalesce atomic.Bool
+	// LoopSlowHandoffUs is loop-slow-handoff-us: in net-mode epoll, a client
+	// whose command ran longer than this many microseconds on its event loop
+	// moves to a goroutine of its own, so it cannot hold up the loop's other
+	// clients again. 0 turns it off. Default 1000.
+	LoopSlowHandoffUs atomic.Int64
 	Hz                atomic.Int64
 	SlowlogSlowerThan atomic.Int64
 	SlowlogMaxLen     atomic.Int64
@@ -375,6 +380,7 @@ func Default() *Config {
 	c.ReplBacklogSize.Store(1 << 20)
 	c.ReplBacklogTTL.Store(3600)
 	c.ReplWriteCoalesce.Store(true)
+	c.LoopSlowHandoffUs.Store(DefaultLoopSlowHandoffUs)
 	c.ReplicaApplyWorkers.Store(1)
 	c.Hz.Store(10)
 	c.SlowlogSlowerThan.Store(10000)
