@@ -27,7 +27,7 @@ type Shape string
 const (
 	// ShapeSingle is one primary.
 	ShapeSingle Shape = "single"
-	// ShapePrimaryReplica is one primary and one replica.
+	// ShapePrimaryReplica is one primary and one replica of it.
 	ShapePrimaryReplica Shape = "primary+replica"
 	// ShapeCluster3 is a three-primary cluster; declared, not built yet.
 	ShapeCluster3 Shape = "cluster3"
@@ -72,6 +72,9 @@ type Node struct {
 	ID string
 	// Addr is "<name>:6379", reachable from the run's network.
 	Addr string
+	// CPUs is the CPU set the node is pinned to; the primary and replica
+	// of one target share it, as servers on one host would.
+	CPUs string
 }
 
 // Endpoints describes a deployed topology.

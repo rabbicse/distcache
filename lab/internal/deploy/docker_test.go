@@ -358,3 +358,88 @@ func TestDocker_BinVolumeReused(t *testing.T) {
 		t.Errorf("%d volumes named %s, want 1", count, first)
 	}
 }
+
+func TestInfoField(t *testing.T) {
+	info := "# Replication\r\nrole:master\r\nmaster_repl_offset:42\r\n"
+	if got := deploy.InfoField(info, "master_repl_offset"); got != "42" {
+		t.Errorf("master_repl_offset = %q, want 42", got)
+	}
+	if got := deploy.InfoField(info, "role"); got != "master" {
+		t.Errorf("role = %q, want master", got)
+	}
+	if got := deploy.InfoField(info, "slave_repl_offset"); got != "" {
+		t.Errorf("missing field = %q, want empty", got)
+	}
+}
+
+func TestDocker_PrimaryReplica(t *testing.T) {
+	for _, target := range []deploy.TargetSpec{
+		{Label: "Redis 8.4 default", Kind: deploy.KindRedis},
+		{Label: "DistCache", Kind: deploy.KindDistCache},
+	} {
+		t.Run(string(target.Kind), func(t *testing.T) {
+			d, _ := newDeployer(t)
+			id := newRunID(t, d)
+			ctx := testCtx(t)
+			ep, err := d.Up(ctx, deploy.Topology{RunID: id, Shape: deploy.ShapePrimaryReplica, Target: target, ServerCPUs: "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ep.Nodes) != 2 || ep.Nodes[0].Role != "primary" || ep.Nodes[1].Role != "replica" {
+				t.Fatalf("nodes = %+v, want primary then replica", ep.Nodes)
+			}
+			for _, n := range ep.Nodes {
+				if n.CPUs != "0" {
+					t.Errorf("%s CPUs = %q, want 0", n.Name, n.CPUs)
+				}
+			}
+			if len(ep.Commands) != 2 {
+				t.Fatalf("Commands = %q, want two", ep.Commands)
+			}
+			if !strings.Contains(ep.Commands[1], "--replicaof "+ep.Nodes[0].Name+" 6379") {
+				t.Errorf("replica command lacks --replicaof: %s", ep.Commands[1])
+			}
+
+			primary, replica := ep.Nodes[0], ep.Nodes[1]
+			if _, err := d.Exec(ctx, primary, []string{"sh", "-c",
+				`for i in $(seq 1 1000); do echo "SET k$i v"; done | redis-cli -p 6379`}); err != nil {
+				t.Fatal(err)
+			}
+			took, err := deploy.CatchUp(ctx, d, ep, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took >= 5*time.Second {
+				t.Errorf("CatchUp took %s, want < 5s", took)
+			}
+			out, err := d.Exec(ctx, replica, []string{"redis-cli", "-p", "6379", "DBSIZE"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(out); got != "1000" {
+				t.Errorf("replica DBSIZE = %q, want 1000", got)
+			}
+
+			stats, err := d.Stats(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stats) != 2 {
+				t.Fatalf("Stats = %+v, want two entries", stats)
+			}
+			for _, s := range stats {
+				if s.UsedMemory == 0 || s.ContainerMemBytes == 0 {
+					t.Errorf("stats of %s = %+v, want non-zero memory", s.Node, s)
+				}
+			}
+		})
+	}
+}
+
+func TestCatchUp_SingleNode(t *testing.T) {
+	ep := deploy.Endpoints{Nodes: []deploy.Node{{Role: "primary", Name: "p"}}}
+	took, err := deploy.CatchUp(context.Background(), nil, ep, time.Second)
+	if err != nil || took != 0 {
+		t.Errorf("CatchUp of a single node = %s, %v; want 0, nil", took, err)
+	}
+}

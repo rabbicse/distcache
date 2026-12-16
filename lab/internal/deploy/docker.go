@@ -79,13 +79,14 @@ func ContainerName(runID string, index int, role string) string {
 
 // Up deploys t: pulls the image if it is missing, makes sure the binary
 // volume exists, creates the run's network, then creates and starts the
-// nodes, waits until each answers PING and reads the server version. Any
-// failure after the network exists removes everything of the run.
+// nodes (the primary, then for ShapePrimaryReplica a replica started with
+// --replicaof <primary> 6379, both on the same server CPU set), waits until
+// each answers PING and every replica reports master_link_status:up, and
+// reads the server version. Any failure after the network exists removes
+// everything of the run.
 func (d *Docker) Up(ctx context.Context, t Topology) (ep Endpoints, err error) {
 	switch t.Shape {
-	case ShapeSingle:
-	case ShapePrimaryReplica:
-		return Endpoints{}, errors.New("primary+replica is not built yet")
+	case ShapeSingle, ShapePrimaryReplica:
 	case ShapeCluster3:
 		return Endpoints{}, errors.New("cluster3 is not built yet")
 	default:
@@ -136,14 +137,29 @@ func (d *Docker) Up(ctx context.Context, t Topology) (ep Endpoints, err error) {
 		}
 	}()
 
-	n, cmdLine, err := d.startNode(ctx, t, "primary", image, cpus, ep.Network, binVol)
-	if err != nil {
-		return Endpoints{}, err
+	roles := []string{"primary"}
+	if t.Shape == ShapePrimaryReplica {
+		roles = append(roles, "replica")
 	}
-	ep.Commands = append(ep.Commands, cmdLine)
-	ep.Nodes = append(ep.Nodes, n)
+	for _, role := range roles {
+		var extra []string
+		if role == "replica" {
+			extra = []string{"--replicaof", ep.Nodes[0].Name, ServerPort}
+		}
+		n, cmdLine, err := d.startNode(ctx, t, role, image, cpus, ep.Network, binVol, extra)
+		if err != nil {
+			return Endpoints{}, err
+		}
+		ep.Commands = append(ep.Commands, cmdLine)
+		ep.Nodes = append(ep.Nodes, n)
+	}
 	for _, n := range ep.Nodes {
 		if err := d.waitReady(ctx, n); err != nil {
+			return Endpoints{}, err
+		}
+	}
+	for _, n := range ep.Nodes[1:] {
+		if err := d.waitLinkUp(ctx, n); err != nil {
 			return Endpoints{}, err
 		}
 	}
@@ -152,9 +168,9 @@ func (d *Docker) Up(ctx context.Context, t Topology) (ep Endpoints, err error) {
 	if err != nil {
 		return Endpoints{}, fmt.Errorf("reading the server version: %w", err)
 	}
-	ep.Version = infoField(info, "distcache_version")
+	ep.Version = InfoField(info, "distcache_version")
 	if ep.Version == "" {
-		ep.Version = infoField(info, "redis_version")
+		ep.Version = InfoField(info, "redis_version")
 	}
 	return ep, nil
 }
@@ -178,8 +194,9 @@ func (d *Docker) ensureNetwork(ctx context.Context, name, runID string) error {
 	return nil
 }
 
-// serverCmd returns the command line of a target's server.
-func serverCmd(t TargetSpec) []string {
+// serverCmd returns the command line of a target's server, with extra
+// (such as --replicaof) after the target's flags.
+func serverCmd(t TargetSpec, extra []string) []string {
 	var cmd []string
 	if t.Kind == KindDistCache {
 		cmd = append(cmd, BinMount+"/"+serverBinary)
@@ -189,12 +206,14 @@ func serverCmd(t TargetSpec) []string {
 		cmd = append(cmd, "redis-server")
 		cmd = append(cmd, serverFlags...)
 	}
-	return append(cmd, t.Flags...)
+	cmd = append(cmd, t.Flags...)
+	return append(cmd, extra...)
 }
 
-// startNode creates and starts one server container and returns its node
-// and equivalent command line.
-func (d *Docker) startNode(ctx context.Context, t Topology, role, image, cpus, network, binVol string) (Node, string, error) {
+// startNode creates and starts one server container, whose server gets
+// extra after the target's flags, and returns its node and equivalent
+// command line.
+func (d *Docker) startNode(ctx context.Context, t Topology, role, image, cpus, network, binVol string, extra []string) (Node, string, error) {
 	name := ContainerName(t.RunID, t.Index, role)
 	labels := docker.Labels(t.RunID)
 	labels[labelRole] = role
@@ -203,7 +222,7 @@ func (d *Docker) startNode(ctx context.Context, t Topology, role, image, cpus, n
 		User:       "redis",
 		CpusetCpus: cpus,
 		Network:    network,
-		Cmd:        serverCmd(t.Target),
+		Cmd:        serverCmd(t.Target, extra),
 		Labels:     labels,
 		Mounts:     []docker.Mount{{Volume: binVol, Target: BinMount, ReadOnly: true}},
 	}
@@ -215,7 +234,7 @@ func (d *Docker) startNode(ctx context.Context, t Topology, role, image, cpus, n
 	if err := d.c.Start(ctx, id); err != nil {
 		return Node{}, "", fmt.Errorf("starting %s: %w", name, err)
 	}
-	n := Node{Role: role, Host: "local", Name: name, ID: id, Addr: name + ":" + ServerPort}
+	n := Node{Role: role, Host: "local", Name: name, ID: id, Addr: name + ":" + ServerPort, CPUs: cpus}
 	return n, cmdLine, nil
 }
 
@@ -263,17 +282,6 @@ func (d *Docker) lastLogLines(ctx context.Context, id string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
-}
-
-// infoField returns the value of key in an INFO reply, or "".
-func infoField(info, key string) string {
-	for line := range strings.SplitSeq(info, "\n") {
-		k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), ":")
-		if ok && k == key {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
 
 // ensureImage pulls image unless it is already present.
@@ -340,7 +348,7 @@ func (d *Docker) Stats(ctx context.Context, runID string) ([]NodeStats, error) {
 		if err != nil {
 			return nil, fmt.Errorf("INFO memory of %s: %w", c.Name, err)
 		}
-		used, err := strconv.ParseUint(infoField(info, "used_memory"), 10, 64)
+		used, err := strconv.ParseUint(InfoField(info, "used_memory"), 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("INFO memory of %s: used_memory: %w", c.Name, err)
 		}
