@@ -181,11 +181,17 @@ func (s *Server) stopGPUMirrors() {
 // now sees the set as it is. When there is no mirror and the set qualifies
 // (vset-gpu-min-size elements or more, a quantization the helper supports, a
 // helper connected and no refusal since the set last doubled) it starts one
-// in the background and returns nil. The caller holds at least the key's
+// in the background and returns nil. A set under vset-gpu-min-size is not
+// searched on the helper even if it once had a mirror, and costs only that
+// check: no weak pointer is made for it. The caller holds at least the key's
 // shard read lock; nothing here waits.
 func (s *Server) gpuMirrorFor(set *vectorset.Set, db int, key string) (m *gpuMirror, current bool) {
 	c := s.gpu.cur.Load()
 	if c == nil {
+		return nil, false
+	}
+	n := set.Len()
+	if int64(n) < vsetGPUMinSize.Get(s.cfg) {
 		return nil, false
 	}
 	quant, ok := set.GPUQuant()
@@ -196,10 +202,6 @@ func (s *Server) gpuMirrorFor(set *vectorset.Set, db int, key string) (m *gpuMir
 	if v, ok := s.gpuMirrors.Load(wp); ok {
 		m := v.(*gpuMirror)
 		return m, m.db == db && m.key == key && m.current(set)
-	}
-	n := set.Len()
-	if int64(n) < vsetGPUMinSize.Get(s.cfg) {
-		return nil, false
 	}
 	if v, ok := s.gpuMirrorRT.refusals.Load(wp); ok && n < 2*v.(int) {
 		return nil, false

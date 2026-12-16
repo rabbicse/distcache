@@ -286,6 +286,9 @@ type Ctx struct {
 	follow [][][]byte
 	// prepared is the search VADD ... CAS made before taking its lock.
 	prepared *vectorset.Insertion
+	// gpuPrepared is the answer the distcache-gpu helper gave a VSIM before
+	// it took its lock (prepareVSim); nil when the search runs on the CPU.
+	gpuPrepared *gpuPrepared
 	// script is the cached script an EVAL-family call found before taking
 	// its locks (scriptOnKeys), so the handler does not look it up again;
 	// nil when it was not looked up or not cached.

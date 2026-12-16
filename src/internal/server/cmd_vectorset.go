@@ -7,6 +7,8 @@
 // so searches run in parallel, and VADD ... CAS searches for the new
 // element's neighbours under the read lock too (prepareVAdd) before it takes
 // the write lock to link them. NOTHREAD is accepted and changes nothing.
+// VSIM ... TRUTH of a large set may be answered by the distcache-gpu helper
+// instead (prepareVSim, gpu_route.go).
 
 package server
 
@@ -72,7 +74,7 @@ func init() {
 				argInt("max-filtering-effort").tok("FILTER-EF").opt(),
 				argToken("truth", "TRUTH").opt(),
 				argToken("nothread", "NOTHREAD").opt()},
-			Handler: cmdVSim, Since: "8.0.0",
+			Handler: cmdVSim, Prepare: prepareVSim, Since: "8.0.0",
 			Summary: "Return elements by vector similarity"},
 		moduleCommand{Name: "vdim", Arity: 2, Flags: "readonly fast", First: 1, Last: 1, Step: 1,
 			Args: []moduleArg{key}, Handler: cmdVDim, Since: "8.0.0",
@@ -370,11 +372,123 @@ func cmdVRem(c *Ctx) {
 	c.Dirty(1)
 }
 
+// vsSim is a parsed VSIM, but for the vector of ELE, which needs the set.
+type vsSim struct {
+	ele         string    // the element of ELE
+	isEle       bool      // the query is ELE element
+	vec         []float32 // the vector of FP32 or VALUES, not projected
+	withScores  bool
+	withAttribs bool
+	count       int64 // COUNT, also in o.Count
+	o           vectorset.SearchOptions
+}
+
+// vsParseSim parses VSIM key (ELE element | FP32 blob | VALUES n v...)
+// [WITHSCORES] [WITHATTRIBS] [COUNT n] [EPSILON d] [EF n] [FILTER expr]
+// [FILTER-EF n] [TRUTH] [NOTHREAD]. It returns the first error reply in
+// argument order, "" for valid arguments. An invalid vector gives
+// errVSVectorSpec, which no option error equals: Redis reports it before
+// the element and dimension checks (vsSimVector), and those before option
+// errors, so the handler replies in that order.
+func vsParseSim(args [][]byte) (a vsSim, errText string) {
+	var used int
+	if strings.EqualFold(string(args[2]), "ELE") {
+		a.ele, a.isEle, used = string(args[3]), true, 2
+	} else {
+		v, _, n, ok := vsParseVector(args, 2, false)
+		if !ok {
+			return a, errVSVectorSpec
+		}
+		a.vec, used = v, n
+	}
+	filterEF := int64(0)
+	a.count = vectorset.DefaultCount
+	for j := 2 + used; j < len(args); j++ {
+		more := j+1 < len(args)
+		switch opt := string(args[j]); {
+		case strings.EqualFold(opt, "WITHSCORES"):
+			a.withScores = true
+		case strings.EqualFold(opt, "WITHATTRIBS"):
+			a.withAttribs = true
+		case strings.EqualFold(opt, "TRUTH"):
+			a.o.Truth = true
+		case strings.EqualFold(opt, "NOTHREAD"):
+		case strings.EqualFold(opt, "COUNT") && more:
+			v, ok := parseInt(args[j+1])
+			if !ok || v <= 0 {
+				return a, "ERR invalid COUNT"
+			}
+			a.count, j = v, j+1
+		case strings.EqualFold(opt, "EPSILON") && more:
+			v, ok := parseFloat(args[j+1])
+			if !ok || v <= 0 {
+				return a, "ERR invalid EPSILON"
+			}
+			eps := float32(v)
+			a.o.Epsilon, j = &eps, j+1
+		case strings.EqualFold(opt, "EF") && more:
+			v, ok := parseInt(args[j+1])
+			if !ok || v <= 0 || v > vectorset.MaxEF {
+				return a, "ERR invalid EF"
+			}
+			a.o.EF, j = int(v), j+1
+		case strings.EqualFold(opt, "FILTER-EF") && more:
+			v, ok := parseInt(args[j+1])
+			if !ok || v <= 0 {
+				return a, "ERR invalid FILTER-EF"
+			}
+			filterEF, j = v, j+1
+		case strings.EqualFold(opt, "FILTER") && more:
+			expr := string(args[j+1])
+			f, err := vectorset.CompileFilter(expr)
+			if err != nil {
+				return a, "ERR syntax error in FILTER expression near: " + vsNear(expr, err)
+			}
+			a.o.Filter, j = f, j+1
+		default:
+			return a, "ERR syntax error in VSIM command"
+		}
+	}
+	if filterEF == 0 {
+		filterEF = a.count * 100
+	}
+	a.o.Count, a.o.FilterEF = int(a.count), int(uint32(filterEF))
+	return a, ""
+}
+
+// vsSimVector returns the query vector of a against set s, of the set's
+// dimension: the stored vector of ELE, or the given one projected for a
+// REDUCE set. It returns the error reply for a missing element or a
+// dimension that does not fit. The caller holds at least the read lock.
+func vsSimVector(s *vectorset.Set, a *vsSim) (vec []float32, errText string) {
+	if a.isEle {
+		v, found := s.Vector(a.ele)
+		if !found {
+			return nil, errVSNotFound
+		}
+		vec = v
+	} else {
+		vec = a.vec
+		if s.ProjInput() > 0 && len(vec) != s.Dim() {
+			if len(vec) != s.ProjInput() {
+				return nil, vsFormat(errVSProjInput, len(vec), s.ProjInput())
+			}
+			vec = s.Project(vec)
+		}
+	}
+	if len(vec) != s.Dim() {
+		return nil, vsFormat(errVSDimMismatch, len(vec), s.Dim())
+	}
+	return vec, ""
+}
+
 // cmdVSim implements VSIM key (ELE element | FP32 blob | VALUES n v...)
 // [WITHSCORES] [WITHATTRIBS] [COUNT n] [EPSILON d] [EF n] [FILTER expr]
-// [FILTER-EF n] [TRUTH] [NOTHREAD].
+// [FILTER-EF n] [TRUTH] [NOTHREAD]. When prepareVSim got the answer from the
+// distcache-gpu helper and the set has not changed since, the reply is built
+// from it; otherwise the search runs here, on the CPU.
 func cmdVSim(c *Ctx) {
-	args := c.Args
+	a, errText := vsParseSim(c.Args)
 	s, ok := c.vsLookup(c.Arg(1))
 	if !ok {
 		return
@@ -383,96 +497,28 @@ func cmdVSim(c *Ctx) {
 		c.W.WriteArrayLen(0)
 		return
 	}
-	var vec []float32
-	var used int
-	if strings.EqualFold(c.Arg(2), "ELE") {
-		v, found := s.Vector(c.Arg(3))
-		if !found {
-			c.Err(errVSNotFound)
-			return
-		}
-		vec, used = v, 2
-	} else {
-		v, _, n, ok := vsParseVector(args, 2, false)
-		if !ok {
-			c.Err(errVSVectorSpec)
-			return
-		}
-		vec, used = v, n
-		if s.ProjInput() > 0 && len(vec) != s.Dim() {
-			if len(vec) != s.ProjInput() {
-				c.Err(vsFormat(errVSProjInput, len(vec), s.ProjInput()))
-				return
-			}
-			vec = s.Project(vec)
-		}
-	}
-	if len(vec) != s.Dim() {
-		c.Err(vsFormat(errVSDimMismatch, len(vec), s.Dim()))
+	if errText == errVSVectorSpec {
+		c.Err(errText)
 		return
 	}
-	var withScores, withAttribs bool
-	count, filterEF := int64(vectorset.DefaultCount), int64(0)
-	o := vectorset.SearchOptions{}
-	for j := 2 + used; j < len(args); j++ {
-		more := j+1 < len(args)
-		switch opt := string(args[j]); {
-		case strings.EqualFold(opt, "WITHSCORES"):
-			withScores = true
-		case strings.EqualFold(opt, "WITHATTRIBS"):
-			withAttribs = true
-		case strings.EqualFold(opt, "TRUTH"):
-			o.Truth = true
-		case strings.EqualFold(opt, "NOTHREAD"):
-		case strings.EqualFold(opt, "COUNT") && more:
-			v, ok := parseInt(args[j+1])
-			if !ok || v <= 0 {
-				c.Err("ERR invalid COUNT")
-				return
-			}
-			count, j = v, j+1
-		case strings.EqualFold(opt, "EPSILON") && more:
-			v, ok := parseFloat(args[j+1])
-			if !ok || v <= 0 {
-				c.Err("ERR invalid EPSILON")
-				return
-			}
-			eps := float32(v)
-			o.Epsilon, j = &eps, j+1
-		case strings.EqualFold(opt, "EF") && more:
-			v, ok := parseInt(args[j+1])
-			if !ok || v <= 0 || v > vectorset.MaxEF {
-				c.Err("ERR invalid EF")
-				return
-			}
-			o.EF, j = int(v), j+1
-		case strings.EqualFold(opt, "FILTER-EF") && more:
-			v, ok := parseInt(args[j+1])
-			if !ok || v <= 0 {
-				c.Err("ERR invalid FILTER-EF")
-				return
-			}
-			filterEF, j = v, j+1
-		case strings.EqualFold(opt, "FILTER") && more:
-			expr := string(args[j+1])
-			f, err := vectorset.CompileFilter(expr)
-			if err != nil {
-				c.Err("ERR syntax error in FILTER expression near: " + vsNear(expr, err))
-				return
-			}
-			o.Filter, j = f, j+1
-		default:
-			c.Err("ERR syntax error in VSIM command")
-			return
-		}
+	vec, vecErr := vsSimVector(s, &a)
+	if vecErr != "" {
+		c.Err(vecErr)
+		return
 	}
-	if filterEF == 0 {
-		filterEF = count * 100
+	if errText != "" {
+		c.Err(errText)
+		return
 	}
-	o.Count, o.FilterEF = int(count), int(uint32(filterEF))
-	// A large set gets a mirror on the GPU helper from its first search.
-	c.server.gpuMirrorFor(s, c.DB.Idx, c.Arg(1))
-	res := s.Search(vec, o)
+	withScores, withAttribs, o := a.withScores, a.withAttribs, a.o
+	var res []vectorset.Result
+	fromGPU := false
+	if p := c.gpuPrepared; p != nil {
+		res, fromGPU = c.server.gpuResults(p, s, o)
+	}
+	if !fromGPU {
+		res = s.Search(vec, o)
+	}
 	if c.W.Proto >= 3 && (withScores || withAttribs) {
 		c.W.WriteMapLen(len(res))
 	} else {
