@@ -3,6 +3,7 @@
 // stores the results so anyone can reproduce and compare them.
 //
 //	distcache-lab serve [--listen 127.0.0.1:7480] [--data ./lab-data] ...
+//	distcache-lab load vector --addr host:port [--dataset dir|synthetic] ...
 //	distcache-lab truth --dir /data/<name> [--n N] [--queries 1000] [--k 100] [--workers n]
 //	distcache-lab version
 package main
@@ -17,6 +18,7 @@ import (
 
 	"github.com/rabbicse/distcache/lab/internal/config"
 	"github.com/rabbicse/distcache/lab/internal/datasets"
+	"github.com/rabbicse/distcache/lab/internal/vector"
 )
 
 // Version and GitCommit are set at build time with
@@ -41,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve(args[1:], stdout, stderr)
 	case "truth":
 		return truth(args[1:], stdout, stderr)
+	case "load":
+		return load(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "distcache-lab %s %s\n", Version, GitCommit)
 		return 0
@@ -105,6 +109,16 @@ func truth(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// load runs a load engine inside a load container; its messages go to
+// stdout as JSON lines.
+func load(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "vector" {
+		fmt.Fprintln(stderr, "distcache-lab load: want a workload: vector")
+		return 2
+	}
+	return vector.Command(args[1:], stdout, stderr)
+}
+
 // usage writes the command summary to w.
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: distcache-lab <command> [flags]
@@ -119,6 +133,13 @@ commands:
             --server-cpus set      (DISTCACHE_LAB_SERVER_CPUS, default 0-3)
             --load-cpus set        (DISTCACHE_LAB_LOAD_CPUS, default 4-7)
             --password-file path   (DISTCACHE_LAB_PASSWORD_FILE; or DISTCACHE_LAB_PASSWORD)
+  load vector  run the vector workload, writing JSON lines to stdout
+            --addr host:port       server address (required)
+            --key key              vector set key (default lab-vectors)
+            --dataset dir          dataset directory or "synthetic" (default)
+            --n N --dims D --seed S   vectors, synthetic dimensions and seed
+            --k K --quant Q8|BIN|NOQUANT --m M --ef-build E --ef-search E
+            --loaders L --clients 1,8,50 --duration 10s --recall-queries 1000
   truth     compute exact cosine ground truth for a prepared dataset
             --dir dir              dataset directory (base.fvecs, query.fvecs)
             --n N                  base vectors, the first N (default 0 = all)
