@@ -15,7 +15,7 @@ func naiveAckedTrim(s *Stream, stop func(StreamID, int) bool) []StreamID {
 	var left []StreamID
 	length := s.Len()
 	done := false
-	for _, e := range s.Entries {
+	for _, e := range entriesOf(s) {
 		if !done && stop(e.ID, length) {
 			done = true
 		}
@@ -76,7 +76,7 @@ func groupWith(s *Stream, name string, last StreamID, pending ...StreamID) *Cons
 // streamIDs returns the IDs of the entries of s in order.
 func streamIDs(s *Stream) []StreamID {
 	var out []StreamID
-	for _, e := range s.Entries {
+	for _, e := range entriesOf(s) {
 		out = append(out, e.ID)
 	}
 	return out

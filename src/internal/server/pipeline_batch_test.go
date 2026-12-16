@@ -86,6 +86,27 @@ func TestPipelineBatch_MatchesOneByOne(t *testing.T) {
 			{"LPOP", "k", "1", "2"}, {"LPOP", "k", "9"}, {"LPOP", "k"}, {"LPOP", "k", "1"},
 		},
 		"zadd": repeat(40, func(i int) []string { return []string{"ZADD", "k", fmt.Sprint(i), fmt.Sprint(i % 7)} }),
+		// Explicit IDs, so that both servers make the same ones.
+		"xadd": repeat(40, func(i int) []string {
+			return []string{"XADD", "k", fmt.Sprintf("%d-%d", 1+i/3, i%3), "f", fmt.Sprint(i)}
+		}),
+		"xadd errors and options inside a run": {
+			{"XADD", "k", "NOMKSTREAM", "5-1", "f", "v"}, // no stream yet: null
+			{"XADD", "k", "5-1", "f", "v"},
+			{"XADD", "k", "5-1", "f", "v"}, // not above the top ID
+			{"XADD", "k", "5-*", "f", "v"},
+			{"XADD", "k", "6-*", "f"}, // odd field count
+			{"XADD", "k", "0-0", "f", "v"},
+			{"XADD", "k", "MAXLEN", "2", "7-1", "f", "v"},
+			{"XADD", "k", "MAXLEN", "=", "2", "8-1", "f", "v"},
+			{"XADD", "k", "MINID", "8", "9-1", "f", "v"},
+			{"XADD", "k", "NOMKSTREAM", "10-1", "f", "v", "g", "w"},
+			{"XADD", "k", "MAXLEN", "~", "1", "11-1", "f", "v"},
+			{"XADD", "k", "MAXLEN", "1", "LIMIT", "5", "12-1", "f", "v"}, // LIMIT without ~
+		},
+		"xadd on the wrong type": {
+			{"SADD", "k", "a"}, {"XADD", "k", "1-1", "f", "v"}, {"XADD", "k", "1-2", "f", "v"},
+		},
 		"multi": {
 			{"INCR", "k"}, {"MULTI"}, {"INCR", "k"}, {"INCR", "k"}, {"EXEC"}, {"INCR", "k"}, {"INCR", "k"},
 		},
@@ -96,6 +117,7 @@ func TestPipelineBatch_MatchesOneByOne(t *testing.T) {
 	reads := [][]string{
 		{"SMEMBERS", "k"}, {"SMEMBERS", "j"}, {"HGETALL", "k"}, {"GET", "k"},
 		{"LRANGE", "k", "0", "-1"}, {"ZRANGE", "k", "0", "-1", "WITHSCORES"},
+		{"XRANGE", "k", "-", "+"}, {"XINFO", "STREAM", "k"},
 	}
 	for name, script := range scripts {
 		t.Run(name, func(t *testing.T) {

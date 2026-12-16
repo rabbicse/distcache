@@ -84,3 +84,12 @@ func BenchmarkPipelinePathIncrOneKey(b *testing.B) {
 		return resp.AppendCommandStrings(dst, "INCR", "counter")
 	})
 }
+
+// BenchmarkPipelinePathXAddOneStream appends to one stream with generated
+// IDs, which runs as pipeline batches (batch.go); allocs/op shows what one
+// XADD costs the collector.
+func BenchmarkPipelinePathXAddOneStream(b *testing.B) {
+	benchPipeline(b, func(dst []byte, _ string) []byte {
+		return resp.AppendCommandStrings(dst, "XADD", "stream", "*", "f", "v")
+	})
+}

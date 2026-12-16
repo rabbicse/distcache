@@ -82,10 +82,24 @@ func (c *Ctx) parseRangeID(b []byte, isStart bool) (ds.StreamID, bool) {
 	return id, true
 }
 
+// writeEntry writes one stream entry as [id, [field, value, ...]]. The ID is
+// formatted on the stack, so an XRANGE or XREAD reply does not allocate per
+// entry for it.
 func writeEntry(w *resp.Writer, e *ds.StreamEntry) {
 	w.WriteArrayLen(2)
-	w.WriteBulkString(e.ID.String())
-	w.WriteBulks(e.Fields)
+	var id [ds.StreamIDMaxLen]byte
+	w.WriteBulk(e.ID.AppendTo(id[:0]))
+	writeFields(w, e.Fields)
+}
+
+// writeFields writes an entry's fields and values as an array of bulk
+// strings, straight from the stream node that holds them.
+func writeFields(w *resp.Writer, f ds.Fields) {
+	w.WriteArrayLen(f.Len())
+	it := f.Iter()
+	for b, ok := it.Next(); ok; b, ok = it.Next() {
+		w.WriteBulk(b)
+	}
 }
 
 // trimSpec holds the parsed XADD/XTRIM trimming options (Redis's
@@ -313,6 +327,8 @@ func (c *Ctx) propagateTrim(key string, s *ds.Stream, t *trimSpec) {
 	}
 }
 
+// cmdXAdd implements XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] threshold
+// [LIMIT count]] [KEEPREF|DELREF|ACKED] <* | id> field value [field value ...].
 func cmdXAdd(c *Ctx) {
 	key := c.Arg(1)
 	trim, xo, ok := c.parseAddOrTrim(true)
@@ -390,12 +406,13 @@ func cmdXAdd(c *Ctx) {
 			return
 		}
 	}
-	fcopy := make([][]byte, len(fields))
-	copy(fcopy, fields)
-	s.Append(id, fcopy)
+	s.Append(id, fields) // copies the bytes into the stream's node
 	c.Dirty(1)
-	idStr := id.String()
-	prop := [][]byte{[]byte("XADD"), c.Args[1], []byte(idStr)}
+	// The ID's bytes serve both the reply and the propagated XADD, which
+	// names the ID so that a replica or the AOF makes the same one.
+	idb := id.AppendTo(make([]byte, 0, ds.StreamIDMaxLen))
+	prop := make([][]byte, 3, 3+len(fields))
+	prop[0], prop[1], prop[2] = []byte("XADD"), c.Args[1], idb
 	prop = append(prop, fields...)
 	c.Rewrite(prop...)
 	// XADD has no NotifyClass (see addCommand): it fires its events here,
@@ -413,7 +430,7 @@ func cmdXAdd(c *Ctx) {
 			c.propagateTrim(key, s, &trim)
 		}
 	}
-	c.W.WriteBulkString(idStr)
+	c.W.WriteBulk(idb)
 }
 
 func (c *Ctx) cleanupEmptyStream(key string, s *ds.Stream) {
@@ -483,28 +500,19 @@ func xrangeGeneric(c *Ctx, rev bool) {
 	}
 }
 
+// streamRange returns the entries of s with start <= ID <= end, oldest
+// first or newest first with rev, at most count of them (count < 0: all).
+// Their Fields point into s's nodes, so the reply must be written before the
+// stream is written to again.
 func streamRange(s *ds.Stream, start, end ds.StreamID, count int64, rev bool) []ds.StreamEntry {
-	if start.Cmp(end) > 0 {
-		return nil
-	}
-	lo := s.Seek(start)
-	hi := s.Seek(end)
-	if hi < s.Len() && s.Entries[hi].ID == end {
-		hi++
-	}
-	if lo >= hi {
+	if count == 0 {
 		return nil
 	}
 	var out []ds.StreamEntry
-	if rev {
-		for i := hi - 1; i >= lo && (count < 0 || int64(len(out)) < count); i-- {
-			out = append(out, s.Entries[i])
-		}
-	} else {
-		for i := lo; i < hi && (count < 0 || int64(len(out)) < count); i++ {
-			out = append(out, s.Entries[i])
-		}
-	}
+	s.Range(start, end, rev, func(id ds.StreamID, f ds.Fields) bool {
+		out = append(out, ds.StreamEntry{ID: id, Fields: f})
+		return count < 0 || int64(len(out)) < count
+	})
 	return out
 }
 
@@ -796,7 +804,8 @@ func xreadGeneric(c *Ctx, group bool) {
 				st.ids[j] = ds.MaxStreamID // marker
 			case as == "+" && !group:
 				if s != nil && s.Len() > 0 {
-					prev, _ := s.Entries[s.Len()-1].ID.Decr()
+					last, _ := s.LastEntryID()
+					prev, _ := last.Decr()
 					st.ids[j] = prev
 				} else if s != nil {
 					st.ids[j] = s.LastID
@@ -876,7 +885,8 @@ func xreadGeneric(c *Ctx, group bool) {
 			// history, for the streams after it as well.
 			minIdle = -1
 		} else {
-			hasNew := s.Len() > 0 && s.Entries[s.Len()-1].ID.Cmp(g.LastID) > 0
+			last, nonEmpty := s.LastEntryID()
+			hasNew := nonEmpty && last.Cmp(g.LastID) > 0
 			if !hasNew && !claimable {
 				continue
 			}
@@ -957,7 +967,7 @@ func xreadGeneric(c *Ctx, group bool) {
 				return false
 			}
 			if e, ok := s.Get(pe.ID); ok {
-				ents = append(ents, *e)
+				ents = append(ents, e)
 				nils = append(nils, false)
 			} else {
 				ents = append(ents, ds.StreamEntry{ID: pe.ID})
@@ -1021,7 +1031,7 @@ func xreadGeneric(c *Ctx, group bool) {
 			if r.meta != nil {
 				c.W.WriteArrayLen(4)
 				c.W.WriteBulkString(r.ents[i].ID.String())
-				c.W.WriteBulks(r.ents[i].Fields)
+				writeFields(c.W, r.ents[i].Fields)
 				c.W.WriteInt(r.meta[i][0])
 				c.W.WriteInt(r.meta[i][1])
 				continue
@@ -1036,7 +1046,7 @@ func xreadGeneric(c *Ctx, group bool) {
 // does for XREADGROUP CLAIM. It costs O(log PEL) through the group's time
 // index.
 func oldestExistingPending(s *ds.Stream, g *ds.ConsumerGroup) (int64, bool) {
-	pe, ok := g.OldestPending(func(id ds.StreamID) bool { _, ok := s.Get(id); return ok })
+	pe, ok := g.OldestPending(s.Has)
 	if !ok {
 		return 0, false
 	}
@@ -1061,7 +1071,7 @@ func (c *Ctx) claimIdlePending(s *ds.Stream, g *ds.ConsumerGroup, cons *ds.Consu
 			g.Requeue(pe)
 			continue
 		}
-		ents = append(ents, *e)
+		ents = append(ents, e)
 		meta = append(meta, [2]int64{now - pe.DeliveryTime, pe.DeliveryCount})
 		delete(pe.Consumer.PEL, pe.ID)
 		pe.Consumer = cons
@@ -1565,7 +1575,7 @@ func cmdXClaim(c *Ctx) {
 		c.propagateClaim(key, group, consumer, pe, g.LastID)
 		lastIDMoved = false
 		claimedIDs = append(claimedIDs, id)
-		claimed = append(claimed, *entry)
+		claimed = append(claimed, entry)
 	}
 	if lastIDMoved {
 		c.Dirty(1)
@@ -1670,7 +1680,7 @@ func cmdXAutoClaim(c *Ctx) {
 		cons.ActiveTime = now
 		c.propagateClaim(key, group, consumer, pe, g.LastID)
 		claimedIDs = append(claimedIDs, id)
-		claimed = append(claimed, *entry)
+		claimed = append(claimed, entry)
 		remaining--
 	}
 	next := ds.StreamID{}
@@ -1744,14 +1754,14 @@ func cmdXInfo(c *Ctx) {
 			c.W.WriteBulkString("groups")
 			c.W.WriteInt(int64(len(s.Groups)))
 			c.W.WriteBulkString("first-entry")
-			if s.Len() > 0 {
-				writeEntry(c.W, &s.Entries[0])
+			if e, ok := s.FirstEntry(); ok {
+				writeEntry(c.W, &e)
 			} else {
 				c.W.WriteNull()
 			}
 			c.W.WriteBulkString("last-entry")
-			if s.Len() > 0 {
-				writeEntry(c.W, &s.Entries[s.Len()-1])
+			if e, ok := s.LastEntry(); ok {
+				writeEntry(c.W, &e)
 			} else {
 				c.W.WriteNull()
 			}

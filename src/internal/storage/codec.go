@@ -225,15 +225,20 @@ func writeModule(e *Encoder, v ModuleValue) {
 
 func writeID(e *Encoder, id ds.StreamID) { e.uvarint(id.Ms); e.uvarint(id.Seq) }
 
+// writeStream encodes a stream. The layout predates packed stream nodes and
+// does not depend on them: the entry count, then each entry's ID, item count
+// and items, then the stream's IDs and counters and its groups.
 func writeStream(e *Encoder, s *ds.Stream) {
-	e.uvarint(uint64(len(s.Entries)))
-	for _, en := range s.Entries {
-		writeID(e, en.ID)
-		e.uvarint(uint64(len(en.Fields)))
-		for _, f := range en.Fields {
-			e.bytes(f)
+	e.uvarint(uint64(s.Len()))
+	s.Range(ds.StreamID{}, ds.MaxStreamID, false, func(id ds.StreamID, f ds.Fields) bool {
+		writeID(e, id)
+		e.uvarint(uint64(f.Len()))
+		it := f.Iter()
+		for b, ok := it.Next(); ok; b, ok = it.Next() {
+			e.bytes(b)
 		}
-	}
+		return true
+	})
 	writeID(e, s.LastID)
 	writeID(e, s.MaxDeletedID)
 	e.uvarint(s.EntriesAdded)
@@ -784,17 +789,21 @@ func readCompressed(br *byteReader) any {
 func readStream(br *byteReader) *ds.Stream {
 	s := ds.NewStream()
 	n := br.uvarint()
+	var f [][]byte // reused: Append copies the bytes
 	for i := uint64(0); i < n && br.err == nil; i++ {
 		id := br.id()
 		nf := br.uvarint()
-		if nf > 1<<24 {
+		// The entries go into packed nodes as they are read, which needs
+		// IDs above 0-0 and increasing and an even, non-zero field count,
+		// so those are checked here rather than in validateStream.
+		if nf > 1<<24 || nf == 0 || nf%2 != 0 || id.IsZero() || (i > 0 && id.Cmp(s.LastID) <= 0) {
 			br.err = ErrInvalidValue
 			return nil
 		}
 		if !br.fits(nf) {
 			return nil
 		}
-		f := make([][]byte, 0, min(nf, 1024))
+		f = f[:0]
 		for j := uint64(0); j < nf && br.err == nil; j++ {
 			f = append(f, br.bytes())
 		}

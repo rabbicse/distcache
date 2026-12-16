@@ -118,12 +118,24 @@ func normalize(v any) any {
 			Consumers map[string][2]int64
 			PEL       map[ds.StreamID]pel
 		}
+		type entry struct {
+			ID    ds.StreamID
+			Items []string
+		}
 		out := struct {
-			Entries   []ds.StreamEntry
+			Entries   []entry
 			Last, Del ds.StreamID
 			Added     uint64
 			Groups    map[string]grp
-		}{Entries: x.Entries, Last: x.LastID, Del: x.MaxDeletedID, Added: x.EntriesAdded, Groups: map[string]grp{}}
+		}{Last: x.LastID, Del: x.MaxDeletedID, Added: x.EntriesAdded, Groups: map[string]grp{}}
+		x.Range(ds.StreamID{}, ds.MaxStreamID, false, func(id ds.StreamID, f ds.Fields) bool {
+			e := entry{ID: id}
+			for _, b := range f.Items() {
+				e.Items = append(e.Items, string(b))
+			}
+			out.Entries = append(out.Entries, e)
+			return true
+		})
 		for n, g := range x.Groups {
 			gg := grp{Last: g.LastID, Read: g.EntriesRead, Consumers: map[string][2]int64{}, PEL: map[ds.StreamID]pel{}}
 			for cn, c := range g.Consumers {
