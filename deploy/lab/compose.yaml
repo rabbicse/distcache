@@ -1,4 +1,4 @@
-# Bench Lab with Docker Compose: Redis 8.4 and DistCache side by side, the
+# Bench Lab with Docker Compose: Redis 8.12.2 and DistCache side by side, the
 # same workload against each, results stored and comparable.
 #
 #   docker compose -f deploy/lab/compose.yaml up --build

@@ -22,7 +22,7 @@ const (
 	DefaultDataDir      = "./lab-data"
 	DefaultDockerSocket = "/var/run/docker.sock"
 	DefaultBinDir       = "/usr/local/lib/distcache-lab"
-	DefaultRedisImage   = "redis:8.4"
+	DefaultRedisImage   = "redis:8.12.2"
 	DefaultServerCPUs   = "0-3"
 	DefaultLoadCPUs     = "4-7"
 )

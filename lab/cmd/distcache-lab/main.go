@@ -203,7 +203,7 @@ commands:
             --data dir             (DISTCACHE_LAB_DATA, default ./lab-data)
             --docker-socket path   (DISTCACHE_LAB_DOCKER_SOCKET, default /var/run/docker.sock)
             --bin-dir dir          (DISTCACHE_LAB_BIN_DIR, default /usr/local/lib/distcache-lab)
-            --redis-image image    (DISTCACHE_LAB_REDIS_IMAGE, default redis:8.4)
+            --redis-image image    (DISTCACHE_LAB_REDIS_IMAGE, default redis:8.12.2)
             --server-cpus set      (DISTCACHE_LAB_SERVER_CPUS, default 0-3)
             --load-cpus set        (DISTCACHE_LAB_LOAD_CPUS, default 4-7)
             --password-file path   (DISTCACHE_LAB_PASSWORD_FILE; or DISTCACHE_LAB_PASSWORD)

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,14 +106,34 @@ type Request struct {
 	KV      *KVParams
 }
 
-// DefaultTargets returns the three targets the lab offers: Redis 8.4 with
-// its defaults, Redis 8.4 with --io-threads 4, and DistCache.
-func DefaultTargets() []deploy.TargetSpec {
+// DefaultTargets returns the three targets the lab offers: the Redis that
+// redisImage runs with its defaults, the same with --io-threads 4, and
+// DistCache. The Redis labels name the image's version (see RedisName).
+func DefaultTargets(redisImage string) []deploy.TargetSpec {
+	redis := RedisName(redisImage)
 	return []deploy.TargetSpec{
-		{Label: "Redis 8.4 default", Kind: deploy.KindRedis},
-		{Label: "Redis 8.4 --io-threads 4", Kind: deploy.KindRedis, Flags: []string{"--io-threads", "4"}},
+		{Label: redis + " default", Kind: deploy.KindRedis},
+		{Label: redis + " --io-threads 4", Kind: deploy.KindRedis, Flags: []string{"--io-threads", "4"}},
 		{Label: "DistCache", Kind: deploy.KindDistCache},
 	}
+}
+
+// RedisName names the Redis that redisImage runs, from the image's tag:
+// "Redis 8.12.2" for redis:8.12.2. An image without a tag, or tagged latest,
+// gives plain "Redis", since its version is not known from the name.
+func RedisName(redisImage string) string {
+	ref := redisImage
+	if i := strings.IndexByte(ref, '@'); i >= 0 {
+		ref = ref[:i]
+	}
+	tag := ""
+	if i := strings.LastIndexByte(ref, ':'); i > strings.LastIndexByte(ref, '/') {
+		tag = ref[i+1:]
+	}
+	if tag == "" || tag == "latest" {
+		return "Redis"
+	}
+	return "Redis " + tag
 }
 
 // Event is one thing that happened in a run. Seq numbers a run's events
