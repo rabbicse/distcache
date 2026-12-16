@@ -154,13 +154,15 @@ func (h *topK) Pop() any {
 }
 
 // Agreement returns the mean share of a[i][:k] found in b[i][:k], over the
-// rows both have. Rows shorter than k are compared over their own length.
+// rows both have. Rows shorter than k are compared over their own length; a
+// row with no entries in a counts for nothing, in the sum and in the divisor.
 func Agreement(a, b [][]int32, k int) float64 {
 	rows := min(len(a), len(b))
 	if rows == 0 || k <= 0 {
 		return 0
 	}
 	var total float64
+	counted := 0
 	for i := range rows {
 		x := a[i][:min(k, len(a[i]))]
 		y := b[i][:min(k, len(b[i]))]
@@ -178,8 +180,12 @@ func Agreement(a, b [][]int32, k int) float64 {
 			}
 		}
 		total += float64(hits) / float64(len(x))
+		counted++
 	}
-	return total / float64(rows)
+	if counted == 0 {
+		return 0
+	}
+	return total / float64(counted)
 }
 
 // Files inside a prepared dataset directory.

@@ -248,14 +248,13 @@ func (g *Guard) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	client := clientHost(r)
 	now := g.now()
-	if g.paced(client, now) {
+	if !g.reserve(client, now) {
 		http.Error(w, "too many login attempts, wait a second", http.StatusTooManyRequests)
 		return
 	}
 	given := sha256.Sum256([]byte(r.PostFormValue("password")))
 	want := sha256.Sum256([]byte(g.Password))
 	if subtle.ConstantTimeCompare(given[:], want[:]) != 1 {
-		g.recordFailure(client, now)
 		g.render(w, "wrong password")
 		return
 	}
@@ -272,8 +271,14 @@ func (g *Guard) LoginHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // LogoutHandler ends the caller's session, clears the cookie and redirects
-// to /login.
+// to /login. Only POST is accepted (405 with Allow: POST otherwise), so a
+// cross-site link or image cannot log the user out.
 func (g *Guard) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if c, err := r.Cookie(CookieName); err == nil && g.Sessions != nil {
 		g.Sessions.Delete(c.Value)
 	}
@@ -302,21 +307,20 @@ func (g *Guard) render(w http.ResponseWriter, errMsg string) {
 	fmt.Fprintf(w, "<!DOCTYPE html>\n<title>Bench Lab login</title>\n%s<form method=\"post\" action=\"/login\">\n<input type=\"password\" name=\"password\" autofocus>\n<button type=\"submit\">Log in</button>\n</form>\n", msg)
 }
 
-// paced reports whether client failed a login less than failurePace ago.
-func (g *Guard) paced(client string, now time.Time) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	last, ok := g.failures[client]
-	return ok && now.Sub(last) < failurePace
-}
-
-// recordFailure notes a failed login by client at now and forgets failures
-// too old to matter.
-func (g *Guard) recordFailure(client string, now time.Time) {
+// reserve takes client's login attempt slot at now. It returns false, taking
+// nothing, when the client has an attempt less than failurePace old. The check
+// and the reservation are one locked step, so parallel attempts from one
+// client cannot all pass; the reservation stands as the failure record until
+// clearFailure removes it after a correct password. Reservations too old to
+// matter are forgotten.
+func (g *Guard) reserve(client string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failures == nil {
 		g.failures = make(map[string]time.Time)
+	}
+	if last, ok := g.failures[client]; ok && now.Sub(last) < failurePace {
+		return false
 	}
 	for c, t := range g.failures {
 		if now.Sub(t) >= failurePace {
@@ -324,6 +328,7 @@ func (g *Guard) recordFailure(client string, now time.Time) {
 		}
 	}
 	g.failures[client] = now
+	return true
 }
 
 // clearFailure forgets client's failed login.
@@ -361,23 +366,19 @@ func sameOrigin(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
-// loopbackHost reports whether r's Host header is 127.0.0.1, localhost or
-// [::1], with the port the request arrived on when the server records it.
-// This stops a DNS-rebinding page from talking to a loopback-only UI.
+// loopbackHost reports whether r's Host header names 127.0.0.1, localhost or
+// [::1]. Any port is accepted, since an SSH tunnel or port forward changes
+// it; a rebinding page still has to use a non-loopback name, which this
+// refuses. This stops a DNS-rebinding page from talking to a loopback-only
+// UI.
 func loopbackHost(r *http.Request) bool {
-	host, port, err := net.SplitHostPort(r.Host)
+	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
-		host, port = r.Host, "80"
+		host = strings.Trim(r.Host, "[]")
 	}
 	switch strings.ToLower(host) {
-	case "127.0.0.1", "localhost", "::1", "[::1]":
-	default:
-		return false
+	case "127.0.0.1", "localhost", "::1":
+		return true
 	}
-	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		if _, local, err := net.SplitHostPort(addr.String()); err == nil && local != port {
-			return false
-		}
-	}
-	return true
+	return false
 }

@@ -73,11 +73,22 @@ type createMount struct {
 
 // Create creates a container named name and returns its ID. A spec without
 // labels gets Labels(""); a spec whose labels lack distcache-lab=1 is
-// refused with ErrNotLabelled before anything is sent.
+// refused with ErrNotLabelled before anything is sent. Every mounted volume
+// must exist and carry the lab label (ErrNotLabelled otherwise), or nothing
+// is created.
 func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (string, error) {
 	labels, err := createLabels(s.Labels)
 	if err != nil {
 		return "", err
+	}
+	for _, m := range s.Mounts {
+		exists, err := c.VolumeExists(ctx, m.Volume)
+		if err != nil {
+			return "", fmt.Errorf("docker: mount volume %q: %w", m.Volume, err)
+		}
+		if !exists {
+			return "", fmt.Errorf("docker: mount volume %q: no such volume", m.Volume)
+		}
 	}
 	body := createBody{
 		Image:      s.Image,
@@ -109,22 +120,32 @@ func containerPath(id, suffix string) string {
 }
 
 // guardContainer inspects a container and returns ErrNotLabelled unless it
-// carries the lab label.
-func (c *Client) guardContainer(ctx context.Context, id string) error {
+// carries the lab label. On success it returns the container's full ID, which
+// the caller must use for its action: a name could point at another container
+// between the inspection and the action.
+func (c *Client) guardContainer(ctx context.Context, id string) (string, error) {
 	var info struct {
+		ID     string `json:"Id"`
 		Config struct {
 			Labels map[string]string
 		}
 	}
 	if err := c.getJSON(ctx, containerPath(id, "/json"), nil, &info); err != nil {
-		return err
+		return "", err
 	}
-	return requireLabel(info.Config.Labels)
+	if err := requireLabel(info.Config.Labels); err != nil {
+		return "", err
+	}
+	if info.ID == "" {
+		return "", fmt.Errorf("docker: inspecting %s: no Id in the answer", id)
+	}
+	return info.ID, nil
 }
 
 // Start starts a lab container. Starting a running one is not an error.
 func (c *Client) Start(ctx context.Context, id string) error {
-	if err := c.guardContainer(ctx, id); err != nil {
+	id, err := c.guardContainer(ctx, id)
+	if err != nil {
 		return err
 	}
 	return c.call(ctx, http.MethodPost, containerPath(id, "/start"), nil, nil, nil)
@@ -133,7 +154,8 @@ func (c *Client) Start(ctx context.Context, id string) error {
 // Stop stops a lab container, killing it after timeout. Stopping a stopped
 // one is not an error. An unlabelled container is left alone.
 func (c *Client) Stop(ctx context.Context, id string, timeout time.Duration) error {
-	if err := c.guardContainer(ctx, id); err != nil {
+	id, err := c.guardContainer(ctx, id)
+	if err != nil {
 		return err
 	}
 	q := url.Values{"t": {strconv.Itoa(int(timeout / time.Second))}}
@@ -143,7 +165,8 @@ func (c *Client) Stop(ctx context.Context, id string, timeout time.Duration) err
 // Remove force-removes a lab container but keeps its volumes. An
 // unlabelled container is left alone.
 func (c *Client) Remove(ctx context.Context, id string) error {
-	if err := c.guardContainer(ctx, id); err != nil {
+	id, err := c.guardContainer(ctx, id)
+	if err != nil {
 		return err
 	}
 	q := url.Values{"force": {"1"}, "v": {"0"}}
@@ -242,7 +265,8 @@ func demux(r io.Reader, stdout, stderr io.Writer) error {
 // Exec runs cmd in a lab container, waits for it and returns its output and
 // exit code. An unlabelled container is refused.
 func (c *Client) Exec(ctx context.Context, id string, cmd []string) (stdout, stderr string, exit int, err error) {
-	if err := c.guardContainer(ctx, id); err != nil {
+	id, err = c.guardContainer(ctx, id)
+	if err != nil {
 		return "", "", 0, err
 	}
 	in := struct {
@@ -284,7 +308,8 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string) (stdout, std
 // PutArchive writes files (name to content, mode 0755) into dir of a lab
 // container as a tar upload. An unlabelled container is refused.
 func (c *Client) PutArchive(ctx context.Context, id, dir string, files map[string][]byte) error {
-	if err := c.guardContainer(ctx, id); err != nil {
+	id, err := c.guardContainer(ctx, id)
+	if err != nil {
 		return err
 	}
 	names := make([]string, 0, len(files))

@@ -129,9 +129,8 @@ func vectorbenchFirst(seed uint64, dim, n int) [][]byte {
 }
 
 // pinnedSeed1Dims4 is the first base vector vectorbench generates for seed 1
-// and 4 dimensions. Empty until computed once on the Linux test host; while
-// empty only the comparison with the verbatim copy above runs.
-var pinnedSeed1Dims4 []float32
+// and 4 dimensions, computed by src/cmd/vectorbench on the Linux test host.
+var pinnedSeed1Dims4 = []float32{-0.2724639, 0.34209433, 0.011403938, 1.0691683}
 
 func TestSynthetic_MatchesVectorbench(t *testing.T) {
 	base, _ := Synthetic(1, 3, 4, 0)
@@ -190,6 +189,102 @@ func TestTruth_ScaleInvariant(t *testing.T) {
 func TestAgreement(t *testing.T) {
 	if got := Agreement([][]int32{{1, 2}}, [][]int32{{2, 3}}, 2); got != 0.5 {
 		t.Fatalf("got %v, want 0.5", got)
+	}
+}
+
+func TestAgreement_EmptyRowsNotCounted(t *testing.T) {
+	a := [][]int32{{}, {1, 2}, nil}
+	b := [][]int32{{9}, {1, 2}, {3}}
+	if got := Agreement(a, b, 2); got != 1 {
+		t.Fatalf("got %v, want 1 (empty rows left out of the divisor)", got)
+	}
+	if got := Agreement([][]int32{{}}, [][]int32{{1}}, 2); got != 0 {
+		t.Fatalf("all rows empty: got %v, want 0", got)
+	}
+}
+
+// writeIvecsFile writes v to path or fails the test.
+func writeIvecsFile(t *testing.T, path string, v [][]int32) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := WriteIvecs(&buf, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTruthCommand_ShippedAgreementOnFullBase(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "glove-100-angular")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base, queries := Synthetic(5, 20, 4, 3)
+	writeFvecsFile(t, filepath.Join(dir, BaseFile), base)
+	writeFvecsFile(t, filepath.Join(dir, QueryFile), queries)
+	truth := Truth(base, queries, AgreementK, 1)
+
+	// Row 0 matches the truth, rows 1 and 2 share only half of their top 10.
+	shipped := make([][]int32, len(truth))
+	for i, row := range truth {
+		shipped[i] = append([]int32(nil), row...)
+	}
+	for _, i := range []int{1, 2} {
+		in := make(map[int32]bool)
+		for _, v := range truth[i] {
+			in[v] = true
+		}
+		var other []int32
+		for v := int32(0); len(other) < 5; v++ {
+			if !in[v] {
+				other = append(other, v)
+			}
+		}
+		copy(shipped[i][:5], other)
+	}
+	writeIvecsFile(t, filepath.Join(dir, GroundTruthFile), shipped)
+
+	tf, err := RunTruth(TruthOptions{Dir: dir, N: 20, Queries: 3, K: AgreementK, Source: CPUTruth(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (1 + 0.5 + 0.5) / 3; math.Abs(tf.ShippedAgreement-want) > 1e-9 {
+		t.Fatalf("ShippedAgreement = %v, want %v", tf.ShippedAgreement, want)
+	}
+	m, err := ReadManifest(dir)
+	if err != nil || m.Base != 20 {
+		t.Fatalf("manifest %+v, err %v; want Base 20", m, err)
+	}
+
+	// With n below the base size the shipped truth does not apply.
+	tf, err = RunTruth(TruthOptions{Dir: dir, N: 10, Queries: 3, K: AgreementK, Source: CPUTruth(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tf.ShippedAgreement != 0 {
+		t.Fatalf("partial base: ShippedAgreement = %v, want 0", tf.ShippedAgreement)
+	}
+}
+
+func TestTruthCommand_KCappedAtN(t *testing.T) {
+	dir := t.TempDir()
+	base, queries := Synthetic(6, 20, 4, 2)
+	writeFvecsFile(t, filepath.Join(dir, BaseFile), base)
+	writeFvecsFile(t, filepath.Join(dir, QueryFile), queries)
+	tf, err := RunTruth(TruthOptions{Dir: dir, N: 5, Queries: 2, K: 10, Source: CPUTruth(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tf.K != 5 || tf.N != 5 || tf.File != TruthName(5, 10) || tf.File != "truth-cosine-n5-k10.ivecs" {
+		t.Fatalf("truth file %+v, want K 5 and file truth-cosine-n5-k10.ivecs", tf)
+	}
+	if _, err := os.Stat(filepath.Join(dir, tf.File)); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ReadManifest(dir)
+	if err != nil || m.Base != 0 {
+		t.Fatalf("manifest %+v, err %v; want Base 0 for a partial base", m, err)
 	}
 }
 

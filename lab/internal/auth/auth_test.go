@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,7 +213,7 @@ func TestGuard_RebindingHost421(t *testing.T) {
 		t.Fatalf("status %d, want 421", w.Code)
 	}
 
-	for _, host := range []string{"127.0.0.1:7480", "localhost:7480", "[::1]:7480"} {
+	for _, host := range []string{"127.0.0.1:7480", "localhost:7480", "[::1]:7480", "localhost:9000", "127.0.0.1:50022", "[::1]:1", "localhost", "[::1]"} {
 		r := httptest.NewRequest(http.MethodGet, "/runs", nil)
 		r.Host = host
 		w := httptest.NewRecorder()
@@ -237,5 +238,53 @@ func TestSessions_Expire(t *testing.T) {
 	clk.t = clk.t.Add(time.Second)
 	if s.Valid(token) {
 		t.Fatal("token still valid after 12h+1s")
+	}
+}
+
+func TestLogin_ParallelWrongPasswordsEvaluatedOnce(t *testing.T) {
+	g := newGuard(newClock())
+	const n = 20
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	evaluated, paced := 0, 0
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			w := httptest.NewRecorder()
+			g.LoginHandler(w, loginRequest("wrong", "10.0.0.9:"+string(rune('0'+i%10))+"000"))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case w.Code == http.StatusTooManyRequests:
+				paced++
+			case strings.Contains(w.Body.String(), "wrong password"):
+				evaluated++
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if evaluated != 1 || paced != n-1 {
+		t.Fatalf("evaluated %d, paced %d; want 1 and %d", evaluated, paced, n-1)
+	}
+}
+
+func TestLogout_PostOnly(t *testing.T) {
+	g := newGuard(newClock())
+	w := httptest.NewRecorder()
+	g.LogoutHandler(w, httptest.NewRequest(http.MethodGet, "/logout", nil))
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET: status %d Allow %q, want 405 and POST", w.Code, w.Header().Get("Allow"))
+	}
+	token := g.Sessions.New()
+	r := httptest.NewRequest(http.MethodPost, "/logout", nil)
+	r.AddCookie(&http.Cookie{Name: CookieName, Value: token})
+	w = httptest.NewRecorder()
+	g.LogoutHandler(w, r)
+	if w.Code != http.StatusSeeOther || g.Sessions.Valid(token) {
+		t.Fatalf("POST: status %d, session valid %v", w.Code, g.Sessions.Valid(token))
 	}
 }

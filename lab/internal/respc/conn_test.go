@@ -150,3 +150,42 @@ func TestConn_SendsRESP(t *testing.T) {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
 }
+
+func TestConn_RejectsBadLengths(t *testing.T) {
+	cases := map[string]string{
+		"huge bulk":        "$9223372036854775807\r\n",
+		"4 GB bulk":        "$4000000000\r\n",
+		"just over cap":    "$536870913\r\n",
+		"negative bulk":    "$-2\r\n",
+		"no CRLF":          "$3\r\nfooxx",
+		"huge array":       "*9223372036854775807\r\n",
+		"negative array":   "*-5\r\n",
+		"array over limit": "*16777217\r\n",
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			addr := fakeServer(t, func([]byte) []byte { return []byte(reply) })
+			c, err := Dial(addr, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if got, err := c.Do(Words("PING")...); err == nil {
+				t.Fatalf("got %q, want an error", got)
+			}
+		})
+	}
+}
+
+func TestConn_NullArray(t *testing.T) {
+	addr := fakeServer(t, func([]byte) []byte { return []byte("*-1\r\n") })
+	c, err := Dial(addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got, err := c.Do(Words("PING")...)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %q, %v; want an empty answer", got, err)
+	}
+}

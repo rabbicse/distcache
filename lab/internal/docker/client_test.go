@@ -148,6 +148,9 @@ func TestCreate_AddsLabel(t *testing.T) {
 		}
 	}
 	var name string
+	fe.Handle("GET /volumes/v", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"Name": "v", "Labels": docker.Labels("")})
+	})
 	fe.Handle("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
 		name = r.URL.Query().Get("name")
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -252,7 +255,7 @@ func TestRemove_RefusesUnlabelled(t *testing.T) {
 func TestRemove_LabelledGoesThrough(t *testing.T) {
 	fe, c := newClient(t)
 	fe.Handle("GET /containers/c2/json", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"Config": map[string]any{"Labels": docker.Labels("r1")}})
+		writeJSON(w, map[string]any{"Id": "c2", "Config": map[string]any{"Labels": docker.Labels("r1")}})
 	})
 	var query url.Values
 	fe.Handle("DELETE /containers/c2", func(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +357,7 @@ func TestLogs_Demux(t *testing.T) {
 func TestExec_ReturnsExitCode(t *testing.T) {
 	fe, c := newClient(t)
 	fe.Handle("GET /containers/c1/json", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"Config": map[string]any{"Labels": docker.Labels("")}})
+		writeJSON(w, map[string]any{"Id": "c1", "Config": map[string]any{"Labels": docker.Labels("")}})
 	})
 	var cmd []string
 	fe.Handle("POST /containers/c1/exec", func(w http.ResponseWriter, r *http.Request) {
@@ -421,5 +424,109 @@ func TestMemUsage_SubtractsInactiveFile(t *testing.T) {
 	got, err := c.MemUsage(context.Background(), "c1")
 	if err != nil || got != 800 {
 		t.Fatalf("MemUsage = %d, %v; want 800", got, err)
+	}
+}
+
+func TestCreate_RefusesBadMounts(t *testing.T) {
+	cases := map[string]struct {
+		handler http.HandlerFunc
+		want    func(error) bool
+	}{
+		"unlabelled": {
+			func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"Name": "v", "Labels": map[string]string{"other": "1"}})
+			},
+			func(err error) bool { return errors.Is(err, docker.ErrNotLabelled) },
+		},
+		"missing": {
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				writeJSON(w, map[string]string{"message": "no such volume"})
+			},
+			func(err error) bool { return err != nil },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fe, c := newClient(t)
+			fe.Handle("GET /volumes/v", tc.handler)
+			fe.Handle("POST /containers/create", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, map[string]string{"Id": "c1"})
+			})
+			_, err := c.Create(context.Background(), "x", docker.ContainerSpec{
+				Image: "redis:8.4", Mounts: []docker.Mount{{Volume: "v", Target: "/opt"}},
+			})
+			if !tc.want(err) {
+				t.Fatalf("Create err = %v", err)
+			}
+			for _, r := range fe.Requests() {
+				if strings.HasPrefix(r, "POST /containers/create") {
+					t.Fatalf("container created despite a bad mount: %v", fe.Requests())
+				}
+			}
+		})
+	}
+}
+
+func TestCreateNetwork_SendsCheckDuplicate(t *testing.T) {
+	fe, c := newClient(t)
+	var body struct {
+		Name           string
+		CheckDuplicate bool
+		Labels         map[string]string
+	}
+	fe.Handle("POST /networks/create", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]string{"Id": "n1"})
+	})
+	id, err := c.CreateNetwork(context.Background(), "lab-net", nil)
+	if err != nil || id != "n1" {
+		t.Fatalf("CreateNetwork = %q, %v", id, err)
+	}
+	if !body.CheckDuplicate || body.Name != "lab-net" || body.Labels["distcache-lab"] != "1" {
+		t.Fatalf("body = %+v, want CheckDuplicate true", body)
+	}
+}
+
+func TestStop_ActsOnInspectedID(t *testing.T) {
+	fe, c := newClient(t)
+	fe.Handle("GET /containers/web/json", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"Id": "abc123", "Config": map[string]any{"Labels": docker.Labels("")}})
+	})
+	fe.Handle("POST /containers/abc123/stop", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err := c.Stop(context.Background(), "web", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(fe.Requests(), "POST /containers/abc123/stop?t=1") {
+		t.Fatalf("requests = %v, want the stop to name the inspected Id", fe.Requests())
+	}
+}
+
+func TestImageInspect_EscapesReference(t *testing.T) {
+	fe, c := newClient(t)
+	fe.Handle("GET /images/{ref...}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"Id": "sha256:1", "RepoDigests": []string{"x@sha256:2"}})
+	})
+	img, err := c.ImageInspect(context.Background(), "ghcr.io/org/redis:8.4")
+	if err != nil || img.ID != "sha256:1" {
+		t.Fatalf("ImageInspect = %+v, %v", img, err)
+	}
+	if !slices.Contains(fe.Requests(), "GET /images/ghcr.io/org/redis:8.4/json") {
+		t.Fatalf("requests = %v", fe.Requests())
+	}
+	for _, bad := range []string{"../etc", "a/../b", "", "a//b"} {
+		if _, err := c.ImageInspect(context.Background(), bad); err == nil {
+			t.Errorf("ImageInspect(%q): no error", bad)
+		}
+	}
+	if _, err := c.ImageInspect(context.Background(), "a b?c#d"); err != nil {
+		t.Fatalf("escaped ref: %v", err)
+	}
+	if !slices.Contains(fe.Requests(), "GET /images/a b?c#d/json") {
+		t.Fatalf("requests = %v, want the decoded path to hold the reference", fe.Requests())
 	}
 }

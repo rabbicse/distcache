@@ -73,6 +73,15 @@ func (c *Conn) send(args ...[]byte) {
 	}
 }
 
+// Limits on what a reply may announce, so a bad peer cannot make the lab
+// allocate or loop without bound.
+const (
+	// maxBulk is the largest bulk string accepted (Redis's own limit).
+	maxBulk = 512 << 20
+	// maxElements is the largest array or map accepted.
+	maxElements = 1 << 24
+)
+
 // reply reads one reply, appending its strings to out. The first error reply
 // met (at any depth) is stored in replyErr; the returned error is for
 // transport and protocol failures only.
@@ -99,12 +108,18 @@ func (c *Conn) reply(out *[]string, replyErr *error) error {
 		if err != nil {
 			return fmt.Errorf("respc: bad bulk length %q", line)
 		}
-		if n < 0 {
+		if n == -1 {
 			return nil
+		}
+		if n < 0 || n > maxBulk {
+			return fmt.Errorf("respc: bulk length %d out of range", n)
 		}
 		b := make([]byte, n+2)
 		if _, err := io.ReadFull(c.r, b); err != nil {
 			return err
+		}
+		if b[n] != '\r' || b[n+1] != '\n' {
+			return errors.New("respc: bulk string not followed by CRLF")
 		}
 		*out = append(*out, string(b[:n]))
 		return nil
@@ -112,6 +127,12 @@ func (c *Conn) reply(out *[]string, replyErr *error) error {
 		n, err := strconv.Atoi(line[1:])
 		if err != nil {
 			return fmt.Errorf("respc: bad array length %q", line)
+		}
+		if n == -1 {
+			return nil
+		}
+		if n < 0 || n > maxElements {
+			return fmt.Errorf("respc: array length %d out of range", n)
 		}
 		for range n {
 			if err := c.reply(out, replyErr); err != nil {

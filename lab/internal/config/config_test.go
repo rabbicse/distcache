@@ -80,12 +80,12 @@ func TestParse_PasswordFile(t *testing.T) {
 	const envPassword = "env-password-must-not-leak"
 	env := envOf(map[string]string{"DISTCACHE_LAB_PASSWORD": envPassword})
 
-	c, err := Parse([]string{"--password-file", path}, env)
+	c, err := Parse([]string{"--password-file", path}, envOf(nil))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if c.Password != "s3cret" {
-		t.Errorf("Password = %q, want s3cret (file wins over env)", c.Password)
+		t.Errorf("Password = %q, want s3cret (no env password)", c.Password)
 	}
 	if c.PasswordFile != path {
 		t.Errorf("PasswordFile = %q, want %q", c.PasswordFile, path)
@@ -107,8 +107,16 @@ func TestParse_PasswordFile(t *testing.T) {
 		t.Errorf("env password not used")
 	}
 
+	c, err = Parse([]string{"--password-file", path}, env)
+	if err != nil {
+		t.Fatalf("Parse with both: %v", err)
+	}
+	if c.Password != envPassword {
+		t.Errorf("Password = %q, want the environment password (environment beats file)", c.Password)
+	}
+
 	missing := filepath.Join(dir, "missing")
-	_, err = Parse([]string{"--password-file", missing}, env)
+	_, err = Parse([]string{"--password-file", missing}, envOf(nil))
 	if err == nil {
 		t.Fatal("missing password file: no error")
 	}
@@ -117,6 +125,27 @@ func TestParse_PasswordFile(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), envPassword) {
 		t.Errorf("error %q contains the env password", err)
+	}
+}
+
+func TestParse_EmptyPasswordFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]string{"--password-file", path}, envOf(nil)); err == nil {
+		t.Fatal("empty password file: no error")
+	}
+}
+
+func TestParseCPUSet_TooHigh(t *testing.T) {
+	for _, in := range []string{"4096", "0-4096", "0-99999999999", "1000000"} {
+		if got, err := ParseCPUSet(in); err == nil {
+			t.Errorf("ParseCPUSet(%q) = %d CPUs, want an error", in, len(got))
+		}
+	}
+	if _, err := ParseCPUSet("0-4095"); err != nil {
+		t.Errorf("ParseCPUSet(0-4095): %v", err)
 	}
 }
 
