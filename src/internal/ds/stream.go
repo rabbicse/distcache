@@ -3,7 +3,6 @@
 package ds
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -16,8 +15,24 @@ type StreamID struct{ Ms, Seq uint64 }
 // MaxStreamID is the largest possible ID.
 var MaxStreamID = StreamID{math.MaxUint64, math.MaxUint64}
 
-// String formats the ID.
-func (a StreamID) String() string { return fmt.Sprintf("%d-%d", a.Ms, a.Seq) }
+// StreamIDMaxLen is the longest text form of an ID: two 20-digit numbers and
+// the dash between them.
+const StreamIDMaxLen = 41
+
+// String formats the ID as <ms>-<seq>.
+func (a StreamID) String() string {
+	var b [StreamIDMaxLen]byte
+	return string(a.AppendTo(b[:0]))
+}
+
+// AppendTo appends the ID's text form, <ms>-<seq>, to dst. Unlike a
+// fmt-based format it does not box the two numbers, so formatting into a
+// buffer with room allocates nothing.
+func (a StreamID) AppendTo(dst []byte) []byte {
+	dst = strconv.AppendUint(dst, a.Ms, 10)
+	dst = append(dst, '-')
+	return strconv.AppendUint(dst, a.Seq, 10)
+}
 
 // Cmp compares two IDs.
 func (a StreamID) Cmp(b StreamID) int {
@@ -87,10 +102,10 @@ func ParseStreamID(s string, missingSeq uint64) (id StreamID, seqGiven, seqAuto 
 	return id, true, false, true
 }
 
-// StreamEntry is one entry with its flattened field/value pairs.
+// StreamEntry is one entry: its ID and a view of its field/value pairs.
 type StreamEntry struct {
 	ID     StreamID
-	Fields [][]byte
+	Fields Fields
 }
 
 // PendingEntry is a PEL item.
@@ -123,25 +138,33 @@ type ConsumerGroup struct {
 // InvalidEntriesRead marks an unknown entries-read counter.
 const InvalidEntriesRead = -1
 
-// Stream is an append-only log.
+// Stream is an append-only log. Its entries live in packed nodes (see node),
+// oldest first; every node holds at least one entry that is not deleted.
 type Stream struct {
-	Entries      []StreamEntry
 	LastID       StreamID
 	MaxDeletedID StreamID
 	EntriesAdded uint64
 	Groups       map[string]*ConsumerGroup
-	bytes        int64
+	nodes        []*node
+	// deadNodes counts the slots before nodes[0] in its backing array, left
+	// there by removing nodes at the head (removeNodes). It can overcount,
+	// never undercount, which at worst compacts early.
+	deadNodes int
+	length    int   // entries not deleted
+	bytes     int64 // fieldsCost of those entries
 }
 
 // NewStream creates an empty stream.
 func NewStream() *Stream { return &Stream{} }
 
 // Len returns the number of entries.
-func (s *Stream) Len() int { return len(s.Entries) }
+func (s *Stream) Len() int { return s.length }
 
-// Bytes returns estimated memory usage.
+// Bytes returns estimated memory usage. An entry counts fieldsCost, which
+// is close to what its packed bytes take and does not depend on the node it
+// sits in, so a copy of a stream rebuilt with XADD counts the same.
 func (s *Stream) Bytes() int64 {
-	b := s.bytes + int64(len(s.Entries))*40
+	b := s.bytes
 	for _, g := range s.Groups {
 		b += int64(len(g.PEL))*64 + int64(len(g.Consumers))*64
 	}
@@ -150,53 +173,226 @@ func (s *Stream) Bytes() int64 {
 
 // FirstID returns the first entry ID (0-0 if empty).
 func (s *Stream) FirstID() StreamID {
-	if len(s.Entries) == 0 {
-		return StreamID{}
-	}
-	return s.Entries[0].ID
+	e, _ := s.FirstEntry()
+	return e.ID
 }
 
-func entryBytes(e *StreamEntry) int64 {
-	n := int64(16)
-	for _, f := range e.Fields {
-		n += int64(len(f)) + 8
+// FirstEntry returns the oldest entry; ok is false when the stream is empty.
+func (s *Stream) FirstEntry() (e StreamEntry, ok bool) {
+	if len(s.nodes) == 0 {
+		return e, false
 	}
-	return n
+	nd := s.nodes[0]
+	for i := range nd.offs {
+		if !nd.deleted(i) {
+			e.ID, e.Fields = nd.entryAt(i)
+			return e, true
+		}
+	}
+	return e, false
 }
 
-// Append adds an entry with an ID strictly greater than LastID.
+// LastEntry returns the newest entry; ok is false when the stream is empty.
+func (s *Stream) LastEntry() (e StreamEntry, ok bool) {
+	if len(s.nodes) == 0 {
+		return e, false
+	}
+	nd := s.nodes[len(s.nodes)-1]
+	for i := len(nd.offs) - 1; i >= 0; i-- {
+		if !nd.deleted(i) {
+			e.ID, e.Fields = nd.entryAt(i)
+			return e, true
+		}
+	}
+	return e, false
+}
+
+// LastEntryID returns the ID of the newest entry, which is below LastID
+// when the newest entries were deleted; ok is false when the stream is empty.
+func (s *Stream) LastEntryID() (StreamID, bool) {
+	if len(s.nodes) == 0 {
+		return StreamID{}, false
+	}
+	nd := s.nodes[len(s.nodes)-1]
+	for i := len(nd.offs) - 1; i >= 0; i-- {
+		if !nd.deleted(i) {
+			return nd.idAt(i), true
+		}
+	}
+	return StreamID{}, false
+}
+
+// Append adds an entry with an ID strictly greater than LastID. The stream
+// copies the bytes of fields, so the caller may reuse them.
 func (s *Stream) Append(id StreamID, fields [][]byte) {
-	e := StreamEntry{ID: id, Fields: fields}
-	s.Entries = append(s.Entries, e)
-	s.bytes += entryBytes(&e)
+	var tail *node
+	if k := len(s.nodes); k > 0 {
+		tail = s.nodes[k-1]
+	}
+	if tail == nil || tail.full() {
+		if tail != nil {
+			tail.seal()
+		}
+		tail = newNode(id, fields)
+		if len(s.nodes) == cap(s.nodes) {
+			// append moves the nodes to a new array, without the dead slots
+			// in front of them.
+			s.deadNodes = 0
+		}
+		s.nodes = append(s.nodes, tail)
+	}
+	before := tail.cost
+	tail.append(id, fields)
+	s.bytes += tail.cost - before
+	s.length++
 	s.LastID = id
 	s.EntriesAdded++
 }
 
-// Seek returns the index of the first entry with ID >= id.
-func (s *Stream) Seek(id StreamID) int {
-	return sort.Search(len(s.Entries), func(i int) bool { return s.Entries[i].ID.Cmp(id) >= 0 })
+// nodeFor returns the index of the last node whose first ID is at most id,
+// or 0 when there is none. The stream must not be empty.
+func (s *Stream) nodeFor(id StreamID) int {
+	lo, hi := 0, len(s.nodes)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if s.nodes[m].first.Cmp(id) <= 0 {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	return max(lo-1, 0)
+}
+
+// search returns the index of the first entry of n, deleted or not, whose
+// ID is at least id (or above it, with after).
+func (n *node) search(id StreamID, after bool) int {
+	lo, hi := 0, len(n.offs)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		c := n.idAt(m).Cmp(id)
+		if c < 0 || (after && c == 0) {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	return lo
+}
+
+// Range calls fn for each entry with start <= ID <= end, oldest first, or
+// newest first with rev, until fn returns false. The Fields it passes stay
+// valid under the stream's lock until the next write to the stream, which
+// may delete or compact what they point into but never changes those bytes
+// (see node).
+func (s *Stream) Range(start, end StreamID, rev bool, fn func(StreamID, Fields) bool) {
+	if s.length == 0 || start.Cmp(end) > 0 {
+		return
+	}
+	if !rev {
+		ni := s.nodeFor(start)
+		i := s.nodes[ni].search(start, false)
+		for ; ni < len(s.nodes); ni, i = ni+1, 0 {
+			nd := s.nodes[ni]
+			for ; i < len(nd.offs); i++ {
+				if nd.deleted(i) {
+					continue
+				}
+				id, f := nd.entryAt(i)
+				if id.Cmp(end) > 0 || !fn(id, f) {
+					return
+				}
+			}
+		}
+		return
+	}
+	ni := s.nodeFor(end)
+	i := s.nodes[ni].search(end, true) - 1
+	for ni >= 0 {
+		nd := s.nodes[ni]
+		for ; i >= 0; i-- {
+			if nd.deleted(i) {
+				continue
+			}
+			id, f := nd.entryAt(i)
+			if id.Cmp(start) < 0 || !fn(id, f) {
+				return
+			}
+		}
+		if ni--; ni >= 0 {
+			i = len(s.nodes[ni].offs) - 1
+		}
+	}
+}
+
+// find returns the node and index of the entry with id, which may be
+// deleted; ok is false when there is no such entry.
+func (s *Stream) find(id StreamID) (ni, i int, ok bool) {
+	if s.length == 0 {
+		return 0, 0, false
+	}
+	ni = s.nodeFor(id)
+	nd := s.nodes[ni]
+	i = nd.search(id, false)
+	return ni, i, i < len(nd.offs) && nd.idAt(i) == id
 }
 
 // Get returns the entry with the given ID.
-func (s *Stream) Get(id StreamID) (*StreamEntry, bool) {
-	i := s.Seek(id)
-	if i < len(s.Entries) && s.Entries[i].ID == id {
-		return &s.Entries[i], true
+func (s *Stream) Get(id StreamID) (StreamEntry, bool) {
+	ni, i, ok := s.find(id)
+	if !ok || s.nodes[ni].deleted(i) {
+		return StreamEntry{}, false
 	}
-	return nil, false
+	var e StreamEntry
+	e.ID, e.Fields = s.nodes[ni].entryAt(i)
+	return e, true
 }
 
-// Delete removes the entry with id; returns true if found.
+// Has reports whether the stream holds an entry with the given ID.
+func (s *Stream) Has(id StreamID) bool {
+	ni, i, ok := s.find(id)
+	return ok && !s.nodes[ni].deleted(i)
+}
+
+// Seek returns the number of entries with an ID below id. It walks the
+// nodes from the head, so it costs O(nodes below id).
+func (s *Stream) Seek(id StreamID) int {
+	count := 0
+	for ni, nd := range s.nodes {
+		if ni+1 < len(s.nodes) && s.nodes[ni+1].first.Cmp(id) <= 0 {
+			count += nd.live
+			continue
+		}
+		for i := range nd.offs {
+			if nd.idAt(i).Cmp(id) >= 0 {
+				break
+			}
+			if !nd.deleted(i) {
+				count++
+			}
+		}
+		break
+	}
+	return count
+}
+
+// Delete removes the entry with id; returns true if found. It marks the
+// entry deleted in its node, then drops the node once it is empty or
+// compacts it once most of it is deleted, so a delete costs O(log n) plus,
+// amortised, O(1) bytes moved.
 func (s *Stream) Delete(id StreamID) bool {
-	i := s.Seek(id)
-	if i >= len(s.Entries) || s.Entries[i].ID != id {
+	ni, i, ok := s.find(id)
+	if !ok || s.nodes[ni].deleted(i) {
 		return false
 	}
-	s.bytes -= entryBytes(&s.Entries[i])
-	copy(s.Entries[i:], s.Entries[i+1:])
-	s.Entries[len(s.Entries)-1] = StreamEntry{}
-	s.Entries = s.Entries[:len(s.Entries)-1]
+	nd := s.nodes[ni]
+	s.bytes -= nd.remove(i)
+	s.length--
+	if nd.live == 0 {
+		s.removeNodes(ni, ni+1)
+	} else if nd.sparse() {
+		nd.compact(ni == len(s.nodes)-1)
+	}
 	if id.Cmp(s.MaxDeletedID) > 0 {
 		s.MaxDeletedID = id
 	}
@@ -205,20 +401,95 @@ func (s *Stream) Delete(id StreamID) bool {
 
 // TrimHead removes the first n entries (a KEEPREF trim). Like Redis's
 // streamTrim, and unlike Delete, it leaves MaxDeletedID unchanged: trimming
-// leaves no tombstone that consumer-group lag has to account for.
+// leaves no tombstone that consumer-group lag has to account for. Whole
+// nodes go without looking at their entries, so a trim costs O(nodes
+// removed) plus at most one node's entries.
 func (s *Stream) TrimHead(n int) {
+	n = min(n, s.length)
 	if n <= 0 {
 		return
 	}
-	if n > len(s.Entries) {
-		n = len(s.Entries)
+	whole := 0
+	for whole < len(s.nodes) && s.nodes[whole].live <= n {
+		nd := s.nodes[whole]
+		n -= nd.live
+		s.length -= nd.live
+		s.bytes -= nd.cost
+		whole++
 	}
-	for i := 0; i < n; i++ {
-		s.bytes -= entryBytes(&s.Entries[i])
+	s.removeNodes(0, whole)
+	if n == 0 {
+		return
 	}
-	rest := make([]StreamEntry, len(s.Entries)-n)
-	copy(rest, s.Entries[n:])
-	s.Entries = rest
+	// The head node keeps the trimmed entries, marked deleted, until it is
+	// dropped: compacting it as a capped stream trims it entry by entry
+	// would copy it several times over for at most one node's bytes.
+	nd := s.nodes[0]
+	for i := 0; n > 0; i++ {
+		if !nd.deleted(i) {
+			s.bytes -= nd.remove(i)
+			s.length--
+			n--
+		}
+	}
+}
+
+// removeNodes removes nodes[i:j]. At the head it slices them off, which
+// costs O(j) instead of a copy of the nodes kept: a capped stream (XADD ...
+// MAXLEN) trims on every add. The slots are cleared, so they keep no node
+// alive, and counted in deadNodes. They stay in the backing array until
+// Append outgrows it, which moves only the live nodes, or until they
+// outnumber the live nodes, when the live ones move to an array of their
+// own; so each node is moved O(1) times on average. A stream left empty lets
+// its array go.
+func (s *Stream) removeNodes(i, j int) {
+	if i >= j {
+		return
+	}
+	clear(s.nodes[i:j])
+	if i > 0 {
+		k := copy(s.nodes[i:], s.nodes[j:])
+		clear(s.nodes[i+k:])
+		s.nodes = s.nodes[:i+k]
+		return
+	}
+	s.nodes = s.nodes[j:]
+	s.deadNodes += j
+	if s.deadNodes <= len(s.nodes) {
+		return
+	}
+	s.deadNodes = 0
+	if len(s.nodes) == 0 {
+		s.nodes = nil
+		return
+	}
+	live := make([]*node, len(s.nodes), len(s.nodes)+len(s.nodes)/4)
+	copy(live, s.nodes)
+	s.nodes = live
+}
+
+// sweep tidies nodes[:upTo+1] after entries in them were deleted: it drops
+// the nodes left empty and compacts the ones mostly deleted.
+func (s *Stream) sweep(upTo int) {
+	lead := 0
+	for lead <= upTo && lead < len(s.nodes) && s.nodes[lead].live == 0 {
+		lead++
+	}
+	s.removeNodes(0, lead)
+	end := min(upTo+1-lead, len(s.nodes))
+	w := 0
+	for i := 0; i < end; i++ {
+		nd := s.nodes[i]
+		if nd.live == 0 {
+			continue
+		}
+		if nd.sparse() {
+			nd.compact(i == len(s.nodes)-1)
+		}
+		s.nodes[w] = nd
+		w++
+	}
+	s.removeNodes(w, end)
 }
 
 // DeleteStrategy says how deleting or trimming stream entries treats the
@@ -312,46 +583,46 @@ func (s *Stream) DropReferences(id StreamID) {
 //
 // Known difference from Redis: Redis trims listpack nodes, and with Acked
 // and MAXLEN it stops after the node in which the length limit falls even
-// when referenced entries kept the stream longer than maxlen. DistCache has
-// no real nodes, so it keeps walking until the length is reached or the
-// walk ends; the two differ only when that boundary node holds referenced
-// entries.
+// when referenced entries kept the stream longer than maxlen. DistCache
+// keeps walking until the length is reached or the walk ends; the two differ
+// only when that boundary node holds referenced entries.
 func (s *Stream) TrimWithStrategy(d DeleteStrategy, stop func(id StreamID, length int) bool) int {
-	n := len(s.Entries)
 	minLast, hasGroups := s.minGroupLastID()
-	kept, removed, i := 0, 0, 0
-	for ; i < n; i++ {
-		e := &s.Entries[i]
-		if stop(e.ID, n-removed) {
-			break
+	removed, last := 0, -1
+walk:
+	for ni, nd := range s.nodes {
+		for i := range nd.offs {
+			if nd.deleted(i) {
+				continue
+			}
+			id := nd.idAt(i)
+			if stop(id, s.length) {
+				break walk
+			}
+			if d == Acked && hasGroups && id.Cmp(minLast) > 0 {
+				break walk
+			}
+			last = ni
+			if d == Acked && s.pendingInAnyGroup(id) {
+				continue
+			}
+			if d == DelRef {
+				s.DropReferences(id)
+			}
+			s.bytes -= nd.remove(i)
+			s.length--
+			removed++
 		}
-		if d == Acked && hasGroups && e.ID.Cmp(minLast) > 0 {
-			break
-		}
-		if d == Acked && s.pendingInAnyGroup(e.ID) {
-			s.Entries[kept] = *e
-			kept++
-			continue
-		}
-		if d == DelRef {
-			s.DropReferences(e.ID)
-		}
-		s.bytes -= entryBytes(e)
-		removed++
 	}
-	if removed == 0 {
-		return 0
+	if removed > 0 {
+		s.sweep(last)
 	}
-	rest := make([]StreamEntry, n-removed)
-	copy(rest, s.Entries[:kept])
-	copy(rest[kept:], s.Entries[i:])
-	s.Entries = rest
 	return removed
 }
 
 // RangeHasTombstones mirrors streamRangeHasTombstones().
 func (s *Stream) RangeHasTombstones(start, end *StreamID) bool {
-	if len(s.Entries) == 0 || s.MaxDeletedID.IsZero() {
+	if s.length == 0 || s.MaxDeletedID.IsZero() {
 		return false
 	}
 	st := StreamID{}
@@ -370,7 +641,7 @@ func (s *Stream) EstimateDistance(id StreamID) int64 {
 	if s.EntriesAdded == 0 {
 		return 0
 	}
-	if len(s.Entries) == 0 && id.Cmp(s.LastID) < 1 {
+	if s.length == 0 && id.Cmp(s.LastID) < 1 {
 		return int64(s.EntriesAdded)
 	}
 	cmpLast := id.Cmp(s.LastID)
@@ -383,9 +654,9 @@ func (s *Stream) EstimateDistance(id StreamID) int64 {
 	cmpFirst := id.Cmp(first)
 	if s.MaxDeletedID.IsZero() || s.MaxDeletedID.Cmp(first) < 0 {
 		if cmpFirst < 0 {
-			return int64(s.EntriesAdded) - int64(len(s.Entries))
+			return int64(s.EntriesAdded) - int64(s.length)
 		} else if cmpFirst == 0 {
-			return int64(s.EntriesAdded) - int64(len(s.Entries)) + 1
+			return int64(s.EntriesAdded) - int64(s.length) + 1
 		}
 	}
 	return InvalidEntriesRead
@@ -393,13 +664,13 @@ func (s *Stream) EstimateDistance(id StreamID) int64 {
 
 // Lag computes the consumer group lag; ok=false when unknown (null).
 func (s *Stream) Lag(g *ConsumerGroup) (int64, bool) {
-	if s.EntriesAdded == 0 || len(s.Entries) == 0 {
+	if s.EntriesAdded == 0 || s.length == 0 {
 		return 0, true
 	}
 	// A group behind the first entry has every remaining entry to read,
 	// however many were removed before it got to them.
 	if g.LastID.Cmp(s.FirstID()) < 0 {
-		return int64(len(s.Entries)), true
+		return int64(s.length), true
 	}
 	if g.EntriesRead != InvalidEntriesRead && !s.RangeHasTombstones(&g.LastID, nil) {
 		return int64(s.EntriesAdded) - g.EntriesRead, true
@@ -505,14 +776,13 @@ func (g *ConsumerGroup) PendingIDs() []StreamID { return g.pelOrder }
 
 // Clone deep-copies the stream including groups.
 func (s *Stream) Clone() *Stream {
-	n := &Stream{LastID: s.LastID, MaxDeletedID: s.MaxDeletedID, EntriesAdded: s.EntriesAdded, bytes: s.bytes}
-	n.Entries = make([]StreamEntry, len(s.Entries))
-	for i, e := range s.Entries {
-		f := make([][]byte, len(e.Fields))
-		for j, b := range e.Fields {
-			f[j] = append([]byte(nil), b...)
+	n := &Stream{LastID: s.LastID, MaxDeletedID: s.MaxDeletedID, EntriesAdded: s.EntriesAdded,
+		length: s.length, bytes: s.bytes}
+	if len(s.nodes) > 0 {
+		n.nodes = make([]*node, len(s.nodes))
+		for i, nd := range s.nodes {
+			n.nodes[i] = nd.clone()
 		}
-		n.Entries[i] = StreamEntry{ID: e.ID, Fields: f}
 	}
 	for name, g := range s.Groups {
 		ng, _ := n.CreateGroup(name, g.LastID, g.EntriesRead)
