@@ -90,10 +90,18 @@ type Image struct {
 	RepoDigests []string
 }
 
-// ImageInspect returns the ID and digests of a local image.
+// ImageInspect returns the ID and digests of a local image. Each "/"-separated
+// part of ref is path-escaped; ":" and "@" stay as the engine expects them.
 func (c *Client) ImageInspect(ctx context.Context, ref string) (Image, error) {
 	var img Image
-	err := c.getJSON(ctx, "/images/"+ref+"/json", nil, &img)
+	segs := strings.Split(ref, "/")
+	for i, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return img, fmt.Errorf("docker: bad image reference %q", ref)
+		}
+		segs[i] = url.PathEscape(seg)
+	}
+	err := c.getJSON(ctx, "/images/"+strings.Join(segs, "/")+"/json", nil, &img)
 	return img, err
 }
 
@@ -105,10 +113,11 @@ func (c *Client) CreateNetwork(ctx context.Context, name string, labels map[stri
 		return "", err
 	}
 	in := struct {
-		Name   string
-		Driver string
-		Labels map[string]string
-	}{name, "bridge", labels}
+		Name           string
+		Driver         string
+		CheckDuplicate bool
+		Labels         map[string]string
+	}{name, "bridge", true, labels}
 	var out struct {
 		ID string `json:"Id"`
 	}

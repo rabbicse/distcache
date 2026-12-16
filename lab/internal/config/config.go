@@ -53,8 +53,10 @@ type Config struct {
 // Parse resolves the configuration from defaults, then getenv
 // (DISTCACHE_LAB_LISTEN, _DATA, _DOCKER_SOCKET, _BIN_DIR, _REDIS_IMAGE,
 // _SERVER_CPUS, _LOAD_CPUS, _PASSWORD, _PASSWORD_FILE), then args (the flags
-// after the serve subcommand). A password file, from either source, wins over
-// DISTCACHE_LAB_PASSWORD. The server and load CPU sets must parse and must
+// after the serve subcommand). The password sources are, in order, a password
+// file (flag or DISTCACHE_LAB_PASSWORD_FILE) then DISTCACHE_LAB_PASSWORD; the
+// later one wins, so a non-empty DISTCACHE_LAB_PASSWORD beats any file. A
+// password file must not be empty. The server and load CPU sets must parse and must
 // not overlap. With -h or --help it returns an error wrapping flag.ErrHelp.
 func Parse(args []string, getenv func(string) string) (Config, error) {
 	c := Config{
@@ -65,7 +67,6 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		RedisImage:   envOr(getenv, "DISTCACHE_LAB_REDIS_IMAGE", DefaultRedisImage),
 		ServerCPUs:   envOr(getenv, "DISTCACHE_LAB_SERVER_CPUS", DefaultServerCPUs),
 		LoadCPUs:     envOr(getenv, "DISTCACHE_LAB_LOAD_CPUS", DefaultLoadCPUs),
-		Password:     getenv("DISTCACHE_LAB_PASSWORD"),
 		PasswordFile: getenv("DISTCACHE_LAB_PASSWORD_FILE"),
 	}
 
@@ -86,7 +87,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("serve: unexpected argument %q", fs.Arg(0))
 	}
 
-	if c.PasswordFile != "" {
+	if envPassword := getenv("DISTCACHE_LAB_PASSWORD"); envPassword != "" {
+		c.Password = envPassword
+	} else if c.PasswordFile != "" {
 		b, err := os.ReadFile(c.PasswordFile)
 		if err != nil {
 			// The os error names the path and nothing else; the password
@@ -94,6 +97,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("password file: %w", err)
 		}
 		c.Password = strings.TrimRight(string(b), "\r\n")
+		if c.Password == "" {
+			return Config{}, fmt.Errorf("password file %s is empty", c.PasswordFile)
+		}
 	}
 
 	server, err := ParseCPUSet(c.ServerCPUs)
@@ -125,8 +131,8 @@ func (c Config) Loopback() bool {
 }
 
 // ParseCPUSet parses a cpuset list such as "0-3" or "0,2,4-5" into sorted,
-// unique CPU numbers. Empty input, a reversed range and anything that is not
-// a non-negative number are errors.
+// unique CPU numbers. Empty input, a reversed range, a CPU above 4095 and
+// anything that is not a non-negative number are errors.
 func ParseCPUSet(s string) ([]int, error) {
 	if s == "" {
 		return nil, errors.New("empty CPU set")
@@ -159,11 +165,17 @@ func ParseCPUSet(s string) ([]int, error) {
 	return cpus, nil
 }
 
+// maxCPU is the highest CPU number accepted in a CPU set.
+const maxCPU = 4095
+
 // parseCPU parses one CPU number of the set s.
 func parseCPU(field, s string) (int, error) {
 	n, err := strconv.Atoi(field)
 	if err != nil || n < 0 || field != strconv.Itoa(n) {
 		return 0, fmt.Errorf("CPU set %q: %q is not a CPU number", s, field)
+	}
+	if n > maxCPU {
+		return 0, fmt.Errorf("CPU set %q: CPU %d is above %d", s, n, maxCPU)
 	}
 	return n, nil
 }

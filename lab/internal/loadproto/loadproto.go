@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -63,12 +64,13 @@ func Encode(w io.Writer, m Message) error {
 
 // Decode reads messages from r, one per line, and calls fn for each in order
 // until r ends. Blank lines are skipped. A line that is not a JSON object is
-// an error naming its line number; an error from fn stops decoding and is
+// an error naming its line number, as is a line over 1 MiB; an error from fn stops decoding and is
 // returned unchanged.
 func Decode(r io.Reader, fn func(Message) error) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), maxLine)
-	for n := 1; sc.Scan(); n++ {
+	n := 1
+	for ; sc.Scan(); n++ {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
@@ -84,5 +86,11 @@ func Decode(r io.Reader, fn func(Message) error) error {
 			return err
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("loadproto: line %d: longer than %d bytes", n, maxLine)
+		}
+		return fmt.Errorf("loadproto: line %d: %w", n, err)
+	}
+	return nil
 }

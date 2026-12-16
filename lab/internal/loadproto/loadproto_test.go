@@ -49,3 +49,11 @@ func TestLoadproto_CallbackErrorUnchanged(t *testing.T) {
 		t.Fatalf("err = %v, want the callback's error unchanged", err)
 	}
 }
+
+func TestLoadproto_OverlongLineNamesLine(t *testing.T) {
+	in := "{\"type\":\"sample\"}\n{\"type\":\"sample\"}\n" + strings.Repeat("x", maxLine+10) + "\n"
+	err := Decode(strings.NewReader(in), func(Message) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "line 3") {
+		t.Fatalf("err = %v, want one naming line 3", err)
+	}
+}
