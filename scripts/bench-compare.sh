@@ -14,7 +14,7 @@
 # table shows the median of the runs in thousands of operations per second
 # and the ratio to the first variant.
 #
-# Needs Docker, Go and at least 8 CPUs in the Docker VM. Keep the machine
+# Needs Docker, Go (for a local build) and at least 8 CPUs in the Docker VM. Keep the machine
 # idle while it runs: a build or a test run on the host changes the numbers.
 #
 # Environment:
@@ -22,9 +22,16 @@
 #   SERVER_CPUS   CPUs for the server (default 0-3)
 #   CLIENT_CPUS   CPUs for the load tool (default 4-7); on a machine with
 #                 hyperthreads, give each side whole cores (see lscpu -e)
-#   BENCH_SSH     run on another machine, e.g. "ssh user@host": the builds
-#                 are copied there and Docker runs there
-#   BENCH_GOARCH  that machine's architecture (default: this machine's)
+#   BENCH_SSH     run on another machine, e.g. "ssh user@host": Docker runs
+#                 there, and by default the builds too (see BENCH_BUILD)
+#   BENCH_BUILD   where the servers and the load tool are compiled: local
+#                 (go on this machine, binaries copied over) or remote (the
+#                 source of each ref is copied to a new directory under /tmp
+#                 there and built in a golang:1.27 container, with the Go
+#                 build cache kept in the Docker volume distcache-gocache).
+#                 Default: remote with BENCH_SSH, local without
+#   BENCH_GOARCH  that machine's architecture (default: this machine's for
+#                 a local build, the remote machine's own for a remote one)
 #   BENCH_IMAGE   image with redis-server and taskset (default redis:8.4)
 #   AOF           appendfsync policy (always, everysec or no) to run every
 #                 variant with the append-only file on; default: off
@@ -57,15 +64,26 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${BENCH_IMAGE:-redis:8.4}"
 REPS="${REPS:-3}"
-ARCH="${BENCH_GOARCH:-$(go env GOARCH)}"
 SERVER_CPUS="${SERVER_CPUS:-0-3}"
 CLIENT_CPUS="${CLIENT_CPUS:-4-7}"
 BENCH_SSH="${BENCH_SSH:-}"
+if [ -n "$BENCH_SSH" ]; then BUILD="${BENCH_BUILD:-remote}"; else BUILD="${BENCH_BUILD:-local}"; fi
+case "$BUILD" in
+  local) ARCH="${BENCH_GOARCH:-$(go env GOARCH)}" ;;
+  remote)
+    [ -n "$BENCH_SSH" ] || { echo "BENCH_BUILD=remote needs BENCH_SSH" >&2; exit 1; }
+    ARCH="${BENCH_GOARCH:-}" ;;
+  *) echo "BENCH_BUILD must be local or remote, not $BUILD" >&2; exit 1 ;;
+esac
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# A new directory on the remote machine for each run; nothing there is
+# deleted (the builds in it belong to root, written by the Go container).
+remote=""
+[ -n "$BENCH_SSH" ] && remote="/tmp/bench-compare.$(date +%Y%m%d-%H%M%S).$$"
 
 if [ "$#" -lt 2 ]; then
-  sed -n '2,54p' "$0" >&2
+  sed -n '2,61p' "$0" >&2
   exit 1
 fi
 
@@ -75,6 +93,37 @@ build() { # source-dir output-dir
   (cd "$1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$2/distcache-server" "$pkg")
   # Older refs reject --web-port as an unknown option; mark the ones that know it (either layout).
   if grep -rqs --include=config.go '"web-port"' "$1"; then touch "$2/web-port"; fi
+}
+
+# Remote build: the source goes to $remote/src-NAME and is compiled there in
+# golang:1.27 (the machine's own Go may be too old), into $remote/bin-LABEL.
+ship_ref() { # git-ref name
+  (cd "$ROOT" && git archive "$1") | $BENCH_SSH "mkdir -p $remote/src-$2 && tar -x -C $remote/src-$2"
+}
+ship_worktree() { # name: the files as they are now, tracked and untracked, minus ignored and deleted ones
+  (cd "$ROOT" && git ls-files -z -co --exclude-standard |
+    while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+    COPYFILE_DISABLE=1 tar -c --null -T -) |
+    $BENCH_SSH "mkdir -p $remote/src-$1 && tar -x -C $remote/src-$1"
+}
+remote_go_build() { # source-name output-dir package
+  local goarch=""
+  [ -n "$ARCH" ] && goarch="-e GOARCH=$ARCH"
+  $BENCH_SSH "mkdir -p $remote/$2 && docker run --rm -v $remote:/w -v distcache-gocache:/root/.cache -w /w/src-$1 -e CGO_ENABLED=0 $goarch golang:1.27 go build -trimpath -o /w/$2/ $3"
+}
+remote_build() { # source-name label
+  local pkg=./src/cmd/distcache-server
+  # refs from before the src/ layout
+  $BENCH_SSH "test -d $remote/src-$1/src/cmd" || pkg=./cmd/distcache-server
+  remote_go_build "$1" "bin-$2" "$pkg"
+  # Older refs reject --web-port as an unknown option; mark the ones that know it (either layout).
+  $BENCH_SSH "if grep -rqs --include=config.go '\"web-port\"' $remote/src-$1; then touch $remote/bin-$2/web-port; fi"
+}
+worktree_shipped=""
+remote_worktree() { # ships the worktree once per run
+  [ -n "$worktree_shipped" ] && return
+  ship_worktree WORKTREE
+  worktree_shipped=1
 }
 
 labels=()
@@ -92,6 +141,17 @@ for spec in "$@"; do
   else
     builds+=("$label=$ref ($(cd "$ROOT" && git rev-parse --short "$ref" 2>/dev/null || echo unknown))")
   fi
+  if [ "$BUILD" = remote ]; then
+    if [ "$ref" = WORKTREE ]; then
+      remote_worktree
+      remote_build WORKTREE "$label"
+    else
+      ship_ref "$ref" "$label"
+      remote_build "$label" "$label"
+    fi
+    echo "built $label ($ref) on the remote machine" >&2
+    continue
+  fi
   mkdir -p "$WORK/bin-$label"
   if [ "$ref" = WORKTREE ]; then
     build "$ROOT" "$WORK/bin-$label"
@@ -102,8 +162,14 @@ for spec in "$@"; do
   fi
   echo "built $label ($ref)" >&2
 done
-mkdir -p "$WORK/bench"
-(cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/bench/distcache-bench" ./src/cmd/distcache-bench)
+if [ "$BUILD" = remote ]; then
+  # The load tool comes from the files as they are now, as in a local build.
+  remote_worktree
+  remote_go_build WORKTREE bench ./src/cmd/distcache-bench
+else
+  mkdir -p "$WORK/bench"
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o "$WORK/bench/distcache-bench" ./src/cmd/distcache-bench)
+fi
 
 cat >"$WORK/inner.sh" <<'INNER'
 #!/usr/bin/env bash
@@ -191,9 +257,14 @@ INNER
 run_args=(--rm -e REPS="$REPS" -e SERVER_CPUS="$SERVER_CPUS" -e CLIENT_CPUS="$CLIENT_CPUS" -e AOF="${AOF:-}" -e CONNS="${CONNS:-}" -e OPS="${OPS:-}" -e CMDS="${CMDS:-}" -e SIZES="${SIZES:-}" -e HOSTINFO="${BENCH_CSV:+1}")
 [ -n "${CONNS:-}" ] && run_args+=(--ulimit nofile=65536:65536 --sysctl net.core.somaxconn=16384)
 if [ -n "$BENCH_SSH" ]; then
-  remote="/tmp/bench-compare.$$"
-  (cd "$WORK" && COPYFILE_DISABLE=1 tar -c bench bin-* inner.sh) | $BENCH_SSH "rm -rf $remote && mkdir -p $remote && tar -x -C $remote"
-  $BENCH_SSH "docker run ${run_args[*]} -v $remote:/w:ro $IMAGE bash /w/inner.sh ${labels[*]}; rc=\$?; rm -rf $remote; exit \$rc" >"$WORK/raw.csv"
+  if [ "$BUILD" = remote ]; then
+    # The builds are already in $remote; only the runner goes over.
+    (cd "$WORK" && COPYFILE_DISABLE=1 tar -c inner.sh) | $BENCH_SSH "mkdir -p $remote && tar -x -C $remote"
+  else
+    (cd "$WORK" && COPYFILE_DISABLE=1 tar -c bench bin-* inner.sh) | $BENCH_SSH "mkdir -p $remote && tar -x -C $remote"
+  fi
+  $BENCH_SSH "docker run ${run_args[*]} -v $remote:/w:ro $IMAGE bash /w/inner.sh ${labels[*]}" >"$WORK/raw.csv"
+  echo "remote files left in $remote" >&2
 else
   docker run "${run_args[@]}" -v "$WORK":/w:ro "$IMAGE" bash /w/inner.sh "${labels[@]}" >"$WORK/raw.csv"
 fi
