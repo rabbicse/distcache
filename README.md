@@ -114,6 +114,17 @@ tar -xzf distcache-<version>-<os>-<arch>.tar.gz && cd distcache-<version>-<os>-<
 mkdir -p /tmp/distcache-data && ./distcache-server --dir /tmp/distcache-data
 ```
 
+**Install script** (Linux, macOS; `scripts/install.ps1` on Windows): checks
+the archive against `SHA256SUMS` and installs it to `/usr/local/bin`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh
+```
+
+Releases also carry `.deb` and `.rpm` packages with a systemd service, a
+Homebrew formula, a Scoop manifest and a CLI-only archive; the
+[deployment guide](docs/guides/03-deployment.md#1-get-the-binaries) covers each.
+
 **From source** (Go 1.27 or newer): clone the repository and run `make build`,
 which writes `bin/distcache-server`, `bin/distcache-cli` and
 `bin/distcache-bench`; without `make`, run `go run ./src/cmd/distcache-server`.

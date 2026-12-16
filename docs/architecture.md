@@ -329,7 +329,7 @@ and
 | Test helpers | `src/internal/testutil`, `src/test/e2e` |
 | Client examples | `examples/` (Go, Java, Python, Node) |
 | Web console | `src/internal/web` (templates and static files embedded in the binary) |
-| Packaging | `deploy/docker`, `deploy/kubernetes`, `deploy/systemd`, `deploy/distcache.conf`, `scripts/release.sh` |
+| Packaging | `deploy/docker`, `deploy/kubernetes`, `deploy/systemd`, `deploy/distcache.conf`, `scripts/release.sh`, `scripts/gen-homebrew.sh`, `scripts/gen-scoop.sh` |
 | Benchmarks, generated docs | `scripts/bench.sh`, `scripts/bench-slow-command.sh`, `src/cmd/gencommands` |
 
 ## 10. Where this is heading

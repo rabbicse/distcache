@@ -108,13 +108,48 @@ jobs:
         run: |
           go build ./...
           go vet ./...
-      # Windows binaries are shipped as a preview. The tests run so problems
-      # are visible, but they do not block a merge yet.
-      - name: Test (Windows, informational)
+      # install.ps1 against a local copy of a release: a CLI-only zip laid
+      # out as scripts/release.sh makes it, and its SHA256SUMS.
+      - name: install.ps1 installs from a local copy of the release (Windows)
         if: matrix.os == 'windows-latest'
-        continue-on-error: true
+        shell: pwsh
+        run: |
+          $rel = Join-Path $env:RUNNER_TEMP "release"
+          $stage = Join-Path $rel "distcache-cli-0.0.1-windows-amd64"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          go build -o (Join-Path $stage "distcache-cli.exe") ./src/cmd/distcache-cli
+          Copy-Item LICENSE, NOTICE $stage
+          Compress-Archive -Path $stage -DestinationPath (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip")
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip")).Hash.ToLowerInvariant()
+          "$hash  distcache-cli-0.0.1-windows-amd64.zip" | Set-Content -Encoding ascii (Join-Path $rel "SHA256SUMS")
+          $dest = Join-Path $env:RUNNER_TEMP "dc"
+          ./scripts/install.ps1 -CliOnly -BaseUrl $rel -InstallDir $dest
+          & (Join-Path $dest "distcache-cli.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "distcache-cli --version failed" }
+          if (-not ([Environment]::GetEnvironmentVariable("Path", "User") -split ";" -contains $dest)) { throw "user PATH was not updated" }
+          # A corrupted zip is refused and installs nothing.
+          Add-Content -Path (Join-Path $rel "distcache-cli-0.0.1-windows-amd64.zip") -Value "x"
+          $bad = Join-Path $env:RUNNER_TEMP "dc-bad"
+          $failed = $false
+          try { ./scripts/install.ps1 -CliOnly -BaseUrl $rel -InstallDir $bad -NoPath } catch { $failed = $true; Write-Host $_ }
+          if (-not $failed -or (Test-Path (Join-Path $bad "distcache-cli.exe"))) { throw "a corrupted zip was installed" }
+
+  # Windows binaries are shipped as a preview. The unit and integration tests
+  # run so problems are visible, but the job does not block a merge yet
+  # (continue-on-error) until the suite passes there reliably.
+  test-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+      - name: Unit and integration tests
         shell: bash
-        run: go test -count=1 ./...
+        run: go test -count=1 ./src/internal/... ./src/cmd/...
 
   package:
     runs-on: ubuntu-latest
@@ -127,6 +162,99 @@ jobs:
           go-version: 1.27.x
       - name: Release archives build for every platform
         run: make dist
+      - name: Homebrew formulae, Scoop and winget manifests generate and parse
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          scripts/gen-homebrew.sh "$version" dist/SHA256SUMS
+          scripts/gen-scoop.sh "$version" dist/SHA256SUMS
+          scripts/gen-winget.sh "$version" dist/SHA256SUMS
+          for f in dist/homebrew/*.rb; do ruby -c "$f"; done
+          for f in dist/scoop/*.json; do python3 -m json.tool "$f" >/dev/null; done
+          for f in dist/winget/*/*.yaml; do ruby -ryaml -e 'y = YAML.load_file(ARGV[0]); abort "#{ARGV[0]}: no ManifestType" unless y["ManifestType"]' "$f"; done
+          tar -tzf "dist/distcache-cli-$version-linux-amd64.tar.gz"
+      # nfpm is pinned in scripts/gen-packages.sh and run with `go run`.
+      - name: Linux packages build, install and remove
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          scripts/gen-packages.sh "$version"
+          deb="dist/packages/distcache_${version}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          # Install on this runner: user, password and owners are set up and
+          # nothing is started.
+          sudo apt-get install -y "./$deb"
+          getent passwd distcache
+          test "$(sudo stat -c '%a %U' /etc/distcache/password)" = "600 root"
+          test "$(sudo stat -c '%a %U %G' /etc/distcache/distcache.conf)" = "640 root distcache"
+          test "$(sudo stat -c '%a %U %G' /var/lib/distcache)" = "750 distcache distcache"
+          if systemctl is-enabled --quiet distcache || systemctl is-active --quiet distcache; then
+            echo "the package must not enable or start the service"; exit 1
+          fi
+          sudo systemctl start distcache
+          export REDISCLI_AUTH="$(sudo cat /etc/distcache/password)"
+          echo "::add-mask::$REDISCLI_AUTH"
+          for i in $(seq 1 20); do
+            if [ "$(distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
+            sleep 0.5
+          done
+          test "$(distcache-cli PING)" = PONG
+          distcache-cli SET pkg-check kept
+          # Removal stops the service (which saves) and deletes no data.
+          sudo apt-get remove -y distcache
+          sudo test -s /var/lib/distcache/dump.dcs
+          sudo test -s /etc/distcache/password
+          getent passwd distcache
+          # The CLI-only package on its own.
+          sudo apt-get install -y "./dist/packages/distcache-cli_${version}_amd64.deb"
+          distcache-cli --version
+          test ! -e /usr/bin/distcache-server
+          sudo apt-get remove -y distcache-cli
+          # The rpm in Fedora (no systemd in the container: only the files).
+          docker run --rm -v "$PWD/dist/packages:/p:ro" -e V="$version" \
+            fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e sh -ec '
+              dnf install -y "/p/distcache-$V-1.x86_64.rpm"
+              getent passwd distcache
+              test "$(stat -c "%a %U" /etc/distcache/password)" = "600 root"
+              test "$(stat -c "%a %U %G" /etc/distcache/distcache.conf)" = "640 root distcache"
+              test "$(stat -c "%a %U %G" /var/lib/distcache)" = "750 distcache distcache"
+              distcache-server --version
+              distcache-cli --version
+              dnf remove -y distcache
+              test -s /etc/distcache/password
+              test -d /var/lib/distcache
+            '
+      - name: install.sh installs from a local copy of the release
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"$/\1/p' src/internal/server/server.go | head -n 1)"
+          (cd dist && exec python3 -m http.server 8765 --bind 127.0.0.1) &
+          sleep 1
+          export DISTCACHE_BASE_URL=http://127.0.0.1:8765
+          # dash, as /bin/sh on Debian and Ubuntu, catches bash-isms.
+          dash scripts/install.sh --prefix "$RUNNER_TEMP/full"
+          "$RUNNER_TEMP/full/bin/distcache-server" --version
+          dash scripts/install.sh "$version" --cli-only --prefix "$RUNNER_TEMP/cli"
+          test "$(ls "$RUNNER_TEMP/cli/bin")" = distcache-cli
+          # A corrupted archive is refused.
+          mkdir "$RUNNER_TEMP/bad"
+          cp dist/SHA256SUMS "$RUNNER_TEMP/bad/"
+          cp "dist/distcache-cli-$version-linux-amd64.tar.gz" "$RUNNER_TEMP/bad/"
+          printf x >> "$RUNNER_TEMP/bad/distcache-cli-$version-linux-amd64.tar.gz"
+          if DISTCACHE_BASE_URL="file://$RUNNER_TEMP/bad" dash scripts/install.sh --cli-only --prefix "$RUNNER_TEMP/bad-out"; then
+            echo "a corrupted archive was installed"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/bad-out/bin/distcache-cli"
+          # --systemd: user, config, password, unit, started. The package step
+          # above left /etc/distcache/password, which is kept.
+          dash scripts/install.sh --systemd
+          systemctl is-active --quiet distcache
+          export REDISCLI_AUTH="$(sudo cat /etc/distcache/password)"
+          echo "::add-mask::$REDISCLI_AUTH"
+          for i in $(seq 1 20); do
+            if [ "$(/usr/local/bin/distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
+            sleep 0.5
+          done
+          test "$(/usr/local/bin/distcache-cli PING)" = PONG
+          sudo systemctl disable --now distcache
       - name: Container image builds and answers
         run: |
           make docker
@@ -139,23 +267,38 @@ jobs:
             docker logs dc
             return 1
           }
+          # wait_healthy waits until the image's HEALTHCHECK reports healthy
+          # (the runs below check every 2 s instead of 30 s).
+          wait_healthy() {
+            for i in $(seq 1 30); do
+              status="$(docker inspect -f '{{.State.Health.Status}}' dc)"
+              if [ "$status" = healthy ]; then return 0; fi
+              sleep 1
+            done
+            docker inspect -f '{{json .State.Health}}' dc
+            docker logs dc
+            return 1
+          }
           # (a) a 0444 secret file at the implicit path, no password flags.
           pwfile="$RUNNER_TEMP/distcache_password"
           openssl rand -hex 32 > "$pwfile"
           chmod 444 "$pwfile"
           pw=$(cat "$pwfile")
           echo "::add-mask::$pw"
-          docker run -d --name dc -p 7390:7390 -p 7380:7380 \
+          docker run -d --name dc -p 7390:7390 -p 7380:7380 --health-interval 2s \
             -v "$pwfile":/run/secrets/distcache_password:ro \
             distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0
           wait_ready "$pw"
+          wait_healthy
+          # The client from the image, on the host network.
+          test "$(docker run --rm --network host -e REDISCLI_AUTH="$pw" --entrypoint /distcache-cli distcache:dev -p 7390 PING)" = PONG
           if ! SMOKE_ADDR=127.0.0.1:7390 SMOKE_WEB_URL=https://127.0.0.1:7380 SMOKE_PASSWORD="$pw" SMOKE_INSECURE_TLS=1 make test-smoke; then
             docker logs dc
             exit 1
           fi
           docker rm -f dc
           # (b) no password: the generated one is read from the container log.
-          docker run -d --name dc -p 7390:7390 -p 7380:7380 \
+          docker run -d --name dc -p 7390:7390 -p 7380:7380 --health-interval 2s \
             distcache:dev --dir /data --protected-mode no --web-bind 0.0.0.0
           sleep 2
           docker logs dc > logs.txt 2>&1
@@ -167,6 +310,34 @@ jobs:
             docker logs dc
             exit 1
           fi
+          wait_healthy
+          docker rm -f dc
+          # (c) the image's default command, with the password generated in /data.
+          docker run -d --name dc --health-interval 2s distcache:dev
+          wait_healthy
+          docker rm -f dc
+          # (d) the password from DISTCACHE_PASSWORD.
+          pw=$(openssl rand -hex 32)
+          echo "::add-mask::$pw"
+          docker run -d --name dc --health-interval 2s -e DISTCACHE_PASSWORD="$pw" distcache:dev
+          wait_healthy
+          docker rm -f dc
+          # (e) the password is given in the arguments, which the check cannot
+          # see, and a different one sits at the implicit path: the check
+          # must fail rather than pass with the wrong password.
+          openssl rand -hex 32 > "$RUNNER_TEMP/other_password"
+          chmod 444 "$RUNNER_TEMP/other_password"
+          docker run -d --name dc --health-interval 2s --health-retries 1 \
+            -v "$pwfile":/run/secrets/distcache_password:ro \
+            -v "$RUNNER_TEMP/other_password":/run/secrets/other:ro \
+            distcache:dev --dir /data --protected-mode no --requirepass-file /run/secrets/other
+          sleep 8
+          if [ "$(docker inspect -f '{{.State.Health.Status}}' dc)" != unhealthy ]; then
+            echo "a password the check cannot find should make it unhealthy"
+            docker inspect -f '{{json .State.Health}}' dc
+            exit 1
+          fi
+          docker rm -f dc
       - name: Kubernetes manifests render
         run: |
           kubectl kustomize deploy/kubernetes/base >/dev/null

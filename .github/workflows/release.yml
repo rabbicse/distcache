@@ -1,8 +1,16 @@
 name: Release
 
 # Pushing a tag like v1.2.0 tests the tree, builds the archives for every
-# platform, attaches them to a GitHub release and publishes the
-# multi-architecture container image to the GitHub Container Registry.
+# platform (server, CLI-only and gateway), attaches them to a GitHub release
+# and publishes the multi-architecture container images ghcr.io/<repo> and
+# ghcr.io/<repo>-gateway to the GitHub Container Registry.
+# The release also carries a Homebrew formula and a Scoop manifest for the
+# full archives and for the CLI-only ones (distcache.rb, distcache-cli.rb,
+# distcache.json, distcache-cli.json), winget manifests (rabbicse.DistCache*.yaml)
+# and Linux packages (.deb and .rpm for distcache and distcache-cli, amd64
+# and arm64); SHA256SUMS lists the archives and packages. Nothing is pushed to a tap,
+# bucket, winget-pkgs or an apt/yum repository;
+# docs/guides/03-deployment.md says how one would pick them up.
 # The test and build jobs only read the repository; only publish can write.
 on:
   push:
@@ -40,6 +48,16 @@ jobs:
           go-version: 1.27.x
       - name: Build archives
         run: VERSION="${GITHUB_REF_NAME#v}" make dist
+      - name: Generate Homebrew formulae, Scoop and winget manifests
+        run: |
+          scripts/gen-homebrew.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS
+          scripts/gen-scoop.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS
+          scripts/gen-winget.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS
+      # nfpm is pinned in the script and run with `go run`; go.mod is untouched.
+      - name: Build Linux packages
+        run: |
+          scripts/gen-packages.sh "${GITHUB_REF_NAME#v}"
+          cat dist/packages/SHA256SUMS >> dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -70,7 +88,9 @@ jobs:
           base="https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/"
           awk -v v="## $version" '$0 == v {on=1; next} on && /^## / {exit} on' docs/release-notes.md \
             | sed -E "s#\]\(([^):]+\.md)\)#](${base}\1)#g" > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "DistCache $version" \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            dist/homebrew/*.rb dist/scoop/*.json dist/winget/*/*.yaml \
+            dist/packages/*.deb dist/packages/*.rpm --title "DistCache $version" \
             --notes-file notes.md --generate-notes
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -78,10 +98,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish container image
+      # Each image carries an SBOM and maximal SLSA provenance attestations.
+      - name: Publish container images
         run: |
           version="${GITHUB_REF_NAME#v}"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx build --platform linux/amd64,linux/arm64 \
             -f deploy/docker/Dockerfile --build-arg VERSION="$version" \
+            --sbom=true --provenance=mode=max \
             -t "$image:$version" -t "$image:latest" --push .
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -f deploy/docker/gateway/Dockerfile --target gateway --build-arg VERSION="$version" \
+            --sbom=true --provenance=mode=max \
+            -t "$image-gateway:$version" -t "$image-gateway:latest" --push .

@@ -21,6 +21,14 @@ const usageText = `Usage: distcache-cli [OPTIONS] [cmd [arg [arg ...]]]
   --pass <password>  Same as -a.
   --askpass          Read the password from STDIN with the input masked;
                      -a and the environment variables are then ignored.
+  --pass-file <file> Read the password from <file> (one line). Like the
+                     server's secret files, it must not be readable or
+                     writable by others. -a wins if both are given.
+  --server-auth <dir> Use the password a DistCache server in this
+                     environment uses: DISTCACHE_PASSWORD, the file in
+                     DISTCACHE_PASSWORD_FILE, /run/secrets/distcache_password
+                     or the generated <dir>/distcache.password, the first
+                     that exists. For health checks next to the server.
   -u <uri>           Server URI: redis://user:password@host:port/dbnum
                      (distcache:// is accepted too). User, password and
                      dbnum are optional.

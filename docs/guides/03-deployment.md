@@ -9,6 +9,13 @@ Compose stack, and Kubernetes. It ends with a checklist for production.
 | Linux (amd64, arm64) | `distcache-<version>-linux-<arch>.tar.gz` | tested in CI |
 | macOS (Intel, Apple silicon) | `distcache-<version>-darwin-<arch>.tar.gz` | tested in CI |
 | Windows (amd64, arm64) | `distcache-<version>-windows-<arch>.zip` | preview: it builds and is expected to work, but the test suite does not gate on Windows yet |
+| Debian, Ubuntu (amd64, arm64) | `distcache_<version>_<arch>.deb`, `distcache-cli_<version>_<arch>.deb` | built at release, installed and removed in CI |
+| Fedora, RHEL and derivatives (x86_64, aarch64) | `distcache-<version>-1.<arch>.rpm`, `distcache-cli-<version>-1.<arch>.rpm` | built at release, installed in a Fedora container in CI |
+| Client only, any of the above | `distcache-cli-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows) | the same `distcache-cli` binary as in the full archive |
+| Homebrew (macOS, Linux) | `distcache.rb`, `distcache-cli.rb` release assets | generated at release; needs a tap, see below |
+| Scoop (Windows) | `distcache.json`, `distcache-cli.json` release assets | generated at release; installable from the asset URL |
+| winget (Windows) | `rabbicse.DistCache*.yaml` release assets | generated at release; not submitted to winget-pkgs, install with `--manifest` |
+| Install scripts | `scripts/install.sh` (Linux, macOS), `scripts/install.ps1` (Windows) | run in CI against a local copy of the release |
 | Docker | `deploy/docker/Dockerfile`, `docker-compose.yml` | built and smoke-tested in CI |
 | Kubernetes | `deploy/kubernetes` (kustomize) | manifests render in CI; apply them to a test cluster before production |
 
@@ -18,18 +25,201 @@ Tagged releases attach the archives and a `SHA256SUMS` file to the GitHub
 release. To build them yourself you need only Go 1.27:
 
 ```sh
-make dist              # all six archives, in dist/
+make dist              # six full, six CLI-only and six gateway archives, in dist/
 TARGETS="linux/amd64" make dist
+GATEWAY=0 make dist    # without the gateway (its build downloads quic-go)
 ```
 
 Each archive holds `distcache-server`, `distcache-cli` (the command-line
 client, see [guide 4](04-cli.md)), `distcache-bench` (the load tool), a
-commented `distcache.conf`, and on Linux a systemd unit.
+commented `distcache.conf`, and on Linux a systemd unit. Next to each one,
+`distcache-cli-<version>-<os>-<arch>` holds only `distcache-cli`, the
+LICENSE, NOTICE and a short README, for machines that only need the client,
+and `distcache-gateway-<version>-<os>-<arch>` holds the
+[HTTP gateway](09-gateway.md).
 
 Check a download before you run it:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing      # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+### Install script (Linux, macOS)
+
+[scripts/install.sh](../../scripts/install.sh) does the download, the
+checksum check and the copy for you. It is plain POSIX `sh` and needs `curl`
+or `wget`, `tar`, and `sha256sum` or `shasum`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.sh | sh -s -- --version 2.1.0 --cli-only
+```
+
+| Option | Effect |
+|---|---|
+| `--version X.Y.Z` | That release instead of the latest. |
+| `--prefix DIR` | Binaries go to `DIR/bin` (default `/usr/local/bin`). `--prefix "$HOME/.local"` needs no root. |
+| `--cli-only` | Only `distcache-cli`, from the CLI-only archive. |
+| `--systemd` | Linux: also what the header of `deploy/systemd/distcache.service` lists: the `distcache` user, `/var/lib/distcache`, `/etc/distcache/distcache.conf` (loopback, data in `/var/lib/distcache`), a generated `/etc/distcache/password`, the unit, and `systemctl enable --now distcache`. An existing config or password is kept. |
+
+It runs `sudo` only for what the current user cannot write, and installs
+nothing if the checksum does not match. `DISTCACHE_BASE_URL` points it at
+another copy of a release (the directory with `SHA256SUMS` and the
+archives), for example `http://127.0.0.1:8000` or `file:///tmp/dist`. To
+read it before running it, download it first and run `sh install.sh`.
+
+### Homebrew (macOS, Linux)
+
+Each release carries two bottle-free formulae that download the prebuilt
+archives above: `distcache.rb` (server, client and bench, a config in
+`$(brew --prefix)/etc/distcache.conf` and a `brew services` entry) and
+`distcache-cli.rb` (the client only). They conflict with each other, since
+both install `distcache-cli`.
+
+Homebrew installs formulae only from taps. Current Homebrew (checked with
+7.0) refuses a formula given as a URL or a file path, `brew install
+https://.../distcache.rb` and `brew install ./distcache.rb` alike, with
+"Loading formulae from paths or URLs is not supported; use a formula name".
+There is no `rabbicse/tap` yet. Until there is, put the release's formula in
+a local tap of your own:
+
+```sh
+VERSION=2.1.0
+brew tap-new --no-git "$USER/local"
+curl -fsSL -o "$(brew --repository "$USER/local")/Formula/distcache.rb" \
+  "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache.rb"
+brew install "$USER/local/distcache"
+brew services start distcache       # 127.0.0.1:7390, web console on 127.0.0.1:7380
+distcache-cli PING
+```
+
+Use `distcache-cli.rb` and `"$USER/local/distcache-cli"` for the client
+alone. Upgrades work the same way: fetch the newer formula over the old one
+and run `brew upgrade`. Under Homebrew the server listens on 127.0.0.1 and
+keeps its data in `$(brew --prefix)/var/distcache`; the log is
+`$(brew --prefix)/var/log/distcache.log`.
+
+Once the tap exists, this becomes `brew install rabbicse/tap/distcache` (or
+`rabbicse/tap/distcache-cli`).
+
+### Scoop (Windows)
+
+Scoop installs straight from a manifest URL, so the release assets work
+today:
+
+```powershell
+$v = "2.1.0"
+scoop install "https://github.com/rabbicse/distcache/releases/download/v$v/distcache.json"
+# or, the client alone:
+scoop install "https://github.com/rabbicse/distcache/releases/download/v$v/distcache-cli.json"
+```
+
+A manifest installed from a URL stays at that version; `scoop update`
+follows new releases only once it comes from a bucket. The full manifest
+keeps `distcache.conf` in Scoop's persist folder across updates; start the
+server with a data folder of its own, for example
+`distcache-server "$(scoop prefix distcache)\distcache.conf" --dir C:\distcache-data`
+(create the folder first). It listens on port 7390.
+
+### Linux packages (.deb, .rpm)
+
+Each release attaches, for amd64 and arm64, two packages per format, listed
+in `SHA256SUMS`:
+
+- `distcache`: `distcache-server`, `distcache-cli` and `distcache-bench` in
+  `/usr/bin`, the systemd unit, `/etc/distcache/distcache.conf` (listens on
+  127.0.0.1, data in `/var/lib/distcache`) and `/var/lib/distcache`.
+- `distcache-cli`: only `/usr/bin/distcache-cli`. The two packages conflict,
+  since both install it.
+
+```sh
+VERSION=2.1.0
+curl -fsSLO "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache_${VERSION}_amd64.deb"
+sudo apt install "./distcache_${VERSION}_amd64.deb"          # Debian, Ubuntu
+sudo dnf install "./distcache-$VERSION-1.x86_64.rpm"         # Fedora, RHEL (after downloading it)
+sudo systemctl enable --now distcache
+REDISCLI_AUTH="$(sudo cat /etc/distcache/password)" distcache-cli PING
+```
+
+What installing does: it creates the `distcache` system user, gives it
+`/var/lib/distcache` (0750) and read access to the config (0640, group
+`distcache`), and generates `/etc/distcache/password` (root, 0600, 64 hex
+digits from `/dev/urandom`) unless the file exists. The unit hands that file
+to the server with `LoadCredential`, as in section 3. **The service is not
+enabled or started**; the install prints the command above. An edited
+config is kept on upgrade (dpkg asks; rpm writes `distcache.conf.rpmnew`),
+and an upgrade does not restart a running server. Removing the package
+stops and disables the service, which saves on the way out; nothing is
+deleted, not even by `dpkg --purge`: the data, the password file and the
+user stay.
+
+The packages are not in any apt or yum repository, so `apt upgrade` and
+`dnf upgrade` do not see new versions; install the next release's file the
+same way. Build them yourself with `make dist` and
+`scripts/gen-packages.sh <version>` (it runs a pinned
+[nfpm](https://nfpm.goreleaser.com) with `go run`, so it needs network
+access the first time; the root module stays dependency-free). They land in
+`dist/packages/`.
+
+### Windows: install.ps1 and winget
+
+[scripts/install.ps1](../../scripts/install.ps1) downloads the zip for this
+machine, checks it against `SHA256SUMS`, copies the executables to
+`%LOCALAPPDATA%\Programs\distcache` and adds that folder to your user
+`PATH`. It needs no administrator rights:
+
+```powershell
+irm https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.ps1 | iex
+# a version, or the client alone:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/rabbicse/distcache/master/scripts/install.ps1))) -Version 2.1.0 -CliOnly
+```
+
+`-InstallDir` changes the folder, `-NoPath` leaves `PATH` alone, and
+`-BaseUrl` (or `DISTCACHE_BASE_URL`) points it at another copy of a release.
+
+Each release also carries winget manifests, generated by
+`scripts/gen-winget.sh` from `SHA256SUMS`: `rabbicse.DistCache.*.yaml` (server,
+client and bench) and `rabbicse.DistCache.CLI.*.yaml` (the client only),
+three files each. They are **not in winget-pkgs**, so `winget install
+distcache` finds nothing. To use them, put one package's three files in a
+folder and, from an administrator prompt once,
+`winget settings --enable LocalManifestFiles`; then
+`winget install --manifest .\folder`. winget unpacks the zip and puts
+`distcache-server`, `distcache-cli` and `distcache-bench` on `PATH`. The two
+packages both provide `distcache-cli`; install one of them.
+
+### Publishing a tap or bucket (maintainers)
+
+`.github/workflows/release.yml` runs `scripts/gen-homebrew.sh <version>
+dist/SHA256SUMS` and `scripts/gen-scoop.sh <version> dist/SHA256SUMS` after
+`make dist` and attaches the four files to the release. It pushes nothing
+to any other repository. To publish them:
+
+- **Homebrew tap.** Create the repository `rabbicse/homebrew-tap` (the
+  `homebrew-` prefix is what makes `brew install rabbicse/tap/...` work) with
+  a `Formula/` directory. For each release, download `distcache.rb` and
+  `distcache-cli.rb` from the release into `Formula/` and commit. This can be
+  automated in the tap repository itself: a workflow on a schedule or a
+  `repository_dispatch` that runs
+  `gh release download --repo rabbicse/distcache --pattern '*.rb' --dir Formula --clobber`
+  and commits the result. Pushing from this repository's release workflow
+  instead would need a token with write access to the tap.
+- **Scoop bucket.** Create a repository such as `rabbicse/scoop-bucket` with
+  a `bucket/` directory and copy `distcache.json` and `distcache-cli.json`
+  into it once. After that the manifests' `checkver` and `autoupdate`
+  sections let the bucket update itself: Scoop's bucket template runs
+  `checkver.ps1 -Update` on a schedule, which reads the latest GitHub release,
+  rewrites the URLs and takes the hashes from the release's `SHA256SUMS`.
+  Users then run `scoop bucket add rabbicse https://github.com/rabbicse/scoop-bucket`
+  and `scoop install rabbicse/distcache`.
+
+The generators read only `SHA256SUMS`, so they can be run by hand against a
+published release too:
+
+```sh
+gh release download v2.1.0 --repo rabbicse/distcache --pattern SHA256SUMS --dir /tmp/dc
+scripts/gen-homebrew.sh 2.1.0 /tmp/dc/SHA256SUMS     # dist/homebrew/
+scripts/gen-scoop.sh 2.1.0 /tmp/dc/SHA256SUMS        # dist/scoop/
 ```
 
 ## 2. Settings that matter everywhere
@@ -123,7 +313,8 @@ tar -xzf distcache-2.1.0-linux-amd64.tar.gz && cd distcache-2.1.0-linux-amd64
 ./distcache-server distcache.conf            # foreground, Ctrl-C to stop
 ```
 
-As a service:
+The `.deb` and `.rpm` packages (section 1) set all of this up. By hand, as a
+service:
 
 ```sh
 sudo useradd --system --home /var/lib/distcache --shell /usr/sbin/nologin distcache
@@ -157,7 +348,8 @@ xattr -d com.apple.quarantine distcache-server distcache-cli distcache-bench 2>/
 
 ## 5. Windows (preview)
 
-Unzip the archive, then in PowerShell:
+Install with `scripts/install.ps1`, Scoop or winget (section 1), or unzip
+the archive, then in PowerShell:
 
 ```powershell
 cd distcache-2.1.0-windows-amd64
@@ -165,10 +357,32 @@ cd distcache-2.1.0-windows-amd64
 ```
 
 Create the data folder first. Stop the server with Ctrl-C so it can save.
-Unix sockets and the systemd unit do not apply. To run it as a service, wrap
-it with a service manager such as NSSM or `sc.exe`. If you need a supported
-setup on a Windows machine today, run the Linux container under Docker
-Desktop or WSL 2 instead.
+Unix sockets and the systemd unit do not apply.
+
+The server cannot run as a Windows service yet: it does not speak the
+service control protocol, so `sc.exe create` alone gives error 1053
+([the design for it](../design/windows-service.md)). Meanwhile:
+
+- **Docker (recommended).** Run the Linux image (section 6) under Docker
+  Desktop or WSL 2. That is the tested setup, with health checks and a
+  restart policy.
+- **Task Scheduler**, to start it when you log on:
+
+  ```powershell
+  $dir = "$env:LOCALAPPDATA\Programs\distcache"      # where install.ps1 puts it
+  New-Item -ItemType Directory -Force C:\distcache-data | Out-Null
+  $action = New-ScheduledTaskAction -Execute "$dir\distcache-server.exe" `
+    -Argument "`"$dir\distcache.conf`" --dir C:\distcache-data --appendonly yes" -WorkingDirectory C:\distcache-data
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName DistCache -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Settings $settings
+  Start-ScheduledTask -TaskName DistCache
+  ```
+
+  Ending the task kills the process without a chance to save, which is why
+  the example turns on `appendonly`: at most about the last second of
+  writes is lost. With the sample config the server listens on every
+  interface but, in protected mode without a password, answers only this
+  machine; set `requirepass-file` before you let others in.
 
 ## 6. Docker
 
@@ -197,9 +411,29 @@ point `DISTCACHE_PASSWORD_FILE` at another path. `DISTCACHE_PASSWORD` works
 but shows in `docker inspect`. To run with no password on purpose, set
 `DISTCACHE_ALLOW_NO_AUTH=yes`.
 
-The image is about 7 MB: the static binary on a distroless base, running as
-uid 65532 with `/data` as its only writable path. It has no shell and no
-client; test it from the host or from another container.
+The image is the static server and `distcache-cli` on a distroless base,
+running as uid 65532 with `/data` as its only writable path. It has no
+shell. Run the client inside a container, or from the image against any
+server:
+
+```sh
+docker exec -it distcache /distcache-cli          # then AUTH <password>
+docker run --rm -it --network host --entrypoint /distcache-cli ghcr.io/rabbicse/distcache -p 7390
+```
+
+**Health check.** The image's `HEALTHCHECK` runs
+`/distcache-cli -t 3 --server-auth /data -e PING` every 30 s (every 2 s
+during the first minute on Docker Engine 25 and later), so `docker ps` shows
+`healthy` and Compose can wait for it (`depends_on: condition:
+service_healthy`). `--server-auth` looks for the password the way the
+server does: `DISTCACHE_PASSWORD`, the file in `DISTCACHE_PASSWORD_FILE`,
+`/run/secrets/distcache_password`, then the password the server generated in
+`/data/distcache.password`. That covers the default command, a secret file
+and the environment. A server on another port or data directory, or with
+its password in a config file or argument, needs its own check, for example
+`--health-cmd '["/distcache-cli","-p","7000","--pass-file","/run/secrets/other","-e","PING"]'`
+or a Compose `healthcheck: test:` (as `deploy/docker/cluster/compose.yaml`
+does).
 
 Arguments after the image name replace the default command, so pass `--dir
 /data` yourself, as above. With no arguments the container runs with
@@ -227,7 +461,11 @@ make docker-multiarch IMAGE=registry.example.com/distcache:2.1.0 DOCKER_FLAGS=--
 ```
 
 Pushing a tag such as `v2.1.0` to GitHub runs `.github/workflows/release.yml`,
-which publishes `ghcr.io/rabbicse/distcache:<version>` for amd64 and arm64.
+which publishes `ghcr.io/rabbicse/distcache:<version>` and
+`ghcr.io/rabbicse/distcache-gateway:<version>` (the [HTTP gateway](09-gateway.md),
+from `deploy/docker/gateway/Dockerfile`) for amd64 and arm64, each with an
+SBOM and SLSA provenance attestation (`docker buildx imagetools inspect
+<image> --format '{{json .SBOM}}'`). Nothing is pushed to Docker Hub.
 
 ### Compose
 
@@ -242,7 +480,41 @@ The password file is a Compose secret named `distcache_password`, mounted at
 `/run/secrets/distcache_password`. The replica also sets
 `DISTCACHE_MASTERAUTH_FILE` to that path. No password is in a command line.
 Both services keep their data in named volumes, run with a read-only root
-filesystem and get two minutes to shut down cleanly.
+filesystem and get two minutes to shut down cleanly. The replica starts once
+the primary's health check passes.
+
+### Compose with the gateway
+
+`deploy/docker/gateway/compose.yaml` puts DistCache on an internal network
+that only the [HTTP gateway](09-gateway.md) reaches; browsers and apps talk
+HTTPS (and HTTP/3) to the gateway on port 8443. With the published images:
+
+```sh
+cd deploy/docker
+mkdir -p secrets && openssl rand -hex 32 > secrets/distcache_password && chmod 444 secrets/distcache_password
+cd gateway
+export DISTCACHE_IMAGE=ghcr.io/rabbicse/distcache:2.1.0 GATEWAY_IMAGE=ghcr.io/rabbicse/distcache-gateway:2.1.0
+docker run --rm "$GATEWAY_IMAGE" gen-token          # keep the token; its sha256 goes into tokens.json
+cp tokens.example.json tokens.json                  # then replace the example entries
+mkdir -p tls                                        # cert.pem and key.pem, readable by uid 65532
+docker compose up -d --no-build
+curl https://<host>:8443/healthz
+```
+
+For a local try without a certificate, replace the `--tls-cert` and
+`--tls-key` lines in `compose.yaml` with `--dev-self-signed` and use
+`curl -k`. The gateway waits for DistCache's health check, and both read the
+password from the same Compose secret. Without the two variables Compose
+builds `distcache:dev` and `distcache-gateway:dev` from the source tree.
+
+### What is generated and what is published
+
+A tagged release publishes exactly two things: the GitHub release (archives,
+`SHA256SUMS`, `.deb` and `.rpm` packages, Homebrew formulae, Scoop and
+winget manifests) and the two images on ghcr.io. Nothing goes to an apt or
+yum repository, a Homebrew tap, a Scoop bucket, winget-pkgs or Docker Hub;
+each of those needs the owner to set it up (section 1 describes how for the
+tap and bucket).
 
 ## 7. Kubernetes
 

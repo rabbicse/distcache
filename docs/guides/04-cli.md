@@ -18,7 +18,48 @@ replies (see "How it is tested" below).
 |---|---|
 | Source checkout | `make build` writes `bin/distcache-cli`; or `go run ./src/cmd/distcache-cli` |
 | Release archive | Every archive from `make dist` holds `distcache-cli` (`distcache-cli.exe` on Windows) |
+| CLI-only download | `distcache-cli-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows): the client, LICENSE, NOTICE and a README |
+| Homebrew | the `distcache-cli.rb` release asset, through a tap (below) |
+| Scoop | the `distcache-cli.json` release asset |
 | Container image | `/distcache-cli`, next to `/distcache-server` |
+
+The client alone, from a release (`<os>` is `linux` or `darwin`, `<arch>`
+`amd64` or `arm64`):
+
+```sh
+VERSION=2.1.0
+curl -fsSLO "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache-cli-$VERSION-linux-amd64.tar.gz"
+tar -xzf "distcache-cli-$VERSION-linux-amd64.tar.gz"
+sudo install "distcache-cli-$VERSION-linux-amd64/distcache-cli" /usr/local/bin/
+distcache-cli --version
+```
+
+On macOS, a binary downloaded by a browser is quarantined:
+`xattr -d com.apple.quarantine distcache-cli`.
+
+With Homebrew: current Homebrew only installs formulae from a tap and
+refuses `brew install <formula URL>`, and there is no `rabbicse/tap` yet.
+Until there is, use a local tap:
+
+```sh
+brew tap-new --no-git "$USER/local"
+curl -fsSL -o "$(brew --repository "$USER/local")/Formula/distcache-cli.rb" \
+  "https://github.com/rabbicse/distcache/releases/download/v$VERSION/distcache-cli.rb"
+brew install "$USER/local/distcache-cli"
+```
+
+Once the tap exists, this is `brew install rabbicse/tap/distcache-cli`. The
+`distcache` formula installs the client too, with the server; install one or
+the other.
+
+With Scoop on Windows, straight from the release:
+
+```powershell
+scoop install "https://github.com/rabbicse/distcache/releases/download/v2.1.0/distcache-cli.json"
+```
+
+[Guide 3](03-deployment.md#1-get-the-binaries) has the details of both, and
+of how a tap or bucket would be published.
 
 In a running container:
 
@@ -41,11 +82,28 @@ distcache-cli --name backup-job                # CLIENT SETNAME after connecting
 Passwords, safest first:
 
 1. `--askpass` prompts for it with the input masked.
-2. `DISTCACHECLI_AUTH=secret distcache-cli` (`REDISCLI_AUTH` is read when
+2. `--pass-file FILE` reads it from a file (one line). The file must pass
+   the same check as the server's secret files: no access for group or
+   others, owned by you or root (any owner, read-only, under
+   `/run/secrets`). For example
+   `sudo distcache-cli --pass-file /etc/distcache/password` on a host set up
+   by the `.deb` or `.rpm` package. A DistCache addition; redis-cli has no
+   such option.
+3. `--server-auth DIR` uses the password a DistCache server in the same
+   environment uses: `DISTCACHE_PASSWORD`, else the file named by
+   `DISTCACHE_PASSWORD_FILE`, else `/run/secrets/distcache_password`, else
+   the generated `DIR/distcache.password`. It is meant for health checks
+   that run next to the server, such as the container image's
+   (`/distcache-cli --server-auth /data -e PING`). A password set in the
+   server's config file or arguments is not seen; use `--pass-file` then.
+4. `DISTCACHECLI_AUTH=secret distcache-cli` (`REDISCLI_AUTH` is read when
    `DISTCACHECLI_AUTH` is not set).
-3. `-a secret`, `--pass secret` or a password in `-u`. These show up in `ps`
+5. `-a secret`, `--pass secret` or a password in `-u`. These show up in `ps`
    and shell history, so the client prints the same warning as `redis-cli`;
    `--no-auth-warning` silences it. Add `--user name` for ACL users.
+
+When several are given, `-a`/`--pass`/`-u` win, then `--pass-file`, then
+`--server-auth`, then the environment; `--askpass` replaces them all.
 
 `-t 2.5` limits how long connecting may take. For TLS (`--tls`, `rediss://`)
 see "TLS" below, for `-c` see "Cluster mode".
