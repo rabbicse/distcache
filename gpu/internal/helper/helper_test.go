@@ -388,8 +388,9 @@ func TestBadProtoVersion(t *testing.T) {
 	c.expectClosed()
 }
 
-// TestSocketMode checks a stale file at the socket path is replaced, the
-// socket has mode 0600, and stopping removes it.
+// TestSocketMode checks a file at the socket path that is not a socket stops
+// the helper from starting, a stale socket is replaced, the socket has mode
+// 0600, and stopping removes it.
 func TestSocketMode(t *testing.T) {
 	dir, err := os.MkdirTemp("", "dgpu")
 	if err != nil {
@@ -397,10 +398,27 @@ func TestSocketMode(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	sock := filepath.Join(dir, "s.sock")
-	if err := os.WriteFile(sock, []byte("stale"), 0o644); err != nil {
+
+	if err := os.WriteFile(sock, []byte("not a socket"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := start(t, testBackend(t), Config{Socket: sock, BatchWait: 200 * time.Microsecond})
+	b := testBackend(t)
+	h := New(Config{Socket: sock}, store.New(b, 0), b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := h.Serve(context.Background()); err == nil {
+		t.Fatal("Serve started over a regular file")
+	}
+	if data, err := os.ReadFile(sock); err != nil || string(data) != "not a socket" {
+		t.Fatalf("regular file touched: %q %v", data, err)
+	}
+	os.Remove(sock)
+
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	ln.Close()
+	r := start(t, b, Config{Socket: sock, BatchWait: 200 * time.Microsecond})
 	fi, err := os.Stat(sock)
 	if err != nil {
 		t.Fatal(err)
@@ -412,6 +430,108 @@ func TestSocketMode(t *testing.T) {
 	r.stop()
 	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket left behind: %v", err)
+	}
+}
+
+// TestProbeKeepsConnection checks a connection that never sends a valid
+// Hello does not replace the one being served.
+func TestProbeKeepsConnection(t *testing.T) {
+	r := start(t, testBackend(t), Config{BatchWait: 200 * time.Microsecond})
+	c1 := r.hello(t)
+	c1.create(2, 1, gpuproto.QuantF32, 3)
+	c1.send(gpuproto.KindMirrorPut, 0, &gpuproto.MirrorPut{Mirror: 1, Slots: []uint32{4}, Live: []bool{true}, Vecs: f32vec(1, 0, 0)})
+
+	probe := r.dial(t)
+	probe.send(gpuproto.KindStats, 9, &gpuproto.Stats{})
+	probe.expectError(9, gpuproto.ErrInternal)
+	probe.expectClosed()
+	r.dial(t).conn.Close() // connects and leaves without a frame
+
+	c1.send(gpuproto.KindSearch, 3, &gpuproto.Search{Mirror: 1, K: 1, Query: f32vec(1, 0, 0)})
+	if res := c1.expectResults(3); len(res.Slots) != 1 || res.Slots[0] != 4 {
+		t.Fatalf("search after probe got %v", res.Slots)
+	}
+	if r.st.Count() != 1 {
+		t.Fatalf("count %d", r.st.Count())
+	}
+}
+
+// gateBackend wraps a backend so that, once armed, the next Put waits until
+// the test opens the gate.
+type gateBackend struct {
+	backend.Backend
+	arm     atomic.Bool
+	entered chan struct{} // receives when the armed Put is waiting
+	release chan struct{} // closed to let it go on
+}
+
+// Alloc implements backend.Backend.
+func (b *gateBackend) Alloc(q gpuproto.Quant, dim, capacity int) (backend.Mirror, error) {
+	m, err := b.Backend.Alloc(q, dim, capacity)
+	if err != nil {
+		return nil, err
+	}
+	return &gateMirror{Mirror: m, b: b}, nil
+}
+
+// gateMirror is the mirror gateBackend hands out.
+type gateMirror struct {
+	backend.Mirror
+	b *gateBackend
+}
+
+// Put implements backend.Mirror, holding the armed Put at the gate.
+func (m *gateMirror) Put(p *gpuproto.MirrorPut) error {
+	if m.b.arm.CompareAndSwap(true, false) {
+		m.b.entered <- struct{}{}
+		<-m.b.release
+	}
+	return m.Mirror.Put(p)
+}
+
+// TestTakeoverWaitsForOldConnection checks frames of a replaced connection
+// never reach the store after the new connection's Hello: a put held open in
+// the old connection, and a drop, create and put queued behind it, leave the
+// new connection's mirror with the same id untouched.
+func TestTakeoverWaitsForOldConnection(t *testing.T) {
+	gb := &gateBackend{Backend: testBackend(t), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r := start(t, gb, Config{BatchWait: 200 * time.Microsecond})
+	const x = 5
+	c1 := r.hello(t)
+	c1.create(2, x, gpuproto.QuantF32, 3)
+	gb.arm.Store(true)
+	c1.send(gpuproto.KindMirrorPut, 0, &gpuproto.MirrorPut{Mirror: x, Slots: []uint32{1}, Live: []bool{true}, Vecs: f32vec(0, 1, 0)})
+	select {
+	case <-gb.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("put never reached the backend")
+	}
+	c1.send(gpuproto.KindMirrorDrop, 0, &gpuproto.MirrorDrop{Mirror: x})
+	c1.send(gpuproto.KindMirrorCreate, 3, &gpuproto.MirrorCreate{Mirror: x, Quant: gpuproto.QuantF32, Dim: 3, Capacity: 4})
+	c1.send(gpuproto.KindMirrorPut, 0, &gpuproto.MirrorPut{Mirror: x, Slots: []uint32{2}, Live: []bool{true}, Vecs: f32vec(0, 1, 0)})
+
+	c2 := r.dial(t)
+	c2.send(gpuproto.KindHello, 1, &gpuproto.Hello{Proto: gpuproto.ProtoVersion})
+	c2.send(gpuproto.KindMirrorCreate, 2, &gpuproto.MirrorCreate{Mirror: x, Quant: gpuproto.QuantF32, Dim: 3, Capacity: 16})
+	c2.send(gpuproto.KindMirrorPut, 0, &gpuproto.MirrorPut{Mirror: x, Slots: []uint32{9}, Live: []bool{true}, Vecs: f32vec(0, 1, 0)})
+	time.Sleep(50 * time.Millisecond)
+	close(gb.release)
+
+	if kind, _, _ := c2.recv(); kind != gpuproto.KindHelloAck {
+		t.Fatalf("hello answered with %v", kind)
+	}
+	kind, id, msg := c2.recv()
+	if ack, ok := msg.(*gpuproto.MirrorAck); kind != gpuproto.KindMirrorAck || id != 2 || !ok || !ack.OK {
+		t.Fatalf("create answered with %v %d %#v", kind, id, msg)
+	}
+	c1.expectClosed()
+	time.Sleep(50 * time.Millisecond) // anything the old connection still did would land now
+	c2.send(gpuproto.KindSearch, 3, &gpuproto.Search{Mirror: x, K: 10, Query: f32vec(0, 1, 0)})
+	if res := c2.expectResults(3); len(res.Slots) != 1 || res.Slots[0] != 9 {
+		t.Fatalf("mirror %d holds %v, want only the new connection's slot 9", x, res.Slots)
+	}
+	if r.st.Count() != 1 {
+		t.Fatalf("count %d", r.st.Count())
 	}
 }
 

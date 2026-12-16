@@ -102,6 +102,10 @@ func (w *worker) run() {
 	for {
 		ops = w.take(ops)
 		for i := range ops {
+			if w.c.stopped() {
+				// Replaced or closing: what is left must not reach the store.
+				return
+			}
 			o := &ops[i]
 			if o.kind != gpuproto.KindSearch {
 				if len(batch) > 0 {
@@ -124,6 +128,9 @@ func (w *worker) run() {
 		}
 		clear(ops)
 		ops = ops[:0]
+		if w.c.stopped() {
+			return
+		}
 
 		if len(batch) > 0 {
 			wait := cfg.BatchWait - time.Since(first)
@@ -136,7 +143,7 @@ func (w *worker) run() {
 			case <-w.wake:
 			case <-timer.C:
 				batch = w.flush(batch)
-			case <-w.c.done:
+			case <-w.c.quit:
 				return
 			}
 			timer.Stop()
@@ -147,7 +154,7 @@ func (w *worker) run() {
 		}
 		select {
 		case <-w.wake:
-		case <-w.c.done:
+		case <-w.c.quit:
 			return
 		}
 	}
@@ -250,7 +257,7 @@ func (w *worker) apply(o *op) {
 			err = mir.Put(m)
 		}
 		if err != nil {
-			w.fail("put", err)
+			w.fail(mir, "put", err)
 		}
 	case *gpuproto.MirrorFree:
 		mir, _, _, ok := st.Mirror(w.id)
@@ -258,7 +265,7 @@ func (w *worker) apply(o *op) {
 			return
 		}
 		if err := mir.Free(m.Slots); err != nil {
-			w.fail("free", err)
+			w.fail(mir, "free", err)
 		}
 	case *gpuproto.MirrorDrop:
 		st.Drop(w.id)
@@ -266,13 +273,14 @@ func (w *worker) apply(o *op) {
 }
 
 // fail drops the mirror after a write it could not apply, logging the first
-// failure of each mirror.
-func (w *worker) fail(what string, err error) {
+// failure of each mirror. It releases its own handle rather than dropping by
+// id, so a mirror re-created under the same id is never the one dropped.
+func (w *worker) fail(mir backend.Mirror, what string, err error) {
 	if !w.warned {
 		w.warned = true
 		w.c.h.log.Warn("mirror write failed, dropping the mirror", "mirror", w.id, "op", what, "err", err)
 	}
-	w.c.h.st.Drop(w.id)
+	mir.Release()
 }
 
 // checkPut validates a put's lengths and slots against the mirror's shape,
