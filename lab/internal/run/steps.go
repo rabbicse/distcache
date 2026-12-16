@@ -136,6 +136,9 @@ func (x *execution) target(ctx context.Context, rep, i int, spec deploy.TargetSp
 		t := &x.r.Targets[i]
 		t.Version = ep.Version
 		t.ImageDigest = ep.ImageDigest
+		if spec.Kind == deploy.KindDistCache {
+			t.BinVolume, t.BinSHA256 = ep.BinVolume, ep.BinSHA256
+		}
 		t.Nodes = nil
 		for _, n := range ep.Nodes {
 			t.Nodes = append(t.Nodes, NodeRef{Role: n.Role, Host: n.Host, ContainerID: n.ID})

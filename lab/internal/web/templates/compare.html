@@ -8,7 +8,7 @@
 <div class="page-head">
   <div>
     <h1>Compare <a class="mono" href="/results/{{.A.ID}}">{{.A.ID}}</a> with <a class="mono" href="/results/{{.B.ID}}">{{.B.ID}}</a></h1>
-    <p class="muted">A is {{.A.ID}}, B is {{.B.ID}}. Each value is the median over the run's repeats; ratios are taken from the unrounded medians, both ways.</p>
+    <p class="muted">A is {{.A.ID}}, B is {{.B.ID}}. Each value is the median over the run's repeats; ratios are taken from the unrounded medians, both ways. Medians are taken per metric, so the ops/s and the recall of one step may come from different repeats.</p>
   </div>
 </div>
 {{if .Diffs}}

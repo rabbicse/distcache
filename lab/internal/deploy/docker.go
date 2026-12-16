@@ -120,10 +120,12 @@ func (d *Docker) Up(ctx context.Context, t Topology) (ep Endpoints, err error) {
 	if len(img.RepoDigests) > 0 {
 		ep.ImageDigest = img.RepoDigests[0]
 	}
-	binVol, err := d.EnsureBinVolume(ctx)
+	bin, err := d.ensureBinVolume(ctx)
 	if err != nil {
 		return Endpoints{}, err
 	}
+	binVol := bin.Name
+	ep.BinVolume, ep.BinSHA256 = bin.Name, bin.SHA256
 
 	ep.Network = NetworkName(t.RunID)
 	if err := d.ensureNetwork(ctx, ep.Network, t.RunID); err != nil {

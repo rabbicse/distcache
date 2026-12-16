@@ -85,6 +85,10 @@ type Endpoints struct {
 	Nodes []Node
 	// ImageDigest is the server image's repo digest (or ID without one).
 	ImageDigest string
+	// BinVolume and BinSHA256 name the binary volume the nodes mount and
+	// the sha256 of the binaries in it (distcache-server followed by
+	// distcache-lab): for a DistCache target, the build that ran.
+	BinVolume, BinSHA256 string
 	// Version is the server version from INFO server: distcache_version
 	// when present, else redis_version.
 	Version string

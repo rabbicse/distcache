@@ -402,6 +402,9 @@ func TestE2E_VectorSingle(t *testing.T) {
 		if tg.ImageDigest == "" {
 			t.Errorf("%s: no image digest", tg.Label)
 		}
+		if (tg.Kind == deploy.KindDistCache) != (tg.BinSHA256 != "") {
+			t.Errorf("%s (%s): DistCache build %q", tg.Label, tg.Kind, tg.BinSHA256)
+		}
 		var ingest, recall, searches int
 		for _, row := range rowsOf(r, tg.Label) {
 			switch {

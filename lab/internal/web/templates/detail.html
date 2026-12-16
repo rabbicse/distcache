@@ -45,7 +45,7 @@
 
 <div class="table-wrap">
 <table class="data-table">
-  <thead><tr><th>Target</th><th>Version</th><th>Image</th><th>Digest</th><th>Server CPUs</th><th>Flags</th><th>Nodes</th></tr></thead>
+  <thead><tr><th>Target</th><th>Version</th><th>Image</th><th>Digest</th><th>DistCache build</th><th>Server CPUs</th><th>Flags</th><th>Nodes</th></tr></thead>
   <tbody>
   {{- range .Targets}}
     <tr>
@@ -53,6 +53,7 @@
       <td class="mono">{{or .Version "—"}}</td>
       <td class="mono">{{.Image}}</td>
       <td class="mono wrap">{{or .ImageDigest "—"}}</td>
+      <td class="mono wrap">{{if .BinSHA256}}<span title="volume {{.BinVolume}}">sha256:{{.BinSHA256}}</span>{{else}}—{{end}}</td>
       <td class="mono">{{.ServerCPUs}}</td>
       <td class="mono wrap">{{join .Flags " "}}</td>
       <td class="wrap">{{range $i, $n := .Nodes}}{{if $i}}, {{end}}{{$n.Role}}{{if $n.Host}} on {{$n.Host}}{{end}}{{end}}</td>

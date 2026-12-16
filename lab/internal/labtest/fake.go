@@ -107,6 +107,8 @@ func (f *FakeDeployer) Up(ctx context.Context, t deploy.Topology) (deploy.Endpoi
 		Network:     deploy.NetworkName(t.RunID),
 		Version:     "8.4.0",
 		ImageDigest: "redis@sha256:fake",
+		BinVolume:   "distcache-lab-bin-" + FakeBinSHA256[:12],
+		BinSHA256:   FakeBinSHA256,
 	}
 	roles := []string{"primary"}
 	if t.Shape == deploy.ShapePrimaryReplica {
@@ -194,6 +196,9 @@ func (f *FakeDeployer) RunLoad(ctx context.Context, s deploy.LoadSpec, stdout io
 	}
 	return "docker run load", f.LoadErr
 }
+
+// FakeBinSHA256 is the binaries' hash the fake's Up reports.
+const FakeBinSHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // FakeCatchUpMs is the catch-up time the fake's load reports with replicas:
 // after the KV CSV for "distcache-lab load kv", and after the vector output

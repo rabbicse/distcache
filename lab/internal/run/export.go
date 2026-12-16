@@ -47,8 +47,9 @@ func distinct(v []string) []string {
 
 // WriteSummaryCSV writes the summary of r in the BENCH_CSV format: "#
 // key=value" lines describing the setup (tool, run, date, topology, reps,
-// CPU sets, image, host CPU model, CPU count and kernel, one build line and
-// one flags line per target, warnings), then "cell,test,variant,value" with
+// CPU sets, image, host CPU model, CPU count and kernel, one build line
+// (with the binaries' hash for DistCache) and one flags line per target,
+// warnings), then "cell,test,variant,value" with
 // one line per summary row and metric: cell is the step, test the metric,
 // variant the target label. As benchreport expects, a test ending in " ms"
 // carries microseconds. A step, target or metric containing a comma is an
@@ -91,6 +92,9 @@ func WriteSummaryCSV(w io.Writer, r *Run) error {
 				build += "@" + t.ImageDigest
 			}
 			build += ")"
+		}
+		if t.BinSHA256 != "" {
+			build += " binaries sha256:" + t.BinSHA256
 		}
 		meta("build", build)
 		meta("flags", t.Label+": "+strings.Join(t.Flags, " "))

@@ -311,3 +311,43 @@ func TestLiveSummary_ShowsZeroRecallAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestCompare_ListsBuildDifferences(t *testing.T) {
+	a := fixtureRun("2026-12-16-0001", "0-3", 10)
+	b := fixtureRun("2026-12-16-0002", "0-3", 10)
+	a.Targets[0].BinSHA256 = "aaaa"
+	b.Targets[0].BinSHA256 = "bbbb"
+	b.Targets[0].Version = "2.2.0"
+	b.Targets[0].ImageDigest = "sha256:other"
+	b.Targets[0].Flags = []string{"--port", "6379", "--io-threads", "4"}
+	b.LabVersion, b.GitCommit = "test2", "def5678"
+	fx := resultsFixture(t, a, b)
+	rec := fx.do(t, "GET", "/results/compare?a=2026-12-16-0001&b=2026-12-16-0002", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"lab version differs: A test, B test2",
+		"lab git commit differs: A abc1234, B def5678",
+		"DistCache: server version differs: A 2.1.0, B 2.2.0",
+		"DistCache: image digest differs: A sha256:feedface0123, B sha256:other",
+		"DistCache: DistCache build differs: A sha256:aaaa, B sha256:bbbb",
+		"DistCache: server flags differ: A --port 6379, B --port 6379 --io-threads 4",
+		"Medians are taken per metric",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+}
+
+func TestDetail_ShowsDistCacheBuild(t *testing.T) {
+	r := fixtureRun("2026-12-16-0001", "0-3", 10)
+	r.Targets[0].BinVolume, r.Targets[0].BinSHA256 = "distcache-lab-bin-0123456789ab", "0123456789abcdef"
+	fx := resultsFixture(t, r)
+	rec := fx.do(t, "GET", "/results/2026-12-16-0001", nil, nil)
+	if body := rec.Body.String(); !strings.Contains(body, "sha256:0123456789abcdef") || !strings.Contains(body, "distcache-lab-bin-0123456789ab") {
+		t.Errorf("detail lacks the DistCache build")
+	}
+}

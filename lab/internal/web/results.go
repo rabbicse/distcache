@@ -314,7 +314,9 @@ func addRecall(cell *numCell, r *run.Run, medians map[[3]string]float64, name st
 }
 
 // differences lists every way the setups of a and b differ in topology,
-// scenario parameters, CPU sets or host.
+// scenario parameters, the lab build, the server builds (version, image
+// digest, DistCache binaries) and flags of each target both runs have,
+// CPU sets or host.
 func differences(a, b *run.Run) []string {
 	var out []string
 	diff := func(what, x, y string) {
@@ -348,6 +350,20 @@ func differences(a, b *run.Run) []string {
 	diff("repeats differ", itoa(a.Load.Repeats), itoa(b.Load.Repeats))
 	diff("load engine differs", a.Load.Engine, b.Load.Engine)
 	diff("targets differ", targetLabels(a), targetLabels(b))
+	diff("lab version differs", a.LabVersion, b.LabVersion)
+	diff("lab git commit differs", a.GitCommit, b.GitCommit)
+	for _, ta := range a.Targets {
+		i := slices.IndexFunc(b.Targets, func(t run.Target) bool { return t.Label == ta.Label })
+		if i < 0 {
+			continue
+		}
+		tb := b.Targets[i]
+		diff(ta.Label+": server version differs", ta.Version, tb.Version)
+		diff(ta.Label+": image differs", ta.Image, tb.Image)
+		diff(ta.Label+": image digest differs", ta.ImageDigest, tb.ImageDigest)
+		diff(ta.Label+": DistCache build differs", binBuild(ta), binBuild(tb))
+		diff(ta.Label+": server flags differ", strings.Join(ta.Flags, " "), strings.Join(tb.Flags, " "))
+	}
 	diff("server CPUs differ", serverCPUs(a), serverCPUs(b))
 	diff("load CPUs differ", a.Load.LoadCPUs, b.Load.LoadCPUs)
 	var ha, hb struct{ name, model, cpus, kernel string }
@@ -364,6 +380,15 @@ func differences(a, b *run.Run) []string {
 	diff("host CPU count differs", ha.cpus, hb.cpus)
 	diff("host kernel differs", ha.kernel, hb.kernel)
 	return out
+}
+
+// binBuild names the DistCache build of t, "sha256:<hash>", or "" for a
+// target that ran none.
+func binBuild(t run.Target) string {
+	if t.BinSHA256 == "" {
+		return ""
+	}
+	return "sha256:" + t.BinSHA256
 }
 
 // orNone shows an empty value as "none".

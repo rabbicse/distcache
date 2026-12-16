@@ -63,14 +63,18 @@ type Link struct {
 }
 
 // Target is one server under test: its label as shown in the UI, the
-// version from INFO server, the image and its digest, the server flags it
-// ran with, the CPUs it was pinned to and its nodes.
+// version from INFO server, the image and its digest, for a DistCache
+// target the binary volume and the sha256 of the binaries it ran (the
+// DistCache build; the Redis image only hosts it), the server flags it ran
+// with, the CPUs it was pinned to and its nodes.
 type Target struct {
 	Label       string      `json:"label"`
 	Kind        deploy.Kind `json:"kind"`
 	Version     string      `json:"version"`
 	Image       string      `json:"image"`
 	ImageDigest string      `json:"image_digest"`
+	BinVolume   string      `json:"bin_volume,omitempty"`
+	BinSHA256   string      `json:"bin_sha256,omitempty"`
 	Flags       []string    `json:"flags"`
 	ServerCPUs  string      `json:"server_cpus"`
 	Nodes       []NodeRef   `json:"nodes"`

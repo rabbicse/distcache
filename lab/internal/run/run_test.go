@@ -113,7 +113,9 @@ func TestStore_AtomicSave(t *testing.T) {
 
 func TestWriteSummaryCSV(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WriteSummaryCSV(&buf, fixture()); err != nil {
+	r := fixture()
+	r.Targets[0].BinSHA256 = "feed"
+	if err := WriteSummaryCSV(&buf, r); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -122,7 +124,7 @@ func TestWriteSummaryCSV(t *testing.T) {
 		"# cpu=Test CPU\n",
 		"# server_cpus=0-3\n",
 		"# client_cpus=4-7\n",
-		"# build=DistCache=2.1.0 (redis:8.4)\n",
+		"# build=DistCache=2.1.0 (redis:8.4) binaries sha256:feed\n",
 		"\ncell,test,variant,value\n",
 		"search c50,ops,DistCache,1234.5\n",
 		"search c50,p99 ms,DistCache,900\n",

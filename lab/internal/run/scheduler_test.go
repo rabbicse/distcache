@@ -121,6 +121,11 @@ func TestScheduler_VectorRunOrder(t *testing.T) {
 		t.Errorf("up/load/down calls = %q", got)
 	}
 
+	for _, tg := range r.Targets {
+		if tg.BinSHA256 != "" {
+			t.Errorf("Redis target %s records a DistCache build %q", tg.Label, tg.BinSHA256)
+		}
+	}
 	if len(r.Summary) != 2*2*3 {
 		t.Fatalf("%d summary rows, want 12: %+v", len(r.Summary), r.Summary)
 	}
@@ -243,6 +248,9 @@ func TestScheduler_KVRun(t *testing.T) {
 	}
 	if r.Load.Engine != EngineRedisBenchmark {
 		t.Errorf("engine %q", r.Load.Engine)
+	}
+	if tg := r.Targets[0]; tg.BinSHA256 != labtest.FakeBinSHA256 || tg.BinVolume == "" {
+		t.Errorf("DistCache target build %q in %q, want the deployed binaries", tg.BinSHA256, tg.BinVolume)
 	}
 	got := f.Filtered("exec primary FLUSHALL", "load ")
 	if !slices.Equal(got, []string{"exec primary FLUSHALL", "load redis-benchmark"}) {
