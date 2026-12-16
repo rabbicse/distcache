@@ -10,7 +10,7 @@
   <div class="hero-card{{if .Gauge}} has-gauge{{end}}">
     <div class="hero-text"><h2>{{.Label}}</h2><p class="hero-value mono{{if .Idle}} is-idle{{end}}">{{template "stat" .Value}}</p>{{with .Split}}<p class="hero-sub split-key"><span class="key-read"></span>{{.Reads}} reads <span class="key-write"></span>{{.Writes}} writes</p>{{else}}{{if .Sub}}<p class="hero-sub">{{.Sub}}</p>{{end}}{{end}}{{if .Peak}}<p class="hero-peak">{{.Peak}}</p>{{end}}{{with .Split}}
       <svg class="split" viewBox="0 0 {{.W}} 6" preserveAspectRatio="none" role="img" aria-label="{{.Label}}"><rect class="split-bg" width="{{.W}}" height="6" rx="3"/>{{if .ReadW}}<rect class="split-read" width="{{.ReadW}}" height="6" rx="3"/>{{end}}{{if .WriteW}}<rect class="split-write" x="{{.WriteX}}" width="{{.WriteW}}" height="6" rx="3"/>{{end}}</svg>{{end}}{{template "viz" .}}</div>{{with .Gauge}}
-    <svg class="gauge" viewBox="0 0 100 58" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><path class="gauge-track" d="M10 50 A40 40 0 0 1 90 50" pathLength="100"/>{{if .Pct}}<path class="gauge-fill{{if .Class}} {{.Class}}{{end}}" d="M10 50 A40 40 0 0 1 90 50" pathLength="100" stroke-dasharray="{{.Pct}} 100"/>{{end}}<text class="gauge-pct" x="50" y="48" text-anchor="middle">{{.Pct}}%</text></svg>{{end}}
+    <svg class="gauge" viewBox="0 0 100 58" role="meter" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100" aria-label="{{.Label}}"><path class="gauge-track" d="M10 50 A40 40 0 0 1 90 50" pathLength="100"/>{{if .Pct}}<path class="gauge-fill{{if .Class}} {{.Class}}{{end}}" d="M10 50 A40 40 0 0 1 90 50" pathLength="100" stroke-dasharray="{{.Pct}} 100"/>{{end}}</svg>{{end}}
   </div>{{end}}
 </section>
 <section class="minor" aria-label="Clients, keys, CPU and network">{{range .Minor}}
@@ -42,7 +42,7 @@
   <figcaption><h3>{{.Title}}</h3><span class="muted">{{.Note}}</span></figcaption>
   <ul class="ts-legend">{{range .Series}}<li><svg class="ts-key" viewBox="0 0 12 2" aria-hidden="true"><line class="{{.Class}}" x1="0" y1="1" x2="12" y2="1"/></svg><b class="mono">{{.Last}}</b> {{.Name}}</li>{{end}}</ul>
   {{if .Empty}}<p class="ts-empty muted">{{.Empty}}</p>{{else}}<div class="ts-plot" tabindex="0" aria-label="{{.Summary}}. Use the arrow keys to read earlier values." data-step="{{.Step}}" data-n="{{.N}}" data-slots="{{.Slots}}" data-names="{{.Names}}"{{with .Label 0}} data-l0="{{.}}"{{end}}{{with .Label 1}} data-l1="{{.}}"{{end}}>
-    {{if .YMax}}<span class="ts-ymax mono" aria-hidden="true">{{.YMax}}</span>{{end}}
+    {{if .YMax}}<span class="ts-ymax mono" aria-hidden="true">{{.YMax}}</span>{{end}}{{if .YMin}}<span class="ts-ymin mono" aria-hidden="true">{{.YMin}}</span>{{end}}{{if .Hint}}<p class="ts-hint">{{.Hint}}</p>{{end}}
     <svg viewBox="0 0 {{.W}} {{.H}}" preserveAspectRatio="none" aria-hidden="true">
       <line class="ts-grid" x1="0" y1="3" x2="{{.W}}" y2="3"/><line class="ts-grid" x1="0" y1="40" x2="{{.W}}" y2="40"/><line class="ts-base" x1="0" y1="77" x2="{{.W}}" y2="77"/>
       {{if .RefY}}<line class="ts-ref" x1="0" y1="{{.RefY}}" x2="{{.W}}" y2="{{.RefY}}"/>{{end}}
