@@ -682,21 +682,21 @@ func (s *Server) applyConfigChange(name string) {
 // resetStats zeroes the counters CONFIG RESETSTAT resets.
 func (s *Server) resetStats() {
 	st := &s.stats
-	st.commands.Store(0)
+	s.hot.reset() // commands, keyspace hits and misses, net input and output
 	st.connections.Store(0)
 	st.rejected.Store(0)
 	st.expiredKeys.Store(0)
 	st.evictedKeys.Store(0)
-	st.keyspaceHits.Store(0)
-	st.keyspaceMisses.Store(0)
-	st.netInput.Store(0)
-	st.netOutput.Store(0)
 	st.pubsubMessages.Store(0)
 	st.errorReplies.Store(0)
 	st.replyCoalesced.Store(0)
+	st.loopHandoffsPredicted.Store(0)
+	st.loopHandoffsSlow.Store(0)
+	st.loopHandoffsOther.Store(0)
 	// Redis's resetServerStats zeroes stat_client_outbuf_limit_disconnections.
 	s.obufDisconnections.Store(0)
 	// acl_access_denied_auth survives RESETSTAT, as in Redis 8.4.
+	s.hot.resetCommands()
 	for _, cmd := range s.commands {
 		cmd.Calls.Store(0)
 		cmd.Nanos.Store(0)
@@ -867,14 +867,35 @@ func cmdMemory(c *Ctx) {
 	}
 }
 
+// cmdLatency is LATENCY. LATEST, HISTORY and RESET answer from the events
+// recorded (latency.go: loop-stall only); DOCTOR, GRAPH and HISTOGRAM
+// answer as with no samples.
 func cmdLatency(c *Ctx) {
 	switch strings.ToLower(c.Arg(1)) {
 	case "latest":
-		c.W.WriteArrayLen(0)
+		rows := c.server.latency.latest()
+		c.W.WriteArrayLen(len(rows))
+		for _, r := range rows {
+			c.W.WriteArrayLen(4)
+			c.W.WriteBulkString(r.event)
+			c.W.WriteInt(r.time)
+			c.W.WriteInt(r.ms)
+			c.W.WriteInt(r.max)
+		}
 	case "history":
-		c.W.WriteArrayLen(0)
+		samples := c.server.latency.history(c.ArgOr(2))
+		c.W.WriteArrayLen(len(samples))
+		for _, s := range samples {
+			c.W.WriteArrayLen(2)
+			c.W.WriteInt(s.time)
+			c.W.WriteInt(s.ms)
+		}
 	case "reset":
-		c.W.WriteInt(0)
+		events := make([]string, 0, max(len(c.Args)-2, 0))
+		for i := 2; i < len(c.Args); i++ {
+			events = append(events, c.Arg(i))
+		}
+		c.W.WriteInt(int64(c.server.latency.reset(events...)))
 	case "doctor":
 		c.W.WriteVerbatim("Dave, no latency spike was observed during the lifetime of this instance, nice job.", "txt")
 	case "graph":
@@ -1254,10 +1275,10 @@ func cmdInfo(c *Ctx) {
 	if want("stats", true) {
 		add("Stats",
 			"total_connections_received", s.stats.connections.Load(),
-			"total_commands_processed", s.stats.commands.Load(),
+			"total_commands_processed", s.hot.commands(),
 			"instantaneous_ops_per_sec", s.stats.instantaneousOps.Load(),
-			"total_net_input_bytes", s.stats.netInput.Load(),
-			"total_net_output_bytes", s.stats.netOutput.Load(),
+			"total_net_input_bytes", s.hot.netIn(),
+			"total_net_output_bytes", s.hot.netOut(),
 			"rejected_connections", s.stats.rejected.Load(),
 			"sync_full", s.stats.syncFull.Load(),
 			"sync_partial_ok", s.stats.syncPartialOK.Load(),
@@ -1266,8 +1287,8 @@ func cmdInfo(c *Ctx) {
 			"evicted_keys", s.stats.evictedKeys.Load(),
 			"evicted_clients", s.stats.evictedClients.Load(),
 			"total_eviction_exceeded_time", 0,
-			"keyspace_hits", s.stats.keyspaceHits.Load(),
-			"keyspace_misses", s.stats.keyspaceMisses.Load(),
+			"keyspace_hits", s.hot.hits(),
+			"keyspace_misses", s.hot.misses(),
 			"pubsub_channels", s.pubsubChannels(),
 			"pubsub_patterns", s.pubsubPatterns(),
 			"pubsubshard_channels", s.pubsubShardChannels(),
@@ -1284,6 +1305,10 @@ func cmdInfo(c *Ctx) {
 			"acl_access_denied_channel", s.acl.deniedChannel.Load(),
 			"total_pubsub_messages", s.stats.pubsubMessages.Load(),
 			"reply_coalesced", s.stats.replyCoalesced.Load(),
+			"loop_clients", s.loopClients(),
+			"loop_handoffs_predicted", s.stats.loopHandoffsPredicted.Load(),
+			"loop_handoffs_slow", s.stats.loopHandoffsSlow.Load(),
+			"loop_handoffs_other", s.stats.loopHandoffsOther.Load(),
 		)
 	}
 	if want("replication", true) {
@@ -1310,11 +1335,10 @@ func cmdInfo(c *Ctx) {
 		sort.Strings(names)
 		for _, n := range names {
 			cmd := s.commands[n]
-			calls := cmd.Calls.Load()
+			calls, nanos := s.hot.callsOf(cmd)
 			if calls == 0 && cmd.Rejected.Load() == 0 {
 				continue
 			}
-			nanos := cmd.Nanos.Load()
 			usec := nanos / 1000
 			per := 0.0
 			if calls > 0 {

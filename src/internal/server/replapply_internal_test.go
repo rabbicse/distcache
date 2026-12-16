@@ -158,7 +158,7 @@ func TestApplyMaster_MatchesProcessCommand(t *testing.T) {
 	if fastMC.db != slowMC.db {
 		t.Errorf("selected db %d, processCommand %d", fastMC.db, slowMC.db)
 	}
-	if f, s := fast.stats.commands.Load(), slow.stats.commands.Load(); f != s {
+	if f, s := fast.hot.commands(), slow.hot.commands(); f != s {
 		t.Errorf("commands processed %d, processCommand %d", f, s)
 	}
 	if f, s := fast.stats.errorReplies.Load(), slow.stats.errorReplies.Load(); f != s {
@@ -170,17 +170,21 @@ func TestApplyMaster_MatchesProcessCommand(t *testing.T) {
 	if f, s := fast.stats.dirtySinceSave.Load(), slow.stats.dirtySinceSave.Load(); f != s {
 		t.Errorf("changes since save %d, processCommand %d", f, s)
 	}
-	if slow.stats.commands.Load() == 0 || slow.stats.dirtySinceSave.Load() == 0 {
+	if slow.hot.commands() == 0 || slow.stats.dirtySinceSave.Load() == 0 {
 		t.Fatal("the script counted nothing")
 	}
 	for name, sc := range slow.commands {
 		fc := fast.commands[name]
-		if fc.Calls.Load() != sc.Calls.Load() || fc.Failed.Load() != sc.Failed.Load() || fc.Rejected.Load() != sc.Rejected.Load() {
+		// processCommand counts calls in the client's stripe, the apply path
+		// on the command itself: compare the sums.
+		fCalls, fNanos := fast.hot.callsOf(fc)
+		sCalls, sNanos := slow.hot.callsOf(sc)
+		if fCalls != sCalls || fc.Failed.Load() != sc.Failed.Load() || fc.Rejected.Load() != sc.Rejected.Load() {
 			t.Errorf("%s: calls/failed/rejected %d/%d/%d, processCommand %d/%d/%d", name,
-				fc.Calls.Load(), fc.Failed.Load(), fc.Rejected.Load(), sc.Calls.Load(), sc.Failed.Load(), sc.Rejected.Load())
+				fCalls, fc.Failed.Load(), fc.Rejected.Load(), sCalls, sc.Failed.Load(), sc.Rejected.Load())
 		}
-		if (fc.Nanos.Load() == 0) != (sc.Nanos.Load() == 0) {
-			t.Errorf("%s: run time %d ns, processCommand %d ns", name, fc.Nanos.Load(), sc.Nanos.Load())
+		if (fNanos == 0) != (sNanos == 0) {
+			t.Errorf("%s: run time %d ns, processCommand %d ns", name, fNanos, sNanos)
 		}
 	}
 }
@@ -217,7 +221,7 @@ func TestApplyStats_CountsMatchAfterFlush(t *testing.T) {
 			t.Errorf("%s: calls/nanos/failed %d/%d/%d, want %d/%d/%d", tc.cmd.Name, c, n, f, tc.calls, tc.nanos, tc.failed)
 		}
 	}
-	if got := s.stats.commands.Load(); got != 24 {
+	if got := s.hot.commands(); got != 24 {
 		t.Errorf("commands %d, want 24", got)
 	}
 	if w, d := s.stats.totalWritesProc.Load(), s.stats.dirtySinceSave.Load(); w != 7 || d != 9 {

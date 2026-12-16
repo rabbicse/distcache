@@ -198,7 +198,7 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 	if ss.c.multi == nil && blockingZeroTimeout(ss.s, argv) {
 		return resp.Value{}, ErrWouldBlock
 	}
-	if !ss.s.beginCommand() {
+	if !ss.s.beginCommand(ss.c) {
 		return resp.Value{}, errShuttingDown
 	}
 	tracked := ss.c.trackUsed // one check per command; see serveClient
@@ -206,7 +206,7 @@ func (ss *Session) Exec(args ...string) (resp.Value, error) {
 		ss.c.trackBusy()
 	}
 	ss.s.processCommand(ss.c, argv)
-	ss.s.endCommand()
+	ss.s.endCommand(ss.c)
 	if tracked {
 		ss.s.trackAfterCommand(ss.c, argv[0])
 	}

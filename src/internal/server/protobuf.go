@@ -108,7 +108,7 @@ func (p *protoConn) writeWire(b []byte) (int, error) {
 		}
 	}
 	n, err := p.Conn.Write(b)
-	p.s.stats.netOutput.Add(int64(n))
+	p.s.hot.of(p.client).netOut.Add(int64(n))
 	return n, err
 }
 

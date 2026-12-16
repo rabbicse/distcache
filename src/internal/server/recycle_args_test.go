@@ -118,3 +118,15 @@ func TestRecycledArgs_TrackingRemembersKeys(t *testing.T) {
 		t.Errorf("invalidation: got %s, want key first", got)
 	}
 }
+
+// PING and ECHO with an argument hand their memory back too: their replies,
+// and what the writes pipelined around them stored, stay intact.
+func TestRecycledArgs_PingAndEchoReplies(t *testing.T) {
+	_, addr := testutil.StartServer(t, nil)
+	c := testutil.MustDial(t, addr)
+	expectPipeline(t, c,
+		[]string{"ECHO aaaaaaaa", "SET k1 val1", "PING bbbbbbbb", "RPUSH list elem", "ECHO cc", "PING",
+			"SADD set member", "PING dddddddddddd", "GET k1", "LRANGE list 0 -1", "SMEMBERS set", "ECHO e"},
+		[]string{`"aaaaaaaa"`, "+OK", `"bbbbbbbb"`, ":1", `"cc"`, "+PONG",
+			":1", `"dddddddddddd"`, `"val1"`, `*["elem"]`, `*["member"]`, `"e"`})
+}

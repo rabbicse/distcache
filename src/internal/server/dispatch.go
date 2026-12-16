@@ -63,6 +63,12 @@ func argsPreview(args [][]byte) string {
 // processCommand performs the pre-execution checks of Redis' processCommand
 // and then runs (or queues) the command.
 func (s *Server) processCommand(c *Client, args [][]byte) {
+	s.processLooked(c, s.lookupCommand(args[0]), args)
+}
+
+// processLooked is processCommand for a caller that has already looked the
+// command up: cmd is lookupCommand(args[0]), nil for an unknown command.
+func (s *Server) processLooked(c *Client, cmd *Command, args [][]byte) {
 	w := c.writer
 	switch c.replyMode {
 	case replyOff, replySkip:
@@ -73,7 +79,6 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	case replySkipNext:
 		c.replyMode = replySkip
 	}
-	cmd := s.lookupCommand(args[0])
 	if cmd == nil {
 		s.stats.errorReplies.Add(1)
 		w.WriteError("ERR unknown command '" + truncate(string(args[0]), 128) + "', with args beginning with: " + argsPreview(args[1:]))
@@ -146,13 +151,16 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 		w.WriteError(rejected)
 		return
 	}
-	s.waitPause(cmd)
+	if s.waitPause(cmd) {
+		c.clockEnd = time.Time{} // time passed since the last command ended
+	}
 	// Only commands that can write reach enterWrite: a plain read skips the call.
 	var tracked, waited bool
 	if cmd.Flags&(pausableFlags|FlagTxControl) != 0 {
 		tracked, waited = s.enterWrite(c, cmd)
 	}
 	if waited {
+		c.clockEnd = time.Time{}
 		// A failover pause ended: this node may have become a replica, or
 		// (cluster mode) lost the slot.
 		rejected := s.preExecRejection(c, cmd, args)
@@ -234,6 +242,7 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 		return errReadonly
 	}
 	if cmd.Has(FlagDenyOOM) && s.cfg.MaxMemory.Load() > 0 && !c.isMaster {
+		c.clockEnd = time.Time{} // evicting takes time: commandTime reads the clock
 		if s.performEvictions() == evictFail {
 			return errOOM
 		}
@@ -252,20 +261,21 @@ func (s *Server) preExecRejection(c *Client, cmd *Command, args [][]byte) string
 
 // waitPause holds a command back while CLIENT PAUSE pauses it: those with
 // pausableFlags for WRITE, all for ALL. The failover pause is enterWrite's.
-// Without a pause it costs one atomic load.
-func (s *Server) waitPause(cmd *Command) {
+// Without a pause it costs one atomic load. It reports whether a pause
+// applied to the command, so it may have waited.
+func (s *Server) waitPause(cmd *Command) bool {
 	end := s.pauseEnd.Load()
 	if end == 0 {
-		return
+		return false
 	}
 	if !s.pauseAll.Load() && cmd.Flags&pausableFlags == 0 {
-		return
+		return false
 	}
 	for {
 		end = s.pauseEnd.Load()
 		d := time.Until(time.UnixMilli(end))
 		if end == 0 || d <= 0 || s.execStopped.Load() { // shutdown must not wait for the pause
-			return
+			return true
 		}
 		if d > 50*time.Millisecond {
 			d = 50 * time.Millisecond
@@ -521,9 +531,8 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.stats.errorReplies.Add(1)
 		}
 	} else if !quiet {
-		cmd.Calls.Add(1)
-		cmd.Nanos.Add(int64(dur))
-		s.stats.commands.Add(1)
+		s.hot.countCall(c, cmd, int64(dur))
+		s.hot.of(c).commands.Add(1)
 		if ctx.errored {
 			cmd.Failed.Add(1)
 			s.stats.errorReplies.Add(1)
@@ -534,6 +543,13 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.slowlog.maybeAdd(s, c, redactArgs(cmd, args), dur)
 		}
 		if !locked {
+			// The end of this command is the start of the next one in the
+			// same batch, unless something waits in between (commandTime).
+			// Only a client reading a socket (in) uses it.
+			if c.in != nil {
+				c.clockEnd, c.clockEndReads = start.Add(dur), c.in.reads
+			}
+			c.lastDur = dur
 			if cmd.transientArgs {
 				c.argsDone = true
 			}
@@ -687,6 +703,7 @@ func (s *Server) callBlocking(c *Client, cmd *Command, args [][]byte, w *resp.Wr
 		ctx.DB.Now = s.Now().UnixMilli()
 		ctx.blocked = false
 		ctx.dirty = 0
+		ctx.memExact = false
 		ctx.prop = nil
 		ctx.propSet = false
 		ctx.unit = &executionUnit{db: -1}
@@ -753,7 +770,7 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if ctx.dirty > 0 {
-		if !ctx.memAccounted {
+		if !ctx.memExact {
 			for _, k := range ctx.keys {
 				ctx.DB.Updated(k)
 			}

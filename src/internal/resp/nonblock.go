@@ -102,13 +102,25 @@ func unterminated(buf []byte, start int) bool {
 // would-block error). It returns bufio.ErrBufferFull when the buffer has no
 // room. A growing Reader's buffer is grown first if a read filled it.
 func (r *Reader) FillOnce() error {
+	_, err := r.Fill()
+	return err
+}
+
+// Fill is FillOnce that also reports whether the read came back short: it
+// returned fewer bytes than the buffer had room for. A short read from a
+// stream socket took everything that had arrived, so an event loop watching
+// the socket level-triggered can wait for it again instead of reading once
+// more only to be told it would block. A short read is a hint, never a
+// promise: input that arrives after it makes the socket readable again.
+func (r *Reader) Fill() (short bool, err error) {
 	if r.growing != nil && r.growing.full {
 		r.grow()
 	}
 	n := r.br.Buffered()
-	if n >= r.br.Size() {
-		return bufio.ErrBufferFull
+	room := r.br.Size() - n
+	if room <= 0 {
+		return false, bufio.ErrBufferFull
 	}
-	_, err := r.br.Peek(n + 1)
-	return err
+	_, err = r.br.Peek(n + 1)
+	return r.br.Buffered()-n < room, err
 }

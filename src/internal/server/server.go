@@ -34,17 +34,13 @@ var Version = "2.1.0"
 // implements (reported to clients).
 const RedisVersion = "8.4.0"
 
-// stats holds the server counters INFO reports.
+// stats holds the server counters INFO reports. The ones every command or
+// socket write updates are striped instead (Server.hot, stripes.go).
 type stats struct {
-	commands          atomic.Int64
 	connections       atomic.Int64
 	rejected          atomic.Int64
 	expiredKeys       atomic.Int64
 	evictedKeys       atomic.Int64
-	keyspaceHits      atomic.Int64
-	keyspaceMisses    atomic.Int64
-	netInput          atomic.Int64
-	netOutput         atomic.Int64
 	pubsubMessages    atomic.Int64
 	errorReplies      atomic.Int64
 	totalBlocking     atomic.Int64
@@ -69,6 +65,11 @@ type stats struct {
 	// replyCoalesced counts reply writes deferred by reply-coalesce
 	// because more input had arrived (INFO reply_coalesced).
 	replyCoalesced atomic.Int64
+	// loopHandoffsPredicted and loopHandoffsOther count clients moved from
+	// an event loop to a goroutine, by loopReason (INFO loop_handoffs_*).
+	loopHandoffsPredicted atomic.Int64
+	loopHandoffsSlow      atomic.Int64
+	loopHandoffsOther     atomic.Int64
 }
 
 // Server is a DistCache instance.
@@ -108,7 +109,12 @@ type Server struct {
 	clients   map[int64]*Client
 	nextID    atomic.Int64
 
-	stats       stats
+	stats stats
+	// hot holds the striped per-command counters. Its leading padding also
+	// keeps the counters at the end of stats that every write updates
+	// (totalWritesProc, dirtySinceSave) off the cache line of the pointers
+	// below, which every command reads.
+	hot         stripedStats
 	pubsub      *pubsubHub
 	blocker     *blocker
 	watches     *watchRegistry
@@ -136,10 +142,10 @@ type Server struct {
 	// replica to catch up; CLIENT UNPAUSE does not lift it.
 	failoverPaused atomic.Bool
 
-	// execGate is read-held by every client command while it executes;
-	// shutdown write-locks it to wait for in-flight commands before the final
-	// save, so no write is acknowledged after the save point.
-	execGate sync.RWMutex
+	// execGate is entered by every client command while it executes;
+	// shutdown closes it to wait for in-flight commands before the final
+	// save, so no write is acknowledged after the save point (execgate.go).
+	execGate execGate
 	// execStopped is set while shutdown waits for or holds execGate: client
 	// commands are refused (their connection closes without a reply) and
 	// blocked clients give up.
@@ -149,6 +155,8 @@ type Server struct {
 	// loops serves TCP connections from event loops when net-mode is epoll
 	// (netloop_linux.go); nil in goroutine mode.
 	loops eventLoops
+	// latency holds the LATENCY events (latency.go).
+	latency latencyEvents
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -505,7 +513,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 		return nil
 	}
 	s.stopExecution()
-	defer s.execGate.Unlock()
+	defer s.execGate.open()
 	var err error
 	if save {
 		if e := s.saveSync(); e != nil {
@@ -552,7 +560,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 }
 
 // stopExecution refuses new client commands and returns once every in-flight
-// one has finished, holding execGate for writing. Blocked clients are woken
+// one has finished, leaving execGate closed. Blocked clients are woken
 // to give up, running scripts are killed and in-flight MIGRATEs have their
 // sockets closed, so none of them can stall shutdown.
 // It first closes the stop signal, which ends AUTH pacing waits (they run
@@ -562,7 +570,7 @@ func (s *Server) stopExecution() {
 	s.execStopped.Store(true)
 	locked := make(chan struct{})
 	go func() {
-		s.execGate.Lock()
+		s.execGate.close()
 		close(locked)
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -609,19 +617,21 @@ func (s *Server) resetStopSignal() {
 	}
 }
 
-// beginCommand admits one client command, holding execGate for reading until
-// endCommand. It returns false once shutdown has stopped execution.
-func (s *Server) beginCommand() bool {
-	s.execGate.RLock()
+// beginCommand admits one command of client c, which stays in execGate
+// until endCommand. It returns false once shutdown has stopped execution.
+func (s *Server) beginCommand(c *Client) bool {
+	if s.execGate.enter(c.id) {
+		c.clockEnd = time.Time{} // it waited: commandTime reads the clock
+	}
 	if s.execStopped.Load() {
-		s.execGate.RUnlock()
+		s.execGate.leave(c.id)
 		return false
 	}
 	return true
 }
 
-// endCommand ends a command admitted by beginCommand.
-func (s *Server) endCommand() { s.execGate.RUnlock() }
+// endCommand ends a command of client c admitted by beginCommand.
+func (s *Server) endCommand(c *Client) { s.execGate.leave(c.id) }
 
 // cron runs periodic tasks: clock update, active expiry, stats, auto-save,
 // client timeouts and replication heartbeats.
@@ -688,7 +698,7 @@ func (s *Server) cron() {
 // sampleOps records the commands run since the last sample, for
 // instantaneous_ops_per_sec.
 func (s *Server) sampleOps() {
-	cur := s.stats.commands.Load()
+	cur := s.hot.commands()
 	d := cur - s.stats.lastOpsCount
 	s.stats.lastOpsCount = cur
 	s.stats.opsSamples[s.stats.opsSampleIdx%len(s.stats.opsSamples)] = d

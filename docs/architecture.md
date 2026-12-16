@@ -108,7 +108,14 @@ request through the same per-request step (`serveCommand`) and writes the
 replies. A client leaves its loop for a goroutine of its own, for good,
 before a request that could wait (blocking commands, `WAIT`, Pub/Sub,
 `MONITOR`, scripts, pauses, replication), on input the non-blocking parser
-leaves to the full one, and when its socket cannot take its replies.
+leaves to the full one, and when its socket cannot take its replies. A loop
+runs its clients' commands one at a time, so slow ones are kept off it:
+a client leaves before a command whose cost grows with the data (`KEYS`,
+`FLUSHALL`, `SORT`, set and sorted-set algebra), before a write under
+`appendfsync always`, and after any command that ran on the loop for longer
+than `loop-slow-handoff-us` (default 1 ms), so one client can hold up its
+loop at most once. `INFO stats` counts the hand-offs and `LATENCY LATEST`
+shows the stalls as `loop-stall`.
 
 ### One write in detail
 

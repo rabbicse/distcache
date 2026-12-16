@@ -4,7 +4,10 @@
 
 package server
 
-import "runtime"
+import (
+	"runtime"
+	"time"
+)
 
 // coalesceMaxReply is the reply size past which replies are written without
 // looking for more input; flushBatch's own bound.
@@ -27,6 +30,7 @@ func (s *Server) coalesceReplies(c *Client) bool {
 		return false
 	}
 	c.coalesced = true
+	c.clockEnd = time.Time{} // the yield below can take a while: read the clock again
 	runtime.Gosched()
 	n := c.in.readNow(c.conn)
 	if n > 0 {

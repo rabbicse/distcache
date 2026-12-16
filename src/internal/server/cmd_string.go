@@ -157,6 +157,7 @@ func (c *Ctx) condHolds(k valueCond, cur, arg []byte) (holds, ok bool) {
 	return equal == k.wantsMatch(), true
 }
 
+// cmdSet is SET key value with its conditions, GET and expiry options.
 func cmdSet(c *Ctx) {
 	key := c.Arg(1)
 	val := c.Args[2]
@@ -306,6 +307,8 @@ func cmdSet(c *Ctx) {
 		c.DB.SetExpire(key, ne, exp.at)
 	}
 	c.Dirty(1)
+	// Overwrite and SetValue accounted the memory; SetExpire changes none.
+	c.memExact = true
 	// Propagate without NX, XX, GET and conditions, and with the
 	// compression decision when the write made one (compression.go). A
 	// plain SET is already in its propagated form.
@@ -333,6 +336,7 @@ func cmdSet(c *Ctx) {
 	c.W.WriteOK()
 }
 
+// cmdSetNX is SETNX key value.
 func cmdSetNX(c *Ctx) {
 	key := c.Arg(1)
 	if c.DB.Lookup(key) != nil {
@@ -341,9 +345,11 @@ func cmdSetNX(c *Ctx) {
 	}
 	c.DB.Add(key, c.stringValue(key, c.Args[2]))
 	c.Dirty(1)
+	c.memExact = true // Add accounted the memory
 	c.W.WriteInt(1)
 }
 
+// setexGeneric implements SETEX and PSETEX; unit is "ex" or "px".
 func setexGeneric(c *Ctx, unit string) {
 	at, ok := c.parseExpireArg(unit, c.Args[2], strings.ToLower(c.Cmd.Name))
 	if !ok {
@@ -355,6 +361,8 @@ func setexGeneric(c *Ctx, unit string) {
 	e := c.DB.Put(key, stored, false)
 	c.DB.SetExpire(key, e, at)
 	c.Dirty(1)
+	c.memExact = true // Put accounted the memory
+
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
 		c.Rewrite([]byte("SET"), c.Args[1], c.Args[3], []byte("PXAT"), formatInt(at), tok)
 	} else {
@@ -492,8 +500,8 @@ func cmdMSet(c *Ctx) {
 		key := c.Arg(i)
 		c.DB.Put(key, c.stringValue(key, c.Args[i+1]), false)
 	}
-	c.memAccounted = true
 	c.Dirty(int64(len(c.Args) / 2))
+	c.memExact = true // Put accounted the memory
 	c.W.WriteOK()
 }
 
@@ -514,8 +522,8 @@ func cmdMSetNX(c *Ctx) {
 		key := c.Arg(i)
 		c.DB.Put(key, c.stringValue(key, c.Args[i+1]), false)
 	}
-	c.memAccounted = true
 	c.Dirty(int64(len(c.Args) / 2))
+	c.memExact = true // Put accounted the memory
 	c.W.WriteInt(1)
 }
 
@@ -535,6 +543,7 @@ func cmdStrlen(c *Ctx) {
 	c.W.WriteInt(int64(n))
 }
 
+// cmdAppend is APPEND key value.
 func cmdAppend(c *Ctx) {
 	key := c.Arg(1)
 	v, e, ok := c.getStr(key)
@@ -544,6 +553,7 @@ func cmdAppend(c *Ctx) {
 	if e == nil {
 		c.DB.Add(key, c.modifiedString(key, c.Args[2]))
 		c.Dirty(1)
+		c.memExact = true // Add accounted the memory
 		c.W.WriteInt(int64(len(c.Args[2])))
 		return
 	}
@@ -555,6 +565,7 @@ func cmdAppend(c *Ctx) {
 	nv = append(append(nv, v...), c.Args[2]...)
 	c.storeModified(key, e, nv)
 	c.Dirty(1)
+	c.memExact = true // storeModified accounted the memory
 	c.W.WriteInt(int64(len(nv)))
 }
 
@@ -609,6 +620,7 @@ func cmdGetRange(c *Ctx) {
 	c.W.WriteBulk(v[start : end+1])
 }
 
+// cmdSetRange is SETRANGE key offset value.
 func cmdSetRange(c *Ctx) {
 	key := c.Arg(1)
 	off, ok := c.Int(2)
@@ -648,9 +660,12 @@ func cmdSetRange(c *Ctx) {
 	copy(nv[off:], val)
 	c.storeModified(key, e, nv)
 	c.Dirty(1)
+	c.memExact = true // storeModified accounted the memory
 	c.W.WriteInt(int64(len(nv)))
 }
 
+// incrGeneric implements INCR, DECR, INCRBY and DECRBY: it adds delta to
+// the integer at key, failing on overflow.
 func incrGeneric(c *Ctx, delta int64) {
 	key := c.Arg(1)
 	v, e, ok := c.getStr(key)
@@ -674,6 +689,7 @@ func incrGeneric(c *Ctx, delta int64) {
 	nb := formatInt(cur)
 	c.storeModified(key, e, nb)
 	c.Dirty(1)
+	c.memExact = true // storeModified accounted the memory
 	c.W.WriteInt(cur)
 }
 
@@ -713,6 +729,7 @@ func formatLongDouble(f float64) string {
 	return s
 }
 
+// cmdIncrByFloat is INCRBYFLOAT key increment; it propagates as SET KEEPTTL.
 func cmdIncrByFloat(c *Ctx) {
 	key := c.Arg(1)
 	// Like Redis's string2ld, an infinite increment parses; the sum check
@@ -743,6 +760,7 @@ func cmdIncrByFloat(c *Ctx) {
 	nb := []byte(formatLongDouble(cur))
 	c.storeModified(key, e, nb)
 	c.Dirty(1)
+	c.memExact = true // storeModified accounted the memory
 	c.Rewrite([]byte("SET"), c.Args[1], nb, []byte("KEEPTTL"))
 	c.W.WriteBulk(nb)
 }

@@ -58,8 +58,9 @@ func (c *Config) ApplyThreads() {
 }
 
 // registerPerfParams registers threads and its io-threads alias, both fixed
-// at startup (CONFIG GET reads them, CONFIG SET refuses them), and the
-// batching switches, which CONFIG SET changes at run time.
+// at startup (CONFIG GET reads them, CONFIG SET refuses them), net-mode,
+// and the batching switches and loop-slow-handoff-us, which CONFIG SET
+// changes at run time.
 //
 // io-threads differs from Redis's: Redis keeps one thread executing commands
 // and adds threads that only read and write sockets, while here every thread
@@ -106,4 +107,14 @@ func (c *Config) registerPerfParams() {
 		})
 	c.boolParam("repl-write-coalesce", &c.ReplWriteCoalesce)
 	c.boolParam("reply-coalesce", &c.ReplyCoalesce)
+	c.intParam("loop-slow-handoff-us", &c.LoopSlowHandoffUs, 0, MaxLoopSlowHandoffUs)
 }
+
+// loop-slow-handoff-us bounds.
+const (
+	// DefaultLoopSlowHandoffUs is 1 ms: 25-50 loopback round trips of the
+	// other clients on the loop.
+	DefaultLoopSlowHandoffUs = 1000
+	// MaxLoopSlowHandoffUs is one hour.
+	MaxLoopSlowHandoffUs = 3_600_000_000
+)

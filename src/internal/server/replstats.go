@@ -72,7 +72,7 @@ func (a *applyStats) flush(s *Server) {
 	a.cmds = a.cmds[:0]
 	a.last = 0
 	if a.commands != 0 {
-		s.stats.commands.Add(a.commands)
+		s.hot.of(nil).commands.Add(a.commands)
 	}
 	if a.writes != 0 {
 		s.stats.totalWritesProc.Add(a.writes)

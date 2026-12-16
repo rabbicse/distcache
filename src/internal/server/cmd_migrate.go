@@ -541,9 +541,9 @@ func cmdMigrate(c *Ctx) {
 		e := c.DB.Lookup(string(c.Args[j]))
 		if !c.inScript {
 			if e == nil {
-				c.server.stats.keyspaceMisses.Add(1)
+				c.server.hot.of(c.client).misses.Add(1)
 			} else {
-				c.server.stats.keyspaceHits.Add(1)
+				c.server.hot.of(c.client).hits.Add(1)
 			}
 		}
 		if e != nil {
