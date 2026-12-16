@@ -168,9 +168,10 @@ accepted once. Use a real certificate for anything but a local try.
 [examples/gateway/android](../../examples/gateway/android/README.md) is a
 Kotlin app. `GatewayClient.kt` has `get`, `put` (TTL, only-if-absent),
 `delete`, `incr`, `mget`, `publish` and `subscribe` (a `Flow` over
-Server-Sent Events) on OkHttp. It talks JSON; it has no `batch` call and no
-protobuf mode. For a batch, send `POST /v1/batch` with the same OkHttp
-client ([section 7](#7-batches)).
+Server-Sent Events) on OkHttp. `batch(ops, format)` sends many operations
+in one request, as JSON or protobuf ([section 7](#7-batches)); the single-key
+calls stay JSON. (`batch` is on the `feat/kotlin-batch-protobuf` branch until
+it is merged.)
 
 ```kotlin
 val client = GatewayClient.create(context, "https://cache.example.com:8443", token)
