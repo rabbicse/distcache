@@ -33,6 +33,10 @@ type link struct {
 	// an incoming one. Guarded by Cluster.mu.
 	node   *node
 	peerID string
+	// peerExt says the peer set mflagExt in the last message it sent on
+	// this link, so the heartbeats sent on it may carry the extension
+	// block. Guarded by Cluster.mu.
+	peerExt bool
 
 	mu     sync.Mutex
 	queue  [][]byte

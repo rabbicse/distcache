@@ -8,8 +8,10 @@
   server), `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file`/`-dir`,
   `tls-auth-clients` (mutual TLS by default), `tls-protocols`,
   `tls-ciphers`, `tls-replication` for replicas, and `tls-cluster` for the
-  cluster bus and `MIGRATE` (the node then announces its TLS port, also
-  settable with `cluster-announce-tls-port`). `CONFIG SET` of the
+  cluster bus and `MIGRATE` (the node then announces both client ports,
+  `cluster-announce-tls-port` and `cluster-announce-port` override them, and
+  a client gets the TLS or plain ports according to its connection, as in
+  Redis). `CONFIG SET` of the
   certificate, key or CA applies to new connections and is refused, leaving
   the old configuration in place, when the new files cannot be used.
   `scripts/gen-tls-certs.sh` writes test certificates. See

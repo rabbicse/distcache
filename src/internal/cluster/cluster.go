@@ -165,7 +165,7 @@ func New(cfg Config, host Host) (*Cluster, error) {
 		c.listenPort = a.Port
 	}
 
-	c.setMyAddressLocked(cfg.AnnounceIP, cfg.AnnouncePort, cfg.AnnounceBusPort)
+	c.setMyAddressLocked(cfg.AnnounceIP, cfg.AnnouncePort, cfg.AnnounceAltPort, cfg.AnnounceBusPort)
 	if c.replicaNoFailover {
 		c.myself.flags |= FlagNoFailover
 	} else {
@@ -184,7 +184,7 @@ func New(cfg Config, host Host) (*Cluster, error) {
 }
 
 // setMyAddressLocked applies the announce settings to the local node.
-func (c *Cluster) setMyAddressLocked(ip string, port, busPort int) {
+func (c *Cluster) setMyAddressLocked(ip string, port, altPort, busPort int) {
 	me := c.myself
 	if ip != "" {
 		me.ip = ip
@@ -192,6 +192,10 @@ func (c *Cluster) setMyAddressLocked(ip string, port, busPort int) {
 	me.port = c.cfg.Port
 	if port > 0 {
 		me.port = port
+	}
+	me.altPort = c.cfg.AltPort
+	if altPort > 0 {
+		me.altPort = altPort
 	}
 	me.busPort = c.listenPort
 	if busPort > 0 {
@@ -376,10 +380,11 @@ func (c *Cluster) SetReplicaNoFailover(no bool) {
 	c.unlock()
 }
 
-// SetAnnounce changes the cluster-announce-ip, -port and -bus-port settings;
-// empty or zero restores the default. An ip that is not a valid address is
-// ignored.
-func (c *Cluster) SetAnnounce(ip string, port, busPort int) {
+// SetAnnounce changes the announced address: cluster-announce-ip, the client
+// port (Config.AnnouncePort), the client port of the other kind
+// (Config.AnnounceAltPort) and the bus port; empty or zero restores the
+// default. An ip that is not a valid address is ignored.
+func (c *Cluster) SetAnnounce(ip string, port, altPort, busPort int) {
 	if !validHost(ip) {
 		return
 	}
@@ -388,6 +393,31 @@ func (c *Cluster) SetAnnounce(ip string, port, busPort int) {
 		c.myself.ip = "" // learn it again from the peers
 	}
 	c.announceIP = ip
-	c.setMyAddressLocked(ip, port, busPort)
+	c.setMyAddressLocked(ip, port, altPort, busPort)
 	c.unlock()
+}
+
+// tlsBus reports whether the bus is TLS (tls-cluster yes), in which case a
+// node's port is its TLS port and its altPort its plain port.
+func (c *Cluster) tlsBus() bool { return c.cfg.ServerTLS != nil }
+
+// clientPort returns the port of n to give a client: as in Redis, with the
+// bus on TLS a client connected over TLS gets the TLS port and any other the
+// plain port, unless n announced none (or predates the announcement), when
+// it gets n's TLS port. Without TLS on the bus every client gets the plain
+// port.
+func (c *Cluster) clientPort(n *node, tlsClient bool) int {
+	if c.tlsBus() && !tlsClient && n.altPort != 0 {
+		return n.altPort
+	}
+	return n.port
+}
+
+// plainAndTLSPorts returns n's plain and TLS client ports, 0 for one it has
+// not announced.
+func (c *Cluster) plainAndTLSPorts(n *node) (plainPort, tlsPort int) {
+	if c.tlsBus() {
+		return n.altPort, n.port
+	}
+	return n.port, n.altPort
 }

@@ -286,3 +286,13 @@ func (s *Server) serveTLSConn(raw net.Conn) {
 	}
 	s.serveClient(s.newClient(conn))
 }
+
+// isTLSConn reports whether conn is a tls-port client connection.
+func isTLSConn(conn net.Conn) bool {
+	_, ok := conn.(*tls.Conn)
+	return ok
+}
+
+// overTLS reports whether the command's client is connected over TLS; false
+// for a command without a client.
+func (c *Ctx) overTLS() bool { return c.client != nil && c.client.overTLS }

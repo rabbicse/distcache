@@ -140,6 +140,11 @@ type node struct {
 	ip      string
 	port    int
 	busPort int
+	// altPort is the node's client port of the other kind than port: its
+	// plain port when the bus is TLS (tls-cluster yes, where port is the
+	// TLS port), else its TLS port. 0 means it has none or has not said
+	// (a node that predates the heartbeat extension).
+	altPort int
 
 	configEpoch uint64
 	// primary is the node this replica follows, nil for a primary or if the

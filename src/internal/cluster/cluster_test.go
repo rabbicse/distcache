@@ -78,17 +78,17 @@ func TestReplicaRouting(t *testing.T) {
 		t.Errorf("host was told to follow %v", follows)
 	}
 	// The primaries list the replica.
-	lines, err := ps[0].c.Replicas(ps[0].id())
+	lines, err := ps[0].c.Replicas(ps[0].id(), false)
 	if err != nil || len(lines) != 1 || !strings.HasPrefix(lines[0], rs[0].id()+" ") {
 		t.Errorf("Replicas = %q, %v", lines, err)
 	}
-	if _, err := ps[0].c.Replicas(rs[0].id()); err != ErrNotPrimary {
+	if _, err := ps[0].c.Replicas(rs[0].id(), false); err != ErrNotPrimary {
 		t.Errorf("Replicas of a replica: %v", err)
 	}
-	if _, err := ps[0].c.Replicas("nope"); err == nil || err.Error() != "ERR Unknown node nope" {
+	if _, err := ps[0].c.Replicas("nope", false); err == nil || err.Error() != "ERR Unknown node nope" {
 		t.Errorf("Replicas of an unknown node: %v", err)
 	}
-	slots := ps[1].c.Slots()
+	slots := ps[1].c.Slots(false)
 	if len(slots) != 3 || slots[0].Start != 0 || slots[0].End != 5460 || len(slots[0].Replicas) != 1 || slots[0].Replicas[0].ID != rs[0].id() {
 		t.Errorf("Slots() = %+v", slots)
 	}
@@ -249,7 +249,7 @@ func TestManualFailoverDefault(t *testing.T) {
 	repl.h.setOffset(90) // still behind
 	// A Host that calls back into the cluster from PauseWrites must not deadlock.
 	old.h.mu.Lock()
-	old.h.pauseHook = func() { _ = old.c.InfoText(); _ = old.c.NodesText(); _ = old.c.Snapshot() }
+	old.h.pauseHook = func() { _ = old.c.InfoText(); _ = old.c.NodesText(false); _ = old.c.Snapshot() }
 	old.h.mu.Unlock()
 
 	if err := repl.c.Failover(FailoverDefault); err != nil {
@@ -472,11 +472,11 @@ func TestSetSlotMigrationFlow(t *testing.T) {
 	if r.Owner != OwnerOther || !r.Importing || r.Node.Port != src.cfg.Port {
 		t.Errorf("target route %+v", r)
 	}
-	if !strings.Contains(src.c.NodesText(), fmt.Sprintf("[%d->-%s]", slot, dst.id())) {
-		t.Errorf("migrating mark missing from CLUSTER NODES:\n%s", src.c.NodesText())
+	if !strings.Contains(src.c.NodesText(false), fmt.Sprintf("[%d->-%s]", slot, dst.id())) {
+		t.Errorf("migrating mark missing from CLUSTER NODES:\n%s", src.c.NodesText(false))
 	}
-	if !strings.Contains(dst.c.NodesText(), fmt.Sprintf("[%d-<-%s]", slot, src.id())) {
-		t.Errorf("importing mark missing from CLUSTER NODES:\n%s", dst.c.NodesText())
+	if !strings.Contains(dst.c.NodesText(false), fmt.Sprintf("[%d-<-%s]", slot, src.id())) {
+		t.Errorf("importing mark missing from CLUSTER NODES:\n%s", dst.c.NodesText(false))
 	}
 
 	// The source still holds keys: it may not give the slot away.
@@ -619,7 +619,7 @@ func TestResetHardAndSoft(t *testing.T) {
 	if n.c.SlotOwnerID(6000) != "" || n.c.Snapshot().OK() {
 		t.Error("slots or ok state survived the reset")
 	}
-	if got := n.c.NodesText(); strings.Count(got, "\n") != 1 {
+	if got := n.c.NodesText(false); strings.Count(got, "\n") != 1 {
 		t.Errorf("CLUSTER NODES after reset:\n%s", got)
 	}
 }
@@ -684,7 +684,7 @@ func TestNodesTextAndInfoOfSingleNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitOK(t, n)
-	if got := n.c.NodesText(); !nodeLineRE.MatchString(got) {
+	if got := n.c.NodesText(false); !nodeLineRE.MatchString(got) {
 		t.Errorf("CLUSTER NODES = %q", got)
 	}
 	info := n.c.InfoText()

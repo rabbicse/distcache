@@ -20,6 +20,8 @@ func (c *Cluster) newMessageLocked(t messageType) *message {
 	h.configEpoch = me.configEpoch
 	h.replOffset = c.myOffset
 	h.port, h.busPort, h.ip = me.port, me.busPort, c.announceIP
+	h.altPort = me.altPort
+	h.mflags = mflagExt
 	if me.isReplica() {
 		if p := me.primary; p != nil {
 			h.primary = p.id
@@ -85,6 +87,7 @@ func (c *Cluster) pingLocked(n *node, t messageType, now time.Time) {
 	}
 	m := c.newMessageLocked(t)
 	m.gossip = c.gossipLocked(n)
+	m.ext = n.link.peerExt
 	c.sendLocked(n.link, m)
 	if t == msgPing && n.pingSent.IsZero() {
 		n.pingSent = now
@@ -95,6 +98,7 @@ func (c *Cluster) pingLocked(n *node, t messageType, now time.Time) {
 func (c *Cluster) pongLocked(l *link) {
 	m := c.newMessageLocked(msgPong)
 	m.gossip = c.gossipLocked(nil)
+	m.ext = l.peerExt
 	c.sendLocked(l, m)
 }
 

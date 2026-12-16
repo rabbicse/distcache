@@ -21,7 +21,7 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	// primary, a replica of it, and a failing node.
 	c.lock()
 	p := &node{id: strings.Repeat("a", idLen), shardID: strings.Repeat("e", idLen), flags: FlagPrimary, ip: "10.1.2.4", port: 7101, busPort: 17101, configEpoch: 7}
-	r := &node{id: strings.Repeat("b", idLen), shardID: p.shardID, flags: FlagReplica | FlagNoFailover, ip: "10.1.2.5", port: 7102, busPort: 17102, primary: p}
+	r := &node{id: strings.Repeat("b", idLen), shardID: p.shardID, flags: FlagReplica | FlagNoFailover, ip: "10.1.2.5", port: 7102, busPort: 17102, altPort: 7202, primary: p}
 	f := &node{id: strings.Repeat("c", idLen), shardID: newID(), flags: FlagPrimary | FlagPFail, ip: "10.1.2.6", port: 7103, busPort: 17103, configEpoch: 2}
 	for _, n := range []*node{p, r, f} {
 		c.nodes[n.id] = n
@@ -39,7 +39,7 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	c.myself.configEpoch = 4
 	c.unlock()
 
-	want := c.NodesText()
+	want := c.NodesText(false)
 	for _, frag := range []string{"myself,master", "slave,nofailover", "master,fail?", " 0-100 200 ", "5000-5010", "[10->-" + p.id + "]"} {
 		if !strings.Contains(want, frag) {
 			t.Errorf("CLUSTER NODES lacks %q:\n%s", frag, want)
@@ -59,6 +59,9 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if !strings.Contains(string(data), ",,shard-id="+p.shardID) {
 		t.Errorf("nodes.conf lacks the shard id:\n%s", data)
 	}
+	if !strings.Contains(string(data), ",,tls-port=7202,shard-id="+r.shardID) {
+		t.Errorf("nodes.conf lacks the replica's TLS port:\n%s", data)
+	}
 	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("nodes.conf mode = %v, %v", st.Mode(), err)
 	}
@@ -71,7 +74,7 @@ func TestNodesConfRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c2.Close() }()
-	if got := c2.NodesText(); got != want {
+	if got := c2.NodesText(false); got != want {
 		t.Errorf("CLUSTER NODES differs after reload:\n got %s\nwant %s", got, want)
 	}
 	if c2.currentEpoch != 9 || c2.lastVoteEpoch != 8 {
@@ -93,6 +96,9 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if !c2.nodes[f.id].flags.Has(FlagPFail) {
 		t.Error("PFAIL flag lost")
 	}
+	if got := c2.nodes[r.id].altPort; got != 7202 {
+		t.Errorf("replica's TLS port after reload = %d, want 7202", got)
+	}
 }
 
 func TestNodesConfLeavesOutHandshakeNodes(t *testing.T) {
@@ -112,7 +118,7 @@ func TestNodesConfLeavesOutHandshakeNodes(t *testing.T) {
 	if strings.Count(string(data), "\n") != 2 { // myself and vars
 		t.Errorf("nodes.conf:\n%s", data)
 	}
-	if !strings.Contains(c.NodesText(), "handshake") {
+	if !strings.Contains(c.NodesText(false), "handshake") {
 		t.Error("CLUSTER NODES does not show the node in handshake")
 	}
 }

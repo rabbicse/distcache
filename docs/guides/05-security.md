@@ -386,7 +386,7 @@ name or address the certificate lists (`--sni` overrides it). See
 | Setting | Effect |
 |---------|--------|
 | `tls-replication yes` | A replica connects to its master with TLS. Point `replicaof` at the master's `tls-port`. The master needs nothing new. |
-| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the node announces its `tls-port` to clients: `MOVED`, `ASK`, `CLUSTER SLOTS`, `SHARDS` and `NODES` carry it, and the default bus port is `tls-port` + 10000. Set `tls-replication yes` too, since cluster replicas follow their primary on the announced port. `cluster-announce-tls-port` overrides the announced port. |
+| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. As in Redis, each node announces both its client ports, and a client gets the ports of the kind it is connected on: over TLS, `MOVED`, `ASK`, `CLUSTER SLOTS`, `NODES` and `REPLICAS` carry the TLS ports; on the plain port, the plain ports (or the TLS port of a node without a plain port). `CLUSTER SHARDS` lists both, as `port` and `tls-port`. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. `cluster-announce-tls-port` overrides the announced TLS port and `cluster-announce-port` the plain one; without `cluster-announce-tls-port`, `cluster-announce-port` overrides the TLS port, as in Redis. |
 
 As the client in these links DistCache presents `tls-client-cert-file` and
 `tls-client-key-file`, or the server certificate when they are not set. It
@@ -522,12 +522,10 @@ These come from the security work. They are also listed in
   with no access requirement, and lets the command run. DistCache checks the
   keys the command would lock, with read access (and write access for a
   write command).
-- TLS (section 7): with `tls-cluster yes` every client gets the nodes' TLS
-  ports in `MOVED`, `ASK` and the `CLUSTER` replies. Redis gives a client on
-  the plain port the plain ports. `tls-ciphersuites`,
-  `tls-prefer-server-ciphers`, `tls-session-cache-size`,
-  `tls-session-cache-timeout` and `tls-dh-params-file` have no effect, and
-  PKCS#8-encrypted keys are refused. A connection whose TLS handshake fails
+- TLS (section 7): `tls-ciphersuites`, `tls-prefer-server-ciphers`,
+  `tls-session-cache-size`, `tls-session-cache-timeout` and
+  `tls-dh-params-file` have no effect, and PKCS#8-encrypted keys are
+  refused. A connection whose TLS handshake fails
   is not counted in `total_connections_received`.
 - For a command whose keys depend on its arguments, DistCache also checks
   every key the command locks that the key specs miss: write access for a

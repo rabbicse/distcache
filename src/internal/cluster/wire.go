@@ -11,6 +11,14 @@
 //
 // Every message payload starts with the sender's header (see header) and then
 // carries a part that depends on the type.
+//
+// A PING, PONG or MEET may end in an extension block, after the gossip:
+//
+//	count (2) | count × ( type (2) | length (2) | data )
+//
+// Nodes that predate the block reject a payload with trailing bytes, so a
+// node appends it only on a link whose peer has set mflagExt, which says the
+// peer reads the block. Unknown extension types are skipped.
 
 package cluster
 
@@ -81,7 +89,23 @@ const (
 	mflagPaused = 1 << iota
 	// mflagForceAck: voters grant the vote even though the primary is up.
 	mflagForceAck
+	// mflagExt: the sender reads the extension block of a heartbeat. Nodes
+	// that predate it ignore the flag.
+	mflagExt
 )
+
+// The extension types of the heartbeat extension block. The numbers are part
+// of the wire format.
+const (
+	// extAltPort carries the sender's client port of the other kind than
+	// header.port (2 bytes): its plain port when the bus is TLS, else its
+	// TLS port; 0 when it has none. Redis's PING header carries the same
+	// in pport.
+	extAltPort uint16 = 1
+)
+
+// maxExtensions bounds the entries of an extension block.
+const maxExtensions = 64
 
 var (
 	errBadMagic   = errors.New("cluster bus: bad magic")
@@ -172,6 +196,9 @@ type header struct {
 	busPort      int
 	ip           string
 	slots        slotBitmap
+	// altPort is the sender's client port of the other kind (extAltPort).
+	// It is sent and read only in a heartbeat's extension block.
+	altPort int
 }
 
 // gossip is what a heartbeat says about a third node.
@@ -188,6 +215,8 @@ type message struct {
 	typ messageType
 	header
 	gossip []gossip // ping, pong, meet
+	// ext says a heartbeat carries (or is to carry) the extension block.
+	ext bool
 	// fail and update
 	nodeID string
 	// update
@@ -293,6 +322,31 @@ func (r *reader) host() string {
 // port reads a port number.
 func (r *reader) port() int { return int(r.u16()) }
 
+// extensions reads a heartbeat's extension block into m.
+func (r *reader) extensions(m *message) {
+	n := int(r.u16())
+	if n > maxExtensions {
+		r.err = errMalformed
+		return
+	}
+	m.ext = true
+	for range n {
+		typ := r.u16()
+		data := r.take(int(r.u16()))
+		if r.err != nil {
+			return
+		}
+		switch typ {
+		case extAltPort:
+			if len(data) != 2 {
+				r.err = errMalformed
+				return
+			}
+			m.altPort = int(binary.BigEndian.Uint16(data))
+		}
+	}
+}
+
 // encodeHeader writes h.
 func (w *writer) header(h *header) {
 	w.id(h.sender)
@@ -345,6 +399,12 @@ func (m *message) encode() ([]byte, error) {
 			w.u16(uint16(g.busPort))
 			w.str8(g.ip)
 		}
+		if m.ext {
+			w.u16(1)
+			w.u16(extAltPort)
+			w.u16(2)
+			w.u16(uint16(m.altPort))
+		}
 	case msgFail:
 		w.id(m.nodeID)
 	case msgUpdate:
@@ -394,6 +454,9 @@ func decodeMessage(t messageType, payload []byte) (*message, error) {
 				break
 			}
 			m.gossip = append(m.gossip, g)
+		}
+		if r.err == nil && len(r.b) > 0 {
+			r.extensions(m)
 		}
 	case msgFail:
 		m.nodeID = r.id(false)

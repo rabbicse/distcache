@@ -83,9 +83,7 @@ console stays on 7380.
   loading skips empty collections.
 - `CONFIG RESETSTAT` keeps `acl_access_denied_auth`. Redis 8.4.8 does the
   same (verified).
-- TLS: with `tls-cluster yes`, clients on the plain port also get the TLS
-  ports in redirects and `CLUSTER` replies (Redis gives them the plain
-  ports). `tls-ciphersuites`, `tls-prefer-server-ciphers`,
+- TLS: `tls-ciphersuites`, `tls-prefer-server-ciphers`,
   `tls-session-cache-size`, `tls-session-cache-timeout` and
   `tls-dh-params-file` are accepted and have no effect; PKCS#8-encrypted
   keys are refused. `port 0` without a `tls-port` picks a free port instead

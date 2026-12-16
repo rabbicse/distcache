@@ -20,7 +20,8 @@ type Config struct {
 	// picks a free port (tests); the server passes cluster-port, or the data
 	// port plus 10000. All entries should use the same port.
 	BusListen []string
-	// Port is the data (client) port of this node.
+	// Port is the data (client) port of this node: its tls-port when the
+	// bus is TLS (ServerTLS set), as in Redis.
 	Port int
 
 	// AnnounceIP is cluster-announce-ip. Empty means other nodes use the
@@ -28,6 +29,14 @@ type Config struct {
 	AnnounceIP string
 	// AnnouncePort is cluster-announce-port; 0 means Port.
 	AnnouncePort int
+	// AltPort is the client port of the other kind than Port: the plain
+	// port when the bus is TLS (ServerTLS set, Port being tls-port), else
+	// the TLS port; 0 when the node has none. Clients connected over the
+	// other kind are given it (see Cluster.NodesText).
+	AltPort int
+	// AnnounceAltPort replaces AltPort in what the node announces; 0 means
+	// AltPort.
+	AnnounceAltPort int
 	// AnnounceBusPort is cluster-announce-bus-port; 0 means the port the bus
 	// listens on.
 	AnnounceBusPort int

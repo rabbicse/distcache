@@ -71,6 +71,9 @@ type slotQuery struct {
 	// to be ok.
 	channels bool
 	code     redirect
+	// tlsClient says the client is connected over TLS, which picks the
+	// port a redirect names.
+	tlsClient bool
 }
 
 // add routes one key, reporting false once the query has failed.
@@ -211,9 +214,9 @@ func (q *slotQuery) message(code redirect) string {
 	case redirTryAgain:
 		return errTryAgain
 	case redirAsk:
-		return "ASK " + strconv.Itoa(q.slot) + " " + q.route.Target.Addr
+		return "ASK " + strconv.Itoa(q.slot) + " " + q.route.Target.AddrFor(q.tlsClient)
 	case redirMoved:
-		return "MOVED " + strconv.Itoa(q.slot) + " " + q.route.Node.Addr
+		return "MOVED " + strconv.Itoa(q.slot) + " " + q.route.Node.AddrFor(q.tlsClient)
 	}
 	return ""
 }
@@ -235,7 +238,7 @@ func (s *Server) clusterRedirect(c *Client, cmd *Command, args [][]byte) string 
 
 // clusterRoute routes cmd for c with the ASKING state of the current command.
 func (s *Server) clusterRoute(c *Client, cmd *Command, args [][]byte) string {
-	q := slotQuery{s: s, snap: s.cluster.Snapshot(), slot: -1}
+	q := slotQuery{s: s, snap: s.cluster.Snapshot(), slot: -1, tlsClient: c.overTLS}
 	write := cmd.Has(FlagWrite)
 	if cmd.Name == "exec" {
 		if c.multi == nil {
