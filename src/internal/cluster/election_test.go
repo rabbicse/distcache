@@ -37,6 +37,52 @@ func newVoteFixture(t *testing.T) *voteFixture {
 	return f
 }
 
+// TestHandshakePongCarriesEpochs is the CI flake of
+// TestManualFailoverDefaultRefusedWhenPrimaryDown: the PONG that completes a
+// handshake assigned the sender's slots but left its config epoch at 0. A
+// node that died before its next heartbeat stayed at epoch 0 in that view, so
+// its replica asked for votes with epoch 0 and the voters that knew the real
+// epoch refused it forever.
+func TestHandshakePongCarriesEpochs(t *testing.T) {
+	c, err := New(Config{BusListen: []string{"127.0.0.1:0"}, Port: 7000, NodeTimeout: time.Second, Timing: testTiming()}, &fakeHost{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.lock()
+	defer c.unlock()
+	now := time.Now()
+	c.startHandshakeLocked("10.0.0.4", 7004, 17004, true, now)
+	var hs *node
+	for _, n := range c.nodes {
+		if n.flags.Has(FlagHandshake) {
+			hs = n
+		}
+	}
+	l := &link{c: c, node: hs, created: now}
+	id := strings.Repeat("4", idLen)
+	m := &message{typ: msgPong, sender: id, flags: FlagPrimary, port: 7004, busPort: 17004}
+	m.currentEpoch, m.configEpoch, m.shardID = 9, 7, newID()
+	for s := 300; s < 400; s++ {
+		m.slots.set(s)
+	}
+	var deliver func()
+	c.handleLocked(l, m, "10.0.0.4", "127.0.0.1", now, &deliver)
+	n := c.nodes[id]
+	if n == nil || n.flags.Has(FlagHandshake) {
+		t.Fatalf("handshake did not complete: %+v", n)
+	}
+	if c.owner[300] != n {
+		t.Fatal("slots of the handshake PONG not assigned")
+	}
+	if n.configEpoch != 7 {
+		t.Errorf("config epoch = %d, want 7 from the handshake PONG", n.configEpoch)
+	}
+	if c.currentEpoch != 9 {
+		t.Errorf("current epoch = %d, want 9 from the handshake PONG", c.currentEpoch)
+	}
+}
+
 // request returns the replica's FAILOVER_AUTH_REQUEST for epoch.
 func (f *voteFixture) request(epoch uint64) *message {
 	m := &message{typ: msgAuthRequest}

@@ -60,22 +60,7 @@ func (c *Cluster) handleLocked(l *link, m *message, remoteIP, localIP string, no
 		sender = nil
 	}
 	if sender != nil {
-		sender.dataReceived = now
-		l.peerID = sender.id
-		if m.currentEpoch > c.currentEpoch {
-			c.currentEpoch = m.currentEpoch
-			c.changedLocked()
-		}
-		if m.flags.Has(FlagPrimary) && m.configEpoch > sender.configEpoch {
-			sender.configEpoch = m.configEpoch
-			c.changedLocked()
-		}
-		sender.replOffset = m.replOffset
-		if me.isReplica() && me.primary == sender && !c.manual.end.IsZero() &&
-			m.mflags&mflagPaused != 0 && !c.manual.hasOffset {
-			c.manual.hasOffset, c.manual.offset = true, m.replOffset
-			c.checkManualReadyLocked()
-		}
+		c.noteHeaderLocked(l, sender, m, now)
 	}
 
 	switch m.typ {
@@ -128,6 +113,29 @@ func (c *Cluster) handleLocked(l *link, m *message, remoteIP, localIP string, no
 	}
 }
 
+// noteHeaderLocked records what every message header says about its known
+// sender: liveness, epochs, replication offset and, on a replica in a manual
+// failover, the paused primary's final offset.
+func (c *Cluster) noteHeaderLocked(l *link, sender *node, m *message, now time.Time) {
+	me := c.myself
+	sender.dataReceived = now
+	l.peerID = sender.id
+	if m.currentEpoch > c.currentEpoch {
+		c.currentEpoch = m.currentEpoch
+		c.changedLocked()
+	}
+	if m.flags.Has(FlagPrimary) && m.configEpoch > sender.configEpoch {
+		sender.configEpoch = m.configEpoch
+		c.changedLocked()
+	}
+	sender.replOffset = m.replOffset
+	if me.isReplica() && me.primary == sender && !c.manual.end.IsZero() &&
+		m.mflags&mflagPaused != 0 && !c.manual.hasOffset {
+		c.manual.hasOffset, c.manual.offset = true, m.replOffset
+		c.checkManualReadyLocked()
+	}
+}
+
 // handleHeartbeatLocked processes a PING, PONG or MEET.
 func (c *Cluster) handleHeartbeatLocked(l *link, m *message, sender *node, remoteIP, localIP string, now time.Time) {
 	me := c.myself
@@ -168,7 +176,9 @@ func (c *Cluster) handleHeartbeatLocked(l *link, m *message, sender *node, remot
 			n.flags |= m.flags & (FlagPrimary | FlagReplica)
 			n.shardID = m.shardID
 			sender = n
-			sender.dataReceived = now
+			// This header was skipped above while n was in handshake; its
+			// epochs must count before the slots below are assigned.
+			c.noteHeaderLocked(l, sender, m, now)
 			c.log.Info("handshake completed", "node", n.id)
 		case n.id != m.sender:
 			n.flags |= FlagNoAddr
