@@ -93,9 +93,12 @@ build_distcache() {
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
   esac
   dir="$(cd "$(dirname "$out")" && pwd)"
-  if command -v go >/dev/null 2>&1; then
-    (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
-      -o "$dir/$(basename "$out")" ./src/cmd/distcache-server)
+  # A local Go older than go.mod asks for fails here (GOTOOLCHAIN=local keeps
+  # it from downloading one), and the build falls back to GOLANG_IMAGE.
+  if command -v go >/dev/null 2>&1 &&
+    (cd "$ROOT" && GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
+      -o "$dir/$(basename "$out")" ./src/cmd/distcache-server) 2>/dev/null; then
+    :
   else
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache \
       -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$arch" \
