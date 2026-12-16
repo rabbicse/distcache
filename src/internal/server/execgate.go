@@ -66,6 +66,7 @@ func (g *execGate) enter(id int64) (waited bool) {
 		s.n.Add(-1)
 		waited = true
 		g.mu.RLock() // waits until the writer opens the gate
+		//nolint:staticcheck // SA2001: the empty section is the wait; nothing is guarded.
 		g.mu.RUnlock()
 	}
 }

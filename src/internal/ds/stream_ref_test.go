@@ -128,8 +128,8 @@ func TestStream_TrimWithStrategy(t *testing.T) {
 	}
 	t.Run("acked keeps referenced entries and leaves holes", func(t *testing.T) {
 		s := streamWith(6)
-		before := s.Bytes()
 		groupWith(s, "g", StreamID{4, 0}, StreamID{2, 0})
+		before := s.Bytes() // after the group, whose PEL and consumer count too
 		// 1 deleted, 2 pending, 3 and 4 deleted, 5 and 6 undelivered.
 		if n := s.TrimWithStrategy(Acked, maxlen(0)); n != 3 {
 			t.Fatalf("removed %d, want 3", n)

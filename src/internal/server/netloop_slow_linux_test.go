@@ -86,9 +86,17 @@ func stallDuring(t *testing.T, a, b *testutil.Client, args ...string) (took, wor
 
 // TestEpoll_PredictedSlowCommandLeavesLoop checks that SORT over a large
 // list, which leaves the loop before it runs, does not hold up another
-// client on the same loop, and that INFO counts the hand-off.
+// client on the same loop, and that INFO counts the hand-off. The measured
+// hand-off is off: under -race a PING on b can pass the 1 ms default while
+// SORT allocates, and b leaving the loop too would break the count.
 func TestEpoll_PredictedSlowCommandLeavesLoop(t *testing.T) {
-	addr := startOneLoop(t)
+	addr := startEpoll(t, func(c *config.Config) {
+		for name, v := range map[string]string{"threads": "1", "loop-slow-handoff-us": "0"} {
+			if err := c.Set(name, v, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	admin := testutil.MustDial(t, addr)
 	fillList(t, admin, "big", 500_000)
 	a, b := testutil.MustDial(t, addr), testutil.MustDial(t, addr)
