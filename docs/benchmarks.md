@@ -1199,6 +1199,32 @@ These numbers come from an earlier version of the tool, which loaded one
 `VADD` at a time and took recall from `VSIM ... TRUTH` on the server under
 test. The current version, below, computes recall itself.
 
+#### Real data: GloVe-100 (2026-12-16)
+
+GloVe-100 from ann-benchmarks (`glove-100-angular`): 1,183,514 word
+vectors of 100 dimensions, 1,000 queries with the shipped ground truth.
+Each server ran alone in Docker on the same host (Intel i7-4790, 8
+threads), loaded with `VADD ... Q8 M 16 EF 200 CAS` by 8 loaders at
+pipeline 16, then searched with `VSIM ... COUNT 10 EF 200` by 50 clients,
+100,000 searches each run. One run per server.
+
+| | Redis 8.4.8, default | Redis 8.4.8, `--io-threads 4` | DistCache 2.1.0 |
+|---|---:|---:|---:|
+| Load time, s | 900.61 | 937.68 | 657.77 |
+| Vectors loaded per second | 1,314 | 1,262 | 1,799 |
+| Searches per second, 50 clients | 1,944 | 1,417 | 2,665 |
+| Search p50, ms | 24.432 | 33.912 | 16.815 |
+| Search p99, ms | 53.797 | 67.423 | 37.642 |
+| Recall at 10 | 0.8531 | 0.8493 | 0.8523 |
+| `used_memory` after load, MB | 982.7 | 983.2 | 640.7 |
+| `used_memory` per vector, bytes | 870 | 869 | 568 |
+| Container memory after the run | 1.002 GiB | 1016 MiB | 1.442 GiB |
+
+Recall is the same within 0.004, so the speeds compare like with like.
+`used_memory` is what each server counts; the container figure is what the
+process holds from the system. DistCache counts less but holds more, so
+size machines by the container figure.
+
 #### vectorbench
 
 `vectorbench` drives any server with vector sets, DistCache or Redis 8.4,

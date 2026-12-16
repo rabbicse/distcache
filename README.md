@@ -81,7 +81,10 @@ DistCache and Redis 8.4.8 give the same replies to these three lines.
   `VSETATTR`).
 - **Speed:** with 100,000 vectors of 384 dims, 50 clients ran 12,441 top-10
   searches/s on DistCache, 6,621 on Redis 8.4.8 and 4,886 on Redis with 4 I/O
-  threads ([method and every run](docs/benchmarks.md#vector-search)).
+  threads ([method and every run](docs/benchmarks.md#vector-search)). On
+  real data (GloVe-100, 1.18 million vectors), DistCache ran 2,665 searches/s
+  against 1,944 for Redis at the same recall (0.85), but its container used
+  1.44 GiB against 1.0 GiB ([GloVe run](docs/benchmarks.md#real-data-glove-100-2026-12-16)).
 
 ## Get started in 60 seconds
 
