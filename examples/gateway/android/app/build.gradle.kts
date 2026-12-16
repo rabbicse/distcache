@@ -9,6 +9,8 @@ plugins {
 android {
     namespace = "dev.distcache.gatewaydemo"
     compileSdk = 35
+    // The build tools that go with compileSdk 35; this plugin version would pick 34.0.0.
+    buildToolsVersion = "35.0.0"
     defaultConfig {
         applicationId = "dev.distcache.gatewaydemo"
         minSdk = 26
