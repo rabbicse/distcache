@@ -150,6 +150,19 @@ label.check { display: inline-flex; align-items: center; gap: 8px; color: var(--
 .chart-body { overflow-x: auto; }
 .chart-svg { display: block; max-width: 100%; height: auto; font-family: var(--sans); }
 
+/* Results */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.compare-form .actions { margin-top: 14px; }
+.data-table .pick { width: 2.5rem; text-align: center; }
+.data-table td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 10rem; }
+.data-table .sub { display: block; color: var(--faint); font-size: 0.76rem; }
+.step-head { margin: 22px 0 8px; font-size: 0.95rem; font-weight: 600; }
+.commands { margin-top: 28px; }
+.commands summary { cursor: pointer; font-weight: 600; }
+.commands pre { margin: 10px 0 0; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
+.msg ul { margin: 6px 0 0; padding-left: 20px; }
+.diff-head { margin: 0; }
+
 /* Sign in */
 .auth { display: grid; place-items: center; padding: 32px 16px; }
 .auth-box { width: 100%; max-width: 380px; flex: none; padding: 0; }

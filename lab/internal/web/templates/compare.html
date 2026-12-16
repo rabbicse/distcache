@@ -1,0 +1,41 @@
+{{/* The comparison of two runs: the setup differences, then one row per
+     step, metric and target with the medians of A and B and the ratios both
+     ways. "content" gets a web.page whose Data is a web.compareData; "num"
+     a web.numCell. */}}
+{{define "num"}}{{if .Missing}}<span class="muted">—</span>{{else}}<span title="{{.Exact}}">{{.Text}}</span>{{if .Recall}}<span class="sub">{{.RecallName}} {{.Recall}}</span>{{end}}{{end}}{{end}}
+
+{{define "content"}}{{with .Data}}
+<div class="page-head">
+  <div>
+    <h1>Compare <a class="mono" href="/results/{{.A.ID}}">{{.A.ID}}</a> with <a class="mono" href="/results/{{.B.ID}}">{{.B.ID}}</a></h1>
+    <p class="muted">A is {{.A.ID}}, B is {{.B.ID}}. Each value is the median over the run's repeats; ratios are taken from the unrounded medians, both ways.</p>
+  </div>
+</div>
+{{if .Diffs}}
+<div class="msg msg-warn" role="note">
+  <p class="diff-head">The two runs were not measured the same way:</p>
+  <ul>{{range .Diffs}}<li>{{.}}</li>{{end}}</ul>
+</div>
+{{end}}
+{{if .Rows}}
+<div class="table-wrap">
+<table class="data-table">
+  <thead><tr><th>Step</th><th>Metric</th><th>Target</th><th class="num">A</th><th class="num">B</th><th class="num">B/A</th><th class="num">A/B</th></tr></thead>
+  <tbody>
+  {{- range .Rows}}
+    <tr>
+      <td class="mono">{{.Step}}</td><td>{{.Metric}}</td><td>{{.Target}}</td>
+      <td class="num">{{template "num" .A}}</td>
+      <td class="num">{{template "num" .B}}</td>
+      <td class="num">{{template "num" .BOverA}}</td>
+      <td class="num">{{template "num" .AOverB}}</td>
+    </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<p class="panel muted">Neither run has step results.</p>
+{{end}}
+<p><a href="/results">Back to Results</a></p>
+{{end}}{{end}}

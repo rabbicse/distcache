@@ -1,0 +1,38 @@
+{{/* The Results page: every stored run, newest first, with A and B radio
+     columns for the comparison. "content" gets a web.page whose Data is a
+     web.resultsData. */}}
+{{define "content"}}{{with .Data}}
+<div class="page-head">
+  <div>
+    <h1>Results</h1>
+    <p class="muted">Every stored run, newest first. Pick a run A and a run B to compare them.</p>
+  </div>
+</div>
+{{if .Runs}}
+<form class="compare-form" method="get" action="/results/compare">
+  <div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th class="pick">A</th><th class="pick">B</th><th>Run</th><th>Date</th><th>Scenario</th><th>Topology</th><th>Targets</th><th>Status</th></tr></thead>
+    <tbody>
+    {{- $a := .A}}{{$b := .B}}
+    {{- range .Runs}}
+      <tr>
+        <td class="pick"><input type="radio" name="a" value="{{.ID}}" aria-label="Run A: {{.ID}}" required{{if eq .ID $a}} checked{{end}}></td>
+        <td class="pick"><input type="radio" name="b" value="{{.ID}}" aria-label="Run B: {{.ID}}" required{{if eq .ID $b}} checked{{end}}></td>
+        <td class="mono"><a href="/results/{{.ID}}">{{.ID}}</a></td>
+        <td>{{.Date}}</td>
+        <td>{{.Scenario}}</td>
+        <td>{{.Topology}}</td>
+        <td class="wrap">{{join .Targets ", "}}</td>
+        <td>{{.Status}}{{if .Running}} · <a href="/runs/{{.ID}}/live">live</a>{{end}}</td>
+      </tr>
+    {{- end}}
+    </tbody>
+  </table>
+  </div>
+  <div class="actions"><button type="submit">Compare A with B</button></div>
+</form>
+{{else}}
+<p class="panel muted">No runs yet. Start one on the <a href="/runs">Runs</a> page.</p>
+{{end}}
+{{end}}{{end}}

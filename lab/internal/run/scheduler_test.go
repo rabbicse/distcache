@@ -146,7 +146,7 @@ func TestScheduler_VectorRunOrder(t *testing.T) {
 	if recall.Recall != 0.95 {
 		t.Errorf("recall row %+v", recall)
 	}
-	if search.Ops != 105 || search.P50us != 50 || search.P99us != 90 {
+	if search.Ops != 105 || search.P50us != 50 || search.P99us != 90 || search.Recall != 0.95 {
 		t.Errorf("search row %+v", search)
 	}
 	if last := r.Summary[11]; last.Target != "T2" || last.Repeat != 2 {

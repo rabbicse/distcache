@@ -1,7 +1,8 @@
 // Package web is the Bench Lab user interface: server-rendered pages with
 // htmx, behind the auth guard. This file holds the routes, the page
 // templates and the Runs pages: the form that starts a run and the live
-// page that follows it over server-sent events (sse.go).
+// page that follows it over server-sent events (sse.go). The Results pages
+// are in results.go.
 package web
 
 import (
@@ -82,7 +83,7 @@ type server struct {
 // pageNames are the templates that are parsed together with layout.html,
 // one set each: templates/<name>.html defines "content" and may define
 // fragments. Later pages are added here.
-var pageNames = []string{"runs", "live"}
+var pageNames = []string{"runs", "live", "results", "detail", "compare"}
 
 // New returns the web UI's handler: every route behind d.Guard, with the
 // lab's security headers.
@@ -107,6 +108,12 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /runs/{id}/live", s.handleLive)
 	mux.HandleFunc("GET /runs/{id}/events", s.handleEvents)
 	mux.HandleFunc("POST /runs/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("GET /results", s.handleResults)
+	mux.HandleFunc("GET /results/compare", s.handleCompare)
+	mux.HandleFunc("GET /results/{id}", s.handleDetail)
+	mux.HandleFunc("GET /results/{id}/export.json", s.handleExportJSON)
+	mux.HandleFunc("GET /results/{id}/export.csv", s.handleExportCSV)
+	mux.HandleFunc("GET /results/{id}/samples.csv", s.handleSamplesCSV)
 	mux.Handle("GET /static/", staticHandler())
 	return securityHeaders(s.d.Guard.Wrap(mux))
 }

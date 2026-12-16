@@ -56,19 +56,41 @@ func (m metric) has(s SummaryRow) bool {
 	return m.value(s) != 0 || (m.always != nil && m.always(s))
 }
 
-// Medians returns, for every step, metric and target of r, the median of
-// the values over the repeats, keyed by [step, metric, target]. With an
-// even number of repeats it is the mean of the middle two.
-func Medians(r *Run) map[[3]string]float64 {
+// MetricNames returns the names of the metrics a summary row of r can
+// carry, in export order, as Medians and Repeats key them: "ops", "p50 us",
+// "p99 us", "recall@<k>" (or "recall"), "ingest s", "catch-up ms",
+// "bytes/vector", "mem bytes", "key mem bytes", "container mem bytes".
+func MetricNames(r *Run) []string {
+	ms := metrics(r)
+	names := make([]string, len(ms))
+	for i, m := range ms {
+		names[i] = m.name
+	}
+	return names
+}
+
+// Repeats returns, for every step, metric and target of r, the measured
+// values in repeat order, keyed by [step, metric, target] as Medians is.
+func Repeats(r *Run) map[[3]string][]float64 {
+	rows := slices.Clone(r.Summary)
+	slices.SortStableFunc(rows, func(x, y SummaryRow) int { return cmp.Compare(x.Repeat, y.Repeat) })
 	vals := map[[3]string][]float64{}
 	for _, m := range metrics(r) {
-		for _, s := range r.Summary {
+		for _, s := range rows {
 			if m.has(s) {
 				k := [3]string{s.Step, m.name, s.Target}
 				vals[k] = append(vals[k], m.value(s))
 			}
 		}
 	}
+	return vals
+}
+
+// Medians returns, for every step, metric and target of r, the median of
+// the values over the repeats, keyed by [step, metric, target]. With an
+// even number of repeats it is the mean of the middle two.
+func Medians(r *Run) map[[3]string]float64 {
+	vals := Repeats(r)
 	out := make(map[[3]string]float64, len(vals))
 	for k, v := range vals {
 		out[k] = median(v)

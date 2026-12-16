@@ -153,7 +153,7 @@ func (x *execution) target(ctx context.Context, rep, i int, spec deploy.TargetSp
 // container with its output decoded as it arrives, the replicas' catch-up,
 // then the container memory, MEMORY USAGE of the key and used_memory after.
 // It adds one summary row per result; the memory figures and the catch-up
-// time go on the ingest row.
+// time go on the ingest row, and each search row carries the recall.
 func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy.Endpoints) error {
 	v := x.req.Vector
 	primary := ep.Nodes[0]
@@ -164,6 +164,9 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 
 	var rows []SummaryRow
 	var loadErr string
+	// recall is the recall measured before the searches; every search row
+	// carries it, so a speed number is never shown without its recall.
+	var recall float64
 	dec := &lineDecoder{fn: func(m loadproto.Message) error {
 		switch m.Type {
 		case loadproto.TypeProgress:
@@ -182,8 +185,10 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 				row.IngestS = m.IngestSeconds
 			case loadproto.PhaseRecall:
 				row.Recall = m.Recall
+				recall = m.Recall
 			case loadproto.PhaseSearch:
 				row.Ops, row.P50us, row.P99us = m.QPS, float64(m.P50us), float64(m.P99us)
+				row.Recall = recall
 			}
 			rows = append(rows, row)
 		case loadproto.TypeError:
