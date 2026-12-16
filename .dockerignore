@@ -13,3 +13,7 @@ web
 coverage.*
 **/*.dcs
 **/*.aof
+# Bench Lab: run records and a generated password of a native run, and its tests.
+lab-data
+lab/lab-data
+lab/test

@@ -1,0 +1,36 @@
+# Bench Lab with Docker Compose: Redis 8.4 and DistCache side by side, the
+# same workload against each, results stored and comparable.
+#
+#   docker compose -f deploy/lab/compose.yaml up --build
+#
+# Then open http://127.0.0.1:7480. The login password is generated on first
+# start; read it with
+#
+#   docker compose -f deploy/lab/compose.yaml exec lab cat /data/lab.password
+#
+# unless you set your own: DISTCACHE_LAB_PASSWORD=... docker compose ... up.
+#
+# The lab starts its target and load containers through the host's Docker
+# socket, which makes it root on the host: the UI is published on 127.0.0.1
+# only. Everything it creates carries the label distcache-lab=1; it never
+# touches other containers and never removes an image. Run records stay in
+# the lab-data volume across `docker compose down` (add -v to drop them).
+name: distcache-lab
+
+services:
+  lab:
+    build:
+      context: ../..
+      dockerfile: deploy/lab/Dockerfile
+    image: distcache-lab:dev
+    ports:
+      - "127.0.0.1:7480:7480"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - lab-data:/data
+    environment:
+      DISTCACHE_LAB_PASSWORD: ${DISTCACHE_LAB_PASSWORD:-}
+    restart: unless-stopped
+
+volumes:
+  lab-data:
