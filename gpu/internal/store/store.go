@@ -36,9 +36,18 @@ type entry struct {
 }
 
 // New returns an empty store that allows at most limit bytes across mirrors.
+// A limit of 0 means no limit.
 func New(b backend.Backend, limit uint64) *Store {
 	return &Store{b: b, limit: limit, mirrors: map[uint64]*entry{}}
 }
+
+// fits reports whether need more bytes fit next to used. The caller holds s.mu.
+func (s *Store) fits(used, need uint64) bool {
+	return s.limit == 0 || used+need <= s.limit
+}
+
+// Limit is the byte budget across mirrors; 0 means no limit.
+func (s *Store) Limit() uint64 { return s.limit }
 
 // Create allocates mirror id, or returns an error giving the reason it was
 // refused: a duplicate id, a bad shape, the budget, or the backend failing.
@@ -52,7 +61,7 @@ func (s *Store) Create(id uint64, q gpuproto.Quant, dim, capacity uint32) error 
 	if _, ok := s.mirrors[id]; ok {
 		return fmt.Errorf("store: mirror %d exists", id)
 	}
-	if s.used+need > s.limit {
+	if !s.fits(s.used, need) {
 		return fmt.Errorf("store: memory budget exceeded: need %d bytes, %d used of %d", need, s.used, s.limit)
 	}
 	m, err := s.b.Alloc(q, int(dim), int(capacity))
@@ -73,6 +82,25 @@ func (s *Store) Get(id uint64) (backend.Mirror, bool) {
 		return nil, false
 	}
 	return e, true
+}
+
+// Mirror returns mirror id with its quantization and dimension, so a caller
+// can validate frames against the shape before handing them to the backend.
+func (s *Store) Mirror(id uint64) (m backend.Mirror, q gpuproto.Quant, dim int, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.mirrors[id]
+	if !ok {
+		return nil, 0, 0, false
+	}
+	return e, e.quant, e.dim, true
+}
+
+// Count is the number of live mirrors.
+func (s *Store) Count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.mirrors)
 }
 
 // Drop releases mirror id, if it exists.
@@ -101,7 +129,9 @@ func (s *Store) dropEntry(e *entry) {
 	}
 }
 
-// DropAll releases every mirror.
+// DropAll releases every mirror. Like dropEntry it takes each entry's write
+// mutex first, so a Put still running from an older connection finishes
+// before the backend memory goes away.
 func (s *Store) DropAll() {
 	s.mu.Lock()
 	var gone []*entry
@@ -111,7 +141,9 @@ func (s *Store) DropAll() {
 	}
 	s.mu.Unlock()
 	for _, e := range gone {
+		e.wmu.Lock()
 		e.inner.Release()
+		e.wmu.Unlock()
 	}
 }
 
@@ -145,7 +177,7 @@ func (e *entry) Put(p *gpuproto.MirrorPut) error {
 		}
 		if c := backend.GrownCapacity(e.capacity, hi); c != e.capacity {
 			need := backend.BytesFor(e.quant, e.dim, c)
-			if s.used-e.reserved+need > s.limit {
+			if !s.fits(s.used-e.reserved, need) {
 				s.mu.Unlock()
 				return fmt.Errorf("store: memory budget exceeded: growing mirror %d to %d slots needs %d bytes, %d used of %d", e.id, c, need, s.used, s.limit)
 			}
