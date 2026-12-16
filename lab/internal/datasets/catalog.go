@@ -4,6 +4,7 @@
 package datasets
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -25,6 +26,13 @@ type Dataset struct {
 	// Dims is the vector dimension; 0 when chosen per run.
 	Dims int
 }
+
+// ConvertScript is convert.py, the HDF5 to fvecs/ivecs converter the lab
+// runs in a throwaway python:3.12-slim container: convert.py <name> <url>
+// <outdir>.
+//
+//go:embed convert.py
+var ConvertScript []byte
 
 // Known lists the datasets the lab offers.
 var Known = []Dataset{

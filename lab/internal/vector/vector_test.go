@@ -1,7 +1,6 @@
 // Tests for the vector load engine, against an in-process fake RESP server.
 // The tests that run the engine against real Redis and DistCache containers
-// (TestRun_AgainstRedis, TestRun_AgainstDistCache) need deploy.Docker and
-// live with that package.
+// (TestRun_AgainstRedis, TestRun_AgainstDistCache) are in docker_test.go.
 package vector
 
 import (
