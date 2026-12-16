@@ -272,7 +272,9 @@ go run ./src/cmd/vectorbench -addr 127.0.0.1:7390
 Loads 100,000 vectors of 384 dimensions (`-n`, `-dim`) and runs `VSIM` for
 10 s at 1, 8 and 50 clients (`-duration`, `-clients`), reporting recall too.
 Start each server pinned with `taskset` yourself; the same `-seed` gives
-the same data on both.
+the same data on both. Real datasets (`-train`, `-test`, `-gt` fvecs/ivecs),
+tenants, filters, mixed writes, fixed-size runs and CSV output are described,
+with the fairness rules, in [benchmarks.md](../benchmarks.md#vectorbench).
 
 ## 5. Where the output goes and how to read it
 

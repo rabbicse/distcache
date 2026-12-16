@@ -1195,6 +1195,136 @@ your own sizes:
 go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -n 100000 -dim 384
 ```
 
+These numbers come from an earlier version of the tool, which loaded one
+`VADD` at a time and took recall from `VSIM ... TRUTH` on the server under
+test. The current version, below, computes recall itself.
+
+#### Real data: GloVe-100 (2026-12-16)
+
+GloVe-100 from ann-benchmarks (`glove-100-angular`): 1,183,514 word
+vectors of 100 dimensions, 1,000 queries with the shipped ground truth.
+Each server ran alone in Docker on the same host (Intel i7-4790, 8
+threads), loaded with `VADD ... Q8 M 16 EF 200 CAS` by 8 loaders at
+pipeline 16, then searched with `VSIM ... COUNT 10 EF 200` by 50 clients,
+100,000 searches each run. One run per server.
+
+| | Redis 8.4.8, default | Redis 8.4.8, `--io-threads 4` | DistCache 2.1.0 |
+|---|---:|---:|---:|
+| Load time, s | 900.61 | 937.68 | 657.77 |
+| Vectors loaded per second | 1,314 | 1,262 | 1,799 |
+| Searches per second, 50 clients | 1,944 | 1,417 | 2,665 |
+| Search p50, ms | 24.432 | 33.912 | 16.815 |
+| Search p99, ms | 53.797 | 67.423 | 37.642 |
+| Recall at 10 | 0.8531 | 0.8493 | 0.8523 |
+| `used_memory` after load, MB | 982.7 | 983.2 | 640.7 |
+| `used_memory` per vector, bytes | 870 | 869 | 568 |
+| Container memory after the run | 1.002 GiB | 1016 MiB | 1.442 GiB |
+
+Recall is the same within 0.004, so the speeds compare like with like.
+`used_memory` is what each server counts; the container figure is what the
+process holds from the system. DistCache counts less but holds more, so
+size machines by the container figure.
+
+#### vectorbench
+
+`vectorbench` drives any server with vector sets, DistCache or Redis 8.4,
+with the same commands. It prints which server ran (`redis_version` from
+`INFO server`, plus `distcache_version` on DistCache), the `VADD` and `VSIM`
+options, the ingest rate, memory per vector, recall@k, then one row per
+client count.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-addr`, `-a`, `-user` | `127.0.0.1:7390` | Server, and `AUTH` when `-a` is set |
+| `-train`, `-test` | random data | `.fvecs` files of vectors to load and of queries |
+| `-gt` | none | `.ivecs` exact neighbour ids of `-test` in the whole `-train` file |
+| `-gt-metric` | guessed | `cosine` (or `angular`) or `euclidean`; guessed `euclidean` when a file or dataset name contains it |
+| `-dataset` | file name | Name in the output and CSV |
+| `-n` | 100000 | Vectors to load; with `-train`, `0` loads the whole file |
+| `-dim`, `-seed` | 384, 1 | Random data only: dimensions and seed |
+| `-queries` | 1000 | Query vectors, used for recall and for the timed searches |
+| `-quant` | `q8` | `VADD` `NOQUANT`, `Q8` or `BIN`, always sent |
+| `-m`, `-ef-construction` | server default | `VADD ... M n`, `VADD ... EF n`; 0 sends nothing |
+| `-ef` | server default | `VSIM ... EF n`; 0 sends nothing |
+| `-count` | 10 | `VSIM ... COUNT k`, the k of recall@k |
+| `-cas` | true | Load with `VADD ... CAS` |
+| `-loaders`, `-pipeline` | 8, 16 | Loading connections, and `VADD`s in flight on each |
+| `-clients` | `1,8,50` | Client counts of the timed runs |
+| `-duration` | 10s | Length of each timed run |
+| `-searches` | 0 | Run exactly this many operations per client count instead of `-duration` (for recordings) |
+| `-keys` | 1 | Vector sets (tenants): id `i` goes to key `i % keys`; each search picks a random one |
+| `-filter-attrs` | false | Set `{"cat":i%10,"year":2000+i%25}` on element `i` with `VADD ... SETATTR` |
+| `-filter`, `-filter-ef` | none | `VSIM ... FILTER expr [FILTER-EF n]`, e.g. `'.cat == 3'` |
+| `-mixed-writes` | 0 | Percentage of timed operations that `VADD` a new vector |
+| `-csv`, `-json` | none | Append one record per run (CSV gets a header when the file is new) |
+| `-cleanup`, `-prefix` | true, `vb:` | `DEL` the keys at the end; keys are `vb:0`, `vb:1`, ... |
+
+How it measures:
+
+- **Element names are the vector ids** in decimal, so every `VSIM` reply is
+  checked against exact neighbours.
+- **Recall@k** is the mean, over the `-queries` queries, of the share of
+  the exact top k that `VSIM ... COUNT k` returns, with the same `EF`,
+  `FILTER` and `FILTER-EF` as the timed runs. It is measured once, after
+  loading and before the timed runs. Query `q` searches tenant `q % keys`.
+- **Exact neighbours** come from `-gt` only when it is valid for the run:
+  cosine (angular) data, the whole train file loaded, one key and no
+  filter. Otherwise the tool computes the exact cosine top k itself by
+  brute force over the query's tenant, after the filter, on all CPUs,
+  before it loads anything (so it does not compete with the server). The
+  header's `truth` line says which was used.
+- **Cosine only.** `VSIM` ranks by cosine similarity. sift-128-euclidean is
+  a euclidean dataset, so its `-gt` is never used: its recall is against
+  exact cosine neighbours computed by the tool, which the output says.
+- **Filters** are evaluated by the tool as well, so filtered recall is
+  against the exact filtered neighbours. It understands the numeric part of
+  the filter language (`.field`, numbers, arithmetic, comparisons, `and`,
+  `or`, `not`, parentheses) over `.cat` and `.year`, and refuses anything
+  else rather than report a wrong recall.
+- **Ingest** is the wall time to load `-n` vectors; memory is the growth of
+  `used_memory` during the load divided by `-n`.
+- **Timed runs** report searches, wall time, searches per second, and p50
+  and p99 search latency; with `-mixed-writes` also the writes and their
+  p99. With `-searches N` the N operations include the writes. New
+  vectors come from the unused rest of `-train`, then from jittered copies
+  (or new random vectors for random data).
+
+Fairness rules for a comparison:
+
+- Give both servers the same `-quant`, `-m`, `-ef-construction`, `-ef`,
+  `-filter-ef` and `-count`; the tool sends them identically, and leaving
+  one at 0 means each server's own default, which may differ.
+- Report recall next to speed: a faster search with lower recall is not a
+  like-for-like result. Raise `-ef` on the slower-recall side, or show both.
+- Same data, queries and machine; pin the server with `taskset` and run the
+  tool from other cores (it computes ground truth before loading, so that
+  part never overlaps the measurement).
+
+glove-100 (1,183,514 x 100, angular), recall and speed with the ann-benchmarks
+ground truth (the tool is stdlib-only and does not read hdf5: convert the
+`train`, `test` and `neighbors` datasets of `glove-100-angular.hdf5` to
+`.fvecs`/`.ivecs` first):
+
+```sh
+go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -dataset glove-100-angular \
+  -train glove-100-train.fvecs -test glove-100-test.fvecs -gt glove-100-neighbors.ivecs \
+  -n 0 -quant q8 -m 16 -ef-construction 200 -ef 200 -count 10 \
+  -clients 1,8,32 -searches 100000 -csv vectors.csv
+```
+
+Tenants: the 1,000,000 SIFT vectors (TEXMEX `sift_base.fvecs`, already in
+fvecs) over 64 keys, so searches on different keys run on different cores;
+recall is against exact cosine neighbours per tenant:
+
+```sh
+go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -dataset sift-128-euclidean \
+  -train sift_base.fvecs -test sift_query.fvecs -n 1000000 -keys 64 \
+  -quant q8 -m 16 -ef-construction 200 -ef 100 -clients 1,8,32,64 -duration 20s -csv vectors.csv
+```
+
+Run each command against DistCache and against Redis 8.4 (`-addr`) with
+the same flags; the CSV gets one line per client count of each.
+
 Searches run in parallel on all cores, and the comparison of two vectors is
 written in AVX2 assembly on x86-64 (other processors use Go code); see
 [internals/vector-sets.md](internals/vector-sets.md).
