@@ -129,9 +129,8 @@ func vectorbenchFirst(seed uint64, dim, n int) [][]byte {
 }
 
 // pinnedSeed1Dims4 is the first base vector vectorbench generates for seed 1
-// and 4 dimensions. Empty until computed once on the Linux test host; while
-// empty only the comparison with the verbatim copy above runs.
-var pinnedSeed1Dims4 []float32
+// and 4 dimensions, computed by src/cmd/vectorbench on the Linux test host.
+var pinnedSeed1Dims4 = []float32{-0.2724639, 0.34209433, 0.011403938, 1.0691683}
 
 func TestSynthetic_MatchesVectorbench(t *testing.T) {
 	base, _ := Synthetic(1, 3, 4, 0)
