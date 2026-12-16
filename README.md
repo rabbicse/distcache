@@ -25,13 +25,13 @@
 <p align="center">
   <a href="https://youtu.be/jmfr4aAhiWw"><img src="docs/assets/video/distcache-tour-preview.gif" alt="Animated preview of the DistCache tour: one thread versus every core, benchmarks against Redis, the web console's dashboard, keys, console and settings, vector search speed and cluster mode." width="720"></a>
   <br>
-  <sub><b><a href="https://youtu.be/jmfr4aAhiWw">▶ Watch the 7.5-minute tour on YouTube</a></b> (narrated, with captions): why every core matters, Redis compatibility, benchmarks on one desktop, a walk through the web console (dashboard, keys, explore, console, server pages, settings, connect, cluster), vector search for AI, value compression, cluster mode with automatic failover, the HTTP gateway, and getting started in three commands.</sub>
-  <br>
-  <sub>Want everything? <b><a href="https://youtu.be/IoF1t57-K7w">▶ Watch the full 12-minute tour</a></b>: the same walk-through plus the Playground and CLI, data types, geo, Bloom filters, transactions, Lua scripting, pub/sub, persistence, replicas and deployment.</sub>
+  <sub><b><a href="https://youtu.be/jmfr4aAhiWw">▶ 7.5-minute tour</a></b>: every core at work, benchmarks, the web console, vector search, cluster mode and the gateway.
+  <b><a href="https://youtu.be/IoF1t57-K7w">▶ Full 12-minute tour</a></b>: adds the CLI, data types, scripting, pub/sub, persistence and deployment.</sub>
 </p>
 
 <p align="center">
   <a href="#get-started-in-60-seconds">Get started</a> ·
+  <a href="#build-an-app-on-it">Build an app</a> ·
   <a href="#vector-search-for-ai">Vector search</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#features">Features</a> ·
@@ -133,6 +133,18 @@ with passwords, a page per language and framework, and common problems.
 **Upgrading?** 2.0.0 and earlier used port 6379; pass `--port 6379` to keep
 it, and read the [release notes](docs/release-notes.md) first.
 
+## Build an app on it
+
+| Your code runs on | How it reaches DistCache | Start from |
+|---|---|---|
+| A server (any language) | Any Redis client over RESP, port 7390 | [Client and framework examples](examples/README.md) for Go, Python, Node, Java, Kotlin, C#, PHP, Ruby, Rust, Spring Boot, ASP.NET Core, Laravel and Rails |
+| A browser | Your own backend, or [`distcache-gateway`](docs/guides/09-gateway.md): JSON over HTTPS, live updates as Server-Sent Events | [Full-stack web app](examples/fullstack/README.md) (React + Go API, and Go + htmx), [browser client](examples/gateway/browser/README.md) |
+| A phone | The same gateway, with HTTP/3 over QUIC when the network allows | [iOS (Swift)](examples/gateway/ios/README.md), [Android (Kotlin)](examples/gateway/android/README.md) |
+
+Browsers and phones never connect to the RESP port: the gateway gives each
+user a token that reaches only that user's key prefix and a fixed set of
+operations (no raw commands), with rate limits.
+
 ## Performance
 
 Measured on 2026-12-11 against Redis 8.4.8 on a 4-core, 8-thread Intel Core
@@ -182,6 +194,9 @@ To measure on your own machine, see [guide 10](docs/guides/10-benchmarking.md).
 only with DistCache. Full list: [features](docs/features.md) ·
 [Redis compatibility](docs/redis-compatibility.md) · [all commands](docs/commands.md).
 
+<p align="center"><img src="docs/assets/screenshots/dashboard.png" alt="The web console's dashboard under load: 145,000 ops/s, 10 µs mean latency, a 90.9% hit rate and a 256-shard activity map with every shard busy and the shards that waited on a lock outlined" width="900"></p>
+<p align="center"><sub>The built-in <a href="docs/guides/02-web-console.md">web console</a> under a SET, GET and HSET load: every one of the 256 shards is busy, and the one hash key every client writes shows up as the hot shard.</sub></p>
+
 ## Documentation
 
 All of `docs/` is also on the [wiki](https://github.com/rabbicse/distcache/wiki),
@@ -200,7 +215,6 @@ generated from this repository with `make wiki`.
 | [Testing](docs/testing.md), [project layout](docs/project-layout.md), [roadmap](docs/roadmap.md) | For contributors |
 | [Release notes](docs/release-notes.md) | What changed in each release, and what to do on upgrade |
 | [Threat model](docs/threat-model.md) | Who the server defends against, and the audit findings |
-| [Code review 2026-11-23](docs/code-review-2026-11-23.md) | The latest full code review and its open items |
 
 Numbered guides: [1 manual testing](docs/guides/01-manual-testing.md) ·
 [2 web console](docs/guides/02-web-console.md) · [3 deployment](docs/guides/03-deployment.md) ·

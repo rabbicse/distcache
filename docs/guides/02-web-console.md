@@ -224,7 +224,7 @@ changes nothing until `EXEC` runs it.
 
 ### Dashboard (`/`)
 
-![Dashboard with the status strip, headline tiles, the shard heat map and live charts](../assets/screenshots/dashboard.png)
+![Dashboard with the status strip, headline tiles and the shard activity map under load](../assets/screenshots/dashboard.png)
 
 A dense live view, refreshed once a second by server-sent events. From the
 top:
