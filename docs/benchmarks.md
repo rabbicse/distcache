@@ -60,6 +60,22 @@ scripts/bench-slow-command.sh                       # one slow command vs everyo
 go run ./src/cmd/vectorbench -addr 127.0.0.1:7390 -n 100000 -dim 384
 ```
 
+`scripts/bench-compare.sh` builds each `label=ref` from that git ref. Run on
+the Linux machine itself, it compiles with the local Go. With
+`BENCH_SSH="ssh user@host"` it compiles on that host instead: the source of
+each ref (`git archive`, or the working tree's files for `WORKTREE`) goes to
+a new `/tmp/bench-compare.<time>.<pid>` directory there and is built in a
+`golang:1.27` container, so the host's own Go version does not matter and
+the machine you start it from does no build work. The Go build cache lives
+in the Docker volume `distcache-gocache`, so repeat builds are quick. The
+directory is left in place after the run. `BENCH_BUILD=local` keeps the old
+behaviour (build here, copy the binaries over); `BENCH_BUILD=remote` is the
+default whenever `BENCH_SSH` is set.
+
+```sh
+BENCH_SSH="ssh user@host" scripts/bench-compare.sh old=master new=HEAD redis
+```
+
 ## Throughput against Redis, default configuration
 
 Thousands of operations per second, and the ratio.
