@@ -429,7 +429,7 @@ func TestRun_CatchUpWithReplicas(t *testing.T) {
 	// The catch-up is read before VCARD, right after the VADDs.
 	cmds := primary.commands()
 	i := slices.IndexFunc(cmds, func(c []string) bool { return c[0] == "INFO" })
-	if i < 0 || i+1 >= len(cmds) || cmds[i+1][0] != "VCARD" || cmds[i-1][0] != "VADD" {
+	if i < 1 || i+1 >= len(cmds) || cmds[i+1][0] != "VCARD" || cmds[i-1][0] != "VADD" {
 		t.Errorf("primary commands %q: want INFO between the last VADD and VCARD", cmds)
 	}
 }
