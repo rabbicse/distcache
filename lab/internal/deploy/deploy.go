@@ -100,8 +100,6 @@ type NodeStats struct {
 	// ContainerMemBytes is the container's memory use as docker stats
 	// counts it.
 	ContainerMemBytes uint64
-	// UsedMemory is used_memory from INFO memory.
-	UsedMemory uint64
 }
 
 // HostInfo describes the machine the servers run on.
@@ -117,10 +115,9 @@ type HostInfo struct {
 
 // LoadSpec describes one load container.
 type LoadSpec struct {
-	// RunID names the run the container belongs to.
+	// RunID names the run the container belongs to; the container is
+	// named distcache-lab-<RunID>-load.
 	RunID string
-	// Name is the container name; empty means distcache-lab-<RunID>-load.
-	Name string
 	// Network is the run's network.
 	Network string
 	// LoadCPUs is the CPU set of the load container; empty means the

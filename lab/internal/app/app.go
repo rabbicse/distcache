@@ -37,8 +37,8 @@ type App struct {
 	Store *run.Store
 	// DockerErr is why Docker is unavailable; nil when it is available.
 	DockerErr error
-	// Web is what Handler builds the UI from. A caller may change it
-	// (the end-to-end test sets AllowCustomKV) before calling Handler.
+	// Web is what Handler builds the UI from; a caller may change it
+	// before calling Handler.
 	Web web.Deps
 }
 

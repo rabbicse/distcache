@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -335,8 +334,8 @@ func (d *Docker) Down(ctx context.Context, runID string) error {
 	return errors.Join(errs...)
 }
 
-// Stats returns the container memory use and INFO used_memory of every
-// server of the run, sorted by container name.
+// Stats returns the container memory use of every server of the run,
+// sorted by container name.
 func (d *Docker) Stats(ctx context.Context, runID string) ([]NodeStats, error) {
 	cs, err := d.c.List(ctx, map[string]string{"label": docker.LabelRun + "=" + runID})
 	if err != nil {
@@ -353,15 +352,7 @@ func (d *Docker) Stats(ctx context.Context, runID string) ([]NodeStats, error) {
 		if err != nil {
 			return nil, fmt.Errorf("stats of %s: %w", c.Name, err)
 		}
-		info, err := d.Exec(ctx, Node{Name: c.Name, ID: c.ID}, []string{"redis-cli", "-p", ServerPort, "INFO", "memory"})
-		if err != nil {
-			return nil, fmt.Errorf("INFO memory of %s: %w", c.Name, err)
-		}
-		used, err := strconv.ParseUint(InfoField(info, "used_memory"), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("INFO memory of %s: used_memory: %w", c.Name, err)
-		}
-		out = append(out, NodeStats{Node: c.Name, ContainerMemBytes: mem, UsedMemory: used})
+		out = append(out, NodeStats{Node: c.Name, ContainerMemBytes: mem})
 	}
 	return out, nil
 }
@@ -465,10 +456,7 @@ func (d *Docker) RunLoad(ctx context.Context, s LoadSpec, stdout io.Writer) (str
 	if cpus == "" {
 		cpus = d.cfg.LoadCPUs
 	}
-	name := s.Name
-	if name == "" {
-		name = "distcache-lab-" + s.RunID + "-load"
-	}
+	name := "distcache-lab-" + s.RunID + "-load"
 	if err := d.ensureImage(ctx, d.cfg.RedisImage); err != nil {
 		return "", err
 	}

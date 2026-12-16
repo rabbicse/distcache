@@ -129,7 +129,7 @@ func (f *FakeDeployer) Down(ctx context.Context, runID string) error {
 // Stats returns one node using 7 MB.
 func (f *FakeDeployer) Stats(ctx context.Context, runID string) ([]deploy.NodeStats, error) {
 	f.record("stats")
-	return []deploy.NodeStats{{Node: deploy.ContainerName(runID, 1, "primary"), ContainerMemBytes: 7_000_000, UsedMemory: 1}}, nil
+	return []deploy.NodeStats{{Node: deploy.ContainerName(runID, 1, "primary"), ContainerMemBytes: 7_000_000}}, nil
 }
 
 // Host returns f.Info.
