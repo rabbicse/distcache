@@ -62,9 +62,12 @@ func (s *Set) CloneModule() storage.ModuleValue { return s.Clone() }
 // Clone returns a deep copy sharing no mutable memory with s. Strings are
 // immutable and shared; the layers and links of all nodes are copied into
 // two arenas, so the copy costs a handful of allocations however large the
-// set is.
+// set is. The copy keeps the uid and version but has no change log.
 func (s *Set) Clone() *Set {
-	c := *s
+	c := Set{
+		g: s.g, projIn: s.projIn, uid: s.uid, version: s.version,
+		numAttrs: s.numAttrs, nameBytes: s.nameBytes, attrBytes: s.attrBytes,
+	}
 	g := &c.g
 	g.f32 = cloneSlice(s.g.f32)
 	g.q8 = cloneSlice(s.g.q8)
