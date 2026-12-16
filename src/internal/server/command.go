@@ -144,6 +144,10 @@ type Command struct {
 	// batch marks a command whose pipelined repeats may run as one batch
 	// (batch.go).
 	batch bool
+	// evalScript marks EVAL and EVAL_RO (evalByBody) and EVALSHA and
+	// EVALSHA_RO (evalBySha), which may run on their declared keys' shards
+	// only (scripting_keys.go); 0 for every other command.
+	evalScript uint8
 	// shardChannels marks SPUBLISH, SSUBSCRIBE and SUNSUBSCRIBE, whose shard
 	// channels cluster mode routes like keys (cluster_route.go).
 	shardChannels bool
@@ -223,13 +227,18 @@ type Ctx struct {
 	// signalModifiedKey: WATCH, client-side caching, blocked clients and
 	// keyspace events are left alone (XACK, an XACKDEL that deleted nothing).
 	noSignal bool
-	keys     []string
+	// memAccounted marks a write whose handler left every key's Entry.Mem
+	// current (MSET stores whole new values through DB.Put), so runHandler
+	// skips recomputing it with DB.Updated, a second hash and map lookup per
+	// key made while the shard locks are held.
+	memAccounted bool
+	keys         []string
 	// keyFirst and keyStep describe keys when it was taken straight from the
 	// command's key range: keys[j] is argument keyFirst+j*keyStep. Arg then
 	// returns the string already built instead of converting again. keyStep
 	// is 0 when keys came from anywhere else.
 	keyFirst, keyStep int
-	allLocks          bool // every shard is already locked (lockall command, EXEC with LockAll, script)
+	allLocks          bool // every shard is already locked (lockall command, EXEC with LockAll, script not on its keys only)
 	// keysLocked reports that the shards of keysOf(Cmd, Args) are already
 	// locked by call or by the enclosing EXEC, so withKeys must not relock.
 	keysLocked bool
@@ -264,6 +273,10 @@ type Ctx struct {
 	follow [][][]byte
 	// prepared is the search VADD ... CAS made before taking its lock.
 	prepared *vectorset.Insertion
+	// script is the cached script an EVAL-family call found before taking
+	// its locks (scriptOnKeys), so the handler does not look it up again;
+	// nil when it was not looked up or not cached.
+	script *cachedScript
 
 	// Storage for values every command needs, kept inside the context so a
 	// command costs one allocation for all of them: the database handle DB
@@ -299,6 +312,10 @@ type executionUnit struct {
 	// allLocks is set by EXEC when it locked every shard, so the queued
 	// commands' contexts may walk the whole keyspace.
 	allLocks bool
+	// scriptShards, set for a script that runs on its declared keys only
+	// (runScriptOnKeys), are the shards it holds, sorted. The commands it
+	// runs then have neither allLocks nor anything outside these shards.
+	scriptShards []int
 }
 
 // propagatedCommand is one command queued in an executionUnit together with
@@ -547,4 +564,19 @@ func (c *Ctx) Lookup(key string) *storage.Entry {
 		}
 	}
 	return e
+}
+
+// countLookups adds to the keyspace hit and miss counters what a read-only
+// command that looked keys up through DB.Lookup found, as Lookup does one key
+// at a time: once per command, since every connection adds to them.
+func (c *Ctx) countLookups(hits, misses int64) {
+	if !c.Cmd.Has(FlagReadonly) || c.inScript {
+		return
+	}
+	if hits > 0 {
+		c.server.stats.keyspaceHits.Add(hits)
+	}
+	if misses > 0 {
+		c.server.stats.keyspaceMisses.Add(misses)
+	}
 }

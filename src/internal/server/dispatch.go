@@ -261,7 +261,16 @@ func keysInto(cmd *Command, args [][]byte, buf []string) (keys []string, lockAll
 			if last < 0 {
 				last = len(args) + last
 			}
-			for i := cmd.First; i <= last && i < len(args); i += cmd.Step {
+			last = min(last, len(args)-1)
+			// One allocation for a command with more keys than buf holds
+			// (MGET, MSET, DEL of many keys), instead of append doubling it
+			// from the two the context provides.
+			if n := len(buf); cmd.Step > 0 && last >= cmd.First {
+				if want := (last-cmd.First)/cmd.Step + 1; want > cap(buf)-n {
+					buf = append(make([]string, 0, n+want), buf...)
+				}
+			}
+			for i := cmd.First; i <= last; i += cmd.Step {
 				buf = append(buf, string(args[i]))
 			}
 		}
@@ -311,8 +320,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	now := s.keyspace.NowAt(start)
 	s.keyspace.SetTime(now)
 	var ctx *Ctx
-	if !locked && c != nil && c.spareCtx != nil {
-		// Taken, not shared: a nested top-level call would allocate.
+	if (!locked || inScript) && c != nil && c.spareCtx != nil {
+		// Taken, not shared: a nested top-level call would allocate. A
+		// command a script runs (c is the script client) takes it too, and
+		// redisCall hands it back once it has read the result.
 		ctx, c.spareCtx = c.spareCtx, nil
 		// The spare is already cleared (see the end of call), so only the
 		// fields set here are written instead of the whole struct again.
@@ -328,9 +339,10 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	}
 	ctx.isMaster = c != nil && c.isMaster
 	ctx.inMulti = locked && !inScript
-	// Scripts always run under LockAll; EXEC may hold only the shards of the
-	// queued keys, which keysOf covers (keysLocked).
-	ctx.allLocks = locked && (inScript || unit.allLocks)
+	// Scripts run under LockAll unless they run on their declared keys'
+	// shards (unit.scriptShards); EXEC may hold only the shards of the queued
+	// keys, which keysOf covers (keysLocked).
+	ctx.allLocks = locked && ((inScript && unit.scriptShards == nil) || unit.allLocks)
 	ctx.keysLocked = locked
 	write := cmd.Has(FlagWrite)
 	s.initDB(&ctx.db, c, write, now.UnixMilli())
@@ -354,6 +366,13 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		if cmd.prepare != nil && c != nil && !c.isMaster {
 			cmd.prepare(ctx)
 		}
+		// An EVAL whose script names keys only through KEYS holds just their
+		// shards, outside the snapshot barrier and the script gate
+		// (scripting_keys.go). Every other command reads one false field.
+		onKeys := lockAll && cmd.evalScript != 0 && s.scriptOnKeys(ctx, keys)
+		if onKeys {
+			lockAll = false
+		}
 		barrier := lockAll && (write || cmd.Has(FlagLockAll))
 		// EVAL, EVALSHA and FCALL (exclusive among these) leave the barrier
 		// and the shard locks to the script gate. A debugged script waits on
@@ -363,7 +382,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 			s.keyspace.HoldSnapshots()
 		}
 		var idx []int
-		var shardBuf [8]int
+		// Room for the shards of a ten-key MGET or MSET without a heap
+		// allocation; the slice stays on the stack.
+		var shardBuf [16]int
 		hasLocks, combined := false, false
 		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 && !cmd.Has(FlagNoCombine) {
 			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
@@ -395,6 +416,9 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 				}
 				clear(ran) // do not keep the arguments alive
 			}
+		} else if onKeys {
+			s.runScriptOnKeys(ctx, keys, lockWrite)
+			combined = true
 		} else if gated {
 			ctx.allLocks = true
 			s.scripts.gate.run(s, ctx)
@@ -673,8 +697,10 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if ctx.dirty > 0 {
-		for _, k := range ctx.keys {
-			ctx.DB.Updated(k)
+		if !ctx.memAccounted {
+			for _, k := range ctx.keys {
+				ctx.DB.Updated(k)
+			}
 		}
 		if s.keyObservers != nil {
 			s.observeKeys(ctx.DB, ctx.keys)

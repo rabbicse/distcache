@@ -592,6 +592,7 @@ func (fs *fstate) multi(e expr) multiFn {
 	return func(f *frame) []Value { return []Value{single(f)} }
 }
 
+// expr compiles an expression to a closure that returns its (first) value.
 func (fs *fstate) expr(e expr) exprFn {
 	switch x := e.(type) {
 	case *eNil:
@@ -601,10 +602,12 @@ func (fs *fstate) expr(e expr) exprFn {
 	case *eFalse:
 		return func(*frame) Value { return false }
 	case *eNumber:
-		v := x.v
+		// Boxed once here: returning the float64 or string itself would
+		// convert it to an interface, an allocation, on every evaluation.
+		var v Value = x.v
 		return func(*frame) Value { return v }
 	case *eString:
-		v := x.v
+		var v Value = x.v
 		return func(*frame) Value { return v }
 	case *eVararg:
 		m := fs.multi(x)

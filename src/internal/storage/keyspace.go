@@ -634,6 +634,26 @@ func (db *DB) SetValue(key string, v any, keepTTL bool) *Entry {
 	return e
 }
 
+// Put stores v under key without a TTL and leaves the key's Entry.Mem
+// current; the keyspace ends up exactly as after SetValue(key, v, false).
+// It looks the key up once: an existing entry, live or not yet reclaimed, is
+// overwritten in place (see Overwrite, whose caveats apply), which saves the
+// new entry and the map write, and a missing key is inserted without the
+// second lookup Set makes. Requires the write lock.
+func (db *DB) Put(key string, v any) {
+	_, p := db.part(key)
+	if e := p.keys[key]; e != nil {
+		db.Overwrite(key, e, v, false)
+		return
+	}
+	e := db.KS.NewEntry(v)
+	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(v)
+	db.KS.compression.count(v, 1)
+	db.KS.used.Add(e.Mem)
+	db.KS.sizes[db.Idx].Add(1)
+	p.keys[key] = e
+}
+
 // Overwrite replaces the value of e, the live entry of key, keeping its TTL
 // when keepTTL is true. The keyspace ends up as after SetValue, without
 // allocating a new entry or writing the map slot, which is what an overwriting

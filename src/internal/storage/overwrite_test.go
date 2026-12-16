@@ -75,3 +75,64 @@ func TestOverwriteResetsAccessData(t *testing.T) {
 		}
 	})
 }
+
+// TestPutMatchesSetValue checks that Put leaves the keyspace as
+// SetValue(key, v, false) does, for a missing key, a persistent key, a key
+// with a TTL and a key that expired but was not reclaimed yet: value, entry
+// reuse, TTL, the expiry index, key count and memory accounting.
+func TestPutMatchesSetValue(t *testing.T) {
+	cases := []struct {
+		name   string
+		old    any
+		ttl    int64
+		reused bool
+	}{
+		{name: "missing key"},
+		{name: "persistent", old: []byte("a"), reused: true},
+		{name: "drops TTL", old: []byte("a"), ttl: baseMs + 1000, reused: true},
+		{name: "expired, not reclaimed", old: []byte("a"), ttl: baseMs - 1000, reused: true},
+		{name: "replaces a longer value", old: make([]byte, 500), reused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			put, set := newKS(t), newKS(t)
+			for _, ks := range []*Keyspace{put, set} {
+				db := writeDB(ks, baseMs)
+				withLock(ks, []string{"k", "other"}, func() {
+					db.Add("other", []byte("unrelated"))
+					if tc.old != nil {
+						e := db.Add("k", tc.old)
+						if tc.ttl != 0 {
+							db.SetExpire("k", e, tc.ttl)
+						}
+					}
+				})
+			}
+			pdb, sdb := writeDB(put, baseMs), writeDB(set, baseMs)
+			withLock(put, []string{"k"}, func() {
+				before := pdb.Peek("k")
+				pdb.Put("k", []byte("new value"))
+				if got := pdb.Peek("k"); (before != nil && got == before) != tc.reused {
+					t.Fatalf("entry reused = %v, want %v", got == before, tc.reused)
+				}
+			})
+			withLock(set, []string{"k"}, func() { sdb.SetValue("k", []byte("new value"), false) })
+			withLock(put, []string{"k"}, func() {
+				e := pdb.Lookup("k")
+				if e == nil || string(e.Value.([]byte)) != "new value" || e.ExpireAt != 0 {
+					t.Fatalf("after Put: %+v", e)
+				}
+				want := EntryOverhead + int64(len("k")) + ValueBytes([]byte("new value"))
+				if e.Mem != want {
+					t.Fatalf("Mem = %d, want %d", e.Mem, want)
+				}
+			})
+			if put.UsedMemory() != set.UsedMemory() || put.DBSize(0) != set.DBSize(0) ||
+				put.ExpiresCount(0) != set.ExpiresCount(0) {
+				t.Fatalf("Put: mem=%d size=%d expires=%d; SetValue: mem=%d size=%d expires=%d",
+					put.UsedMemory(), put.DBSize(0), put.ExpiresCount(0),
+					set.UsedMemory(), set.DBSize(0), set.ExpiresCount(0))
+			}
+		})
+	}
+}

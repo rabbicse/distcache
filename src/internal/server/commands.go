@@ -252,8 +252,10 @@ func (s *Server) registerCommands() {
 		{"watch", -2, "noscript loading stale fast allow_busy txctl", 1, -1, 1, "transaction", cmdWatch, nil},
 		{"unwatch", 1, "noscript loading stale fast allow_busy txctl", 0, 0, 0, "transaction", cmdUnwatch, nil},
 		// scripting
-		{"eval", -3, "noscript skip_monitor may_replicate lockall exclusive", 0, 0, 0, "scripting", cmdEval, numKeysAt(2)},
-		{"evalsha", -3, "noscript skip_monitor may_replicate lockall exclusive", 0, 0, 0, "scripting", cmdEvalSha, numKeysAt(2)},
+		// nocombine: a script that runs on its declared keys' shards
+		// (scripting_keys.go) must not run on a shard's combiner.
+		{"eval", -3, "noscript skip_monitor may_replicate lockall exclusive nocombine", 0, 0, 0, "scripting", cmdEval, numKeysAt(2)},
+		{"evalsha", -3, "noscript skip_monitor may_replicate lockall exclusive nocombine", 0, 0, 0, "scripting", cmdEvalSha, numKeysAt(2)},
 		{"eval_ro", -3, "noscript skip_monitor readonly lockall", 0, 0, 0, "scripting", cmdEvalRO, numKeysAt(2)},
 		{"evalsha_ro", -3, "noscript skip_monitor readonly lockall", 0, 0, 0, "scripting", cmdEvalShaRO, numKeysAt(2)},
 		{"script", -2, "noscript allow_busy", 0, 0, 0, "scripting", cmdScript, nil},
@@ -397,6 +399,12 @@ func (s *Server) addCommand(sp commandSpec, renamed map[string]string, notifyCla
 			// "restore" in the generic class, as for RESTORE.
 			cmd.NotifyClass, cmd.Event = config.NotifyGeneric, "restore"
 		}
+	}
+	switch sp.name {
+	case "eval", "eval_ro":
+		cmd.evalScript = evalByBody
+	case "evalsha", "evalsha_ro":
+		cmd.evalScript = evalBySha
 	}
 	switch sp.name {
 	case "eval_ro", "evalsha_ro", "fcall_ro":
