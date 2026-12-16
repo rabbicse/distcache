@@ -63,8 +63,8 @@ func run(args []string) int {
 	case "cuda":
 		var err error
 		if b, err = newCUDA(); err != nil {
-			log.Error("cuda backend unavailable", "err", err)
-			return 1
+			log.Warn("cuda backend unavailable, using the cpu backend", "err", err)
+			b = backend.NewCPU(*threads)
 		}
 	default:
 		log.Error("bad flags", "err", fmt.Errorf("--backend %q: want cuda or cpu", *backendName))

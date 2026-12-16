@@ -1,0 +1,16 @@
+# Dockerfile.dev is the CUDA development image for distcache-gpu: the CUDA
+# 12.4 toolkit (nvcc, cudart) plus Go 1.27. It builds the kernels and runs the
+# cuda-tagged tests; it is not a runtime image. Build it from an empty
+# context, e.g. docker build -f gpu/build/Dockerfile.dev -t distcache-gpu-dev "$(mktemp -d)".
+FROM golang:1.27 AS go
+
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends build-essential make ca-certificates \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:/usr/local/cuda/bin:$PATH \
+	CGO_ENABLED=1 \
+	GOTOOLCHAIN=local \
+	GOFLAGS=-buildvcs=false
+WORKDIR /work/gpu
