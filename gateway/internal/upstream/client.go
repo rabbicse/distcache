@@ -180,22 +180,30 @@ func (c *Client) Do(ctx context.Context, cred Credentials, key []byte, args ...[
 
 // doAt runs args starting at addr, following redirects.
 func (c *Client) doAt(ctx context.Context, addr string, cred Credentials, args [][]byte) (Value, error) {
-	asking := false
-	for hop := 0; ; hop++ {
-		out, err := c.exec(ctx, addr, cred, asking, args)
-		if err != nil {
-			return Value{}, err
-		}
-		v := out[0]
-		if v.Kind != KindError || hop >= c.opts.MaxRedirects {
-			return v, nil
-		}
-		next, redirectAsk, ok := c.redirect(ctx, Error(v.Str), addr)
+	out, err := c.exec(ctx, addr, cred, false, args)
+	if err != nil {
+		return Value{}, err
+	}
+	return c.follow(ctx, addr, cred, args, out[0])
+}
+
+// follow takes v, the reply addr gave to args, and follows the redirect it
+// holds (MOVED, ASK, TRYAGAIN), up to MaxRedirects hops, returning the
+// final reply. Any other reply, error replies included, is returned as it
+// is.
+func (c *Client) follow(ctx context.Context, addr string, cred Credentials, args [][]byte, v Value) (Value, error) {
+	for hop := 0; v.Kind == KindError && hop < c.opts.MaxRedirects; hop++ {
+		next, asking, ok := c.redirect(ctx, Error(v.Str), addr)
 		if !ok {
 			return v, nil
 		}
-		addr, asking = next, redirectAsk
+		out, err := c.exec(ctx, next, cred, asking, args)
+		if err != nil {
+			return Value{}, err
+		}
+		addr, v = next, out[0]
 	}
+	return v, nil
 }
 
 // redirect interprets an error reply. For MOVED it records the new owner

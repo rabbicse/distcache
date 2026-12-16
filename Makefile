@@ -141,3 +141,4 @@ fuzz:
 	go test -run '^$$' -fuzz '^FuzzLZ4Decode$$' -fuzztime $(FUZZTIME) ./src/internal/compress
 	go test -run '^$$' -fuzz '^FuzzRoundTrip$$' -fuzztime $(FUZZTIME) ./src/internal/compress
 	go test -run '^$$' -fuzz '^FuzzDeflateDecode$$' -fuzztime $(FUZZTIME) ./src/internal/compress
+	cd gateway && go test -run '^$$' -fuzz '^FuzzDecode$$' -fuzztime $(FUZZTIME) ./internal/pbcodec

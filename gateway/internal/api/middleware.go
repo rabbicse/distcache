@@ -30,13 +30,23 @@ func infoFrom(ctx context.Context) *reqInfo {
 	return i
 }
 
-// statusWriter records the status and size of a response. Unwrap lets
+// statusWriter records the status and size of a response, and carries
+// what the request asked of the response's encoding, for the helpers that
+// write bodies with only the writer at hand (writeError). Unwrap lets
 // http.ResponseController reach the underlying writer's Flush and
 // deadlines.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
+	// req holds the request headers. gzipMin is the smallest body to gzip
+	// (0: never). negotiated, proto and gzip cache what the headers ask
+	// for, worked out on the first body written (compress.go).
+	req        http.Header
+	gzipMin    int
+	negotiated bool
+	proto      bool
+	gzip       bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -70,7 +80,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		info := &reqInfo{}
 		r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &statusWriter{ResponseWriter: w, req: r.Header, gzipMin: s.gzipMin}
 		_ = http.NewResponseController(w).SetWriteDeadline(start.Add(2*s.cfg.RequestTimeout + 10*time.Second)) // unsupported writers keep the server's
 		next.ServeHTTP(sw, r)
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -149,7 +159,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Expose-Headers", "Retry-After")
 		if preflight {
 			h.Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, Accept")
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -211,9 +221,7 @@ func unauthorized(w http.ResponseWriter, r *http.Request) {
 }
 
 // forbidden answers 403 for an operation the token does not grant.
-func forbidden(w http.ResponseWriter, op auth.Op) {
-	writeError(w, http.StatusForbidden, "forbidden", "the token does not allow "+op.String())
-}
+func forbidden(w http.ResponseWriter, op auth.Op) { forbiddenError(op).write(w) }
 
 // isTooLarge reports whether err comes from http.MaxBytesReader.
 func isTooLarge(err error) bool {

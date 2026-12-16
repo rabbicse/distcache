@@ -1,6 +1,6 @@
 // Package api is the gateway's HTTP API, versioned under /v1: key reads and
-// writes, counters, multi-key reads, publish, and subscribe as Server-Sent
-// Events. Every key and channel a client names is prefixed with its token's
+// writes, counters, multi-key reads, publish, batches of those operations,
+// and subscribe as Server-Sent Events. Every key and channel a client names is prefixed with its token's
 // prefix by construction, and only these fixed operations exist: there is
 // no way to send a raw command upstream.
 package api
@@ -21,6 +21,7 @@ import (
 type Upstream interface {
 	Do(ctx context.Context, cred upstream.Credentials, key []byte, args ...[]byte) (upstream.Value, error)
 	MGet(ctx context.Context, cred upstream.Credentials, keys [][]byte) ([]upstream.Value, error)
+	Batch(ctx context.Context, cred upstream.Credentials, cmds []upstream.Cmd) []upstream.Result
 	Publish(ctx context.Context, cred upstream.Credentials, channel, msg []byte) (int64, error)
 	Subscribe(ctx context.Context, cred upstream.Credentials, channel []byte) (*upstream.Subscription, error)
 	Ping(ctx context.Context) error
@@ -38,8 +39,17 @@ type Config struct {
 	// MaxKey caps a client key or channel name, before the prefix, in bytes
 	// (default 512).
 	MaxKey int
-	// MaxMGet caps the keys of one /v1/mget (default 100).
+	// MaxMGet caps the keys of one /v1/mget, and of one mget op of a batch
+	// (default 100).
 	MaxMGet int
+	// MaxBatch caps the operations of one /v1/batch (default 100).
+	MaxBatch int
+	// CompressMin is the smallest JSON or protobuf response body gzipped
+	// for a client that accepts gzip (default 1024 bytes).
+	CompressMin int
+	// DisableCompression turns response compression off. Gzip request
+	// bodies are still accepted.
+	DisableCompression bool
 	// MaxTTL caps ?ttl= in seconds; 0 means no cap.
 	MaxTTL int64
 	// RequestTimeout bounds each upstream call (default 5 s).
@@ -76,6 +86,7 @@ type Server struct {
 	anyOrig bool
 	closing chan struct{}
 	once    sync.Once
+	gzipMin int // smallest body to gzip; 0 turns compression off
 }
 
 // New returns an API server over up, authorizing with tokens.
@@ -91,6 +102,12 @@ func New(cfg Config, up Upstream, tokens *auth.Store) *Server {
 	}
 	if cfg.MaxMGet <= 0 {
 		cfg.MaxMGet = 100
+	}
+	if cfg.MaxBatch <= 0 {
+		cfg.MaxBatch = 100
+	}
+	if cfg.CompressMin <= 0 {
+		cfg.CompressMin = 1024
 	}
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 5 * time.Second
@@ -124,6 +141,9 @@ func New(cfg Config, up Upstream, tokens *auth.Store) *Server {
 		origins: map[string]bool{},
 		closing: make(chan struct{}),
 	}
+	if !cfg.DisableCompression {
+		s.gzipMin = cfg.CompressMin
+	}
 	for _, o := range cfg.CORSOrigins {
 		if o == "*" {
 			s.anyOrig = true
@@ -151,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	route("/healthz", http.HandlerFunc(s.health))
 	route("/v1/kv/{key...}", s.authed(s.kv))
 	route("/v1/mget", s.authed(s.mget))
+	route("/v1/batch", s.authed(s.batch))
 	route("/v1/publish/{channel...}", s.authed(s.publish))
 	route("/v1/tickets", s.authed(s.issueTicket))
 	route("/v1/subscribe/{channel...}", http.HandlerFunc(s.subscribe))

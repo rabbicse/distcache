@@ -51,6 +51,9 @@ type Config struct {
 	MaxValue       Size
 	MaxKey         int
 	MaxMGet        int
+	MaxBatch       int
+	Compress       bool
+	CompressMin    Size
 	MaxTTL         int64
 	RequestTimeout time.Duration
 	KeepAlive      time.Duration
@@ -127,7 +130,11 @@ func (c *Config) flags(fs *flag.FlagSet) {
 	c.MaxValue = 512 << 10
 	fs.Var(&c.MaxValue, "max-value", "largest stored value or published message")
 	fs.IntVar(&c.MaxKey, "max-key", 512, "longest client key or channel name, in bytes, before the prefix")
-	fs.IntVar(&c.MaxMGet, "max-mget", 100, "most keys in one /v1/mget")
+	fs.IntVar(&c.MaxMGet, "max-mget", 100, "most keys in one /v1/mget or one mget op of a batch")
+	fs.IntVar(&c.MaxBatch, "max-batch", 100, "most operations in one /v1/batch")
+	fs.BoolVar(&c.Compress, "compress", true, "gzip JSON and protobuf responses for clients that accept it")
+	c.CompressMin = 1 << 10
+	fs.Var(&c.CompressMin, "compress-min", "smallest response body to gzip")
 	fs.Int64Var(&c.MaxTTL, "max-ttl", 0, "largest ?ttl= in seconds; 0 for no cap")
 	fs.DurationVar(&c.RequestTimeout, "request-timeout", 5*time.Second, "timeout of each upstream call")
 	fs.DurationVar(&c.KeepAlive, "sse-keepalive", 15*time.Second, "interval of keep-alive comments on event streams")
@@ -256,8 +263,8 @@ func (c *Config) validate() error {
 		return errors.New("tokens (the token file) is required")
 	case len(c.Upstreams) == 0:
 		return errors.New("upstream is required")
-	case c.UpstreamPoolSize <= 0 || c.MaxKey <= 0 || c.MaxMGet <= 0 || c.MaxStreams <= 0 || c.MaxTTL < 0:
-		return errors.New("upstream-pool-size, max-key, max-mget and max-streams must be positive, max-ttl not negative")
+	case c.UpstreamPoolSize <= 0 || c.MaxKey <= 0 || c.MaxMGet <= 0 || c.MaxBatch <= 0 || c.MaxStreams <= 0 || c.MaxTTL < 0:
+		return errors.New("upstream-pool-size, max-key, max-mget, max-batch and max-streams must be positive, max-ttl not negative")
 	case c.RequestTimeout <= 0 || c.KeepAlive <= 0 || c.UpstreamTimeout <= 0:
 		return errors.New("timeouts must be positive")
 	case int64(c.MaxValue) > int64(c.MaxBody):

@@ -168,7 +168,10 @@ file < environment < flags.
 | `max-body` | `1mb` | Largest request body. |
 | `max-value` | `512kb` | Largest stored value or published message. |
 | `max-key` | `512` | Longest key or channel name in bytes, before the prefix. |
-| `max-mget` | `100` | Most keys in one `/v1/mget`. |
+| `max-mget` | `100` | Most keys in one `/v1/mget`, and in one `mget` op of a batch. |
+| `max-batch` | `100` | Most operations in one `/v1/batch`. |
+| `compress` | `true` | Gzip JSON and protobuf responses for clients that accept gzip (`true` or `false`). Gzip request bodies are accepted either way. |
+| `compress-min` | `1kb` | Smallest response body that is gzipped. |
 | `max-ttl` | `0` (no cap) | Largest `?ttl=` in seconds. |
 | `request-timeout` | `5s` | Timeout of each upstream call. |
 | `sse-keepalive` | `15s` | Interval of keep-alive comments on event streams. |
@@ -238,9 +241,10 @@ from DistCache even if the token file is wrong.
 All endpoints but `/healthz` need `Authorization: Bearer <token>` (the scheme
 is case-insensitive). Keys and channels in paths are percent-encoded and
 relative to the token's prefix: with `key_prefix` `app:alice:`,
-`/v1/kv/greeting` is the key `app:alice:greeting`. Responses are JSON with
-`Cache-Control: no-store`; values that are valid UTF-8 come back as text
-(`"encoding": "utf8"`), others as standard base64 (`"encoding": "base64"`).
+`/v1/kv/greeting` is the key `app:alice:greeting`. Responses are JSON (or
+[protobuf](#protobuf) on request) with `Cache-Control: no-store`; in JSON,
+values that are valid UTF-8 come back as text (`"encoding": "utf8"`),
+others as standard base64 (`"encoding": "base64"`).
 
 | Request | Op | Answer |
 |---|---|---|
@@ -250,6 +254,7 @@ relative to the token's prefix: with `key_prefix` `app:alice:`,
 | `POST /v1/kv/{key}/incr?by=N` | write | `200 {"value": n}`; `409 not_integer` when the value is not an integer. `by` defaults to 1 and may be negative. |
 | `POST /v1/mget` `{"keys": [...]}` | read | `200 {"values": [{"key","value","encoding"} \| null, ...]}`, in order. |
 | `POST /v1/publish/{channel}` | publish | `200 {"receivers": n}`. Body: the raw message, or JSON `{"message": "...", "encoding": ...}`. On a cluster, `n` counts the receiving node's subscribers. |
+| `POST /v1/batch` `{"ops": [...]}` | per op | `200 {"results": [...]}`, one result per op, in order. See [Batches](#batches). |
 | `GET /v1/subscribe/{channel}` | subscribe | `text/event-stream`, see below. |
 | `POST /v1/tickets` `{"channel": "..."}` | subscribe | `200 {"ticket": "...", "expires_in": 30}` for `GET /v1/subscribe/{channel}?ticket=...`. |
 | `GET /healthz` | none | `200 {"status": "ok", "protocol": "HTTP/2.0"}` when DistCache answers PING, else `503`. |
@@ -257,6 +262,195 @@ relative to the token's prefix: with `key_prefix` `app:alice:`,
 Unknown query parameters are refused (`400`), so a misspelt `?TTL=` cannot
 store a key forever. Paths with `.` or `..` segments, even percent-encoded,
 are cleaned by the router and answered with a redirect, never served.
+
+### Batches
+
+`POST /v1/batch` runs many operations in one request, so an app that needs
+ten keys at start-up pays one round trip instead of ten. The body lists the
+operations; each is one of the requests above, written as JSON:
+
+```json
+{"ops": [
+  {"op": "get",     "key": "profile"},
+  {"op": "put",     "key": "seen", "value": "1", "ttl": 3600, "nx": true},
+  {"op": "put",     "key": "avatar", "value": "/9j/4AAQ", "encoding": "base64"},
+  {"op": "delete",  "key": "draft"},
+  {"op": "incr",    "key": "visits", "by": 1},
+  {"op": "mget",    "keys": ["a", "b"]},
+  {"op": "publish", "channel": "room", "message": "hi"}
+]}
+```
+
+| Op | Fields | Stands for |
+|---|---|---|
+| `get` | `key` | `GET /v1/kv/{key}` |
+| `put` | `key`, `value`, `encoding`, `ttl`, `nx`, `xx` | `PUT /v1/kv/{key}?ttl=&nx&xx` with a JSON body; `value` is required |
+| `delete` | `key` | `DELETE /v1/kv/{key}` |
+| `incr` | `key`, `by` (default 1) | `POST /v1/kv/{key}/incr?by=` |
+| `mget` | `keys` | `POST /v1/mget` |
+| `publish` | `channel`, `message`, `encoding` | `POST /v1/publish/{channel}` with a JSON body; `message` is required |
+
+The answer is `200` with one result per op, in the order of the ops. A
+result is the body that op's own route would answer, with `status`, the
+HTTP status that route would have used, in front:
+
+```json
+{"results": [
+  {"status": 200, "key": "profile", "value": "{\"name\":\"Alice\"}", "encoding": "utf8"},
+  {"status": 412, "error": {"code": "precondition_failed", "message": "the key exists (nx)"}},
+  {"status": 200, "stored": true},
+  {"status": 200, "deleted": 1},
+  {"status": 200, "value": 42},
+  {"status": 200, "values": [{"key": "a", "value": "1", "encoding": "utf8"}, null]},
+  {"status": 200, "receivers": 3}
+]}
+```
+
+```sh
+curl -k -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"ops":[{"op":"put","key":"a","value":"1"},{"op":"incr","key":"n"},{"op":"mget","keys":["a","n"]}]}' \
+  https://localhost:8443/v1/batch
+```
+
+Rules:
+
+- **Nothing a run of single requests could not do.** Each op goes through
+  the same code as its route: the token must grant its operation (`403
+  forbidden` in its result otherwise), its key or channel gets the token's
+  prefix and the same checks, and `max-value`, `max-key`, `max-mget` and
+  `max-ttl` apply to it as to its route. A field that does not apply to an
+  op (`ttl` on a `get`) is refused like an unknown query parameter.
+- **Rate limit per op.** Each op takes one token from the token's bucket,
+  as its own request would; the request's admission takes the first op's.
+  Ops past an empty bucket are not run and get `429 rate_limited` in their
+  result, and the response carries `Retry-After`. A batch of 50 ops
+  therefore needs a `burst` of at least 50 to run whole.
+- **One op failing does not fail the batch.** Refusals, `404`, `409`,
+  `412` and upstream errors appear in that op's result; the others run.
+- **Malformed batches are refused whole with `400`**, and nothing runs:
+  invalid JSON, a field of the wrong type, an unknown field or op name,
+  no ops, or more than `max-batch` ops. The body is limited by `max-body`.
+- **Pipelined, in order, not atomic.** The ops are sent to DistCache as one
+  pipeline on one connection, in request order, so later ops see the
+  effects of earlier ones. On a cluster the ops are grouped by node (an
+  `mget` is split by slot), each node gets one pipeline, the nodes are
+  asked in parallel, and the results are put back in request order; ops on
+  different nodes run in no fixed order relative to each other, and an op
+  redirected with `MOVED` or `ASK` is sent again after its node's pipeline.
+  Other clients' commands may run between the ops: a batch is not a
+  transaction.
+
+Batches are new: their latency and throughput against single requests
+have not been measured yet (`gateway-bench -op batch`, section 9).
+
+### Protobuf
+
+JSON is the default. A client can use protobuf instead, chosen per request
+and per direction:
+
+- `Content-Type: application/x-protobuf` makes the request body protobuf;
+- `Accept: application/x-protobuf` makes the response body protobuf.
+
+The messages are in
+[gateway/proto/gateway.proto](../../gateway/proto/gateway.proto); generate
+classes from it with `protoc` (Swift, Kotlin, Java, and so on). A body is one
+message without a length prefix.
+
+| Route | Request body | Response body (2xx) |
+|---|---|---|
+| `GET /v1/kv/{key}` | | `Value` |
+| `PUT /v1/kv/{key}` | `Payload` | `PutResponse` |
+| `DELETE /v1/kv/{key}` | | `DeleteResponse` |
+| `POST /v1/kv/{key}/incr` | | `IncrResponse` |
+| `POST /v1/mget` | `MGetRequest` | `MGetResponse` |
+| `POST /v1/publish/{channel}` | `Payload` | `PublishResponse` |
+| `POST /v1/batch` | `BatchRequest` | `BatchResponse` |
+| any error | | `Error` (`code`, `message`, as in JSON) |
+
+Values are `bytes`, so there is no `encoding` field and no base64. In an
+`MGetResponse` a missing key is a `Value` with its key and `found` false. A
+`BatchResponse` holds one `OpResult` per op: `status` and a `oneof` with the
+error or the op's result; a result that is zero (`deleted: 0`) is still
+sent, because it is a `oneof` member. Query parameters (`ttl`, `nx`, `xx`,
+`by`) are the same as for JSON; in a batch they are fields of the op.
+
+```sh
+P=gateway/proto/gateway.proto
+printf 'keys: "a"\nkeys: "b"\n' | protoc --encode=distcache.gateway.v1.MGetRequest $P > mget.bin
+curl -sk -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/x-protobuf' -H 'Accept: application/x-protobuf' \
+  --data-binary @mget.bin https://localhost:8443/v1/mget |
+  protoc --decode=distcache.gateway.v1.MGetResponse $P
+```
+
+Rules:
+
+- **The same limits as JSON.** `max-body`, `max-value`, `max-key`,
+  `max-mget` and `max-batch` apply as they do to JSON bodies; every check
+  of the JSON route runs.
+- **Unknown fields are skipped**, so clients built from a newer
+  `gateway.proto` keep working. A body that is not well-formed protobuf (a
+  length past the end, a truncated varint, a known field with the wrong
+  wire type, a group) is `400 bad_request`. An `Op` with no known member
+  refuses its batch. When an `Op` holds several members, the last one wins.
+- **The media type decides.** A `PUT` or publish with `Content-Type:
+  application/x-protobuf` is read as a `Payload` message. To store bytes
+  that happen to be protobuf as they are, send them as
+  `application/octet-stream` (or without a type), as before.
+- **Not everything.** `/healthz` and `/v1/tickets` answer JSON; event
+  streams stay `text/event-stream`; `GET /v1/kv/{key}` with `Accept:
+  application/octet-stream` still answers the raw bytes.
+
+The gateway has no protobuf library: the codec in
+[gateway/internal/pbcodec](../../gateway/internal/pbcodec) is hand-written
+on `encoding/binary`, checks every length before it slices, and has a fuzz
+target (`make fuzz`). Size and speed against JSON have not been measured
+yet.
+
+### Compression
+
+Responses are gzipped when the request's `Accept-Encoding` accepts gzip
+(`gzip`, `x-gzip` or `*` with a `q` above 0; `gzip;q=0` refuses it) and
+the body is at least `compress-min` bytes (default 1 KiB). Only JSON and
+protobuf bodies are compressed: never event streams, never the raw bytes
+of `GET /v1/kv/{key}` with `Accept: application/octet-stream`, and never
+`POST /v1/tickets` (below). A compressible response carries `Vary:
+Accept-Encoding`, whatever its size; a gzipped one has no
+`Content-Length`. Browsers, `fetch` and most HTTP libraries (Go's
+`net/http`, OkHttp, URLSession) ask for gzip and decompress on their own,
+so `gateway-bench` is measuring gzipped responses for large bodies.
+
+Request bodies may be gzipped too, with `Content-Encoding: gzip`:
+
+```sh
+curl --compressed -H "Authorization: Bearer $TOKEN" https://localhost:8443/v1/kv/report
+
+gzip -c body.json > body.gz
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H 'Content-Encoding: gzip' --data-binary @body.gz https://localhost:8443/v1/batch
+```
+
+Limits:
+
+- **`max-body` caps both sides.** The compressed body is limited to
+  `max-body`, and so is the decompressed body: a byte past it ends the
+  request with `413 too_large`, so a small "zip bomb" that inflates to
+  gigabytes is read only up to `max-body` before it is refused.
+- **gzip or nothing.** `Content-Encoding` must be `gzip`, `x-gzip` or
+  `identity`; any other coding, a list (`gzip, gzip`) or two headers is
+  `415 unsupported_media_type`. A body that is not valid gzip (bad header,
+  bad checksum, truncated) is `400 bad_request`.
+- The gzip level is `BestSpeed`, and writers and readers are pooled.
+  Neither the CPU cost nor the bytes saved have been measured yet.
+
+**BREACH.** Compressing a response that holds both a secret and text an
+attacker controls lets the attacker recover the secret from response
+sizes. Bearer tokens never appear in a response; subscription tickets do,
+so `POST /v1/tickets` is never compressed. The API uses no cookies, so
+another site cannot make a browser send authenticated requests to measure.
+What remains is a value that mixes a secret with text another writer chose:
+if several users share one key prefix and that matters to you, set
+`compress false`.
 
 ### Event streams
 
@@ -290,7 +484,8 @@ browser history is worthless. Native apps send the bearer header directly.
 
 ### Errors
 
-Every error has the same shape and an HTTP status that matches:
+Every error has the same shape and an HTTP status that matches (for a
+client that accepts protobuf, an `Error` message with the same fields):
 
 ```json
 {"error": {"code": "rate_limited", "message": "too many requests for this token"}}
@@ -298,7 +493,7 @@ Every error has the same shape and an HTTP status that matches:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `bad_request` | Invalid key, channel, query parameter, JSON or base64. |
+| 400 | `bad_request` | Invalid key, channel, query parameter, JSON or base64; a malformed batch. |
 | 401 | `unauthorized`, `invalid_ticket` | Missing or unknown token (with `WWW-Authenticate: Bearer`); bad ticket. |
 | 403 | `forbidden` | The token lacks the operation, or DistCache's ACL refused it. |
 | 403 | `origin_not_allowed` | CORS preflight from an origin not in `cors-origins`. |
@@ -306,9 +501,9 @@ Every error has the same shape and an HTTP status that matches:
 | 405 | `method_not_allowed` | With an `Allow` header. |
 | 409 | `wrong_type`, `not_integer` | The key holds a non-string; incr on a non-integer or overflow. |
 | 412 | `precondition_failed` | `nx` or `xx` not met. |
-| 413 | `too_large` | Body over `max-body`, value or message over `max-value`. |
-| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/tickets` without `application/json`. |
-| 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds); stream cap reached. |
+| 413 | `too_large` | Body over `max-body` (compressed or decompressed), value or message over `max-value`. |
+| 415 | `unsupported_media_type` | `/v1/mget` or `/v1/batch` without `application/json` or `application/x-protobuf`; `/v1/tickets` without `application/json`; a `Content-Encoding` other than `gzip` or `identity`. |
+| 429 | `rate_limited`, `too_many_streams` | Token bucket empty (with `Retry-After` in seconds; in a batch, per op); stream cap reached. |
 | 502 | `upstream_unavailable`, `upstream_error`, `upstream_auth` | DistCache unreachable, refused for another reason, or the gateway's credentials are wrong. |
 | 503 | `upstream_unavailable`, `too_many_streams` | DistCache loading, busy, down or read-only; the gateway's stream cap reached. |
 | 504 | `upstream_timeout` | No answer within `request-timeout`. |
@@ -337,14 +532,18 @@ an app and craft requests.
   channel patterns, allowed commands) applies to each token's requests.
 - **Tokens.** Stored as SHA-256 hashes; the presented token is hashed and
   compared in constant time. 256-bit random tokens make guessing pointless.
-- **Abuse limits.** A token bucket per token (`429` with `Retry-After`),
-  `max-body` and `max-value`, `max-mget`, per-token and global event-stream
+- **Abuse limits.** A token bucket per token (`429` with `Retry-After`;
+  each op of a batch takes its own token), `max-body` and `max-value`,
+  `max-mget`, `max-batch`, per-token and global event-stream
   caps, header (10 s), body (30 s) and write deadlines, a timeout on every
   upstream call, and a bounded upstream connection pool.
 - **Browsers.** CORS only for listed origins, never with credentials (the
   API uses bearer tokens, not cookies). Responses carry `nosniff`,
   `no-store`, `Referrer-Policy: no-referrer` and a `default-src 'none'`
   content security policy. Subscription tickets keep tokens out of URLs.
+- **Compression.** Tokens never appear in a response and ticket responses
+  are never gzipped, so compression gives no BREACH-style size oracle on
+  them; a gzip request body is capped at `max-body` after decompression.
 - **No secrets in logs.** One line per request (log/slog): method, route
   pattern, status, size, duration, protocol, token *name* and client IP.
   Never the path (keys may be personal data), the query (tickets), headers
@@ -365,7 +564,8 @@ each key to its slot's primary (CRC16 with hash tags), follows `MOVED`
 (remembering the new owner and refreshing the map in the background) and
 `ASK` (sending `ASKING` first, without changing the map), and retries
 `TRYAGAIN`. `/v1/mget` groups keys by slot, pipelines the groups for each
-node on one connection and asks the nodes in parallel. Each event stream has
+node on one connection and asks the nodes in parallel; `/v1/batch` does the
+same with its ops, keeping each node's ops in request order. Each event stream has
 a connection of its own; `PUBLISH` reaches subscribers on every node.
 
 The gateway connects with `--upstream-user` and the upstream password for
@@ -398,6 +598,12 @@ results. It creates only `distcache-netem-*` containers and the
 scripts/gateway-netem.sh                                  # defaults: 20 s per run, 16 clients, 80% GET
 REPS=3 DURATION=30s CLIENTS=32 scripts/gateway-netem.sh   # medians of three
 ```
+
+`gateway-bench -op batch -batch 20` sends `POST /v1/batch` requests of 20
+ops each (80% `get`, 20% `put`); its `requests` and `rps` count batches,
+and `ops_per_request` records the size. Each op takes one token of the rate
+limit, so give the bench token a `rate` and `burst` to match. Batch numbers
+are pending: none have been measured yet.
 
 Results: see [docs/benchmarks.md](../benchmarks.md).
 

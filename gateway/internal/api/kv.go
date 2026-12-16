@@ -1,20 +1,21 @@
 // The key endpoints: GET, PUT and DELETE /v1/kv/{key}, POST
 // /v1/kv/{key}/incr and POST /v1/mget. Client keys are validated and the
-// token's prefix is prepended; responses name keys as the client did.
+// token's prefix is prepended; responses name keys as the client did. The
+// checks, commands and answers come from ops.go, which POST /v1/batch
+// shares.
 
 package api
 
 import (
 	"encoding/base64"
 	"encoding/json"
-	"io"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/rabbicse/distcache/gateway/internal/auth"
+	"github.com/rabbicse/distcache/gateway/internal/pbcodec"
 	"github.com/rabbicse/distcache/gateway/internal/upstream"
 )
 
@@ -26,6 +27,7 @@ type valueJSON struct {
 	Encoding string `json:"encoding"`
 }
 
+// encodeValue returns v for a JSON response, under the client's key.
 func encodeValue(key string, v []byte) valueJSON {
 	if utf8.Valid(v) {
 		return valueJSON{Key: key, Value: string(v), Encoding: "utf8"}
@@ -129,11 +131,7 @@ func (s *Server) kv(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 // get answers GET /v1/kv/{key}: the value as JSON, or the raw bytes when the
 // client accepts application/octet-stream.
 func (s *Server) get(w http.ResponseWriter, r *http.Request, g *auth.Grant, key string) {
-	if !g.Allows(auth.OpRead) {
-		forbidden(w, auth.OpRead)
-		return
-	}
-	full, e := s.fullKey(g, key)
+	full, e := s.keyFor(g, auth.OpRead, key)
 	if e == nil {
 		e = onlyParams(r)
 	}
@@ -141,37 +139,24 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, g *auth.Grant, key 
 		e.write(w)
 		return
 	}
+	c := getCommand(key, full)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
-	v, err := s.up.Do(ctx, s.creds(g), full, []byte("GET"), full)
-	if err == nil {
-		err = v.Err()
-	}
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	if v.Null {
-		writeError(w, http.StatusNotFound, "not_found", "no such key")
-		return
-	}
-	if strings.Contains(r.Header.Get("Accept"), "application/octet-stream") {
+	v, err := s.up.Do(ctx, s.creds(g), c.key, c.args...)
+	res := s.outcome(&c, v, err)
+	if res.err == nil && strings.Contains(r.Header.Get("Accept"), "application/octet-stream") {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Length", strconv.Itoa(len(v.Str)))
-		_, _ = w.Write(v.Str) // a failed write means the client left
+		w.Header().Set("Content-Length", strconv.Itoa(len(res.value)))
+		_, _ = w.Write(res.value) // a failed write means the client left
 		return
 	}
-	writeJSON(w, http.StatusOK, encodeValue(key, v.Str))
+	s.respond(w, r, &res)
 }
 
 // put answers PUT /v1/kv/{key}?ttl=N&nx&xx.
 func (s *Server) put(w http.ResponseWriter, r *http.Request, g *auth.Grant, key string) {
-	if !g.Allows(auth.OpWrite) {
-		forbidden(w, auth.OpWrite)
-		return
-	}
-	full, e := s.fullKey(g, key)
+	full, e := s.keyFor(g, auth.OpWrite, key)
 	if e == nil {
 		e = onlyParams(r, "ttl", "nx", "xx")
 	}
@@ -179,18 +164,13 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, g *auth.Grant, key 
 		e.write(w)
 		return
 	}
-	args := [][]byte{[]byte("SET"), full, nil}
-	if q := r.URL.Query(); q.Has("ttl") {
-		n, err := strconv.ParseInt(q.Get("ttl"), 10, 64)
-		if err != nil || n <= 0 || (s.cfg.MaxTTL > 0 && n > s.cfg.MaxTTL) {
-			msg := "ttl must be a positive number of seconds"
-			if s.cfg.MaxTTL > 0 {
-				msg += " up to " + strconv.FormatInt(s.cfg.MaxTTL, 10)
-			}
-			badRequest(msg).write(w)
-			return
+	var ttl int64
+	q := r.URL.Query()
+	hasTTL := q.Has("ttl")
+	if hasTTL {
+		if n, err := strconv.ParseInt(q.Get("ttl"), 10, 64); err == nil {
+			ttl = n // otherwise 0, which putCommand refuses as not positive
 		}
-		args = append(args, []byte("EX"), []byte(strconv.FormatInt(n, 10)))
 	}
 	nx, e := flag(r, "nx")
 	if e != nil {
@@ -202,49 +182,24 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, g *auth.Grant, key 
 		e.write(w)
 		return
 	}
-	if nx && xx {
-		badRequest("nx and xx exclude each other").write(w)
-		return
+	c, e := s.putCommand(full, hasTTL, ttl, nx, xx)
+	if e == nil {
+		c.args[2], e = s.readPayload(w, r, "value")
 	}
-	if nx {
-		args = append(args, []byte("NX"))
-	} else if xx {
-		args = append(args, []byte("XX"))
-	}
-	val, e := s.readPayload(w, r, "value")
 	if e != nil {
 		e.write(w)
 		return
 	}
-	args[2] = val
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
-	v, err := s.up.Do(ctx, s.creds(g), full, args...)
-	if err == nil {
-		err = v.Err()
-	}
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	if v.Null {
-		msg := "the key exists (nx)"
-		if xx {
-			msg = "the key does not exist (xx)"
-		}
-		writeError(w, http.StatusPreconditionFailed, "precondition_failed", msg)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"stored": true})
+	v, err := s.up.Do(ctx, s.creds(g), c.key, c.args...)
+	res := s.outcome(&c, v, err)
+	s.respond(w, r, &res)
 }
 
 // del answers DELETE /v1/kv/{key} with the number of keys removed.
 func (s *Server) del(w http.ResponseWriter, r *http.Request, g *auth.Grant, key string) {
-	if !g.Allows(auth.OpWrite) {
-		forbidden(w, auth.OpWrite)
-		return
-	}
-	full, e := s.fullKey(g, key)
+	full, e := s.keyFor(g, auth.OpWrite, key)
 	if e == nil {
 		e = onlyParams(r)
 	}
@@ -252,26 +207,17 @@ func (s *Server) del(w http.ResponseWriter, r *http.Request, g *auth.Grant, key 
 		e.write(w)
 		return
 	}
+	c := deleteCommand(full)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
-	v, err := s.up.Do(ctx, s.creds(g), full, []byte("DEL"), full)
-	if err == nil {
-		err = v.Err()
-	}
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]int64{"deleted": v.Int})
+	v, err := s.up.Do(ctx, s.creds(g), c.key, c.args...)
+	res := s.outcome(&c, v, err)
+	s.respond(w, r, &res)
 }
 
 // incr answers POST /v1/kv/{key}/incr?by=N with the new value.
 func (s *Server) incr(w http.ResponseWriter, r *http.Request, g *auth.Grant, key string) {
-	if !g.Allows(auth.OpWrite) {
-		forbidden(w, auth.OpWrite)
-		return
-	}
-	full, e := s.fullKey(g, key)
+	full, e := s.keyFor(g, auth.OpWrite, key)
 	if e == nil {
 		e = onlyParams(r, "by")
 	}
@@ -288,68 +234,60 @@ func (s *Server) incr(w http.ResponseWriter, r *http.Request, g *auth.Grant, key
 		}
 		by = n
 	}
+	c := incrCommand(full, by)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
-	v, err := s.up.Do(ctx, s.creds(g), full, []byte("INCRBY"), full, []byte(strconv.FormatInt(by, 10)))
-	if err == nil {
-		err = v.Err()
-	}
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]int64{"value": v.Int})
+	v, err := s.up.Do(ctx, s.creds(g), c.key, c.args...)
+	res := s.outcome(&c, v, err)
+	s.respond(w, r, &res)
 }
 
 // mget answers POST /v1/mget {"keys":[...]} with {"values":[...]}, null
-// for missing keys.
+// for missing keys; or an MGetRequest with an MGetResponse.
 func (s *Server) mget(w http.ResponseWriter, r *http.Request, g *auth.Grant) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "POST")
 		return
 	}
-	if !g.Allows(auth.OpRead) {
-		forbidden(w, auth.OpRead)
-		return
+	e := allow(g, auth.OpRead)
+	if e == nil {
+		e = onlyParams(r)
 	}
-	if e := onlyParams(r); e != nil {
+	if e != nil {
 		e.write(w)
 		return
 	}
-	var body struct {
-		Keys []string `json:"keys"`
-	}
-	if e := s.decodeJSON(w, r, &body); e != nil {
-		e.write(w)
-		return
-	}
-	if len(body.Keys) == 0 || len(body.Keys) > s.cfg.MaxMGet {
-		badRequest("keys must hold 1 to " + strconv.Itoa(s.cfg.MaxMGet) + " keys").write(w)
-		return
-	}
-	full := make([][]byte, len(body.Keys))
-	for i, k := range body.Keys {
-		var e *apiError
-		if full[i], e = s.fullKey(g, k); e != nil {
-			e.write(w)
-			return
+	var keys []string
+	switch mediaType(r) {
+	case ctypeJSON:
+		var body struct {
+			Keys []string `json:"keys"`
 		}
+		e = s.decodeJSON(w, r, &body)
+		keys = body.Keys
+	case ctypeProto:
+		var raw []byte
+		if raw, e = s.readBody(w, r); e == nil {
+			keys, e = s.decodeProtoKeys(raw)
+		}
+	default:
+		e = unsupportedMedia("application/json or application/x-protobuf")
 	}
+	if e != nil {
+		e.write(w)
+		return
+	}
+	full, e := s.mgetKeys(g, keys)
+	if e != nil {
+		e.write(w)
+		return
+	}
+	c := mgetCommand(keys, full)
 	ctx, cancel := s.upstreamCtx(r)
 	defer cancel()
 	vals, err := s.up.MGet(ctx, s.creds(g), full)
-	if err != nil {
-		s.upstreamError(w, r, err)
-		return
-	}
-	out := make([]*valueJSON, len(vals))
-	for i, v := range vals {
-		if v.Kind == upstream.KindBulk && !v.Null {
-			ev := encodeValue(body.Keys[i], v.Str)
-			out[i] = &ev
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string][]*valueJSON{"values": out})
+	res := s.outcome(&c, upstream.Value{Kind: upstream.KindArray, Array: vals}, err)
+	s.respond(w, r, &res)
 }
 
 // decodeJSON reads a JSON body of at most MaxBody bytes into v, refusing
@@ -358,7 +296,12 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) *apiE
 	if !isJSON(r) {
 		return &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be application/json"}
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBody))
+	src, e := s.openBody(w, r)
+	if e != nil {
+		return e
+	}
+	defer src.close()
+	dec := json.NewDecoder(src.Reader)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		if isTooLarge(err) {
@@ -373,20 +316,20 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) *apiE
 }
 
 // isJSON reports whether the request body is declared as JSON.
-func isJSON(r *http.Request) bool {
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return err == nil && mt == "application/json"
-}
+func isJSON(r *http.Request) bool { return mediaType(r) == ctypeJSON }
 
+// tooLarge is the answer to a body, value or message over its limit.
 func tooLarge(what string, limit int64) *apiError {
 	return &apiError{http.StatusRequestEntityTooLarge, "too_large", what + " is larger than " + strconv.FormatInt(limit, 10) + " bytes"}
 }
 
-// readPayload reads a stored value or a message: the raw body, or with a
-// JSON content type {"<field>": "...", "encoding": "utf8"|"base64"}.
+// readPayload reads a stored value or a message: the raw body; with a JSON
+// content type {"<field>": "...", "encoding": "utf8"|"base64"}; with a
+// protobuf content type a Payload message.
 func (s *Server) readPayload(w http.ResponseWriter, r *http.Request, field string) ([]byte, *apiError) {
 	var val []byte
-	if isJSON(r) {
+	switch mediaType(r) {
+	case ctypeJSON:
 		var body map[string]json.RawMessage
 		if e := s.decodeJSON(w, r, &body); e != nil {
 			return nil, e
@@ -409,30 +352,30 @@ func (s *Server) readPayload(w http.ResponseWriter, r *http.Request, field strin
 		if _, ok := body[field]; !ok {
 			return nil, badRequest("missing field " + strconv.Quote(field))
 		}
-		switch enc {
-		case "", "utf8":
-			val = []byte(text)
-		case "base64":
-			b, err := base64.StdEncoding.DecodeString(text)
-			if err != nil {
-				return nil, badRequest(field + " is not valid base64")
-			}
-			val = b
-		default:
-			return nil, badRequest("encoding must be utf8 or base64")
+		b, e := decodeText(field, text, enc)
+		if e != nil {
+			return nil, e
 		}
-	} else {
-		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBody))
+		val = b
+	case ctypeProto:
+		body, e := s.readBody(w, r)
+		if e != nil {
+			return nil, e
+		}
+		b, err := pbcodec.DecodePayload(body)
 		if err != nil {
-			if isTooLarge(err) {
-				return nil, tooLarge("request body", s.cfg.MaxBody)
-			}
-			return nil, badRequest("could not read the body")
+			return nil, errProtoBody
+		}
+		val = b
+	default:
+		b, e := s.readBody(w, r)
+		if e != nil {
+			return nil, e
 		}
 		val = b
 	}
-	if len(val) > s.cfg.MaxValue {
-		return nil, tooLarge(field, int64(s.cfg.MaxValue))
+	if e := s.checkValue(val, field); e != nil {
+		return nil, e
 	}
 	return val, nil
 }

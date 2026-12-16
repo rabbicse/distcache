@@ -3,6 +3,7 @@
 // network-emulation benchmark in scripts/gateway-netem.sh.
 //
 //	gateway-bench -url https://gateway:8443 -token $TOKEN -proto h2 -c 16 -d 20s -op mixed -insecure
+//	gateway-bench ... -op batch -batch 20     # POST /v1/batch of 20 ops each; rps counts batches
 //
 // It prints one line of text, or of JSON with -json: requests, errors,
 // requests per second and latency percentiles in milliseconds.
@@ -46,6 +47,9 @@ type result struct {
 	P90      float64 `json:"p90_ms"`
 	P99      float64 `json:"p99_ms"`
 	Max      float64 `json:"max_ms"`
+	// OpsPerRequest is the batch size with -op batch; Requests and RPS
+	// count batches.
+	OpsPerRequest int `json:"ops_per_request,omitempty"`
 	// SeenProto is the protocol of the last response, to confirm the
 	// client really used the one asked for.
 	SeenProto string `json:"seen_proto"`
@@ -57,7 +61,8 @@ func main() {
 	proto := flag.String("proto", "h2", "h1, h2 or h3")
 	clients := flag.Int("c", 16, "concurrent clients")
 	dur := flag.Duration("d", 20*time.Second, "duration")
-	op := flag.String("op", "get", "get, put or mixed (80% get)")
+	op := flag.String("op", "get", "get, put, mixed (80% get) or batch (POST /v1/batch of -batch ops, 80% get)")
+	batchOps := flag.Int("batch", 10, "operations per request with -op batch; each takes one token of the rate limit")
 	keys := flag.Int("keys", 1000, "distinct keys")
 	size := flag.Int("value-size", 100, "value size in bytes")
 	insecure := flag.Bool("insecure", false, "skip certificate verification (dev certificate)")
@@ -103,7 +108,10 @@ func main() {
 	}
 	value := bytes.Repeat([]byte("x"), *size)
 
-	b := &bench{client: client, url: *url, token: *token, value: value, keys: *keys}
+	if *op == "batch" && *batchOps < 1 {
+		fatal("-batch must be at least 1")
+	}
+	b := &bench{client: client, url: *url, token: *token, value: value, keys: *keys, batch: *batchOps}
 	if *op != "put" {
 		if err := b.prefill(); err != nil {
 			fatal("prefill: " + err.Error())
@@ -111,6 +119,9 @@ func main() {
 	}
 	res := b.run(*op, *clients, *dur)
 	res.Label, res.Proto = *label, *proto
+	if *op == "batch" {
+		res.OpsPerRequest = *batchOps
+	}
 	if *asJSON {
 		_ = json.NewEncoder(os.Stdout).Encode(res) // stdout write errors: nothing to do
 		return
@@ -130,11 +141,17 @@ type bench struct {
 	token  string
 	value  []byte
 	keys   int
+	batch  int
 	seen   atomic.Value
 }
 
 // request sends one request and drains the body; ok means 2xx or 404.
 func (b *bench) request(ctx context.Context, method, path string, body []byte) bool {
+	return b.requestAs(ctx, method, path, "", body)
+}
+
+// requestAs is request with a Content-Type for the body.
+func (b *bench) requestAs(ctx context.Context, method, path, ctype string, body []byte) bool {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -144,6 +161,9 @@ func (b *bench) request(ctx context.Context, method, path string, body []byte) b
 		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+b.token)
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
 	res, err := b.client.Do(req)
 	if err != nil {
 		return false
@@ -190,9 +210,15 @@ func (b *bench) run(op string, clients int, dur time.Duration) result {
 			for ctx.Err() == nil {
 				key := "/v1/kv/bench:" + strconv.Itoa(rng.IntN(b.keys))
 				write := op == "put" || (op == "mixed" && rng.IntN(10) < 2)
+				var body []byte
+				if op == "batch" {
+					body = b.batchBody(rng)
+				}
 				t0 := time.Now()
 				var ok bool
-				if write {
+				if op == "batch" {
+					ok = b.requestAs(ctx, http.MethodPost, "/v1/batch", "application/json", body)
+				} else if write {
 					ok = b.request(ctx, http.MethodPut, key, b.value)
 				} else {
 					ok = b.request(ctx, http.MethodGet, key, nil)
@@ -229,6 +255,26 @@ func (b *bench) run(op string, clients int, dur time.Duration) result {
 		P50: pct(0.50), P90: pct(0.90), P99: pct(0.99), Max: pct(1),
 		SeenProto: seen,
 	}
+}
+
+// batchBody builds a JSON batch of b.batch ops on random keys: 80% get,
+// 20% put. Built before the clock starts, so it is not measured.
+func (b *bench) batchBody(rng *rand.Rand) []byte {
+	buf := append(make([]byte, 0, 64+b.batch*(48+len(b.value))), `{"ops":[`...)
+	for i := range b.batch {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		key := strconv.Itoa(rng.IntN(b.keys))
+		if rng.IntN(10) < 2 {
+			buf = append(buf, `{"op":"put","key":"bench:`+key+`","value":"`...)
+			buf = append(buf, b.value...) // "x" repeated: no escaping needed
+			buf = append(buf, `"}`...)
+		} else {
+			buf = append(buf, `{"op":"get","key":"bench:`+key+`"}`...)
+		}
+	}
+	return append(buf, "]}"...)
 }
 
 // waitHealthy polls /healthz until it answers 200 or timeout passes.
