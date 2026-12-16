@@ -109,6 +109,7 @@ func (c *Config) describeParams() {
 	}
 	c.setEnum("loglevel", "debug", "verbose", "notice", "warning", "nothing")
 	c.setEnum("appendfsync", "always", "everysec", "no")
+	c.setEnum("tls-auth-clients", "no", "yes", "optional")
 	c.setEnum("maxmemory-policy", slices.Clone(policyNames)...)
 	c.setEnum("acl-pubsub-default", "allchannels", "resetchannels")
 	for _, n := range []string{"cluster-enabled", "allow-no-auth"} {
