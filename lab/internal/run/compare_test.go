@@ -16,7 +16,7 @@ func TestMedians_AllErrorRepeatCountsAsZero(t *testing.T) {
 		{Target: "DistCache", Step: "search c50", Repeat: 3, Kind: RowSearch, Ops: 120, P50us: 210, P99us: 950},
 	}
 	m := Medians(r)
-	for metric, want := range map[string]float64{"ops": 100, "p50 us": 200, "p99 us": 900, "errors": 0, "recall@10": 0} {
+	for metric, want := range map[string]float64{"ops": 100, "p50 us": 205, "p99 us": 925, "errors": 0, "recall@10": 0} {
 		got, ok := m[[3]string{"search c50", metric, "DistCache"}]
 		if !ok || got != want {
 			t.Errorf("median %s = %v (present %v), want %v", metric, got, ok, want)
@@ -24,6 +24,9 @@ func TestMedians_AllErrorRepeatCountsAsZero(t *testing.T) {
 	}
 	if got := Repeats(r)[[3]string{"search c50", "errors", "DistCache"}]; len(got) != 3 || got[1] != 40 {
 		t.Errorf("errors per repeat = %v, want [0 40 0]", got)
+	}
+	if got := Repeats(r)[[3]string{"search c50", "p50 us", "DistCache"}]; len(got) != 2 {
+		t.Errorf("p50 per repeat = %v, want the two repeats that had replies", got)
 	}
 }
 

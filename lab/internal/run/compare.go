@@ -32,18 +32,22 @@ func metrics(r *Run) []metric {
 	if v := r.Scenario.Vector; v != nil && v.K > 0 {
 		recall = "recall@" + strconv.Itoa(v.K)
 	}
-	// A search or KV row measured its speed even when it is 0 (every
+	// A search or KV row measured its ops even when it is 0 (every
 	// request failed); a recall or search row its recall; a search row
 	// its error count. KV rows have no error count (redis-benchmark does
 	// not report one), so a 0 there is not shown as measured.
 	speed := func(s SummaryRow) bool { k := rowKind(r, s); return k == RowSearch || k == RowKV }
+	// Latency exists only for replies that succeeded: a repeat where every
+	// request failed has none, so its p50 and p99 stay out of the medians
+	// instead of counting as 0 µs.
+	latency := func(s SummaryRow) bool { return speed(s) && s.Ops > 0 }
 	hasRecall := func(s SummaryRow) bool { k := rowKind(r, s); return k == RowSearch || k == RowRecall }
 	search := func(s SummaryRow) bool { return rowKind(r, s) == RowSearch }
 	return []metric{
 		{name: "ops", csv: "ops", csvScale: 1, value: func(s SummaryRow) float64 { return s.Ops }, always: speed},
 		{name: "errors", csv: "errors", csvScale: 1, value: func(s SummaryRow) float64 { return float64(s.Errors) }, always: search},
-		{name: "p50 us", csv: "p50 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P50us }, always: speed},
-		{name: "p99 us", csv: "p99 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P99us }, always: speed},
+		{name: "p50 us", csv: "p50 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P50us }, always: latency},
+		{name: "p99 us", csv: "p99 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P99us }, always: latency},
 		{name: recall, csv: recall, csvScale: 1, value: func(s SummaryRow) float64 { return s.Recall }, always: hasRecall},
 		{name: "ingest s", csv: "ingest s", csvScale: 1, value: func(s SummaryRow) float64 { return s.IngestS }},
 		{name: "catch-up ms", csv: "catch-up ms", csvScale: 1000, value: func(s SummaryRow) float64 { return s.CatchUpMs }},
