@@ -74,3 +74,30 @@ In a real app, get a per-user token from your backend after sign-in and keep
 it in the Android Keystore (EncryptedSharedPreferences or DataStore with
 Tink), never in `BuildConfig`. Resubscribe when the app returns to the
 foreground. A 429 carries `retryAfter` (seconds).
+
+## Batch and protobuf
+
+`GatewayClient.batch(ops, format)` sends many operations in one request
+(`POST /v1/batch`) and returns one `BatchResult` per op, in order:
+
+```kotlin
+val results = client.batch(
+    listOf(BatchOp.Put("a", "1".toByteArray(), ttl = 60), BatchOp.Incr("visits", by = 2), BatchOp.MGet(listOf("a", "missing"))),
+    GatewayFormat.PROTOBUF, // or GatewayFormat.JSON
+)
+results.forEach { println(it.outcome) } // Stored, Counter, Values (null = missing key), or Failed for that op
+```
+
+One request costs one rate-limit token per op. The ops run pipelined, not
+atomically, and a failed op is a `Failed` outcome without failing the others.
+A malformed batch, or one over `max-batch` (100 by default), throws a
+`GatewayException` with status 400. `PROTOBUF` uses `application/x-protobuf`
+and keeps binary values exact; the codec is hand-written in
+[ProtoWire.kt](app/src/main/java/dev/distcache/gatewaydemo/ProtoWire.kt) and
+[Batch.kt](app/src/main/java/dev/distcache/gatewaydemo/Batch.kt), so there is
+no protobuf library to add. The single-key calls stay JSON.
+
+The codec is plain Kotlin (no Android classes). Its unit tests,
+[BatchCodecTest.kt](app/src/test/java/dev/distcache/gatewaydemo/BatchCodecTest.kt),
+check the protobuf bytes exactly, the JSON round trip, and malformed or
+truncated bodies; run them with `./gradlew testDebugUnitTest`.

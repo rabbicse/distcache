@@ -134,6 +134,41 @@ class GatewayClient private constructor(
         call(request(url("v1", "publish", channel)).post(message.toRequestBody("application/octet-stream".toMediaType())).build())!!
             .getInt("receivers")
 
+    /**
+     * POST /v1/batch: many operations in one request, answered in order. One
+     * rate-limit token per op; the ops run pipelined, not atomically, and a
+     * failed op is a [BatchOutcome.Failed] result without failing the others.
+     * A malformed or oversized batch (max-batch, default 100) is refused whole
+     * with a [GatewayException]. [GatewayFormat.PROTOBUF] sends and reads
+     * `application/x-protobuf` and keeps binary values exact; JSON sends text
+     * as UTF-8 and binary as base64.
+     */
+    suspend fun batch(ops: List<BatchOp>, format: GatewayFormat = GatewayFormat.JSON): List<BatchResult> = withContext(Dispatchers.IO) {
+        val media = format.mediaType.toMediaType()
+        val body = when (format) {
+            GatewayFormat.PROTOBUF -> BatchCodec.encodeProtobuf(ops).toRequestBody(media)
+            GatewayFormat.JSON -> BatchCodec.encodeJSON(ops).toRequestBody(media)
+        }
+        val req = request(url("v1", "batch")).header("Accept", format.mediaType).post(body).build()
+        http.newCall(req).execute().use { res ->
+            val bytes = res.body?.bytes() ?: ByteArray(0)
+            if (!res.isSuccessful) throw refusal(res, bytes)
+            when (format) {
+                GatewayFormat.PROTOBUF -> BatchCodec.decodeProtobuf(bytes)
+                GatewayFormat.JSON -> BatchCodec.decodeJSON(String(bytes, Charsets.UTF_8), ops)
+            }
+        }
+    }
+
+    /** A refused request as an exception; the error body is protobuf or JSON, by Content-Type. */
+    private fun refusal(res: Response, bytes: ByteArray): GatewayException {
+        val failed = runCatching {
+            if (res.header("Content-Type")?.startsWith("application/x-protobuf") == true) BatchCodec.decodeError(bytes)
+            else JSONObject(String(bytes, Charsets.UTF_8)).getJSONObject("error").let { BatchOutcome.Failed(it.optString("code"), it.optString("message")) }
+        }.getOrNull()
+        return GatewayException(res.code, failed?.code ?: "http_${res.code}", failed?.message ?: res.message, res.header("Retry-After")?.toIntOrNull())
+    }
+
     /** GET /v1/subscribe/{channel} as Server-Sent Events; collect to listen, cancel to stop. */
     fun subscribe(channel: String): Flow<GatewayMessage> = callbackFlow {
         val listener = object : EventSourceListener() {

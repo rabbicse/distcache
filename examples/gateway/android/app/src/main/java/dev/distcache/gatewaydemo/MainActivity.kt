@@ -39,6 +39,11 @@ class MainActivity : Activity() {
                 log("OK get: ${client.get("greeting")}")
                 log("OK incr: ${client.incr("visits")}")
                 log("OK mget: ${client.mget(listOf("greeting", "visits", "missing"))}")
+                val batch = client.batch(
+                    listOf(BatchOp.Incr("visits", by = 2), BatchOp.MGet(listOf("greeting", "missing")), BatchOp.Delete("nothing")),
+                    GatewayFormat.PROTOBUF,
+                )
+                log("OK batch (protobuf): ${batch.map { it.outcome }}")
                 val first = async { client.subscribe("room").first() }
                 delay(500) // let the stream open before publishing
                 log("OK publish, receivers: ${client.publish("room", "hi from Android".toByteArray())}")
