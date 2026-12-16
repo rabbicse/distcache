@@ -215,8 +215,13 @@ type keyHeader struct {
 	Key string
 	// Type is the TYPE reply and Encoding the OBJECT ENCODING reply.
 	Type, Encoding string
-	// Memory is the MEMORY USAGE figure, formatted.
-	Memory string
+	// Memory is the MEMORY USAGE figure, formatted; MemBytes the same in
+	// bytes, -1 when the server did not say.
+	Memory   string
+	MemBytes int64
+	// Compression is the OBJECT COMPRESSION reply of a string ("none",
+	// "lz4", "deflate"); empty for other types.
+	Compression string
 	// TTLms is the remaining time in milliseconds, or -1 without an expiry.
 	TTLms int64
 	// TTLBar is the remaining time as a percentage of 24 h, at most 100. The
@@ -235,7 +240,7 @@ var countCommand = map[string]string{
 // loadHeader gathers the header for key. The bool is false when the key no
 // longer exists.
 func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
-	h := keyHeader{Key: key, TTLms: -1}
+	h := keyHeader{Key: key, TTLms: -1, MemBytes: -1}
 	v, err := s.doOK("TYPE", key)
 	if err != nil {
 		return h, false, err
@@ -264,7 +269,14 @@ func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
 		return h, false, err
 	}
 	if !v.Null {
-		h.Memory = humanBytes(v.Int)
+		h.Memory, h.MemBytes = humanBytes(v.Int), v.Int
+	}
+	if h.Type == "string" {
+		// GET and GETRANGE return the decompressed bytes; this says how the
+		// value is held in memory.
+		if v, err = s.do("OBJECT", "COMPRESSION", key); err == nil && v.Type != '-' && !v.Null {
+			h.Compression = string(v.Str)
+		}
 	}
 	cmd := countCommand[h.Type]
 	if mt := moduleType(h.Type); cmd == "" && mt != nil {
@@ -435,6 +447,8 @@ type keyView struct {
 	Empty      bool
 	TTLText    string
 	CountLabel string
+	// Size compares the value's own bytes with what it takes in memory.
+	Size *sizeView
 	// Viewer names the viewer template and fills data-viewer.
 	Viewer string
 	Str    *stringView
@@ -548,6 +562,7 @@ func (c *Console) buildKeyView(s dbReader, q keyQuery) (*keyView, int, string) {
 	if h.Type == "string" {
 		kv.CountLabel = "Bytes"
 	}
+	kv.Size = buildSize(h)
 	if err := fillViewer(s, kv, q); err != nil {
 		c.log.Warn("web key viewer", "type", h.Type, "err", err)
 		return nil, http.StatusInternalServerError, "Could not read the key"
@@ -682,8 +697,10 @@ type stringView struct {
 	Tree *jsonNode
 	// Note is set when the value was cut at stringCap.
 	Note string
-	// ToggleHref and ToggleLabel switch between hex and the automatic view.
-	ToggleHref, ToggleLabel string
+	// Views are the "View as" choices; ViewNote says why the chosen view
+	// could not be used.
+	Views    []viewLink
+	ViewNote string
 	// K is the encoded key name for edit forms.
 	K string
 	// FormURL loads the edit form, which carries the value and its checksum.
@@ -719,27 +736,74 @@ func loadString(s dbReader, h keyHeader, q keyQuery) (*stringView, error) {
 	if cut {
 		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
 	}
-	switch {
-	case q.View == "hex":
-		sv.Mode = "hex"
-	case !cut && jsonOK(b, sv):
-		sv.Mode = "json"
-	case isPrintable(b, cut):
-		sv.Mode = "text"
-	default:
-		sv.Mode = "hex"
-	}
+	sv.Mode, sv.ViewNote = pickStringView(b, cut, q.View, sv)
 	if sv.Mode == "hex" {
 		sv.Text = fmt.Sprintf("% x", b)
 	} else if sv.Mode == "text" {
 		sv.Text = strings.ToValidUTF8(string(b), "�")
 	}
-	if q.View == "hex" {
-		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, ""), "Automatic view"
-	} else {
-		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, "hex"), "Show as hex"
+	cur := q.View
+	if !slices.Contains(stringViews, cur) {
+		cur = ""
+	}
+	for _, v := range stringViews {
+		label := v
+		if v == "" {
+			label = "auto"
+		}
+		sv.Views = append(sv.Views, viewLink{Label: label, Href: q.href("", 1, v), Current: v == cur})
 	}
 	return sv, nil
+}
+
+// stringViews are the string viewer's "View as" choices; "" is automatic.
+var stringViews = []string{"", "text", "json", "protobuf", "hex"}
+
+// viewLink is one "View as" choice.
+type viewLink struct {
+	Label, Href string
+	Current     bool
+}
+
+// pickStringView chooses how to show b: the requested view when the value
+// fits it, else the automatic choice (JSON, then text, then protobuf, then
+// hex) with a note saying why. It fills sv.Tree for json and protobuf.
+func pickStringView(b []byte, cut bool, want string, sv *stringView) (mode, note string) {
+	switch want {
+	case "hex":
+		return "hex", ""
+	case "text":
+		return "text", ""
+	case "json":
+		if !cut && jsonOK(b, sv) {
+			return "json", ""
+		}
+		note = "Not a JSON object or array"
+	case "protobuf":
+		if !cut {
+			if t, ok := decodeProtoTree(b); ok {
+				sv.Tree = &t
+				return "protobuf", ""
+			}
+		}
+		note = "Does not parse as a protobuf message"
+	}
+	if cut && note != "" {
+		note += " (only the first part of the value is loaded)"
+	}
+	switch {
+	case !cut && jsonOK(b, sv):
+		return "json", note
+	case isPrintable(b, cut):
+		return "text", note
+	}
+	if !cut {
+		if t, ok := decodeProtoTree(b); ok {
+			sv.Tree = &t
+			return "protobuf", note
+		}
+	}
+	return "hex", note
 }
 
 // jsonOK fills sv.Tree when b is a JSON object or array.
