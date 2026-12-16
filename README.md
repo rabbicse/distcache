@@ -138,12 +138,16 @@ it, and read the [release notes](docs/release-notes.md) first.
 | Your code runs on | How it reaches DistCache | Start from |
 |---|---|---|
 | A server (any language) | Any Redis client over RESP, port 7390 | [Client and framework examples](examples/README.md) for Go, Python, Node, Java, Kotlin, C#, PHP, Ruby, Rust, Spring Boot, ASP.NET Core, Laravel and Rails |
-| A browser | Your own backend, or [`distcache-gateway`](docs/guides/09-gateway.md): JSON over HTTPS, live updates as Server-Sent Events | [Full-stack web app](examples/fullstack/README.md) (React + Go API, and Go + htmx), [browser client](examples/gateway/browser/README.md) |
+| A browser | Your own backend, or [`distcache-gateway`](docs/guides/09-gateway.md): JSON or protobuf over HTTPS, many operations in one `/v1/batch` request, live updates as Server-Sent Events | [Full-stack web app](examples/fullstack/README.md) (React + Go API, and Go + htmx), [browser client](examples/gateway/browser/README.md) |
 | A phone | The same gateway, with HTTP/3 over QUIC when the network allows | [iOS (Swift)](examples/gateway/ios/README.md), [Android (Kotlin)](examples/gateway/android/README.md) |
 
 Browsers and phones never connect to the RESP port: the gateway gives each
 user a token that reaches only that user's key prefix and a fixed set of
-operations (no raw commands), with rate limits.
+operations (no raw commands), with rate limits. The guide
+[Connecting web, Android and iOS apps](docs/guides/11-app-integration.md)
+covers issuing tokens, batches, protobuf, HTTP/3 and a production checklist.
+To send typed requests to a server over the optional protobuf port, see the
+[protobuf examples](examples/protobuf/README.md) (nine languages).
 
 ## Performance
 
@@ -221,7 +225,7 @@ Numbered guides: [1 manual testing](docs/guides/01-manual-testing.md) ·
 [4 distcache-cli](docs/guides/04-cli.md) · [5 security](docs/guides/05-security.md) ·
 [6 protobuf](docs/guides/06-protobuf.md) · [7 cluster](docs/guides/07-cluster.md) ·
 [8 compression](docs/guides/08-compression.md) · [9 gateway](docs/guides/09-gateway.md) ·
-[10 benchmarking](docs/guides/10-benchmarking.md)
+[10 benchmarking](docs/guides/10-benchmarking.md) · [11 app integration](docs/guides/11-app-integration.md)
 
 ## Contributing and security
 
