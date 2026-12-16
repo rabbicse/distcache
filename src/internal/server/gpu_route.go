@@ -9,15 +9,18 @@
 // otherwise, and whenever the helper is slow, gone or refuses, it searches on
 // the CPU. Each such fallback is counted by reason; the client never sees it.
 //
-// Without a helper, or with vset-gpu off, prepareVSim costs one atomic load
-// and cmdVSim one nil check.
+// Without a helper, or with vset-gpu off, prepareVSim costs one atomic load,
+// and cmdVSim one nil check and one atomic load (gpuMirrorWarm, which starts
+// mirrors under the handler's lock as searches come).
 
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"runtime/debug"
+	"slices"
 
 	"github.com/rabbicse/distcache/src/gpuproto"
 	"github.com/rabbicse/distcache/src/internal/ds/vectorset"
@@ -65,18 +68,17 @@ func vsimHasTruth(args [][]byte) bool {
 
 // prepareVSim is VSIM's Prepare hook: it asks the helper for the answer of
 // a search that qualifies and leaves it in ctx.gpuPrepared, or leaves that
-// nil for the handler to search on the CPU. With vset-gpu auto, a search
-// that is not sent still starts the mirror of a large set, so it is ready
-// when searches are routed; with truth-only only TRUTH searches do. A search
-// from a client on an event loop is sent only when it is a TRUTH, which the
-// loop hands off unless the helper connected after it looked.
+// nil for the handler to search on the CPU. Only a TRUTH search is looked
+// at; any other returns before parsing or locking (the handler starts
+// mirrors, under its own lock: gpuMirrorWarm). A search from a client on an
+// event loop is sent only when it is a TRUTH, which the loop hands off
+// unless the helper connected after it looked.
 func prepareVSim(ctx *Ctx) {
 	s := ctx.server
 	if s.gpu == nil || !s.gpu.connected() {
 		return
 	}
-	mode := vsetGPU.Get(s.cfg)
-	if mode == gpuModeOff || len(ctx.keys) != 1 {
+	if vsetGPU.Get(s.cfg) == gpuModeOff || len(ctx.keys) != 1 || !vsimHasTruth(ctx.Args) {
 		return
 	}
 	// This runs outside the handler's panic recovery. Nothing here changes
@@ -88,23 +90,17 @@ func prepareVSim(ctx *Ctx) {
 			s.stats.unexpectedErrors.Add(1)
 		}
 	}()
-	var a vsSim
-	route := false
-	if vsimHasTruth(ctx.Args) {
-		var errText string
-		if a, errText = vsParseSim(ctx.Args); errText != "" {
-			return // the handler replies the error
-		}
-		// Only TRUTH searches are sent until busy routing comes; the
-		// onLoop term is what will keep a busy one from an event loop.
-		truth := a.o.Truth
-		route = truth && a.o.Filter == nil && a.count <= vsetGPUMaxCount.Get(s.cfg) &&
-			(truth || !ctx.client.onLoop)
+	a, errText := vsParseSim(ctx.Args)
+	if errText != "" {
+		return // the handler replies the error
 	}
-	if !route && mode != gpuModeAuto && !a.o.Truth {
+	// Only TRUTH searches are sent until busy routing comes; the onLoop
+	// term is what will keep a busy one from an event loop.
+	truth := a.o.Truth
+	if !truth || a.o.Filter != nil || a.count > vsetGPUMaxCount.Get(s.cfg) || (!truth && ctx.client.onLoop) {
 		return
 	}
-	q, ok := s.gpuVSimLocked(ctx, &a, route)
+	q, ok := s.gpuVSimLocked(ctx, &a)
 	if !ok {
 		return
 	}
@@ -121,10 +117,10 @@ func prepareVSim(ctx *Ctx) {
 
 // gpuVSimLocked does prepareVSim's part under the key's shard read lock: it
 // finds the set, takes its mirror (gpuMirrorFor starts one for a set that
-// qualifies) and, when route is set and the mirror is current, returns the
-// query to send and true. A mirror that is not current counts a stale
-// fallback. The lock is released on return, also on a panic.
-func (s *Server) gpuVSimLocked(ctx *Ctx, a *vsSim, route bool) (q gpuQuery, ok bool) {
+// qualifies) and, when the mirror is current, returns the query to send and
+// true. A mirror that is not current counts a stale fallback. The lock is
+// released on return, also on a panic.
+func (s *Server) gpuVSimLocked(ctx *Ctx, a *vsSim) (q gpuQuery, ok bool) {
 	ks := s.keyspace
 	var db storage.DB
 	s.initDB(&db, ctx.client, false, ctx.db.Now)
@@ -142,7 +138,7 @@ func (s *Server) gpuVSimLocked(ctx *Ctx, a *vsSim, route bool) (q gpuQuery, ok b
 		return q, false
 	}
 	m, current := s.gpuMirrorFor(set, db.Idx, ctx.keys[0])
-	if !route || m == nil {
+	if m == nil {
 		return q, false
 	}
 	if !current {
@@ -181,9 +177,66 @@ func (s *Server) gpuResults(p *gpuPrepared, set *vectorset.Set, o vectorset.Sear
 		s.gpu.noteFallback(gpuFallbackVersion)
 		return nil, false
 	}
+	gpuSortAnswer(p.slots, p.dists)
 	res, ok := set.ResultsFromSlots(p.slots, p.dists, o)
 	if !ok {
 		s.gpu.noteFallback(gpuFallbackError)
 	}
 	return res, ok
+}
+
+// gpuSortAnswer puts a helper answer in the CPU's result order, nearest
+// first and equal distances by ascending slot, which is the order of
+// Search(Truth): its linear scan keeps, of equal distances, the one scanned
+// first. The helper is meant to answer in that order already, and to keep
+// the lowest slots when the k-th distance is tied, so this is one pass in
+// the normal case; it only repairs the order within the answer, not which
+// slots were cut at k.
+func gpuSortAnswer(slots []uint32, dists []float32) {
+	if len(slots) != len(dists) {
+		return // ResultsFromSlots refuses it
+	}
+	sorted := true
+	for i := 1; i < len(slots); i++ {
+		if dists[i] < dists[i-1] || (dists[i] == dists[i-1] && slots[i] < slots[i-1]) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return
+	}
+	type hit struct {
+		slot uint32
+		dist float32
+	}
+	hits := make([]hit, len(slots))
+	for i := range hits {
+		hits[i] = hit{slots[i], dists[i]}
+	}
+	slices.SortFunc(hits, func(a, b hit) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.slot, b.slot)
+	})
+	for i, h := range hits {
+		slots[i], dists[i] = h.slot, h.dist
+	}
+}
+
+// gpuMirrorWarm starts the mirror of set, at (db, key), when it qualifies
+// and has none: for every search with vset-gpu auto, so mirrors are ready
+// when searches are routed, and only for TRUTH searches with truth-only.
+// cmdVSim calls it under its read lock when the helper did not answer; with
+// no helper connected it costs one atomic load. key is the raw argument, so
+// that path does not allocate its string.
+func (s *Server) gpuMirrorWarm(set *vectorset.Set, db int, key []byte, truth bool) {
+	if s.gpu == nil || !s.gpu.connected() {
+		return
+	}
+	if mode := vsetGPU.Get(s.cfg); mode == gpuModeOff || (!truth && mode != gpuModeAuto) {
+		return
+	}
+	s.gpuMirrorFor(set, db, string(key))
 }

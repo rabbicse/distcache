@@ -10,6 +10,7 @@ package server_test
 import (
 	"math/rand"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,50 +118,13 @@ func routeCPUOff(t *testing.T, s *server.Server, c *testutil.Client) {
 // routeSearches returns the Search frames the fake has received.
 func routeSearches(f *server.FakeGPU) int { return f.Count(gpuproto.KindSearch) }
 
-// routeSame fails unless got and want, VSIM replies of per elements per
-// result with the score at index score (-1 without scores), are the same
-// list. Results of equal score may come in another order; when such a run
-// reaches the end of the list, COUNT may have cut it at another element, so
-// only its scores are compared.
-func routeSame(t *testing.T, name string, got, want resp.Value, per, score int) {
+// routeSame fails unless the helper's reply got is byte for byte the CPU's
+// reply want: the same results in the same order, equal distances included
+// (both order ties by slot and keep the lowest slots at the COUNT cut).
+func routeSame(t *testing.T, name string, got, want resp.Value) {
 	t.Helper()
-	g, w := testutil.Render(got, false), testutil.Render(want, false)
-	if g == w {
-		return
-	}
-	if score < 0 || len(got.Elems) != len(want.Elems) || len(want.Elems)%per != 0 {
+	if g, w := testutil.Render(got, false), testutil.Render(want, false); g != w {
 		t.Fatalf("%s: helper reply differs from the CPU's\n got %s\nwant %s", name, g, w)
-	}
-	entry := func(v resp.Value, i int) string {
-		s := ""
-		for j := range per {
-			s += testutil.Render(v.Elems[i*per+j], false) + " "
-		}
-		return s
-	}
-	scoreOf := func(v resp.Value, i int) string { return testutil.Render(v.Elems[i*per+score], false) }
-	n := len(want.Elems) / per
-	for i := 0; i < n; {
-		j := i
-		for j < n && scoreOf(want, j) == scoreOf(want, i) {
-			j++
-		}
-		wantSet, gotSet := map[string]int{}, map[string]int{}
-		for k := i; k < j; k++ {
-			if scoreOf(got, k) != scoreOf(want, k) {
-				t.Fatalf("%s: result %d score %s, CPU %s\n got %s\nwant %s", name, k, scoreOf(got, k), scoreOf(want, k), g, w)
-			}
-			wantSet[entry(want, k)]++
-			gotSet[entry(got, k)]++
-		}
-		if j < n {
-			for e, cnt := range wantSet {
-				if gotSet[e] != cnt {
-					t.Fatalf("%s: tied results %d..%d differ\n got %s\nwant %s", name, i, j-1, g, w)
-				}
-			}
-		}
-		i = j
 	}
 }
 
@@ -199,20 +163,19 @@ func TestRouteReplyIdenticalToCPU(t *testing.T) {
 	routeWarm(t, f, s, c, "rkn")
 	routeWarm(t, f, s, c, "rkr")
 	cases := []struct {
-		name       string
-		cmd        []string
-		per, score int
+		name string
+		cmd  []string
 	}{
-		{"withscores", routeQuery(routeKey, 3, "COUNT", "10", "WITHSCORES"), 2, 1},
-		{"withattribs", routeQuery(routeKey, 4, "COUNT", "10", "WITHATTRIBS"), 2, -1},
-		{"both", routeQuery(routeKey, 5, "COUNT", "10", "WITHSCORES", "WITHATTRIBS"), 3, 1},
-		{"count1", routeQuery(routeKey, 6, "COUNT", "1"), 1, -1},
-		{"count6000", routeQuery(routeKey, 7, "COUNT", "6000", "WITHSCORES"), 2, 1},
-		{"epsilon", routeQuery(routeKey, 8, "COUNT", "100", "EPSILON", "0.3", "WITHSCORES"), 2, 1},
-		{"ele", []string{"VSIM", routeKey, "ELE", "e7", "TRUTH", "COUNT", "10", "WITHSCORES"}, 2, 1},
-		{"reduce", routeQuery("rkr", 9, "COUNT", "20", "WITHSCORES"), 2, 1},
-		{"q8", routeQuery(routeKey, 10, "COUNT", "20", "WITHSCORES"), 2, 1},
-		{"noquant", routeQuery("rkn", 12, "COUNT", "20", "WITHSCORES"), 2, 1},
+		{"withscores", routeQuery(routeKey, 3, "COUNT", "10", "WITHSCORES")},
+		{"withattribs", routeQuery(routeKey, 4, "COUNT", "10", "WITHATTRIBS")},
+		{"both", routeQuery(routeKey, 5, "COUNT", "10", "WITHSCORES", "WITHATTRIBS")},
+		{"count1", routeQuery(routeKey, 6, "COUNT", "1")},
+		{"count6000", routeQuery(routeKey, 7, "COUNT", "6000", "WITHSCORES")},
+		{"epsilon", routeQuery(routeKey, 8, "COUNT", "100", "EPSILON", "0.3", "WITHSCORES")},
+		{"ele", []string{"VSIM", routeKey, "ELE", "e7", "TRUTH", "COUNT", "10", "WITHSCORES"}},
+		{"reduce", routeQuery("rkr", 9, "COUNT", "20", "WITHSCORES")},
+		{"q8", routeQuery(routeKey, 10, "COUNT", "20", "WITHSCORES")},
+		{"noquant", routeQuery("rkn", 12, "COUNT", "20", "WITHSCORES")},
 	}
 	gpu := make([]resp.Value, len(cases))
 	for i, tc := range cases {
@@ -229,7 +192,7 @@ func TestRouteReplyIdenticalToCPU(t *testing.T) {
 	}
 	routeCPUOff(t, s, c)
 	for i, tc := range cases {
-		routeSame(t, tc.name, gpu[i], routeDo(t, c, tc.cmd), tc.per, tc.score)
+		routeSame(t, tc.name, gpu[i], routeDo(t, c, tc.cmd))
 	}
 }
 
@@ -276,7 +239,7 @@ func TestRouteVersionChangeFallsBack(t *testing.T) {
 		t.Fatalf("version fallback %d, want 1", n)
 	}
 	routeCPUOff(t, s, c)
-	routeSame(t, "version", got, routeDo(t, c, q), 1, -1)
+	routeSame(t, "version", got, routeDo(t, c, q))
 }
 
 // TestRouteTimeoutFallsBack checks a helper that never answers costs the
@@ -304,7 +267,7 @@ func TestRouteTimeoutFallsBack(t *testing.T) {
 	if limit := 50*time.Millisecond + 2*cpu + 100*time.Millisecond; routed > limit {
 		t.Fatalf("search with a silent helper took %v, want under %v (CPU alone %v)", routed, limit, cpu)
 	}
-	routeSame(t, "timeout", got, want, 1, -1)
+	routeSame(t, "timeout", got, want)
 }
 
 // TestRouteHelperDiesMidBatch checks the helper going away while it holds a
@@ -331,7 +294,7 @@ func TestRouteHelperDiesMidBatch(t *testing.T) {
 		t.Fatalf("error fallback %d, want 1", n)
 	}
 	routeCPUOff(t, s, c)
-	routeSame(t, "died", got, routeDo(t, c, q), 2, 1)
+	routeSame(t, "died", got, routeDo(t, c, q))
 }
 
 // TestRouteNoLockHeld checks a routed search waiting on the helper holds no
@@ -409,5 +372,67 @@ func TestRouteNormalVSIMNotRoutedYet(t *testing.T) {
 	}
 	if st := s.GPU().Stats(); st.RoutedTruth != 0 || st.RoutedBusy != 0 {
 		t.Fatalf("routed truth %d busy %d, want 0", st.RoutedTruth, st.RoutedBusy)
+	}
+}
+
+// TestRouteTiesIdenticalToCPU checks equal distances come back in the CPU's
+// order, and that a run of them cut by COUNT keeps the same elements: twelve
+// elements share one vector, added with names in descending order and one of
+// them into a slot freed by VREM, so neither name nor insertion order is
+// slot order. COUNT 5 cuts the run, COUNT 12 ends exactly at it, COUNT 20
+// takes it whole and more; Q8 and NOQUANT.
+func TestRouteTiesIdenticalToCPU(t *testing.T) {
+	f, s, c := startRouteServer(t)
+	rng := rand.New(rand.NewSource(31))
+	routeFill(t, c, rng, "rkn", 1200, []string{"NOQUANT"})
+	for _, key := range []string{routeKey, "rkn"} {
+		var quant []string
+		if key == "rkn" {
+			quant = []string{"NOQUANT"}
+		}
+		var cmds [][]string
+		for i := 10; i >= 0; i-- {
+			cmds = append(cmds, append(routeVAddAt(key, 40, "tie"+strconv.Itoa(i)), quant...))
+		}
+		mirrorPipeline(t, c, cmds)
+		if got := c.DoS("VREM", key, "e5"); got != ":1" {
+			t.Fatalf("VREM %s e5: %s", key, got)
+		}
+		mirrorPipeline(t, c, [][]string{append(routeVAddAt(key, 40, "tie-late"), quant...)})
+		if key == routeKey {
+			// Already mirrored: a search now would count a stale fallback.
+			mirrorWaitEqual(t, f, s, key, 10*time.Second)
+		} else {
+			routeWarm(t, f, s, c, key)
+		}
+	}
+	var cmds [][]string
+	for _, key := range []string{routeKey, "rkn"} {
+		for _, n := range []string{"5", "12", "20"} {
+			cmds = append(cmds,
+				routeQuery(key, 40, "COUNT", n, "WITHSCORES"),
+				routeQuery(key, 40, "COUNT", n))
+		}
+	}
+	gpu := make([]resp.Value, len(cmds))
+	for i, cmd := range cmds {
+		before := routeSearches(f)
+		gpu[i] = routeDo(t, c, cmd)
+		if n := routeSearches(f) - before; n != 1 {
+			t.Fatalf("%v: %d searches reached the helper, want 1", cmd[1:], n)
+		}
+	}
+	for reason, n := range s.GPU().Stats().Fallback {
+		if n != 0 {
+			t.Fatalf("fallback %s counted %d: some replies came from the CPU", reason, n)
+		}
+	}
+	routeCPUOff(t, s, c)
+	for i, cmd := range cmds {
+		want := routeDo(t, c, cmd)
+		routeSame(t, cmd[1]+" query "+strconv.Itoa(i), gpu[i], want)
+		if len(want.Elems) == 0 || !strings.HasPrefix(string(want.Elems[0].Str), "tie") {
+			t.Fatalf("%s query %d does not start with the tied run: %s", cmd[1], i, testutil.Render(want, false))
+		}
 	}
 }

@@ -515,6 +515,9 @@ func cmdVSim(c *Ctx) {
 	fromGPU := false
 	if p := c.gpuPrepared; p != nil {
 		res, fromGPU = c.server.gpuResults(p, s, o)
+	} else {
+		// A large set gets a mirror on the GPU helper from its first search.
+		c.server.gpuMirrorWarm(s, c.DB.Idx, c.Args[1], o.Truth)
 	}
 	if !fromGPU {
 		res = s.Search(vec, o)
