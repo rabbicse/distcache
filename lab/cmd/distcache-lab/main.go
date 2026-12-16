@@ -3,6 +3,7 @@
 // stores the results so anyone can reproduce and compare them.
 //
 //	distcache-lab serve [--listen 127.0.0.1:7480] [--data ./lab-data] ...
+//	distcache-lab truth --dir /data/<name> [--n N] [--queries 1000] [--k 100] [--workers n]
 //	distcache-lab version
 package main
 
@@ -12,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	"github.com/rabbicse/distcache/lab/internal/config"
+	"github.com/rabbicse/distcache/lab/internal/datasets"
 )
 
 // Version and GitCommit are set at build time with
@@ -36,6 +39,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "serve":
 		return serve(args[1:], stdout, stderr)
+	case "truth":
+		return truth(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "distcache-lab %s %s\n", Version, GitCommit)
 		return 0
@@ -65,6 +70,41 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// truth computes the exact cosine ground truth of a prepared dataset and
+// records it in the dataset's manifest.
+func truth(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("truth", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "dataset directory with base.fvecs and query.fvecs")
+	n := fs.Int("n", 0, "base vectors to use, the first ones (0 = all)")
+	queries := fs.Int("queries", 1000, "queries to use, the first ones")
+	k := fs.Int("k", 100, "neighbours per query")
+	workers := fs.Int("workers", runtime.NumCPU(), "goroutines computing the truth")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *dir == "" || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "distcache-lab truth: --dir is required and takes no arguments")
+		return 2
+	}
+	tf, err := datasets.RunTruth(datasets.TruthOptions{
+		Dir: *dir, N: *n, Queries: *queries, K: *k, Source: datasets.CPUTruth(*workers),
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "distcache-lab:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "wrote %s: n=%d queries=%d k=%d", tf.File, tf.N, tf.Queries, tf.K)
+	if tf.ShippedAgreement != 0 {
+		fmt.Fprintf(stdout, " shipped-agreement@%d=%g", datasets.AgreementK, tf.ShippedAgreement)
+	}
+	fmt.Fprintln(stdout)
+	return 0
+}
+
 // usage writes the command summary to w.
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: distcache-lab <command> [flags]
@@ -79,6 +119,12 @@ commands:
             --server-cpus set      (DISTCACHE_LAB_SERVER_CPUS, default 0-3)
             --load-cpus set        (DISTCACHE_LAB_LOAD_CPUS, default 4-7)
             --password-file path   (DISTCACHE_LAB_PASSWORD_FILE; or DISTCACHE_LAB_PASSWORD)
+  truth     compute exact cosine ground truth for a prepared dataset
+            --dir dir              dataset directory (base.fvecs, query.fvecs)
+            --n N                  base vectors, the first N (default 0 = all)
+            --queries Q            queries, the first Q (default 1000)
+            --k K                  neighbours per query (default 100)
+            --workers W            goroutines (default one per CPU)
   version   print the version and git commit
 `)
 }
