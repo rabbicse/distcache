@@ -21,19 +21,23 @@ import (
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
-// routeKey is the 5,000 element Q8 set every routing test searches.
+// routeKey is the 800 element Q8 set every routing test searches. The sets
+// are small (vset-gpu-min-size 500) and built with EF 16, so a test fills
+// them in well under a second under -race: TRUTH searches scan every element
+// whatever the graph, and the default build EF made each VADD cost about
+// 1.5 ms there.
 const routeKey = "rk"
 
 // startRouteServer starts a fake helper and a server using it with
-// vset-gpu-min-size 1000 and the settings in extra (name, value pairs),
-// fills routeKey with 5,000 elements (every third with attributes), makes
+// vset-gpu-min-size 500 and the settings in extra (name, value pairs),
+// fills routeKey with 800 elements (every third with attributes), makes
 // its mirror current and returns the fake, the server and a client.
 func startRouteServer(t *testing.T, extra ...string) (*server.FakeGPU, *server.Server, *testutil.Client) {
 	t.Helper()
 	f := server.StartFakeGPU(t)
 	s, addr := testutil.StartServerOpts(t, testutil.Options{
 		Mutate: func(c *config.Config) {
-			set := append([]string{"vset-gpu-socket", f.Path, "vset-gpu-min-size", "1000"}, extra...)
+			set := append([]string{"vset-gpu-socket", f.Path, "vset-gpu-min-size", "500"}, extra...)
 			for i := 0; i+1 < len(set); i += 2 {
 				if err := c.Set(set[i], set[i+1], true); err != nil {
 					t.Fatalf("%s: %v", set[i], err)
@@ -43,7 +47,7 @@ func startRouteServer(t *testing.T, extra ...string) (*server.FakeGPU, *server.S
 	})
 	gpuWaitFor(t, "connect", 3*time.Second, s.GPU().Connected)
 	c := testutil.MustDial(t, addr)
-	routeFill(t, c, rand.New(rand.NewSource(7)), routeKey, 5000, nil)
+	routeFill(t, c, rand.New(rand.NewSource(7)), routeKey, 800, nil)
 	routeWarm(t, f, s, c, routeKey)
 	return f, s, c
 }
@@ -51,7 +55,7 @@ func startRouteServer(t *testing.T, extra ...string) (*server.FakeGPU, *server.S
 // routeFill adds n elements e0..e(n-1) to key, every third with an
 // attribute, with pre (REDUCE dim, or a quantization after the element)
 // placed as VADD takes it: "REDUCE" words before the vector, others after
-// the element.
+// the element. Every VADD has EF 16 (see routeKey).
 func routeFill(t *testing.T, c *testutil.Client, rng *rand.Rand, key string, n int, pre []string) {
 	t.Helper()
 	cmds := make([][]string, 0, n)
@@ -66,6 +70,7 @@ func routeFill(t *testing.T, c *testutil.Client, rng *rand.Rand, key string, n i
 		cmd = append(cmd, mirrorVec(rng)...)
 		cmd = append(cmd, "e"+strconv.Itoa(i))
 		cmd = append(cmd, after...)
+		cmd = append(cmd, "EF", "16")
 		if i%3 == 0 {
 			cmd = append(cmd, "SETATTR", `{"n":`+strconv.Itoa(i)+`}`)
 		}
@@ -158,8 +163,8 @@ func TestRouteTruthUsesHelper(t *testing.T) {
 func TestRouteReplyIdenticalToCPU(t *testing.T) {
 	f, s, c := startRouteServer(t, "vset-gpu-max-count", "10000")
 	rng := rand.New(rand.NewSource(11))
-	routeFill(t, c, rng, "rkn", 2000, []string{"NOQUANT"})
-	routeFill(t, c, rng, "rkr", 2000, []string{"REDUCE", "4"})
+	routeFill(t, c, rng, "rkn", 600, []string{"NOQUANT"})
+	routeFill(t, c, rng, "rkr", 600, []string{"REDUCE", "4"})
 	routeWarm(t, f, s, c, "rkn")
 	routeWarm(t, f, s, c, "rkr")
 	cases := []struct {
@@ -384,7 +389,7 @@ func TestRouteNormalVSIMNotRoutedYet(t *testing.T) {
 func TestRouteTiesIdenticalToCPU(t *testing.T) {
 	f, s, c := startRouteServer(t)
 	rng := rand.New(rand.NewSource(31))
-	routeFill(t, c, rng, "rkn", 1200, []string{"NOQUANT"})
+	routeFill(t, c, rng, "rkn", 600, []string{"NOQUANT"})
 	for _, key := range []string{routeKey, "rkn"} {
 		var quant []string
 		if key == "rkn" {
