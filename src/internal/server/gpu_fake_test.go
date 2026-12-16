@@ -639,3 +639,6 @@ func GPUErrCode(err error) (uint16, bool) {
 	}
 	return 0, false
 }
+
+// GPUFrameLen is gpuFrameLen, for checking it against the encoder.
+func GPUFrameLen(msg interface{ AppendTo([]byte) []byte }) int { return gpuFrameLen(msg) }

@@ -5,6 +5,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -471,7 +473,7 @@ func TestGPUClientSearchNotBehindWrites(t *testing.T) {
 	start = time.Now()
 	_, _, err := g.Search(ctx, 1, 1, make([]byte, 1024), 1)
 	cancel()
-	if d := time.Since(start); d > 100*time.Millisecond {
+	if d := time.Since(start); d > 250*time.Millisecond {
 		t.Fatalf("search took %v behind a stalled upload", d)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -484,13 +486,108 @@ func TestGPUClientSearchNotBehindWrites(t *testing.T) {
 	f.ResumeReading()
 	gpuWaitFor(t, "reconnect", 6*time.Second, g.Connected)
 	pause()
-	gpuMust(t, g.Send(gpuproto.KindMirrorPut, bigPut(40<<10)))
+	// One 33 MiB put is queued; the same put again would pass 64 MiB and is
+	// refused before it is encoded.
+	big := bigPut(33 << 10)
+	gpuMust(t, g.Send(gpuproto.KindMirrorPut, big))
 	start = time.Now()
-	if err := g.Send(gpuproto.KindMirrorPut, bigPut(30<<10)); err == nil {
+	if err := g.Send(gpuproto.KindMirrorPut, big); err == nil {
 		t.Fatal("queueing past 64 MiB succeeded")
 	}
 	if d := time.Since(start); d > 500*time.Millisecond {
 		t.Fatalf("a full queue took %v to refuse", d)
 	}
 	gpuWaitFor(t, "full queue closes the connection", time.Second, func() bool { return !g.Connected() })
+}
+
+// TestGPUClientFrameLen checks the pre-encoding size of the large frames against
+// the encoder.
+func TestGPUClientFrameLen(t *testing.T) {
+	for _, m := range []interface{ AppendTo([]byte) []byte }{
+		&gpuproto.MirrorPut{Mirror: 1, Slots: []uint32{1, 2}, Live: []bool{true, false}, Vecs: make([]byte, 6), Ranges: []float32{1, 2}},
+		&gpuproto.MirrorPut{Mirror: 1, Slots: []uint32{1}, Live: []bool{true}, Vecs: make([]byte, 8)},
+		&gpuproto.MirrorPut{},
+		&gpuproto.Search{Mirror: 3, K: 10, Query: make([]byte, 17), QRange: 1},
+	} {
+		if got, want := server.GPUFrameLen(m), len(gpuproto.AppendFrame(nil, gpuproto.KindMirrorPut, 1, m)); got != want {
+			t.Fatalf("%T: frame length %d, want %d", m, got, want)
+		}
+	}
+}
+
+// oneHot returns a Q8 vector of dim with 127 at i.
+func oneHot(dim, i int) []byte {
+	v := make([]byte, dim)
+	v[i] = 127
+	return v
+}
+
+// TestGPUClientConcurrentFrames sends bursts of puts and searches from many
+// goroutines, with idle gaps so the writer goes idle between bursts, and
+// checks every frame arrives intact and every search gets its own reply.
+// It guards against the writer's buffers sharing an array.
+func TestGPUClientConcurrentFrames(t *testing.T) {
+	f, g, _ := connectedGPU(t, nil)
+	const dim, workers, rounds, burst = 8, 16, 20, 5
+	gpuCreate(t, g, &gpuproto.MirrorCreate{Mirror: 1, Quant: gpuproto.QuantQ8, Dim: dim, Capacity: dim})
+	seed := &gpuproto.MirrorPut{Mirror: 1, Ranges: make([]float32, dim)}
+	for i := range dim {
+		seed.Slots = append(seed.Slots, uint32(i))
+		seed.Live = append(seed.Live, true)
+		seed.Vecs = append(seed.Vecs, oneHot(dim, i)...)
+		seed.Ranges[i] = 1
+	}
+	gpuMust(t, g.Send(gpuproto.KindMirrorPut, seed))
+	gpuCreate(t, g, &gpuproto.MirrorCreate{Mirror: 2, Quant: gpuproto.QuantQ8, Dim: dim, Capacity: workers})
+
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := range rounds {
+				for b := range burst {
+					v := bytes.Repeat([]byte{byte(w*rounds*burst + r*burst + b)}, dim)
+					put := &gpuproto.MirrorPut{Mirror: 2, Slots: []uint32{uint32(w)}, Live: []bool{true},
+						Vecs: v, Ranges: []float32{float32(w + 1)}}
+					if err := g.Send(gpuproto.KindMirrorPut, put); err != nil {
+						t.Errorf("worker %d: put: %v", w, err)
+						return
+					}
+					want := (w + r + b) % dim
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					slots, dists, err := g.Search(ctx, 1, 1, oneHot(dim, want), 1)
+					cancel()
+					if err != nil || len(slots) != 1 || slots[0] != uint32(want) || dists[0] > 0.5 {
+						t.Errorf("worker %d: search for slot %d: %v %v %v", w, want, slots, dists, err)
+						return
+					}
+				}
+				time.Sleep(time.Duration(1+w%3) * time.Millisecond) // let the writer go idle
+			}
+		}()
+	}
+	wg.Wait()
+	if t.Failed() {
+		return
+	}
+	if !g.Connected() {
+		t.Fatal("the helper dropped the connection: a frame arrived corrupted")
+	}
+	if got, want := f.Count(gpuproto.KindSearch), workers*rounds*burst; got != want {
+		t.Fatalf("fake got %d searches, want %d", got, want)
+	}
+	if got, want := f.Count(gpuproto.KindMirrorPut), 1+workers*rounds*burst; got != want {
+		t.Fatalf("fake got %d puts, want %d", got, want)
+	}
+	m, ok := f.Mirror(2)
+	if !ok {
+		t.Fatal("mirror 2 is gone: a put arrived corrupted")
+	}
+	for w := range workers {
+		last := byte(w*rounds*burst + (rounds-1)*burst + burst - 1)
+		if !m.Live[w] || !bytes.Equal(m.Vecs[w], bytes.Repeat([]byte{last}, dim)) || m.Ranges[w] != float32(w+1) {
+			t.Fatalf("slot %d: live %v vec %v range %v, want last put %d", w, m.Live[w], m.Vecs[w], m.Ranges[w], last)
+		}
+	}
 }

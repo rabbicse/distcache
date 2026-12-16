@@ -330,6 +330,9 @@ func (g *gpuClient) dial(t gpuTarget) {
 	}
 	nc, err := net.DialTimeout("unix", path, gpuDialTimeout)
 	if err != nil {
+		if g.stopping() {
+			return // shutting down; not a failure
+		}
 		absent := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 		badPath := errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG)
 		switch {
@@ -510,8 +513,12 @@ func (c *gpuConn) enqueue(kind gpuproto.Kind, reqID uint64, msg interface{ Appen
 		return errGPUDisconnected
 	}
 	n := len(c.queue)
-	c.queue = gpuproto.AppendFrame(c.queue, kind, reqID, msg)
-	if len(c.queue)+c.inflight > gpuMaxQueued {
+	// Large frames are sized before they are encoded, so a refused one is
+	// never encoded; the rest are small and checked after.
+	if n+c.inflight+gpuFrameLen(msg) <= gpuMaxQueued {
+		c.queue = gpuproto.AppendFrame(c.queue, kind, reqID, msg)
+	}
+	if len(c.queue) == n || len(c.queue)+c.inflight > gpuMaxQueued {
 		c.queue = c.queue[:n]
 		c.qclosed = true
 		c.qmu.Unlock()
@@ -526,6 +533,21 @@ func (c *gpuConn) enqueue(kind gpuproto.Kind, reqID uint64, msg interface{ Appen
 	return nil
 }
 
+// gpuFrameHeader is the size of a frame header: body length, kind, reqID.
+const gpuFrameHeader = 4 + 1 + 8
+
+// gpuFrameLen returns the encoded frame size of the messages that can be
+// large (MirrorPut, Search), and 0 for the others, which are small.
+func gpuFrameLen(msg interface{ AppendTo([]byte) []byte }) int {
+	switch m := msg.(type) {
+	case *gpuproto.MirrorPut:
+		return gpuFrameHeader + 8 + 4 + 4*len(m.Slots) + len(m.Live) + 4 + len(m.Vecs) + 4 + 4*len(m.Ranges)
+	case *gpuproto.Search:
+		return gpuFrameHeader + 8 + 4 + 4 + len(m.Query) + 4
+	}
+	return 0
+}
+
 // writeLoop sends queued frames until the connection ends. Each write must
 // make progress within gpuWriteStall; a stalled or failed write closes the
 // connection, since a partial frame may be on the wire.
@@ -533,11 +555,17 @@ func (c *gpuConn) writeLoop() {
 	defer c.g.conns.Done()
 	var spare []byte
 	for {
+		// The queue and the batch being written swap arrays only when the
+		// queue holds frames, so spare is never the queue's own array and
+		// an enqueue during the write cannot touch out.
 		c.qmu.Lock()
-		out := c.queue
-		c.queue = spare[:0]
-		c.inflight = len(out)
 		closed := c.qclosed
+		var out []byte
+		if !closed && len(c.queue) > 0 {
+			out = c.queue
+			c.queue = spare[:0]
+			c.inflight = len(out)
+		}
 		c.qmu.Unlock()
 		if closed {
 			return
