@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -68,6 +68,17 @@ test-load:
 # Without SMOKE_ADDR it builds and starts a local server; see docs/testing.md.
 test-smoke:
 	go test -tags smoke -count=1 -timeout 2m -v ./src/test/smoke/...
+
+# Examples: every client example in examples/ in its language's Docker image
+# against a DistCache container built from this checkout, and the fullstack demo
+# under docker compose. Linux with Docker; not part of test-all. Pick examples
+# with EXAMPLES="go rails" (scripts/examples-test.sh list); NOPW=1 runs them
+# against a server without a password.
+test-examples:
+	scripts/examples-test.sh $(EXAMPLES)
+
+test-fullstack:
+	scripts/examples-fullstack-test.sh
 
 test-all: test test-e2e test-smoke
 

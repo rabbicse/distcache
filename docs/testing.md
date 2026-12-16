@@ -135,6 +135,30 @@ SMOKE_ADDR=127.0.0.1:17390 SMOKE_WEB_URL=https://127.0.0.1:17380 \
 | `SMOKE_PASSWORD` | the `requirepass` value, used for `AUTH` and the console login |
 | `SMOKE_INSECURE_TLS` | `1` accepts the self-signed certificate the console serves on a non-loopback bind |
 
+## Example tests
+
+`scripts/examples-test.sh` runs every client example in `examples/`: the
+language tours, the protobuf-port programs, and the framework apps with their
+own test suites. Each runs in its language's Docker image against a DistCache
+container of its own, built from the checkout. By default the server has a
+random password, which the example reads from `DISTCACHE_PASSWORD`. With
+`NOPW=1`, neither side uses a password. `scripts/examples-fullstack-test.sh`
+starts `examples/fullstack` with docker compose. It runs `e2e/e2e.mjs` against
+both apps and the Go tests of `backend-go` and `go-htmx`. Both scripts need
+Linux with Docker, and both run in CI in the Examples workflow.
+
+```sh
+make test-examples                      # all of them, four at a time
+make test-examples EXAMPLES="go rails"  # some (scripts/examples-test.sh list)
+NOPW=1 make test-examples
+make test-fullstack                     # KEEP=1 leaves the stack running
+```
+
+The scripts copy the examples to `$OUT/src` before building them, so build
+output stays out of the checkout. `$OUT` is a new temporary directory unless
+it is set. The logs go to `$OUT/<name>.log`. Package caches live in Docker
+volumes named `distcache-ex-*`.
+
 ## Load tests
 
 Every file in `src/test/load` has the `load` build tag, so ordinary test runs

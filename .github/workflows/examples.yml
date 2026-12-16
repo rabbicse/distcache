@@ -1,0 +1,94 @@
+name: Examples
+
+# Runs every client example in examples/ against a DistCache container built
+# from this commit, with a password and without one, plus the fullstack demo
+# under docker compose. The scripts are the same ones used by hand:
+# scripts/examples-test.sh and scripts/examples-fullstack-test.sh.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - "examples/**"
+      - "proto/**"
+      - "deploy/docker/**"
+      - "scripts/examples-*.sh"
+      - ".github/workflows/examples.yml"
+  schedule:
+    - cron: "17 4 * * 1" # Mondays: catches image and package drift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clients:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: go
+            names: go pb-go
+          - group: jvm
+            names: java kotlin pb-java pb-kotlin spring-boot
+          - group: dotnet
+            names: csharp pb-csharp aspnet-core
+          - group: ruby
+            names: ruby pb-ruby rails
+          - group: php
+            names: php pb-php laravel
+          - group: node-python
+            names: node pb-node python pb-python
+          - group: rust
+            names: rust pb-rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: With a password
+        env:
+          OUT: ${{ runner.temp }}/examples-password
+        run: scripts/examples-test.sh ${{ matrix.names }}
+      - name: Without a password
+        if: ${{ !cancelled() }}
+        env:
+          NOPW: "1"
+          OUT: ${{ runner.temp }}/examples-nopw
+        run: scripts/examples-test.sh ${{ matrix.names }}
+      - name: Upload logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: examples-${{ matrix.group }}-logs
+          path: |
+            ${{ runner.temp }}/examples-*/*.log
+            ${{ runner.temp }}/examples-*/summary.txt
+          retention-days: 7
+
+  fullstack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose up, e2e and Go tests
+        env:
+          OUT: ${{ runner.temp }}/fullstack
+        run: scripts/examples-fullstack-test.sh
+      - name: Upload logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: examples-fullstack-logs
+          path: |
+            ${{ runner.temp }}/fullstack/*.log
+            ${{ runner.temp }}/fullstack/summary.txt
+          retention-days: 7
