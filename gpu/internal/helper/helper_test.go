@@ -418,15 +418,24 @@ func TestSocketMode(t *testing.T) {
 	}
 	ln.SetUnlinkOnClose(false)
 	ln.Close()
+	stale, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := start(t, b, Config{Socket: sock, BatchWait: 200 * time.Microsecond})
+	// start returns once any socket exists at the path, which may still be
+	// the stale one; a completed Hello proves the helper's own is listening.
+	r.hello(t)
 	fi, err := os.Stat(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if os.SameFile(fi, stale) {
+		t.Fatal("stale socket still in place")
+	}
 	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("socket mode %v", fi.Mode())
 	}
-	r.hello(t)
 	r.stop()
 	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket left behind: %v", err)

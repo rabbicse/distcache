@@ -158,7 +158,8 @@ func removeStale(path string) error {
 		c.Close()
 		return fmt.Errorf("helper: socket %s is in use", path)
 	}
-	if err := os.Remove(path); err != nil {
+	// A socket that vanished since the Lstat is as good as removed.
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("helper: remove stale socket: %w", err)
 	}
 	return nil
