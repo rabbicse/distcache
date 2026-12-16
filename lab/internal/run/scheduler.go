@@ -34,6 +34,18 @@ const (
 const (
 	// MaxRepeats is the most repeats one run may ask for.
 	MaxRepeats = 10
+	// MaxVectors is the most vectors a vector run may load.
+	MaxVectors = 50_000_000
+	// MaxDims is the most dimensions of a synthetic dataset.
+	MaxDims = 4096
+	// MaxClients is the most search clients of one search step.
+	MaxClients = 1000
+	// MaxClientSteps is the most search client counts one run may list.
+	MaxClientSteps = 16
+	// MaxDurationS is the longest search step, in seconds (one hour).
+	MaxDurationS = 3600
+	// MaxLoaders is the most connections a vector ingest may use.
+	MaxLoaders = 64
 	// VectorKey is the vector set key the vector workload loads into.
 	VectorKey = "lab-vectors"
 	// RecommendedCPUs is the host CPU count below which a run carries a
@@ -490,8 +502,9 @@ func checkRequest(req Request) (Request, error) {
 	return req, nil
 }
 
-// checkVector validates the vector parameters and fills in the defaults:
-// the lab's own truth over 1000 queries and 8 loaders.
+// checkVector validates the vector parameters, within the Max* limits,
+// and fills in the defaults: the lab's own truth over 1000 queries and 8
+// loaders.
 func checkVector(v VectorParams) (VectorParams, error) {
 	ds, ok := datasets.Lookup(v.Dataset)
 	if !ok {
@@ -501,6 +514,16 @@ func checkVector(v VectorParams) (VectorParams, error) {
 	switch {
 	case v.N < 0:
 		return v, fmt.Errorf("run: the vector count must not be negative, got %d", v.N)
+	case v.N > MaxVectors:
+		return v, fmt.Errorf("run: the vector count must be at most %d, got %d", MaxVectors, v.N)
+	case synthetic && v.Dims > MaxDims:
+		return v, fmt.Errorf("run: the synthetic dataset may have at most %d dimensions, got %d", MaxDims, v.Dims)
+	case v.Loaders > MaxLoaders:
+		return v, fmt.Errorf("run: loaders must be at most %d, got %d", MaxLoaders, v.Loaders)
+	case len(v.Clients) > MaxClientSteps:
+		return v, fmt.Errorf("run: give at most %d search client counts, got %d", MaxClientSteps, len(v.Clients))
+	case v.DurationS > MaxDurationS:
+		return v, fmt.Errorf("run: the search duration must be at most %ds, got %ds", MaxDurationS, v.DurationS)
 	case synthetic && v.N < 1:
 		return v, errors.New("run: the synthetic dataset needs a vector count of at least 1")
 	case synthetic && v.Dims < 1:
@@ -524,8 +547,8 @@ func checkVector(v VectorParams) (VectorParams, error) {
 		return v, fmt.Errorf("run: quant must be Q8, BIN or NOQUANT, got %q", v.Quant)
 	}
 	for _, c := range v.Clients {
-		if c < 1 {
-			return v, fmt.Errorf("run: search client counts must be at least 1, got %d", c)
+		if c < 1 || c > MaxClients {
+			return v, fmt.Errorf("run: search client counts must be 1 to %d, got %d", MaxClients, c)
 		}
 	}
 	v.Clients = slices.Clone(v.Clients)

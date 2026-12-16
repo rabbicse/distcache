@@ -585,6 +585,11 @@ func TestScheduler_RecoverMarksRunFailed(t *testing.T) {
 }
 
 func TestScheduler_ValidateRequest(t *testing.T) {
+	// The limits themselves are accepted.
+	if _, err := checkVector(VectorParams{Dataset: "synthetic", N: MaxVectors, Dims: MaxDims, K: 10, Quant: "Q8",
+		Loaders: MaxLoaders, Clients: []int{MaxClients}, DurationS: MaxDurationS}); err != nil {
+		t.Errorf("checkVector at the limits: %v", err)
+	}
 	cases := []struct {
 		name   string
 		mutate func(*Request)
@@ -602,6 +607,12 @@ func TestScheduler_ValidateRequest(t *testing.T) {
 		{"bad quant", func(r *Request) { r.Vector.Quant = "Q4" }, "quant"},
 		{"no clients", func(r *Request) { r.Vector.Clients = nil }, "client"},
 		{"unknown kind", func(r *Request) { r.Targets[0].Kind = "memcached" }, "kind"},
+		{"too many vectors", func(r *Request) { r.Vector.N = MaxVectors + 1 }, "at most 50000000"},
+		{"too many dims", func(r *Request) { r.Vector.Dims = MaxDims + 1 }, "at most 4096 dimensions"},
+		{"too many clients", func(r *Request) { r.Vector.Clients = []int{1, MaxClients + 1} }, "1 to 1000"},
+		{"too many client counts", func(r *Request) { r.Vector.Clients = make([]int, MaxClientSteps+1) }, "at most 16 search client counts"},
+		{"too long", func(r *Request) { r.Vector.DurationS = MaxDurationS + 1 }, "at most 3600s"},
+		{"too many loaders", func(r *Request) { r.Vector.Loaders = MaxLoaders + 1 }, "at most 64"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
