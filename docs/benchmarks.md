@@ -1360,6 +1360,37 @@ is not in [bench/results](../bench/results/).
   slots succeeded again after a median of 3.5 seconds on DistCache (6 runs,
   3.2 to 5.0) and 4.1 seconds on Redis (3 runs, 3.0 to 4.4).
 
+## Race against Redis 8.12.2 (2026-12-16)
+
+[scripts/race](../scripts/race/README.md) times one fixed job on each server:
+`redis-benchmark -t set,get -n 10000000 -c 50 -P 16 -r 100000 --threads 4`
+(with `--cluster` in the cluster scenario), servers on CPUs 0,1,4,5 and the
+load on 2,3,6,7 of the Intel Core i7-4790, persistence off on both. Redis
+8.12.2 from the `redis` image against DistCache 2.1.0 (f8b807a). Medians of
+three rounds from `scripts/race/all.sh`; every run is in
+[bench/results/2026-12-16-linux-i7-4790-race-redis-8.12.2.md](../bench/results/2026-12-16-linux-i7-4790-race-redis-8.12.2.md).
+
+| Scenario | Redis 8.12.2, s | DistCache, s | Redis ÷ DistCache |
+|---|---:|---:|---:|
+| One node, defaults on both | 23.06 | 14.80 | 1.56 |
+| Redis `--io-threads 4`, DistCache defaults | 14.55 | 14.55 | 1.00 |
+| Primary and replica, until the replica has every write | 27.08 | 26.07 | 1.04 |
+| 3-primary cluster, all nodes on the same 4 CPUs | 13.31 | 17.80 | 0.75 |
+
+- **One node:** DistCache finishes the job 1.56 times as fast as Redis in its
+  default configuration.
+- **Redis with I/O threads:** level; the three runs on each side are within
+  0.26 s of each other.
+- **Replication:** DistCache 1.04 times as fast. The replica catches up in
+  under 0.01 s on both.
+- **Cluster:** Redis is 1.34 times as fast. `redis-benchmark --cluster` puts
+  a random hash tag in every key, so the keyspace keeps growing (about 5
+  million keys after 4 million `SET`s on both servers) and the job measures
+  inserts more than updates. DistCache spends that time growing its tables
+  and in garbage collection; raising `gc-heap-floor` from 64mb to 2gb took
+  its time from about 58 s to 53 s on a 30-million-request run where Redis
+  took about 42 s.
+
 ## Value compression
 
 Not measured yet. [Value compression](guides/08-compression.md) is off by
