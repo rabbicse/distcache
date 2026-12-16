@@ -206,6 +206,13 @@ type Server struct {
 	clusterTiming cluster.Timing
 	// clusterPause is the write pause of a manual cluster failover.
 	clusterPause clusterPause
+	// tls is the configuration built from the tls-* settings (tls.go), nil
+	// while no part of the server uses TLS. CONFIG SET swaps it.
+	tls atomic.Pointer[tlsState]
+	// tlsAddr is the first tls-port listener's address (TLSAddr).
+	tlsAddr atomic.Value // string
+	// tlsSuitesWarned is set once the tls-ciphersuites warning is logged.
+	tlsSuitesWarned atomic.Bool
 }
 
 // New creates a server from a configuration.
@@ -296,6 +303,9 @@ func (s *Server) Start() error {
 		return err
 	}
 	s.warnLooseFileModes()
+	if err := s.initTLS(); err != nil {
+		return err
+	}
 	if err := s.loadData(); err != nil {
 		return err
 	}
@@ -327,6 +337,9 @@ func (s *Server) Start() error {
 			}
 		}
 		lns = append(lns, ln)
+	}
+	if lns, err = s.listenTLS(lns); err != nil {
+		return err
 	}
 	if lns, err = s.listenProtobuf(lns); err != nil {
 		return err
@@ -366,7 +379,7 @@ func (s *Server) Start() error {
 	errCh := make(chan error, len(lns))
 	for _, ln := range lns {
 		ln := ln
-		go func() { errCh <- s.acceptLoop(ln) }()
+		go func() { errCh <- s.serve(ln) }()
 	}
 	var firstErr error
 	for range lns {
@@ -382,8 +395,13 @@ func (s *Server) Start() error {
 // may hold several space-separated addresses; an empty element means all
 // interfaces. As in Redis, a leading "-" marks an optional address: when it
 // is not available on this host (EADDRNOTAVAIL or EAFNOSUPPORT) it is skipped
-// with a log line instead of failing the start.
+// with a log line instead of failing the start. Like Redis, port 0 with a
+// tls-port opens no plain listener (a TLS-only server); port 0 alone picks a
+// free port (tests).
 func (s *Server) listenTCP() ([]net.Listener, error) {
+	if s.cfg.Port == 0 && s.cfg.TLS().Port != 0 {
+		return nil, nil
+	}
 	return s.listenPort(s.cfg.Port)
 }
 
