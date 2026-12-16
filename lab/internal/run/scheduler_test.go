@@ -683,3 +683,45 @@ func TestScheduler_SearchErrorsRecorded(t *testing.T) {
 		t.Errorf("recall median %v (present %v), want a measured 0", v, ok)
 	}
 }
+
+func TestScheduler_ShutdownCancelsAndWaits(t *testing.T) {
+	f := labtest.NewFakeDeployer()
+	f.Block = true
+	f.LoadStarted = make(chan struct{}, 1)
+	s, st := newTestScheduler(t, f, testConfig())
+	id, err := s.Start(vectorRequest(2, "T1", "T2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-f.LoadStarted
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	// Shutdown returned only after the run removed its servers and
+	// stored its final state.
+	if got := f.Filtered("up ", "down"); !slices.Equal(got, []string{"up T1", "down"}) {
+		t.Errorf("up/down calls %q, want the servers removed before Shutdown returns", got)
+	}
+	r, err := st.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != StatusCancelled || !strings.Contains(r.Error, "shut down") {
+		t.Errorf("status %q, error %q; want cancelled by the shutdown", r.Status, r.Error)
+	}
+	if _, ok := s.Active(); ok {
+		t.Error("a run is still active after Shutdown")
+	}
+	if _, err := s.Start(vectorRequest(1, "T1")); !errors.Is(err, ErrShutdown) {
+		t.Errorf("Start after Shutdown: %v, want ErrShutdown", err)
+	}
+}
+
+func TestScheduler_ShutdownIdle(t *testing.T) {
+	s, _ := newTestScheduler(t, labtest.NewFakeDeployer(), testConfig())
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Errorf("Shutdown of an idle scheduler: %v", err)
+	}
+}

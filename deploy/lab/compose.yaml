@@ -31,6 +31,9 @@ services:
     environment:
       DISTCACHE_LAB_PASSWORD: ${DISTCACHE_LAB_PASSWORD:-}
     restart: unless-stopped
+    # On stop the lab cancels the active run and removes its servers (up
+    # to 25s) before exiting; the default 10s would SIGKILL it first.
+    stop_grace_period: 30s
 
 volumes:
   lab-data:

@@ -78,6 +78,9 @@ var ErrBusy = errors.New("run: another run is active")
 // ErrNotActive is returned by Cancel for a run that is not the active one.
 var ErrNotActive = errors.New("run: not the active run")
 
+// ErrShutdown is returned by Start once Shutdown has been called.
+var ErrShutdown = errors.New("run: the lab is shutting down")
+
 // Request is what a run measures. Exactly one of Vector and KV is set;
 // Engine is EngineBuiltin for vector and EngineRedisBenchmark for KV in this
 // slice (empty picks the one that fits). Repeats is 1 to MaxRepeats.
@@ -132,6 +135,8 @@ type Scheduler struct {
 	now   func() time.Time
 
 	mu       sync.Mutex
+	closed   bool               // Shutdown was called; Start refuses
+	runs     sync.WaitGroup     // a Start in progress or a run executing
 	starting bool               // Start is checking the host
 	active   string             // id of the running run, "" when idle
 	cancel   context.CancelFunc // cancels the active run
@@ -172,11 +177,16 @@ func (s *Scheduler) Start(req Request) (string, error) {
 	}
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", ErrShutdown
+	}
 	if s.active != "" || s.starting {
 		s.mu.Unlock()
 		return "", ErrBusy
 	}
 	s.starting = true
+	s.runs.Add(1)
 	s.mu.Unlock()
 	started := false
 	defer func() {
@@ -184,6 +194,7 @@ func (s *Scheduler) Start(req Request) (string, error) {
 			s.mu.Lock()
 			s.starting = false
 			s.mu.Unlock()
+			s.runs.Done()
 		}
 	}()
 
@@ -204,6 +215,13 @@ func (s *Scheduler) Start(req Request) (string, error) {
 	}
 	ctx, cancelRun := context.WithCancel(context.Background())
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancelRun()
+		r.Status, r.Error, r.Finished = StatusCancelled, "the lab shut down before the run started", s.now()
+		_ = s.st.Save(r)
+		return "", ErrShutdown
+	}
 	s.starting = false
 	s.active = r.ID
 	s.cancel = cancelRun
@@ -225,6 +243,31 @@ func (s *Scheduler) Cancel(id string) error {
 	}
 	s.cancel()
 	return nil
+}
+
+// Shutdown stops the scheduler for good: Start refuses from now on, the
+// active run (if any) is cancelled, and Shutdown waits until it has removed
+// its servers and stored its final state, or until ctx ends, whose error it
+// then returns. The lab calls it on SIGTERM so a stopped lab leaves no
+// containers running.
+func (s *Scheduler) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.runs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Active returns the id of the run in progress; ok is false when none is.
@@ -574,8 +617,10 @@ func (s *Scheduler) newRecord(req Request, host deploy.HostInfo, warnings []stri
 }
 
 // execute runs r to the end, stores its final state, publishes the done
-// event and frees the scheduler for the next run.
+// event and frees the scheduler for the next run. A run cancelled by
+// Shutdown records why.
 func (s *Scheduler) execute(ctx context.Context, cancel context.CancelFunc, r *Run, req Request) {
+	defer s.runs.Done()
 	defer cancel()
 	x := &execution{s: s, r: r, req: req}
 	err := x.run(ctx)
@@ -584,6 +629,11 @@ func (s *Scheduler) execute(ctx context.Context, cancel context.CancelFunc, r *R
 		r.Status = StatusDone
 	case ctx.Err() != nil:
 		r.Status = StatusCancelled
+		s.mu.Lock()
+		if s.closed {
+			r.Error = "cancelled: the lab shut down"
+		}
+		s.mu.Unlock()
 	default:
 		r.Status = StatusFailed
 		r.Error = err.Error()

@@ -71,6 +71,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // serve runs the web UI: it resolves the password (generating one for a
 // non-loopback listen address without one), connects to Docker, removes
 // what a previous lab process left behind, and serves until interrupted.
+// On SIGINT or SIGTERM it cancels the active run and waits (up to 25s) for
+// it to remove its servers before it stops serving.
 // Without a usable Docker socket it still serves, with every page saying
 // Docker is unavailable and runs disabled. A password is never logged, only
 // the path of a generated one.
@@ -109,6 +111,15 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		return 1
 	case <-ctx.Done():
 	}
+	// Cancel the active run and let it remove its containers before the
+	// process exits; the pages keep being served meanwhile, so its live
+	// page sees it end.
+	logger.Println("shutting down: cancelling the active run, if any")
+	rctx, rcancel := context.WithTimeout(context.Background(), runShutdownTimeout)
+	if err := lab.Scheduler.Shutdown(rctx); err != nil {
+		logger.Printf("the active run did not finish removing its servers within %s: %v", runShutdownTimeout, err)
+	}
+	rcancel()
 	// Event streams stay open until their client leaves, so shutdown waits
 	// only a moment before closing them.
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
@@ -119,8 +130,17 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// shutdownTimeout is how long open requests get to finish when serve exits.
-const shutdownTimeout = 3 * time.Second
+// Shutdown timeouts of serve. Together they stay under the 30s
+// stop_grace_period of deploy/lab/compose.yaml, so compose does not kill
+// the lab while a run is removing its servers.
+const (
+	// runShutdownTimeout bounds cancelling the active run and waiting for
+	// it to remove its servers.
+	runShutdownTimeout = 25 * time.Second
+	// shutdownTimeout is how long open requests get to finish when serve
+	// exits.
+	shutdownTimeout = 3 * time.Second
+)
 
 // truth computes the exact cosine ground truth of a prepared dataset and
 // records it in the dataset's manifest.
