@@ -1,7 +1,7 @@
 // This file covers containers: create, start, stop, remove, wait, list,
-// logs, exec, archive upload and memory stats. Start, Stop, Remove, Exec and
-// PutArchive inspect the container first and refuse one without the lab
-// label.
+// logs, exec, archive upload and download and memory stats. Start, Stop,
+// Remove, Exec, PutArchive and GetFile inspect the container first and
+// refuse one without the lab label.
 
 package docker
 
@@ -339,6 +339,43 @@ func (c *Client) PutArchive(ctx context.Context, id, dir string, files map[strin
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.Body.Close()
+}
+
+// maxGetFile bounds the file GetFile reads; it reads small marker files.
+const maxGetFile = 1 << 20
+
+// GetFile returns the content of the regular file at path in a lab
+// container, which need not be running (a created container sees its
+// volumes). A missing path is an error IsNotFound reports; a file over
+// 1 MiB, or a path that is not a regular file, is an error too. An
+// unlabelled container is refused.
+func (c *Client) GetFile(ctx context.Context, id, path string) ([]byte, error) {
+	id, err := c.guardContainer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{"path": {path}}
+	resp, err := c.do(ctx, http.MethodGet, containerPath(id, "/archive"), q, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	tr := tar.NewReader(resp.Body)
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("docker: reading %s from %s: %w", path, id, err)
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return nil, fmt.Errorf("docker: %s in %s is not a regular file", path, id)
+	}
+	if hdr.Size > maxGetFile {
+		return nil, fmt.Errorf("docker: %s in %s has %d bytes, more than %d", path, id, hdr.Size, maxGetFile)
+	}
+	b, err := io.ReadAll(tr)
+	if err != nil {
+		return nil, fmt.Errorf("docker: reading %s from %s: %w", path, id, err)
+	}
+	return b, nil
 }
 
 // MemUsage returns a container's memory use in bytes as the docker CLI

@@ -56,8 +56,11 @@ type Docker struct {
 
 	// readyTimeout is how long Up waits for PONG from each node.
 	readyTimeout time.Duration
-	// binMu serializes creating the binary volume.
+	// binMu serializes creating the binary volume and guards binReady.
 	binMu sync.Mutex
+	// binReady holds the binary volumes whose marker this process has
+	// checked or written.
+	binReady map[string]bool
 }
 
 // Docker implements Deployer.
@@ -66,7 +69,7 @@ var _ Deployer = (*Docker)(nil)
 // NewDocker returns a deployer that uses c, whose API version must already
 // be negotiated, with the images, CPU sets and bin directory of cfg.
 func NewDocker(c *docker.Client, cfg config.Config) *Docker {
-	return &Docker{c: c, cfg: cfg, readyTimeout: DefaultReadyTimeout}
+	return &Docker{c: c, cfg: cfg, readyTimeout: DefaultReadyTimeout, binReady: map[string]bool{}}
 }
 
 // NetworkName returns the name of a run's network.
