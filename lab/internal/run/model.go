@@ -6,6 +6,7 @@
 package run
 
 import (
+	"strings"
 	"time"
 
 	"github.com/rabbicse/distcache/lab/internal/deploy"
@@ -147,14 +148,36 @@ type Sample struct {
 	Errors  int64  `json:"errors"`
 }
 
+// Kinds of summary row: what a step measured.
+const (
+	// RowIngest is the ingest of a vector run: ingest time, catch-up and
+	// memory.
+	RowIngest = "ingest"
+	// RowRecall is the recall measured before the searches.
+	RowRecall = "recall"
+	// RowSearch is one timed search at one client count: ops/s,
+	// latencies, errors and the recall it ran at.
+	RowSearch = "search"
+	// RowKV is one redis-benchmark command of one KV cell.
+	RowKV = "kv"
+)
+
 // SummaryRow is the result of one step of one target in one repeat. A step
-// fills only the fields it measures and leaves the others zero. Medians
+// fills only the fields it measures and leaves the others zero; Kind says
+// which fields those are, so a measured zero (a search where every request
+// failed) is told apart from a field the step does not measure. Medians
 // over repeats are computed when shown or compared, never stored.
+//
+// Errors counts the requests of a search step that got an error reply; Ops
+// counts only the successful ones. redis-benchmark reports no error count,
+// so KV rows leave it 0.
 type SummaryRow struct {
 	Target            string  `json:"target"`
 	Step              string  `json:"step"`
 	Repeat            int     `json:"repeat"`
+	Kind              string  `json:"kind,omitempty"`
 	Ops               float64 `json:"ops"`
+	Errors            int64   `json:"errors"`
 	P50us             float64 `json:"p50_us"`
 	P99us             float64 `json:"p99_us"`
 	Recall            float64 `json:"recall"`
@@ -164,4 +187,34 @@ type SummaryRow struct {
 	KeyMemBytes       uint64  `json:"key_mem_bytes"`
 	ContainerMemBytes uint64  `json:"container_mem_bytes"`
 	BytesPerVector    float64 `json:"bytes_per_vector"`
+}
+
+// MeasuresSpeed reports whether s is a step that measures ops/s and
+// latencies (a vector search or a KV command), so a zero there is a result.
+func (s SummaryRow) MeasuresSpeed() bool {
+	return s.Kind == RowSearch || s.Kind == RowKV
+}
+
+// MeasuresRecall reports whether s is a vector step that carries a recall
+// (the recall step and every search), so a recall of 0 is a result.
+func (s SummaryRow) MeasuresRecall() bool {
+	return s.Kind == RowRecall || s.Kind == RowSearch
+}
+
+// rowKind returns the kind of row s of run r. Records written before rows
+// carried a kind are classified by scenario and step name: in a vector run
+// "ingest", "recall" and "search c<n>", every row of a KV run a command.
+func rowKind(r *Run, s SummaryRow) string {
+	if s.Kind != "" {
+		return s.Kind
+	}
+	switch {
+	case r.Scenario.Kind == ScenarioKV:
+		return RowKV
+	case s.Step == RowIngest, s.Step == RowRecall:
+		return s.Step
+	case strings.HasPrefix(s.Step, "search"):
+		return RowSearch
+	}
+	return ""
 }

@@ -182,12 +182,16 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 			row := SummaryRow{Target: label, Step: vectorStep(m), Repeat: rep}
 			switch m.Phase {
 			case loadproto.PhaseIngest:
+				row.Kind = RowIngest
 				row.IngestS = m.IngestSeconds
 			case loadproto.PhaseRecall:
+				row.Kind = RowRecall
 				row.Recall = m.Recall
 				recall = m.Recall
 			case loadproto.PhaseSearch:
+				row.Kind = RowSearch
 				row.Ops, row.P50us, row.P99us = m.QPS, float64(m.P50us), float64(m.P99us)
+				row.Errors = m.Errors
 				row.Recall = recall
 			}
 			rows = append(rows, row)
@@ -336,6 +340,7 @@ func (x *execution) kv(ctx context.Context, rep int, label string, ep deploy.End
 				Target:    label,
 				Step:      t.Name + " " + res.Test,
 				Repeat:    rep,
+				Kind:      RowKV,
 				Ops:       res.RPS,
 				P50us:     res.P50Ms * 1000,
 				P99us:     res.P99Ms * 1000,
@@ -347,12 +352,24 @@ func (x *execution) kv(ctx context.Context, rep int, label string, ep deploy.End
 	return nil
 }
 
-// addRows adds rows to the record and publishes them.
+// addRows adds rows to the record and publishes them. A row whose requests
+// got error replies also adds a warning to the run, so the errors show at
+// the top of the run's page as well as in its tables.
 func (x *execution) addRows(rows []SummaryRow) {
 	for _, row := range rows {
 		x.r.Summary = append(x.r.Summary, row)
 		x.publish(Event{Kind: EventSummary, Target: row.Target, Step: row.Step, Summary: &row})
+		if row.Errors > 0 {
+			x.warn(fmt.Sprintf("%s, repeat %d, %s: %d requests got an error reply; ops/s counts only the requests that succeeded",
+				row.Target, row.Repeat, row.Step, row.Errors))
+		}
 	}
+}
+
+// warn adds w to the run's warnings and publishes it as a status line.
+func (x *execution) warn(w string) {
+	x.r.Warnings = append(x.r.Warnings, w)
+	x.status("", "warning: "+w)
 }
 
 // usedMemory reads used_memory from INFO memory on n.

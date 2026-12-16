@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // metric is one number a SummaryRow can carry. name is the metric as
@@ -26,20 +25,26 @@ type metric struct {
 }
 
 // metrics returns the metrics of run r, in export order. k is the recall
-// depth of a vector scenario.
+// depth of a vector scenario. A metric's always marks the rows whose step
+// measures it, so a 0 there counts in the medians as the result it is.
 func metrics(r *Run) []metric {
 	recall := "recall"
 	if v := r.Scenario.Vector; v != nil && v.K > 0 {
 		recall = "recall@" + strconv.Itoa(v.K)
 	}
-	isSearch := func(s SummaryRow) bool {
-		return strings.HasPrefix(s.Step, "search") && r.Scenario.Kind == ScenarioVector
-	}
+	// A search or KV row measured its speed even when it is 0 (every
+	// request failed); a recall or search row its recall; a search row
+	// its error count. KV rows have no error count (redis-benchmark does
+	// not report one), so a 0 there is not shown as measured.
+	speed := func(s SummaryRow) bool { k := rowKind(r, s); return k == RowSearch || k == RowKV }
+	hasRecall := func(s SummaryRow) bool { k := rowKind(r, s); return k == RowSearch || k == RowRecall }
+	search := func(s SummaryRow) bool { return rowKind(r, s) == RowSearch }
 	return []metric{
-		{name: "ops", csv: "ops", csvScale: 1, value: func(s SummaryRow) float64 { return s.Ops }},
-		{name: "p50 us", csv: "p50 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P50us }},
-		{name: "p99 us", csv: "p99 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P99us }},
-		{name: recall, csv: recall, csvScale: 1, value: func(s SummaryRow) float64 { return s.Recall }, always: isSearch},
+		{name: "ops", csv: "ops", csvScale: 1, value: func(s SummaryRow) float64 { return s.Ops }, always: speed},
+		{name: "errors", csv: "errors", csvScale: 1, value: func(s SummaryRow) float64 { return float64(s.Errors) }, always: search},
+		{name: "p50 us", csv: "p50 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P50us }, always: speed},
+		{name: "p99 us", csv: "p99 ms", csvScale: 1, value: func(s SummaryRow) float64 { return s.P99us }, always: speed},
+		{name: recall, csv: recall, csvScale: 1, value: func(s SummaryRow) float64 { return s.Recall }, always: hasRecall},
 		{name: "ingest s", csv: "ingest s", csvScale: 1, value: func(s SummaryRow) float64 { return s.IngestS }},
 		{name: "catch-up ms", csv: "catch-up ms", csvScale: 1000, value: func(s SummaryRow) float64 { return s.CatchUpMs }},
 		{name: "bytes/vector", csv: "bytes/vector", csvScale: 1, value: func(s SummaryRow) float64 { return s.BytesPerVector }},
@@ -57,7 +62,7 @@ func (m metric) has(s SummaryRow) bool {
 }
 
 // MetricNames returns the names of the metrics a summary row of r can
-// carry, in export order, as Medians and Repeats key them: "ops", "p50 us",
+// carry, in export order, as Medians and Repeats key them: "ops", "errors", "p50 us",
 // "p99 us", "recall@<k>" (or "recall"), "ingest s", "catch-up ms",
 // "bytes/vector", "mem bytes", "key mem bytes", "container mem bytes".
 func MetricNames(r *Run) []string {

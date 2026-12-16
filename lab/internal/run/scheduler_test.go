@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -583,5 +584,46 @@ func TestLineDecoder_SplitWrites(t *testing.T) {
 	d.Write([]byte("not json\n"))
 	if d.err == nil {
 		t.Error("a non-JSON line was accepted")
+	}
+}
+
+func TestScheduler_SearchErrorsRecorded(t *testing.T) {
+	f := labtest.NewFakeDeployer()
+	f.VectorOutput = func(w io.Writer) {
+		for _, m := range []loadproto.Message{
+			{Type: loadproto.TypeResult, Phase: loadproto.PhaseIngest, IngestSeconds: 1, Total: 10},
+			{Type: loadproto.TypeResult, Phase: loadproto.PhaseRecall},
+			{Type: loadproto.TypeResult, Phase: loadproto.PhaseSearch, Clients: 1, Errors: 42},
+		} {
+			_ = loadproto.Encode(w, m)
+		}
+	}
+	s, st := newTestScheduler(t, f, testConfig())
+	id, err := s.Start(vectorRequest(1, "T1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := waitDone(t, s, st, id)
+	if r.Status != StatusDone {
+		t.Fatalf("status %q, error %q", r.Status, r.Error)
+	}
+	var search *SummaryRow
+	for i := range r.Summary {
+		if r.Summary[i].Step == "search c1" {
+			search = &r.Summary[i]
+		}
+	}
+	if search == nil || search.Errors != 42 || search.Kind != RowSearch {
+		t.Fatalf("search row %+v, want 42 errors and kind search", search)
+	}
+	if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "42 requests got an error reply") }) {
+		t.Errorf("warnings %q lack the errors", r.Warnings)
+	}
+	m := Medians(r)
+	if v, ok := m[[3]string{"search c1", "ops", "T1"}]; !ok || v != 0 {
+		t.Errorf("ops median %v (present %v), want a measured 0", v, ok)
+	}
+	if v, ok := m[[3]string{"recall", "recall@10", "T1"}]; !ok || v != 0 {
+		t.Errorf("recall median %v (present %v), want a measured 0", v, ok)
 	}
 }

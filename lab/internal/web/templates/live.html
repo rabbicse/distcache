@@ -41,7 +41,7 @@
   <h2>Step results</h2>
   <div class="table-wrap">
   <table class="data-table">
-    <thead><tr><th>Target</th><th>Step</th><th class="num">Repeat</th><th class="num">Ops/s</th><th class="num">p50 ms</th><th class="num">p99 ms</th><th class="num">Recall</th><th class="num">Ingest s</th><th class="num">Catch-up ms</th><th class="num">Bytes/vector</th></tr></thead>
+    <thead><tr><th>Target</th><th>Step</th><th class="num">Repeat</th><th class="num">Ops/s</th><th class="num">Errors</th><th class="num">p50 ms</th><th class="num">p99 ms</th><th class="num">Recall</th><th class="num">Ingest s</th><th class="num">Catch-up ms</th><th class="num">Bytes/vector</th></tr></thead>
     <tbody sse-swap="summary" hx-swap="beforeend"></tbody>
   </table>
   </div>
@@ -62,6 +62,6 @@
 
 {{define "ev-sample"}}<tr><td>{{.Target}}</td><td class="mono">{{.Step}}</td><td class="num">{{.Repeat}}</td><td class="num">{{.Second}}</td><td class="num">{{.Ops}}</td><td class="num">{{ms .P50us}}</td><td class="num">{{ms .P99us}}</td><td class="num">{{ms .P999us}}</td><td class="num">{{.Errors}}</td></tr>{{end}}
 
-{{define "ev-summary"}}<tr><td>{{.Target}}</td><td class="mono">{{.Step}}</td><td class="num">{{.Repeat}}</td><td class="num">{{if .Ops}}{{float .Ops}}{{end}}</td><td class="num">{{if .P50us}}{{ms .P50us}}{{end}}</td><td class="num">{{if .P99us}}{{ms .P99us}}{{end}}</td><td class="num">{{if .Recall}}{{float .Recall}}{{end}}</td><td class="num">{{if .IngestS}}{{float .IngestS}}{{end}}</td><td class="num">{{if .CatchUpMs}}{{float .CatchUpMs}}{{end}}</td><td class="num">{{if .BytesPerVector}}{{float .BytesPerVector}}{{end}}</td></tr>{{end}}
+{{define "ev-summary"}}<tr><td>{{.Target}}</td><td class="mono">{{.Step}}</td><td class="num">{{.Repeat}}</td><td class="num">{{if or .Ops .MeasuresSpeed}}{{float .Ops}}{{end}}</td><td class="num">{{if or .Errors (eq .Kind "search")}}{{.Errors}}{{end}}</td><td class="num">{{if or .P50us .MeasuresSpeed}}{{ms .P50us}}{{end}}</td><td class="num">{{if or .P99us .MeasuresSpeed}}{{ms .P99us}}{{end}}</td><td class="num">{{if or .Recall .MeasuresRecall}}{{float .Recall}}{{end}}</td><td class="num">{{if .IngestS}}{{float .IngestS}}{{end}}</td><td class="num">{{if .CatchUpMs}}{{float .CatchUpMs}}{{end}}</td><td class="num">{{if .BytesPerVector}}{{float .BytesPerVector}}{{end}}</td></tr>{{end}}
 
 {{define "ev-done"}}<div class="msg{{if eq .Status "done"}} msg-ok{{else if eq .Status "failed"}} msg-error{{end}}" role="status">Run {{.ID}} {{.Status}}. <a href="/results/{{.ID}}">Open the result</a></div>{{end}}

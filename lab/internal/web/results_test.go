@@ -232,3 +232,82 @@ func TestFormatNumbers(t *testing.T) {
 		}
 	}
 }
+
+// errorRun is fixtureRun with repeats measuring 10, 0 and 30 ops/s, the
+// second repeat's searches all failing with 7 error replies.
+func errorRun(id string) *run.Run {
+	r := fixtureRun(id, "0-3", 10, 0, 30)
+	for i := range r.Summary {
+		s := &r.Summary[i]
+		if s.Step == "search c50" {
+			s.Kind = run.RowSearch
+			if s.Repeat == 2 {
+				s.Errors, s.P50us, s.P99us = 7, 0, 0
+			}
+		}
+	}
+	return r
+}
+
+func TestDetail_ShowsErrorsAndAllErrorRepeat(t *testing.T) {
+	fx := resultsFixture(t, errorRun("2026-12-16-0001"))
+	rec := fx.do(t, "GET", "/results/2026-12-16-0001", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	// The all-error repeat counts as 0 ops/s: median of 10, 0, 30 is 10.
+	for _, want := range []string{">errors<", "10 / 0 / 30", "0 / 7 / 0", "0.900 / 0.000 / 0.900"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+	if !strings.Contains(body, `title="10">10<`) {
+		t.Errorf("the ops median is not 10 (the all-error repeat must count as 0)")
+	}
+}
+
+func TestCompare_ShowsErrors(t *testing.T) {
+	fx := resultsFixture(t, errorRun("2026-12-16-0001"), fixtureRun("2026-12-16-0002", "0-3", 30, 30, 30))
+	rec := fx.do(t, "GET", "/results/compare?a=2026-12-16-0001&b=2026-12-16-0002", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "<td>errors</td>") {
+		t.Errorf("the comparison has no errors row:\n%s", body)
+	}
+}
+
+func TestExport_CSVErrors(t *testing.T) {
+	fx := resultsFixture(t, errorRun("2026-12-16-0001"))
+	rec := fx.do(t, "GET", "/results/2026-12-16-0001/export.csv", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"search c50,errors,DistCache,7\n", "search c50,ops,DistCache,0\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("CSV lacks %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestLiveSummary_ShowsZeroRecallAndErrors(t *testing.T) {
+	var b strings.Builder
+	row := run.SummaryRow{Target: "DistCache", Step: "search c1", Repeat: 1, Kind: run.RowSearch, Errors: 5}
+	if err := parsePages()["live"].ExecuteTemplate(&b, "ev-summary", row); err != nil {
+		t.Fatal(err)
+	}
+	cells := strings.Split(b.String(), `<td class="num">`)
+	// cells[0] holds target and step; then repeat, ops, errors, p50, p99,
+	// recall, ingest, catch-up, bytes/vector.
+	if len(cells) != 10 {
+		t.Fatalf("%d cells in %s", len(cells), b.String())
+	}
+	for i, want := range map[int]string{2: "0<", 3: "5<", 6: "0<", 7: "<"} {
+		if !strings.HasPrefix(cells[i], want) {
+			t.Errorf("cell %d = %q, want it to start with %q", i, cells[i], want)
+		}
+	}
+}
