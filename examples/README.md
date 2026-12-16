@@ -27,7 +27,7 @@ Each prints `OK <step>` per check and exits non-zero on the first failure.
 | Rust | redis-rs 1.8 (tokio) | see [rust/README.md](rust/README.md) |
 
 For DistCache's protobuf port (typed Set/Get/... requests with the official
-protobuf libraries of Go, Java and Python), see [protobuf/README.md](protobuf/README.md).
+protobuf libraries of Go, Java, Python, Node.js, Rust, C#, PHP, Ruby and Kotlin), see [protobuf/README.md](protobuf/README.md).
 
 ## HTTP gateway examples
 

@@ -1,0 +1,6 @@
+source "https://rubygems.org"
+
+ruby ">= 3.2"
+
+gem "google-protobuf", ">= 4.0"
+gem "grpc-tools", ">= 1.60"

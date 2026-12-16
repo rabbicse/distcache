@@ -11,6 +11,12 @@ Get, Ttl, Incr, MGet, Delete, and one command sent as `args`.
 | Go | google.golang.org/protobuf (protodelim) | checked in (`distcachepb/`) | [go/README.md](go/README.md) |
 | Java | protobuf-java | at build time (protobuf-maven-plugin) | [java/README.md](java/README.md) |
 | Python | protobuf | on first run (grpcio-tools' protoc) | [python/README.md](python/README.md) |
+| Node.js | protobufjs | none (reads the .proto at start-up) | [node/README.md](node/README.md) |
+| Rust | prost | at build time (build.rs, vendored protoc) | [rust/README.md](rust/README.md) |
+| C# | Google.Protobuf | at build time (Grpc.Tools) | [csharp/README.md](csharp/README.md) |
+| PHP | google/protobuf | on first run (protoc) | [php/README.md](php/README.md) |
+| Ruby | google-protobuf | on first run (grpc-tools' protoc) | [ruby/README.md](ruby/README.md) |
+| Kotlin | protobuf-java | at build time (Gradle protobuf plugin) | [kotlin/README.md](kotlin/README.md) |
 
 Start a server with the protobuf port on, from the repository root:
 

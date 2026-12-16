@@ -1,0 +1,12 @@
+{
+    "name": "distcache/example-protobuf-php",
+    "description": "DistCache protobuf-port example using google/protobuf",
+    "type": "project",
+    "require": {
+        "php": ">=8.1",
+        "google/protobuf": ">=4.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
