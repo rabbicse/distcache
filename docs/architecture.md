@@ -282,7 +282,7 @@ failover.
 | Scripts | Read-only globals and library tables, bounded recursion, `BUSY` after `lua-time-limit` |
 | Hostile input | Bulk lengths and snapshot/`RESTORE` payload lengths are never trusted for allocation |
 
-There is no TLS on the Redis port and there are no per-user permissions yet.
+TLS (`tls-port`, `tls-replication`, `tls-cluster`) is built in `server/tls.go` and `tls_client.go` from the shared helpers in `src/internal/tlsconf`; TLS connections are served by goroutines, never the epoll loops. See [guides/05-security.md](guides/05-security.md#7-tls).
 
 ## 8. Web console
 

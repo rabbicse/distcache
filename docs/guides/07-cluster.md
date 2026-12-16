@@ -16,7 +16,10 @@ What is different from Redis:
   bus connection prove they know the password before anything else is read.
   Redis's bus has no authentication. Without a password, anyone who can
   reach the bus port can join, as in Redis: keep it on a private network.
-- No TLS on the bus or on the client port.
+- With `tls-cluster yes` the bus uses mutual TLS and the nodes announce
+  their `tls-port` to every client, also to clients of the plain port (Redis
+  gives those the plain ports). See
+  [05-security.md](05-security.md#74-replication-and-cluster).
 - `nodes.conf` is DistCache's own format.
 
 ## 1. Settings

@@ -68,7 +68,7 @@ Stay with Redis when:
 - you can run several Redis processes, for example Redis Cluster, on the
   same machine: on the same CPUs they served 1.4 to 1.8 times what one
   DistCache node did (measured before DistCache had a cluster mode);
-- you need a cluster that mixes DistCache and Redis nodes, TLS, Sentinel
+- you need a cluster that mixes DistCache and Redis nodes, Sentinel
   failover, or the JSON, search or time series modules;
 - you need RDB files that other Redis tools can read, or replication to and
   from Redis;
@@ -228,7 +228,6 @@ behaves like Redis: other clients wait.
 ### Features DistCache does not have yet
 
 - Sentinel (automatic failover outside cluster mode)
-- TLS
 - Module types: JSON, Query Engine and time series (vector sets and the
   probabilistic types are implemented)
 - Automatic AOF rewrite and `min-replicas-to-write`

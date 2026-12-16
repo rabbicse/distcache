@@ -376,7 +376,8 @@ readers of the replica:
 The base includes a NetworkPolicy: only pods labelled
 `distcache-client: "true"` and the replica pods may reach port 7390. Label
 your application pods, and use a network plugin that enforces NetworkPolicy.
-Traffic is cleartext until TLS exists, so use a private network or a mesh.
+Traffic on port 7390 is cleartext: use a private network or a mesh, or
+configure `tls-port` ([the security guide](05-security.md#7-tls)).
 The pods do not mount a service-account token.
 
 Not in the manifests, and worth adding for your cluster: a
@@ -385,9 +386,9 @@ PodDisruptionBudget and backups of the volume.
 ## 8. Checklist before production
 
 - [ ] A password is set from a file or secret, not the command line, and the
-      port is reachable only from the hosts that need it. DistCache has no
-      TLS: use a private network or a TLS-terminating proxy. See
-      [the security guide](05-security.md).
+      port is reachable only from the hosts that need it. Outside a private
+      network, serve clients on `tls-port` (section 7 of
+      [the security guide](05-security.md#7-tls)).
 - [ ] `appendonly yes`, on a persistent disk. Schedule `BGREWRITEAOF` (for
       example nightly): the log is not compacted automatically.
 - [ ] `maxmemory` is set, with a policy that fits: `noeviction` for a
@@ -398,5 +399,6 @@ PodDisruptionBudget and backups of the volume.
 - [ ] You have restarted the server on a copy of production data and checked
       that it comes back with the same `DBSIZE`.
 - [ ] You know what these manifests do not give you: automatic failover
-      (that needs [cluster mode](07-cluster.md)) and TLS.
+      (that needs [cluster mode](07-cluster.md)) and TLS (add the `tls-*`
+      settings and certificates yourself).
       [redis-compatibility.md](../redis-compatibility.md) has the full list.

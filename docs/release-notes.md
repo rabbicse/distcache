@@ -1,5 +1,29 @@
 # Release notes
 
+## Unreleased
+
+### New
+
+- **TLS** with Redis's directives: `tls-port` (with `port 0` for a TLS-only
+  server), `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file`/`-dir`,
+  `tls-auth-clients` (mutual TLS by default), `tls-protocols`,
+  `tls-ciphers`, `tls-replication` for replicas, and `tls-cluster` for the
+  cluster bus and `MIGRATE` (the node then announces its TLS port, also
+  settable with `cluster-announce-tls-port`). `CONFIG SET` of the
+  certificate, key or CA applies to new connections and is refused, leaving
+  the old configuration in place, when the new files cannot be used.
+  `scripts/gen-tls-certs.sh` writes test certificates. See
+  [guides/05-security.md](guides/05-security.md#7-tls), section 7, for what
+  Go's TLS does differently (TLS 1.3 suites, DH parameters, PKCS#8-encrypted
+  keys).
+
+### Upgrade notes
+
+- **`tls-port` no longer fails the start.** A configuration that set it now
+  needs `tls-cert-file`, `tls-key-file` and, with `tls-auth-clients` at its
+  default `yes`, `tls-ca-cert-file` or `tls-ca-cert-dir`; the server refuses
+  to start without them and names the missing one.
+
 ## 2.1.0
 
 This release adds cluster mode, an HTTPS gateway for browsers and mobile
@@ -147,7 +171,8 @@ Read the list for your setup.
   `DISTCACHE_PASSWORD_FILE`.
 - **You set `tls-port`.** It used to be ignored without a message. The server
   now refuses to start. TLS is not implemented yet; terminate it in a proxy
-  or keep the port on a private network.
+  or keep the port on a private network. (Later releases implement TLS; see
+  "Unreleased" above.)
 - **You change `requirepass`, `protected-mode` or the default user at
   runtime.** `CONFIG SET requirepass ""` and `CONFIG SET protected-mode no`
   are refused when they would let clients from other hosts connect without a
