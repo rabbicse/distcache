@@ -107,10 +107,23 @@ func TestReadValue_HugeLengthRegression(t *testing.T) {
 	}
 }
 
+// TestReadValue_NullAttributeRejected is the fuzz failure "|-1\r\n": a
+// negative attribute count came back as a null Value of type '|', a type no
+// caller handles. RESP3 has no null attribute, so it is a protocol error.
+func TestReadValue_NullAttributeRejected(t *testing.T) {
+	for _, in := range []string{"|-1\r\n", "|-1\r\n:1\r\n", "*1\r\n|-1\r\n"} {
+		v, err := NewReader(bytes.NewReader([]byte(in)), 0).ReadValue()
+		if err == nil {
+			t.Errorf("%q: got %+v, want protocol error", in, v)
+		}
+	}
+}
+
 func FuzzReadValue(f *testing.F) {
 	for _, s := range valueSeeds {
 		f.Add([]byte(s))
 	}
+	f.Add([]byte("|-1\r\n"))
 	f.Add([]byte(strings.Repeat("*1\r\n", 1001) + ":1\r\n")) // deeper than DefaultMaxDepth
 	f.Add([]byte(strings.Repeat("|0\r\n", 1001) + ":1\r\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {

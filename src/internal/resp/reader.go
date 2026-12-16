@@ -459,6 +459,9 @@ func (r *Reader) readValue(depth int) (Value, error) {
 			return v, &ProtocolError{"invalid multibulk length"}
 		}
 		if n < 0 {
+			if t == '|' { // RESP3 has no null attribute
+				return v, &ProtocolError{"invalid attribute length"}
+			}
 			v.Null = true
 			return v, nil
 		}
