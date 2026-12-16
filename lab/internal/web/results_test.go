@@ -256,8 +256,9 @@ func TestDetail_ShowsErrorsAndAllErrorRepeat(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	// The all-error repeat counts as 0 ops/s: median of 10, 0, 30 is 10.
-	for _, want := range []string{">errors<", "10 / 0 / 30", "0 / 7 / 0", "0.900 / 0.000 / 0.900"} {
+	// The all-error repeat counts as 0 ops/s (median of 10, 0, 30 is 10)
+	// but has no latency, so p99 lists only the other two repeats.
+	for _, want := range []string{">errors<", "10 / 0 / 30", "0 / 7 / 0", "0.900 / 0.900"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q", want)
 		}

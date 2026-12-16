@@ -105,6 +105,18 @@ func (w *Watcher) Wait(ctx context.Context, since time.Time, poll, timeout time.
 	last := make([]int64, len(w.replicas))
 	caught := make([]bool, len(w.replicas))
 	left := len(w.replicas)
+	// timedOut is the error once timeout has passed, naming the offsets last
+	// read; a read cut off by the connection deadline reports it too.
+	timedOut := func() error {
+		var lag []string
+		for i, a := range w.addrs {
+			if !caught[i] {
+				lag = append(lag, fmt.Sprintf("%s slave_repl_offset %d", a, last[i]))
+			}
+		}
+		return fmt.Errorf("repl: replicas did not catch up within %s: primary %s master_repl_offset %d, %s",
+			timeout, w.primaryAddr, target, strings.Join(lag, ", "))
+	}
 	var done time.Time
 	for {
 		for i, c := range w.replicas {
@@ -113,6 +125,9 @@ func (w *Watcher) Wait(ctx context.Context, since time.Time, poll, timeout time.
 			}
 			off, err := offset(c, "slave_repl_offset")
 			if err != nil {
+				if ctx.Err() == nil && !time.Now().Before(deadline) {
+					return 0, timedOut()
+				}
 				return 0, ctxErr(ctx, fmt.Errorf("repl: INFO replication of the replica %s: %w", w.addrs[i], err))
 			}
 			last[i] = off
@@ -126,14 +141,7 @@ func (w *Watcher) Wait(ctx context.Context, since time.Time, poll, timeout time.
 			return done.Sub(since), nil
 		}
 		if time.Now().After(deadline) {
-			var lag []string
-			for i, a := range w.addrs {
-				if !caught[i] {
-					lag = append(lag, fmt.Sprintf("%s slave_repl_offset %d", a, last[i]))
-				}
-			}
-			return 0, fmt.Errorf("repl: replicas did not catch up within %s: primary %s master_repl_offset %d, %s",
-				timeout, w.primaryAddr, target, strings.Join(lag, ", "))
+			return 0, timedOut()
 		}
 		select {
 		case <-ctx.Done():

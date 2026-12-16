@@ -83,9 +83,13 @@ func TestWriteSummaryCSV_Errors(t *testing.T) {
 	if err := WriteSummaryCSV(&buf, r); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"search c50,ops,DistCache,0\n", "search c50,errors,DistCache,9\n", "search c50,p99 ms,DistCache,0\n"} {
+	for _, want := range []string{"search c50,ops,DistCache,0\n", "search c50,errors,DistCache,9\n"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("CSV lacks %q:\n%s", want, buf.String())
 		}
+	}
+	// Nothing succeeded, so there is no latency to report.
+	if strings.Contains(buf.String(), "p99 ms") {
+		t.Errorf("CSV reports a latency for a repeat with no replies:\n%s", buf.String())
 	}
 }
