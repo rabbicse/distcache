@@ -6,7 +6,8 @@
 // MirrorCreate answered by MirrorAck, Search by Results or Error. It answers
 // searches by brute force with gpuproto.DistQ8 and DistF32 over the live
 // slots, nearest first and ties by slot, and has hooks to delay, drop, fail
-// or cut off searches. It is shared by the GPU tests of later tasks.
+// or cut off searches. It is shared by the GPU tests of later tasks, as are
+// the exports that inspect the server's mirrors (gpu_mirror.go).
 //
 // Use:
 //
@@ -33,8 +34,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/rabbicse/distcache/src/gpuproto"
+	"github.com/rabbicse/distcache/src/internal/ds/vectorset"
+	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
 // FakeSearchAction is what the fake does with each Search it receives.
@@ -642,3 +646,80 @@ func GPUErrCode(err error) (uint16, bool) {
 
 // GPUFrameLen is gpuFrameLen, for checking it against the encoder.
 func GPUFrameLen(msg interface{ AppendTo([]byte) []byte }) int { return gpuFrameLen(msg) }
+
+// SetGPUMirrorMaxPending sets the change-log bound of mirrors created from
+// now on and returns a function restoring the previous one.
+func SetGPUMirrorMaxPending(n int) (restore func()) {
+	old := gpuMirrorMaxPending.Swap(int64(n))
+	return func() { gpuMirrorMaxPending.Store(old) }
+}
+
+// gpuTestSet calls fn with the vector set at (db, key) under its shard read
+// lock, or with nil when the key holds none.
+func (s *Server) gpuTestSet(db int, key string, fn func(set *vectorset.Set)) {
+	ks := s.keyspace
+	i := ks.ShardOf(key)
+	ks.LockShard(i, false)
+	defer ks.UnlockShard(i, false)
+	d := storage.DB{KS: ks, Idx: db, Now: s.Now().UnixMilli()}
+	var set *vectorset.Set
+	if e := d.Peek(key); e != nil && !d.IsExpired(e) {
+		set, _ = e.Value.(*vectorset.Set)
+	}
+	fn(set)
+}
+
+// GPUMirror returns the id of the mirror of the vector set at (db, key) and
+// whether it is current, as gpuMirrorFor would, without starting one.
+func (s *Server) GPUMirror(db int, key string) (id uint64, current, ok bool) {
+	s.gpuTestSet(db, key, func(set *vectorset.Set) {
+		if set == nil {
+			return
+		}
+		if v, found := s.gpuMirrors.Load(weak.Make(set)); found {
+			m := v.(*gpuMirror)
+			id, current, ok = m.id, m.db == db && m.key == key && m.current(set), true
+		}
+	})
+	return id, current, ok
+}
+
+// GPUMirrorWant returns what a mirror of the vector set at (db, key) must
+// hold, from CopySlots of every slot, in the shape of FakeGPU.Mirror.
+func (s *Server) GPUMirrorWant(db int, key string) (FakeMirror, bool) {
+	var out FakeMirror
+	var ok bool
+	s.gpuTestSet(db, key, func(set *vectorset.Set) {
+		if set == nil {
+			return
+		}
+		q, qok := set.GPUQuant()
+		if !qok {
+			return
+		}
+		var p gpuproto.MirrorPut
+		n := set.CopySlots(0, set.Slots(), &p)
+		vb := fakeVecBytes(q, set.Dim())
+		out = FakeMirror{Quant: q, Dim: set.Dim(), Capacity: n, Live: p.Live,
+			Vecs: make([][]byte, n), Ranges: make([]float32, n)}
+		for i := range n {
+			out.Vecs[i] = p.Vecs[i*vb : (i+1)*vb]
+			if q == gpuproto.QuantQ8 {
+				out.Ranges[i] = p.Ranges[i]
+			}
+		}
+		ok = true
+	})
+	return out, ok
+}
+
+// GPUMirrorCount returns how many mirrors the server tracks.
+func (s *Server) GPUMirrorCount() int {
+	n := 0
+	s.gpuMirrors.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// GPUMirrorReuploads returns how many uploads started again after a change
+// log overflowed.
+func (s *Server) GPUMirrorReuploads() uint64 { return s.gpuMirrorRT.reuploads.Load() }

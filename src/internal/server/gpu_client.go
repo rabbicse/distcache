@@ -533,6 +533,14 @@ func (c *gpuConn) enqueue(kind gpuproto.Kind, reqID uint64, msg interface{ Appen
 	return nil
 }
 
+// unsent returns the bytes queued or being written, and whether the
+// connection is closing.
+func (c *gpuConn) unsent() (n int, closed bool) {
+	c.qmu.Lock()
+	defer c.qmu.Unlock()
+	return len(c.queue) + c.inflight, c.qclosed
+}
+
 // gpuFrameHeader is the size of a frame header: body length, kind, reqID.
 const gpuFrameHeader = 4 + 1 + 8
 

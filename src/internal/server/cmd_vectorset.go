@@ -470,6 +470,8 @@ func cmdVSim(c *Ctx) {
 		filterEF = count * 100
 	}
 	o.Count, o.FilterEF = int(count), int(uint32(filterEF))
+	// A large set gets a mirror on the GPU helper from its first search.
+	c.server.gpuMirrorFor(s, c.DB.Idx, c.Arg(1))
 	res := s.Search(vec, o)
 	if c.W.Proto >= 3 && (withScores || withAttribs) {
 		c.W.WriteMapLen(len(res))
