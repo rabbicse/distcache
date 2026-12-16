@@ -28,13 +28,28 @@ fn check(step: &str, result: Res<()>) {
     }
 }
 
+/// Percent-encodes every byte outside the URL "unreserved" set (RFC 3986).
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 #[tokio::main]
 async fn main() {
     let addr = std::env::var("DISTCACHE_ADDR")
         .ok()
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "localhost:7390".to_string());
-    let client = match redis::Client::open(format!("redis://{addr}")) {
+    // The password goes in the URL userinfo, percent-encoded so any character is safe.
+    let url = match std::env::var("DISTCACHE_PASSWORD").ok().filter(|p| !p.is_empty()) {
+        Some(pw) => format!("redis://:{}@{addr}", percent_encode(&pw)),
+        None => format!("redis://{addr}"),
+    };
+    let client = match redis::Client::open(url) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("FAIL ping: {e}");

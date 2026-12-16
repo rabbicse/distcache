@@ -4,12 +4,17 @@ using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.Extensions.Caching.Distributed;
 using StackExchange.Redis;
 
-// DISTCACHE_ADDR=host:port, same variable as the other examples.
+// DISTCACHE_ADDR=host:port and DISTCACHE_PASSWORD (optional), same variables as the other examples.
 var builder = WebApplication.CreateBuilder(args);
 var addr = builder.Configuration["DISTCACHE_ADDR"] ?? "localhost:7390";
 
 // One multiplexer shared by everything below.
-var mux = await ConnectionMultiplexer.ConnectAsync(addr);
+var options = ConfigurationOptions.Parse(addr);
+if (builder.Configuration["DISTCACHE_PASSWORD"] is { Length: > 0 } password)
+{
+    options.Password = password;
+}
+var mux = await ConnectionMultiplexer.ConnectAsync(options);
 builder.Services.AddSingleton<IConnectionMultiplexer>(mux);
 
 // 1. IDistributedCache -> keys "ex:aspnet:<key>" (SETEX-style hash with absexp/sldexp fields).

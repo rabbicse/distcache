@@ -21,6 +21,8 @@ bundle exec ruby main.rb
 DISTCACHE_ADDR=127.0.0.1:6401 bundle exec ruby main.rb
 ```
 
+Set `DISTCACHE_PASSWORD` if the server has a password.
+
 ## Expected output
 
 ```

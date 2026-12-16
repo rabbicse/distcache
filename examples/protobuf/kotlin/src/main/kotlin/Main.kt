@@ -1,6 +1,7 @@
 // Talks to DistCache's protobuf port with typed requests: Set with a time to
 // live, Get, Ttl, Incr, MGet, Delete, and one command sent as args. Connects to
-// 127.0.0.1:6390, or to DISTCACHE_PB_ADDR (host:port).
+// 127.0.0.1:6390, or to DISTCACHE_PB_ADDR (host:port), and sends AUTH first when
+// DISTCACHE_PASSWORD is set.
 import com.google.protobuf.ByteString
 import distcache.v1.Distcache.Del
 import distcache.v1.Distcache.Get
@@ -21,6 +22,16 @@ import distcache.v1.Distcache.Set as PbSet
 class Client(socket: Socket) {
     private val out = BufferedOutputStream(socket.getOutputStream())
     private val input = BufferedInputStream(socket.getInputStream())
+
+    /** Sends AUTH with the password and fails if the server refuses it. */
+    fun authenticate(password: String) {
+        Request.newBuilder().addArgs(b("AUTH")).addArgs(b(password)).build().writeDelimitedTo(out)
+        out.flush()
+        val reply = Reply.parseDelimitedFrom(input) ?: throw IOException("connection closed")
+        if (reply.hasError()) {
+            throw IOException("AUTH failed: ${reply.error.toStringUtf8()}")
+        }
+    }
 
     fun call(name: String, request: Request): Reply {
         request.writeDelimitedTo(out)
@@ -52,6 +63,7 @@ fun main() {
     try {
         Socket(addr.substring(0, colon), addr.substring(colon + 1).toInt()).use { socket ->
             val c = Client(socket)
+            System.getenv("DISTCACHE_PASSWORD")?.takeIf { it.isNotEmpty() }?.let { c.authenticate(it) }
             c.call("Set greeting (60 s)", Request.newBuilder()
                 .setSet(PbSet.newBuilder().setKey(b("greeting")).setValue(b("hello")).setTtlMs(60_000))
                 .build())

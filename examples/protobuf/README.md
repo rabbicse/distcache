@@ -25,7 +25,8 @@ go run ./src/cmd/distcache-server --protobuf-port 6390
 ```
 
 Every example connects to `127.0.0.1:6390`; set `DISTCACHE_PB_ADDR=host:port`
-to change it. Each prints:
+to change it. If the server has a password, set `DISTCACHE_PASSWORD`; each example sends
+`AUTH` first. Each prints:
 
 ```
 Set greeting (60 s)            OK

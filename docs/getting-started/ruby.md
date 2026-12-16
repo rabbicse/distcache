@@ -235,6 +235,5 @@ OK pubsub
 
 The ping step also writes the server version to standard error. It exits with
 code 1 on the first failure. Use another server with
-`DISTCACHE_ADDR=host:port`. This example does not send a password; use it
-against a server on the same machine without one, or add `password:
-ENV["DISTCACHE_PASSWORD"]` to its `Redis.new` calls.
+`DISTCACHE_ADDR=host:port`. If the server has a password, set
+`DISTCACHE_PASSWORD`; the example sends it when it is not empty.

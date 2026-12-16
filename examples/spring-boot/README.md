@@ -17,6 +17,7 @@ Java 21, Maven 3.9+, and a DistCache server (`make build && ./bin/distcache-serv
 
 ```sh
 export DISTCACHE_ADDR=localhost:7390   # default
+export DISTCACHE_PASSWORD=...          # only if the server has a password
 mvn spring-boot:run
 curl localhost:8080/slow/a             # about 300 ms, then fast
 curl -c jar -b jar localhost:8080/session/hit

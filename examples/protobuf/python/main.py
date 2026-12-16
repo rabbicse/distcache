@@ -1,7 +1,8 @@
 """Talk to DistCache's protobuf port with typed requests.
 
 Set with a time to live, Get, Incr, MGet and Delete. Connects to
-127.0.0.1:6390, or to DISTCACHE_PB_ADDR (host:port). On first run it generates
+127.0.0.1:6390, or to DISTCACHE_PB_ADDR (host:port), and sends AUTH first when
+DISTCACHE_PASSWORD is set. On first run it generates
 distcache_pb2.py from proto/distcache.proto with grpcio-tools' bundled protoc.
 """
 
@@ -75,6 +76,13 @@ class Client:
         self.sock = socket.create_connection((host, int(port)))
         self.f = self.sock.makefile("rb")
 
+    def authenticate(self, password):
+        """Send AUTH with password and exit if the server refuses it."""
+        self.sock.sendall(frame(pb.Request(args=[b"AUTH", password.encode()])))
+        reply = read_reply(self.f)
+        if reply.WhichOneof("value") == "error":
+            sys.exit(f"AUTH failed: {reply.error.decode()}")
+
     def call(self, name, request):
         self.sock.sendall(frame(request))
         reply = read_reply(self.f)
@@ -102,6 +110,9 @@ def show(r):
 
 def main():
     c = Client(os.environ.get("DISTCACHE_PB_ADDR", "127.0.0.1:6390"))
+    password = os.environ.get("DISTCACHE_PASSWORD")
+    if password:
+        c.authenticate(password)
     c.call("Set greeting (60 s)",
            pb.Request(set=pb.Set(key=b"greeting", value=b"hello", ttl_ms=60_000)))
     c.call("Get greeting", pb.Request(get=pb.Get(key=b"greeting")))

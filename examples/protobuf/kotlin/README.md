@@ -24,7 +24,7 @@ docker run --rm --network host -v "$PWD":/src -w /src/examples/protobuf/kotlin g
 ```
 
 Set `DISTCACHE_PB_ADDR=host:port` to use another address (default
-`127.0.0.1:6390`).
+`127.0.0.1:6390`). If the server has a password, set `DISTCACHE_PASSWORD`; the example sends `AUTH` first.
 
 ## Set and get
 

@@ -2,7 +2,7 @@
 
 DistCache speaks the Redis protocol, so standard Redis clients work unchanged.
 Each folder holds one small program that runs the same checks against a server
-on `localhost:7390` (override with `DISTCACHE_ADDR=host:port`):
+on `localhost:7390` (override with `DISTCACHE_ADDR=host:port`; set `DISTCACHE_PASSWORD` if the server has a password):
 
 1. PING and server info
 2. Strings with TTL
@@ -50,6 +50,11 @@ Small apps that use DistCache the way a normal Redis app would (cache, sessions,
 | Fullstack demo | live leaderboard with chat, built as React + Go and as Go + htmx | [fullstack/README.md](fullstack/README.md) |
 
 Start a server first: `make build && ./bin/distcache-server`.
+
+To run every example in Docker against a server built from this checkout, with a
+password and without one, use `make test-examples` and `make test-fullstack`
+(Linux with Docker). CI runs both on every change to the examples; see
+[docs/testing.md](../docs/testing.md#example-tests).
 
 Step-by-step guides for each language and framework, with install steps, a
 walk-through of the basics and the expected output, are in

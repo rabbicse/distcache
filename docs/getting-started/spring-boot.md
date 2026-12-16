@@ -444,8 +444,8 @@ Set `spring.data.redis.timeout=2s` so a stuck network fails quickly.
 
 ## 9. The matching example project
 
-`examples/spring-boot` is this app with a test. It uses the single
-`DISTCACHE_ADDR` variable.
+`examples/spring-boot` is this app with a test. It reads
+`DISTCACHE_ADDR` and, when the server has a password, `DISTCACHE_PASSWORD`.
 
 ```sh
 cd examples/spring-boot

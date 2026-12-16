@@ -226,8 +226,8 @@ connection.
 ## 9. The matching example project
 
 `examples/laravel` is this app plus a test suite. It takes the address from
-`DISTCACHE_ADDR` (default `localhost:7390`) in `.env`, and does not send a
-password unless you set `REDIS_PASSWORD`.
+`DISTCACHE_ADDR` (default `localhost:7390`) in `.env`, and the password from
+`DISTCACHE_PASSWORD` when it is not empty.
 
 ```sh
 cd examples/laravel

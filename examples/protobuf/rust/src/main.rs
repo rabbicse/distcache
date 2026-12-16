@@ -2,7 +2,7 @@
 //!
 //! Set with a time to live, Get, Ttl, Incr, MGet and Delete, then one command
 //! sent as args. Connects to 127.0.0.1:6390, or to DISTCACHE_PB_ADDR
-//! (host:port). The messages are generated from proto/distcache.proto by
+//! (host:port), and sends AUTH first when DISTCACHE_PASSWORD is set. The messages are generated from proto/distcache.proto by
 //! build.rs at build time.
 
 use std::io::{BufReader, Read, Write};
@@ -100,6 +100,10 @@ fn show(r: &pb::Reply) -> String {
 fn run() -> Res<()> {
     let addr = std::env::var("DISTCACHE_PB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".into());
     let mut c = Client::connect(&addr)?;
+    if let Some(password) = std::env::var("DISTCACHE_PASSWORD").ok().filter(|p| !p.is_empty()) {
+        let auth = pb::Request { args: vec![b"AUTH".to_vec(), password.into_bytes()], op: None };
+        c.send(&auth).map_err(|e| format!("AUTH failed: {e}"))?;
+    }
 
     // Each step prints "<name> <reply>"; a failed step returns its error.
     let steps: Vec<(&str, Op)> = vec![

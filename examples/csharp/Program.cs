@@ -9,6 +9,10 @@ options.ConnectTimeout = 5000;
 // StackExchange.Redis refuses INFO unless admin mode is on.
 options.AllowAdmin = true;
 options.ClientName = "distcache-example";
+if (Environment.GetEnvironmentVariable("DISTCACHE_PASSWORD") is { Length: > 0 } password)
+{
+    options.Password = password;
+}
 
 using var mux = await ConnectionMultiplexer.ConnectAsync(options);
 var db = mux.GetDatabase();

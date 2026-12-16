@@ -257,8 +257,8 @@ connection for subscriptions and one for publishing.
 
 ## 9. The matching example project
 
-`examples/rails` is this app with a test suite. It reads only `DISTCACHE_ADDR`
-and sends no password.
+`examples/rails` is this app with a test suite. It reads `DISTCACHE_ADDR`
+and, when the server has a password, `DISTCACHE_PASSWORD`.
 
 ```sh
 cd examples/rails

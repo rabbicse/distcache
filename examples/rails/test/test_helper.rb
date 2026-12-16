@@ -7,7 +7,7 @@ require "rails/test_help"
 class ActiveSupport::TestCase
   def raw_redis(db = 0)
     host, port = Rails.configuration.x.redis_addr.split(":")
-    Redis.new(host: host, port: port.to_i, db: db)
+    Redis.new(host: host, port: port.to_i, db: db, password: Rails.configuration.x.redis_password)
   end
 
   def clean_keys

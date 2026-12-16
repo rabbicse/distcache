@@ -3,7 +3,7 @@
 //
 // Set with a time to live, Get, Ttl, Incr, MGet and Delete, then one command
 // sent as args. Connects to 127.0.0.1:6390, or to DISTCACHE_PB_ADDR
-// (host:port). On first run it generates the classes in gen/ from
+// (host:port), and sends AUTH first when DISTCACHE_PASSWORD is set. On first run it generates the classes in gen/ from
 // proto/distcache.proto with protoc, which must be on the PATH.
 
 declare(strict_types=1);
@@ -152,6 +152,17 @@ final class Client
         $this->sock = $sock;
     }
 
+    /** Sends AUTH with $password and exits if the server refuses it. */
+    public function authenticate(string $password): void
+    {
+        fwrite($this->sock, frame((new Request())->setArgs(['AUTH', $password])));
+        $reply = readReply($this->sock);
+        if ($reply->getValue() === 'error') {
+            fwrite(STDERR, "AUTH failed: {$reply->getError()}\n");
+            exit(1);
+        }
+    }
+
     public function call(string $name, Request $request): Reply
     {
         fwrite($this->sock, frame($request));
@@ -166,6 +177,10 @@ final class Client
 }
 
 $c = new Client(getenv('DISTCACHE_PB_ADDR') ?: '127.0.0.1:6390');
+$password = getenv('DISTCACHE_PASSWORD');
+if ($password !== false && $password !== '') {
+    $c->authenticate($password);
+}
 
 $c->call('Set greeting (60 s)', (new Request())->setSet(
     (new Set())->setKey('greeting')->setValue('hello')->setTtlMs(60000)));

@@ -3,7 +3,8 @@
 import Redis from "ioredis";
 
 const [host, port] = (process.env.DISTCACHE_ADDR ?? "localhost:7390").split(":");
-const r = new Redis({ host, port: Number(port) });
+const password = process.env.DISTCACHE_PASSWORD || undefined;
+const r = new Redis({ host, port: Number(port), password });
 
 function check(step: string, ok: boolean): void {
   if (!ok) {
@@ -41,7 +42,7 @@ check("multi/exec", tx?.[1]?.[1] === 102);
 
 check("lua", (await r.eval("return redis.call('INCRBY', KEYS[1], ARGV[1])", 1, "ex:counter", 8)) === 110);
 
-const sub = new Redis({ host, port: Number(port) });
+const sub = new Redis({ host, port: Number(port), password });
 const got = new Promise<string>((resolve) => sub.on("message", (_ch, msg) => resolve(msg)));
 await sub.subscribe("ex:news");
 await r.publish("ex:news", "hi");

@@ -16,7 +16,7 @@ cd examples/protobuf/rust
 cargo run
 ```
 
-Set `DISTCACHE_PB_ADDR=host:port` for another address.
+Set `DISTCACHE_PB_ADDR=host:port` for another address. If the server has a password, set `DISTCACHE_PASSWORD`; the example sends `AUTH` first.
 
 With Docker, from the repository root (the server on the same host). The whole
 repository is mounted because the schema is outside this folder:

@@ -13,7 +13,7 @@ on DistCache. There is no database: everything stateful goes through the Redis p
 
 The client is predis (pure PHP), so no PHP extension is needed. `DISTCACHE_ADDR=host:port` (default
 `localhost:7390`) is mapped to every Redis connection in `config/database.php`. All keys start with
-`ex:laravel:` and the tests delete them.
+`ex:laravel:` and the tests delete them. Set `DISTCACHE_PASSWORD` if the server has a password.
 
 ## Run
 

@@ -2,7 +2,7 @@
 #
 # Set with a time to live, Get, Ttl, Incr, MGet and Delete, then one command
 # sent as args. Connects to 127.0.0.1:6390, or to DISTCACHE_PB_ADDR
-# (host:port). On first run it generates distcache_pb.rb from
+# (host:port), and sends AUTH first when DISTCACHE_PASSWORD is set. On first run it generates distcache_pb.rb from
 # proto/distcache.proto with the protoc of the grpc-tools gem.
 require "rbconfig"
 require "socket"
@@ -87,6 +87,13 @@ class Client
     @sock.binmode
   end
 
+  # Sends AUTH with password and aborts if the server refuses it.
+  def authenticate(password)
+    @sock.write(frame(PB::Request.new(args: ["AUTH".b, password.b])))
+    reply = read_reply(@sock)
+    abort "AUTH failed: #{reply.error.dup.force_encoding("UTF-8")}" if reply.value == :error
+  end
+
   def call(name, request)
     @sock.write(frame(request))
     reply = read_reply(@sock)
@@ -99,6 +106,8 @@ end
 addr = ENV.fetch("DISTCACHE_PB_ADDR", "")
 addr = "127.0.0.1:6390" if addr.empty?
 c = Client.new(addr)
+password = ENV.fetch("DISTCACHE_PASSWORD", "")
+c.authenticate(password) unless password.empty?
 c.call("Set greeting (60 s)",
        PB::Request.new(set: PB::Set.new(key: "greeting".b, value: "hello".b, ttl_ms: 60_000)))
 c.call("Get greeting", PB::Request.new(get: PB::Get.new(key: "greeting".b)))

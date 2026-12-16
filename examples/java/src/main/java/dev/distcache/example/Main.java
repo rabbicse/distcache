@@ -24,7 +24,9 @@ public final class Main {
     String[] addr = System.getenv().getOrDefault("DISTCACHE_ADDR", "localhost:7390").split(":");
     String host = addr[0];
     int port = Integer.parseInt(addr[1]);
+    String password = System.getenv("DISTCACHE_PASSWORD");
     try (Jedis r = new Jedis(host, port)) {
+      if (password != null && !password.isEmpty()) r.auth(password);
       check("ping", "PONG".equals(r.ping()));
 
       r.del("ex:str", "ex:hash", "ex:list", "ex:set", "ex:zset", "ex:counter");
@@ -62,7 +64,7 @@ public final class Main {
         @Override public void onSubscribe(String ch, int n) { ready.countDown(); }
         @Override public void onMessage(String ch, String m) { msg.set(m); got.countDown(); unsubscribe(); }
       };
-      Thread t = new Thread(() -> { try (Jedis s = new Jedis(host, port)) { s.subscribe(listener, "ex:news"); } });
+      Thread t = new Thread(() -> { try (Jedis s = new Jedis(host, port)) { if (password != null && !password.isEmpty()) s.auth(password); s.subscribe(listener, "ex:news"); } });
       t.start();
       ready.await(2, TimeUnit.SECONDS);
       r.publish("ex:news", "hi");
