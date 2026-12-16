@@ -276,8 +276,46 @@ func startServer(t testing.TB, o Options) (*server.Server, error) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not start")
 	}
-	t.Cleanup(func() { _ = s.Shutdown(false) })
+	t.Cleanup(func() {
+		// Shutdown does not stop a running BGSAVE or AOF rewrite, and one
+		// still writing into cfg.Dir makes t.TempDir's removal fail.
+		waitBackgroundIdle(s.Addr(), cfg.RequirePass())
+		_ = s.Shutdown(false)
+	})
 	return s, nil
+}
+
+// waitBackgroundIdle polls INFO persistence on addr until no background save
+// or AOF rewrite is running, for at most 5 seconds. It is best-effort: if
+// the server cannot be reached or refuses INFO it returns at once.
+func waitBackgroundIdle(addr, password string) {
+	if addr == "" {
+		return
+	}
+	c, err := Dial(addr)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	_ = c.Conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if password != "" {
+		if v, err := c.Do("AUTH", password); err != nil || v.Type == '-' {
+			return
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		v, err := c.Do("INFO", "persistence")
+		if err != nil || v.Type == '-' {
+			return
+		}
+		info := string(v.Str)
+		if strings.Contains(info, "rdb_bgsave_in_progress:0\r\n") &&
+			strings.Contains(info, "aof_rewrite_in_progress:0\r\n") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // LogBuffer collects log output safely from several goroutines, for tests
