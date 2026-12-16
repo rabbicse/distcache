@@ -13,6 +13,7 @@ abstract class TestCase extends BaseTestCase
         return new Client([
             'host' => config('database.redis.default.host'),
             'port' => config('database.redis.default.port'),
+            'password' => config('database.redis.default.password'),
             'database' => $database,
         ]);
     }
