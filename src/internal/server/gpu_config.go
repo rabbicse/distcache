@@ -69,14 +69,14 @@ var vsetGPUTimeoutMs = config.RegisterModuleInt(config.ModuleIntParam{
 // gpuSocketFile is the socket's file name in dir when vset-gpu-socket is empty.
 const gpuSocketFile = "distcache-gpu.sock"
 
-// gpuSocketPath returns the helper socket path: vset-gpu-socket, else
+// gpuSocket returns the helper socket: vset-gpu-socket, else
 // distcache-gpu.sock in dir. It reads cfg.Dir, so call it only where that is
 // safe: at start, or from the goroutine running CONFIG SET.
-func (s *Server) gpuSocketPath() string {
+func (s *Server) gpuSocket() gpuTarget {
 	if p := vsetGPUSocket.Get(s.cfg); p != "" {
-		return p
+		return gpuTarget{path: p, explicit: true}
 	}
-	return filepath.Join(s.cfg.Dir, gpuSocketFile)
+	return gpuTarget{path: filepath.Join(s.cfg.Dir, gpuSocketFile)}
 }
 
 // gpuBusyLimit returns vset-gpu-busy, with 0 resolved to GOMAXPROCS.

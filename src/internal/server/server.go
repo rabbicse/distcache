@@ -380,7 +380,7 @@ func (s *Server) Start() error {
 		"shards", s.keyspace.NumShards(), "databases", s.keyspace.NumDB)
 	s.wg.Add(1)
 	go s.cron()
-	s.gpu.start(s.gpuSocketPath())
+	s.gpu.start(s.gpuSocket())
 	if ro := s.cfg.ReplicaOf; ro != "" && s.cluster == nil {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {

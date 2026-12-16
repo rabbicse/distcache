@@ -14,6 +14,7 @@
 //	f.SetHelloAck(gpuproto.HelloAck{...}) // optional, before the server dials
 //	f.SetSearchAction(server.FakeSearchBlock)
 //	f.Release()                           // let blocked searches answer
+//	f.PauseReading(); f.ResumeReading()   // back up the server's writes
 //	f.Stop(); f.Restart()
 //	f.Count(gpuproto.KindSearch); m, ok := f.Mirror(id)
 
@@ -91,6 +92,7 @@ type FakeGPU struct {
 	errCode  uint16
 	errText  string
 	release  chan struct{} // closed by Release; replaced after
+	gate     chan struct{} // non-nil while reading is paused; closed to resume
 	counts   map[gpuproto.Kind]int
 	runIDs   [][16]byte // RunID of every Hello received
 	mirrors  map[uint64]*fakeMirror
@@ -144,6 +146,7 @@ func (f *FakeGPU) Restart() {
 func (f *FakeGPU) Stop() {
 	f.mu.Lock()
 	f.stopping = true
+	f.resumeLocked()
 	if f.ln != nil {
 		_ = f.ln.Close()
 		f.ln = nil
@@ -160,8 +163,35 @@ func (f *FakeGPU) Stop() {
 func (f *FakeGPU) CloseConns() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resumeLocked()
 	for c := range f.conns {
 		_ = c.Close()
+	}
+}
+
+// PauseReading makes every connection stop reading frames once it has
+// finished the frame it is reading, so the server's writes back up. Stop,
+// CloseConns and ResumeReading end the pause.
+func (f *FakeGPU) PauseReading() {
+	f.mu.Lock()
+	if f.gate == nil {
+		f.gate = make(chan struct{})
+	}
+	f.mu.Unlock()
+}
+
+// ResumeReading ends PauseReading.
+func (f *FakeGPU) ResumeReading() {
+	f.mu.Lock()
+	f.resumeLocked()
+	f.mu.Unlock()
+}
+
+// resumeLocked ends a pause; f.mu is held.
+func (f *FakeGPU) resumeLocked() {
+	if f.gate != nil {
+		close(f.gate)
+		f.gate = nil
 	}
 }
 
@@ -329,6 +359,12 @@ func (f *FakeGPU) serve(nc net.Conn) {
 	f.mu.Unlock()
 	c.reply(gpuproto.KindHelloAck, reqID, &ack)
 	for {
+		f.mu.Lock()
+		gate := f.gate
+		f.mu.Unlock()
+		if gate != nil {
+			<-gate
+		}
 		kind, reqID, body, err := gpuproto.ReadFrame(r, nil)
 		if err != nil {
 			return
@@ -591,9 +627,8 @@ func (h GPUHandle) Pending() int { return h.g.pendingCount() }
 // Stats returns the client's statistics.
 func (h GPUHandle) Stats() GPUStats { return h.g.stats() }
 
-// SetGPUOnDisconnect sets the hook run when the helper connection ends. Call
-// it before Start (testutil.Options.BeforeStart).
-func (s *Server) SetGPUOnDisconnect(fn func()) { s.gpu.onDisconnect = fn }
+// SetGPUOnDisconnect sets the hook run when the helper connection ends.
+func (s *Server) SetGPUOnDisconnect(fn func()) { s.gpu.setOnDisconnect(fn) }
 
 // GPUErrCode returns the helper's error code when err is an Error frame from
 // the helper.

@@ -677,7 +677,7 @@ func (s *Server) applyConfigChange(name string) {
 		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
 		s.applyClusterConfig(name)
 	case "vset-gpu", "vset-gpu-socket", "dir":
-		s.gpu.reconfigure(s.gpuSocketPath())
+		s.gpu.reconfigure(s.gpuSocket())
 	}
 }
 

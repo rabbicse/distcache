@@ -434,3 +434,63 @@ func TestGPUClientDisconnectFailsInFlight(t *testing.T) {
 		t.Fatalf("want one failure line per outage, got %d:\n%s", len(w), strings.Join(w, "\n"))
 	}
 }
+
+// bigPut returns a Q8 put of n one-KiB vectors into mirror 1.
+func bigPut(n int) *gpuproto.MirrorPut {
+	p := &gpuproto.MirrorPut{Mirror: 1, Slots: make([]uint32, n), Live: make([]bool, n),
+		Vecs: make([]byte, n*1024), Ranges: make([]float32, n)}
+	for i := range p.Slots {
+		p.Slots[i], p.Live[i], p.Ranges[i] = uint32(i), true, 1
+	}
+	return p
+}
+
+// TestGPUClientSearchNotBehindWrites checks a search returns on time while
+// the helper has stopped reading and a large upload fills the socket, that a
+// write making no progress closes the connection, and that queueing past the
+// limit closes it at once.
+func TestGPUClientSearchNotBehindWrites(t *testing.T) {
+	f, g, _ := connectedGPU(t, nil)
+	pause := func() {
+		t.Helper()
+		f.PauseReading()
+		// The fake checks the pause before each read; one small frame gets
+		// it past the read it may be blocked in.
+		drops := f.Count(gpuproto.KindMirrorDrop)
+		gpuMust(t, g.Send(gpuproto.KindMirrorDrop, &gpuproto.MirrorDrop{Mirror: 999}))
+		f.WaitCount(gpuproto.KindMirrorDrop, drops+1, 2*time.Second)
+	}
+	pause()
+	// 16 MiB: far more than the socket buffers hold.
+	start := time.Now()
+	gpuMust(t, g.Send(gpuproto.KindMirrorPut, bigPut(16<<10)))
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("send waited %v on the socket", d)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	start = time.Now()
+	_, _, err := g.Search(ctx, 1, 1, make([]byte, 1024), 1)
+	cancel()
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("search took %v behind a stalled upload", d)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("search behind a stalled upload: %v", err)
+	}
+	// The writer makes no progress for gpuWriteStall (2 s; up to twice that
+	// when the first write still moved some bytes) and gives up.
+	gpuWaitFor(t, "stalled writer closes the connection", 8*time.Second, func() bool { return !g.Connected() })
+
+	f.ResumeReading()
+	gpuWaitFor(t, "reconnect", 6*time.Second, g.Connected)
+	pause()
+	gpuMust(t, g.Send(gpuproto.KindMirrorPut, bigPut(40<<10)))
+	start = time.Now()
+	if err := g.Send(gpuproto.KindMirrorPut, bigPut(30<<10)); err == nil {
+		t.Fatal("queueing past 64 MiB succeeded")
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("a full queue took %v to refuse", d)
+	}
+	gpuWaitFor(t, "full queue closes the connection", time.Second, func() bool { return !g.Connected() })
+}

@@ -5,9 +5,11 @@
 // every gpuRetry, logging the first failure of an outage only.
 //
 // Per connection one reader goroutine dispatches replies by request id to
-// the waiting callers; writers share one mutex, so frames reach the helper in
-// the order they were written. When the connection ends every waiting caller
-// fails at once and onDisconnect runs, so the mirrors can be marked stale.
+// the waiting callers, and one writer goroutine sends the frames callers
+// queue, in queue order. Callers never wait on the socket, so a search waits
+// at most until its context ends even behind a large upload or a helper that
+// stopped reading. When the connection ends every waiting caller fails at
+// once and the onDisconnect hook runs, so the mirrors can be marked stale.
 
 package server
 
@@ -22,6 +24,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -43,9 +46,13 @@ const (
 	gpuStatsTimeout     = time.Second
 )
 
-// gpuWriteTimeout bounds one frame write. A write that times out leaves a
-// partial frame on the socket, so the connection is closed.
-const gpuWriteTimeout = 2 * time.Second
+// gpuWriteStall is how long the writer waits for a write to make progress
+// before it gives up on the helper and closes the connection.
+const gpuWriteStall = 2 * time.Second
+
+// gpuMaxQueued is the most frame bytes a connection holds unsent; a frame
+// that would go past it closes the connection instead.
+const gpuMaxQueued = 64 << 20
 
 // gpuMaxKeptBuf is the largest read or write buffer kept between frames.
 const gpuMaxKeptBuf = 1 << 20
@@ -60,6 +67,9 @@ var (
 	// errGPUUnexpected is returned when the helper answers with a frame of
 	// the wrong kind.
 	errGPUUnexpected = errors.New("gpu helper sent an unexpected reply")
+	// errGPUQueueFull is returned, and the connection closed, when a frame
+	// would take the unsent bytes past gpuMaxQueued.
+	errGPUQueueFull = errors.New("gpu helper is not reading; connection closed")
 )
 
 // gpuRemoteError is an Error frame from the helper.
@@ -105,20 +115,20 @@ type gpuClient struct {
 	log   *slog.Logger
 	runID [16]byte // sent in every Hello; mirrors of another run are dropped
 
-	// onDisconnect, when set, runs once each time a connection ends, after
-	// its waiting requests have failed. Set it before start.
-	onDisconnect func()
+	// onDisconnect, when set (setOnDisconnect), runs once each time a
+	// connection ends, after its waiting requests have failed.
+	onDisconnect atomic.Pointer[func()]
 
-	cur   atomic.Pointer[gpuConn] // the connection in use, nil when none
-	path  atomic.Pointer[string]  // socket to dial
-	reqID atomic.Uint64           // last request id
+	cur    atomic.Pointer[gpuConn]   // the connection in use, nil when none
+	target atomic.Pointer[gpuTarget] // socket to dial
+	reqID  atomic.Uint64             // last request id
 
 	wake    chan struct{} // buffered: asks the manager to look at the config again
 	quit    chan struct{} // closed by stop
 	done    chan struct{} // closed when the manager returns
 	started atomic.Bool
 	stopped sync.Once
-	readers sync.WaitGroup // connection reader goroutines
+	conns   sync.WaitGroup // connection reader and writer goroutines
 
 	mu        sync.Mutex // guards dialing and failClass
 	dialing   net.Conn   // the connection in its handshake, closed by stop
@@ -135,8 +145,12 @@ type gpuConn struct {
 	path string
 	ack  gpuproto.HelloAck
 
-	wmu  sync.Mutex // guards wbuf and writes
-	wbuf []byte
+	qmu      sync.Mutex    // guards queue, inflight and qclosed
+	queue    []byte        // encoded frames waiting for the writer
+	inflight int           // bytes the writer took and has not finished
+	qclosed  bool          // the connection is closing; nothing is queued
+	qwake    chan struct{} // buffered: the queue gained a frame
+	finished chan struct{} // closed when the reader has torn down
 
 	pmu     sync.Mutex // guards pending and closed
 	pending map[uint64]chan gpuReply
@@ -155,6 +169,13 @@ type gpuReply struct {
 	err error
 }
 
+// gpuTarget is the socket the client dials. explicit is false for the
+// default path in dir, whose absence is not worth more than a debug line.
+type gpuTarget struct {
+	path     string
+	explicit bool
+}
+
 // newGPUClient returns a client with a fresh random run ID; start runs it.
 func newGPUClient(cfg *config.Config, log *slog.Logger) *gpuClient {
 	g := &gpuClient{
@@ -165,15 +186,24 @@ func newGPUClient(cfg *config.Config, log *slog.Logger) *gpuClient {
 		done: make(chan struct{}),
 	}
 	_, _ = rand.Read(g.runID[:])
-	empty := ""
-	g.path.Store(&empty)
+	g.target.Store(&gpuTarget{})
 	return g
 }
 
-// start begins dialling path. Call it once. After stop, run returns without
+// setOnDisconnect sets the hook run after each connection ends; nil removes
+// it. It may be called at any time.
+func (g *gpuClient) setOnDisconnect(fn func()) {
+	if fn == nil {
+		g.onDisconnect.Store(nil)
+		return
+	}
+	g.onDisconnect.Store(&fn)
+}
+
+// start begins dialling t. Call it once. After stop, run returns without
 // dialling.
-func (g *gpuClient) start(path string) {
-	g.path.Store(&path)
+func (g *gpuClient) start(t gpuTarget) {
+	g.target.Store(&t)
 	g.started.Store(true)
 	go g.run()
 }
@@ -201,13 +231,13 @@ func (g *gpuClient) stop() {
 		if g.started.Load() {
 			<-g.done
 		}
-		g.readers.Wait()
+		g.conns.Wait()
 	})
 }
 
-// reconfigure makes the client apply vset-gpu and the socket path now.
-func (g *gpuClient) reconfigure(path string) {
-	g.path.Store(&path)
+// reconfigure makes the client apply vset-gpu and the socket t now.
+func (g *gpuClient) reconfigure(t gpuTarget) {
+	g.target.Store(&t)
 	select {
 	case g.wake <- struct{}{}:
 	default:
@@ -244,7 +274,8 @@ func (g *gpuClient) run() {
 
 // tick is one pass of the manager.
 func (g *gpuClient) tick() {
-	path := *g.path.Load()
+	t := *g.target.Load()
+	path := t.path
 	c := g.cur.Load()
 	if vsetGPU.Get(g.cfg) == gpuModeOff {
 		if c != nil {
@@ -261,7 +292,7 @@ func (g *gpuClient) tick() {
 		c = nil
 	}
 	if c == nil {
-		g.dial(path)
+		g.dial(t)
 		return
 	}
 	g.refreshStats(c)
@@ -274,36 +305,42 @@ func (g *gpuClient) setFailClass(class string) {
 	g.mu.Unlock()
 }
 
-// fail logs a failure unless one of the same class was already logged in
-// this outage. A missing socket is the normal state of a server without a
-// GPU, so it is logged at info level.
-func (g *gpuClient) fail(class, msg string, args ...any) {
+// fail logs a failure at level unless one of the same class was already
+// logged in this outage.
+func (g *gpuClient) fail(class string, level slog.Level, msg string, args ...any) {
 	g.mu.Lock()
 	same := g.failClass == class
 	g.failClass = class
 	g.mu.Unlock()
-	if same {
-		return
+	if !same {
+		g.log.Log(context.Background(), level, msg, args...)
 	}
-	if class == "absent" {
-		g.log.Info(msg, args...)
-		return
-	}
-	g.log.Warn(msg, args...)
 }
 
-// dial connects to the helper at path and runs the handshake. On success the
-// connection becomes current and its reader starts.
-func (g *gpuClient) dial(path string) {
+// dial connects to the helper at t and runs the handshake. On success the
+// connection becomes current and its reader and writer start.
+//
+// A missing socket is the normal state of a server without a GPU: it is an
+// info line when the operator named the socket, and a debug line for the
+// default path in dir, as is a dir too long for a socket path.
+func (g *gpuClient) dial(t gpuTarget) {
+	path := t.path
 	if path == "" {
 		return
 	}
 	nc, err := net.DialTimeout("unix", path, gpuDialTimeout)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-			g.fail("absent", "distcache-gpu helper not available; vector searches stay on the CPU", "socket", path)
-		} else {
-			g.fail("dial", "distcache-gpu helper connection failed", "socket", path, "err", err)
+		absent := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+		badPath := errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG)
+		switch {
+		case !t.explicit && (absent || badPath):
+			g.fail("absent", slog.LevelDebug, "distcache-gpu helper not available; vector searches stay on the CPU",
+				"socket", path, "err", err)
+		case absent:
+			g.fail("absent", slog.LevelInfo, "distcache-gpu helper not available; vector searches stay on the CPU",
+				"socket", path)
+		default:
+			g.fail("dial", slog.LevelWarn, "distcache-gpu helper connection failed", "socket", path, "err", err)
 		}
 		return
 	}
@@ -319,26 +356,30 @@ func (g *gpuClient) dial(path string) {
 	ack, err := g.handshake(nc, r)
 	g.mu.Lock()
 	g.dialing = nil
+	quitting := g.stopping()
 	g.mu.Unlock()
+	if quitting {
+		_ = nc.Close() // stop came during the handshake
+		return
+	}
 	if err != nil {
 		_ = nc.Close() // not usable
-		if g.stopping() {
-			return // stop cut the handshake short
-		}
 		var remote *gpuRemoteError
 		if errors.As(err, &remote) || errors.Is(err, errGPUProto) {
-			g.fail("proto", "distcache-gpu helper speaks another protocol version; not using it",
+			g.fail("proto", slog.LevelWarn, "distcache-gpu helper speaks another protocol version; not using it",
 				"socket", path, "want", gpuproto.ProtoVersion, "err", err)
 		} else {
-			g.fail("handshake", "distcache-gpu helper handshake failed", "socket", path, "err", err)
+			g.fail("handshake", slog.LevelWarn, "distcache-gpu helper handshake failed", "socket", path, "err", err)
 		}
 		return
 	}
-	c := &gpuConn{g: g, nc: nc, path: path, ack: *ack, pending: map[uint64]chan gpuReply{}}
+	c := &gpuConn{g: g, nc: nc, path: path, ack: *ack, pending: map[uint64]chan gpuReply{},
+		qwake: make(chan struct{}, 1), finished: make(chan struct{})}
 	g.setFailClass("")
-	g.readers.Add(1)
+	g.conns.Add(2)
 	g.cur.Store(c)
 	go c.read(r)
+	go c.writeLoop()
 	g.log.Info("distcache-gpu helper connected", "socket", path, "device", ack.Device, "cc", ack.CC,
 		"mem_total", ack.MemTotal, "mem_limit", ack.MemLimit, "mem_used", ack.MemUsed,
 		"run_id", hex.EncodeToString(g.runID[:]))
@@ -394,7 +435,7 @@ func (g *gpuClient) refreshStats(c *gpuConn) {
 // the waiting requests and reports the disconnect.
 func (c *gpuConn) read(r *bufio.Reader) {
 	g := c.g
-	defer g.readers.Done()
+	defer g.conns.Done()
 	var buf []byte
 	var err error
 	for {
@@ -425,6 +466,10 @@ func (c *gpuConn) read(r *bufio.Reader) {
 		}
 	}
 	_ = c.nc.Close() // the connection is over
+	c.qmu.Lock()
+	c.qclosed, c.queue = true, nil
+	c.qmu.Unlock()
+	close(c.finished) // the writer exits
 	c.pmu.Lock()
 	c.closed = true
 	for id, ch := range c.pending {
@@ -442,8 +487,8 @@ func (c *gpuConn) read(r *bufio.Reader) {
 		g.log.Warn("distcache-gpu helper connection lost; vector searches stay on the CPU, retrying every 5s",
 			"socket", c.path, "err", err)
 	}
-	if g.onDisconnect != nil {
-		g.onDisconnect()
+	if fn := g.onDisconnect.Load(); fn != nil {
+		(*fn)()
 	}
 }
 
@@ -454,21 +499,74 @@ func (c *gpuConn) closeDeliberately() {
 	_ = c.nc.Close() // the reader finishes the teardown
 }
 
-// write sends one frame. A failed write closes the connection.
-func (c *gpuConn) write(kind gpuproto.Kind, reqID uint64, msg interface{ AppendTo([]byte) []byte }) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	c.wbuf = gpuproto.AppendFrame(c.wbuf[:0], kind, reqID, msg)
-	_ = c.nc.SetWriteDeadline(time.Now().Add(gpuWriteTimeout))
-	_, err := c.nc.Write(c.wbuf)
-	if cap(c.wbuf) > gpuMaxKeptBuf {
-		c.wbuf = nil
+// enqueue queues one frame for the writer without waiting on the socket. A
+// frame that would take the unsent bytes past gpuMaxQueued closes the
+// connection: the helper is not keeping up, and reconnecting re-uploads the
+// mirrors.
+func (c *gpuConn) enqueue(kind gpuproto.Kind, reqID uint64, msg interface{ AppendTo([]byte) []byte }) error {
+	c.qmu.Lock()
+	if c.qclosed {
+		c.qmu.Unlock()
+		return errGPUDisconnected
 	}
-	if err != nil {
-		_ = c.nc.Close() // a partial frame may be on the wire; the reader tears down
-		return fmt.Errorf("gpu helper write: %w", err)
+	n := len(c.queue)
+	c.queue = gpuproto.AppendFrame(c.queue, kind, reqID, msg)
+	if len(c.queue)+c.inflight > gpuMaxQueued {
+		c.queue = c.queue[:n]
+		c.qclosed = true
+		c.qmu.Unlock()
+		_ = c.nc.Close() // the reader tears down
+		return errGPUQueueFull
+	}
+	c.qmu.Unlock()
+	select {
+	case c.qwake <- struct{}{}:
+	default:
 	}
 	return nil
+}
+
+// writeLoop sends queued frames until the connection ends. Each write must
+// make progress within gpuWriteStall; a stalled or failed write closes the
+// connection, since a partial frame may be on the wire.
+func (c *gpuConn) writeLoop() {
+	defer c.g.conns.Done()
+	var spare []byte
+	for {
+		c.qmu.Lock()
+		out := c.queue
+		c.queue = spare[:0]
+		c.inflight = len(out)
+		closed := c.qclosed
+		c.qmu.Unlock()
+		if closed {
+			return
+		}
+		if len(out) == 0 {
+			select {
+			case <-c.qwake:
+				continue
+			case <-c.finished:
+				return
+			}
+		}
+		for rest := out; len(rest) > 0; {
+			_ = c.nc.SetWriteDeadline(time.Now().Add(gpuWriteStall))
+			n, err := c.nc.Write(rest)
+			rest = rest[n:]
+			if err != nil && !(n > 0 && errors.Is(err, os.ErrDeadlineExceeded)) {
+				_ = c.nc.Close() // the reader tears down
+				return
+			}
+		}
+		c.qmu.Lock()
+		c.inflight = 0
+		c.qmu.Unlock()
+		spare = nil
+		if cap(out) <= gpuMaxKeptBuf {
+			spare = out[:0]
+		}
+	}
 }
 
 // call sends a request and waits for its reply or the end of ctx. A reply
@@ -483,7 +581,7 @@ func (c *gpuConn) call(ctx context.Context, kind gpuproto.Kind, msg interface{ A
 	}
 	c.pending[id] = ch
 	c.pmu.Unlock()
-	if err := c.write(kind, id, msg); err != nil {
+	if err := c.enqueue(kind, id, msg); err != nil {
 		c.forget(id)
 		return nil, err
 	}
@@ -513,14 +611,15 @@ func (g *gpuClient) call(ctx context.Context, kind gpuproto.Kind, msg interface{
 	return c.call(ctx, kind, msg)
 }
 
-// send sends a frame that has no reply (MirrorPut, MirrorFree, MirrorDrop).
-// Frames go out in the order send and call write them.
+// send queues a frame that has no reply (MirrorPut, MirrorFree, MirrorDrop)
+// without waiting on the socket. Frames go out in the order send and call
+// queue them.
 func (g *gpuClient) send(kind gpuproto.Kind, msg interface{ AppendTo([]byte) []byte }) error {
 	c := g.cur.Load()
 	if c == nil {
 		return errGPUNotConnected
 	}
-	return c.write(kind, g.reqID.Add(1), msg)
+	return c.enqueue(kind, g.reqID.Add(1), msg)
 }
 
 // search asks the helper for the k nearest slots of mirror to the quantized
