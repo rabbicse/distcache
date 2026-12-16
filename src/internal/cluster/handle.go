@@ -287,17 +287,17 @@ func (c *Cluster) updateAddressLocked(n *node, ip string, port, busPort int) boo
 // noteAltPortLocked records the client port of the other kind a heartbeat
 // from n announces. A heartbeat without the extension block leaves it as it
 // is, unless the sender does not read the block (a node that predates it,
-// perhaps after a downgrade), which announces none.
+// perhaps after a downgrade), whose other port is then unknown.
 func (c *Cluster) noteAltPortLocked(n *node, m *message) {
-	alt := n.altPort
+	alt, known := n.altPort, n.altKnown
 	switch {
 	case m.ext:
-		alt = m.altPort
+		alt, known = m.altPort, true
 	case m.mflags&mflagExt == 0:
-		alt = 0
+		alt, known = 0, false
 	}
-	if alt != n.altPort && n != c.myself {
-		n.altPort = alt
+	if (alt != n.altPort || known != n.altKnown) && n != c.myself {
+		n.altPort, n.altKnown = alt, known
 		c.changedLocked()
 	}
 }

@@ -21,8 +21,8 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	// primary, a replica of it, and a failing node.
 	c.lock()
 	p := &node{id: strings.Repeat("a", idLen), shardID: strings.Repeat("e", idLen), flags: FlagPrimary, ip: "10.1.2.4", port: 7101, busPort: 17101, configEpoch: 7}
-	r := &node{id: strings.Repeat("b", idLen), shardID: p.shardID, flags: FlagReplica | FlagNoFailover, ip: "10.1.2.5", port: 7102, busPort: 17102, altPort: 7202, primary: p}
-	f := &node{id: strings.Repeat("c", idLen), shardID: newID(), flags: FlagPrimary | FlagPFail, ip: "10.1.2.6", port: 7103, busPort: 17103, configEpoch: 2}
+	r := &node{id: strings.Repeat("b", idLen), shardID: p.shardID, flags: FlagReplica | FlagNoFailover, ip: "10.1.2.5", port: 7102, busPort: 17102, altPort: 7202, altKnown: true, primary: p}
+	f := &node{id: strings.Repeat("c", idLen), shardID: newID(), flags: FlagPrimary | FlagPFail, ip: "10.1.2.6", port: 7103, busPort: 17103, altKnown: true, configEpoch: 2}
 	for _, n := range []*node{p, r, f} {
 		c.nodes[n.id] = n
 	}
@@ -62,6 +62,9 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if !strings.Contains(string(data), ",,tls-port=7202,shard-id="+r.shardID) {
 		t.Errorf("nodes.conf lacks the replica's TLS port:\n%s", data)
 	}
+	if !strings.Contains(string(data), ",,tls-port=0,shard-id="+f.shardID) {
+		t.Errorf("nodes.conf does not say the failing node has no TLS port:\n%s", data)
+	}
 	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("nodes.conf mode = %v, %v", st.Mode(), err)
 	}
@@ -96,8 +99,16 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if !c2.nodes[f.id].flags.Has(FlagPFail) {
 		t.Error("PFAIL flag lost")
 	}
-	if got := c2.nodes[r.id].altPort; got != 7202 {
-		t.Errorf("replica's TLS port after reload = %d, want 7202", got)
+	// The other port survives, as does knowing a node has none (f) or that
+	// it is unknown (p).
+	for _, w := range []struct {
+		n     *node
+		port  int
+		known bool
+	}{{r, 7202, true}, {f, 0, true}, {p, 0, false}} {
+		if got := c2.nodes[w.n.id]; got.altPort != w.port || got.altKnown != w.known {
+			t.Errorf("TLS port of %s after reload = %d (known %v), want %d (%v)", w.n.id, got.altPort, got.altKnown, w.port, w.known)
+		}
 	}
 }
 

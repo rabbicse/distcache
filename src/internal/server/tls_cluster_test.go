@@ -1,8 +1,8 @@
-// Tests of cluster mode with tls-cluster yes: three nodes meet over a TLS
-// bus, redirects and the CLUSTER replies carry the nodes' TLS ports to a
-// client connected over TLS and their plain ports to one on the plain port,
-// the bus refuses a peer that does not speak TLS, and MIGRATE moves keys over
-// TLS.
+// Tests of cluster mode with TLS: three nodes meet over a TLS bus, as in
+// Redis redirects and the CLUSTER replies carry the nodes' TLS ports to a
+// client connected over TLS and their plain ports to one on the plain port
+// (with tls-cluster yes or no), the bus refuses a peer that does not speak
+// TLS, and MIGRATE moves keys over TLS.
 
 package server_test
 
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,11 +22,23 @@ import (
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
-// tlsClNode is a cluster node with a plain and a TLS port.
+// tlsClNode is a cluster node with a TLS port and, unless it is TLS-only
+// (port 0), a plain port.
 type tlsClNode struct {
 	clNode
 	tlsAddr string
 	tlsPort int
+	// plainBus says the node runs with tls-cluster no.
+	plainBus bool
+}
+
+// tlsClOptions varies the nodes tlsClStartOpts starts.
+type tlsClOptions struct {
+	// plainBus leaves tls-cluster off, so the bus is plain.
+	plainBus bool
+	// tlsOnly lists the indexes of the nodes started with port 0, without
+	// a plain port.
+	tlsOnly []int
 }
 
 // tlsClStart starts n cluster nodes with tls-cluster and tls-replication
@@ -33,38 +46,65 @@ type tlsClNode struct {
 // cluster-port, all free ports.
 func tlsClStart(t *testing.T, pki *testutil.TLSPKI, n int) []*tlsClNode {
 	t.Helper()
+	return tlsClStartOpts(t, pki, n, tlsClOptions{})
+}
+
+// tlsClStartOpts is tlsClStart with the variations of o. The client of a
+// TLS-only node (clNode.c) is connected over TLS, and its port is 0.
+func tlsClStartOpts(t *testing.T, pki *testutil.TLSPKI, n int, o tlsClOptions) []*tlsClNode {
+	t.Helper()
 	nodes := make([]*tlsClNode, n)
 	for i := range nodes {
+		tlsOnly := slices.Contains(o.tlsOnly, i)
 		s, addr := testutil.StartServerOpts(t, testutil.Options{
 			Mutate: func(c *config.Config) {
 				c.Port = testutil.FreePort(t)
+				if tlsOnly {
+					c.Port = 0
+				}
 				pki.Configure(t, c, testutil.FreePort(t))
 				mustSet(t, c, "cluster-enabled", "yes")
 				mustSet(t, c, "cluster-node-timeout", "1000")
 				mustSet(t, c, "cluster-port", strconv.Itoa(testutil.FreePort(t)))
-				mustSet(t, c, "tls-cluster", "yes")
+				if !o.plainBus {
+					mustSet(t, c, "tls-cluster", "yes")
+				}
 				mustSet(t, c, "tls-replication", "yes")
 			},
 			BeforeStart: func(s *server.Server) { s.SetClusterTiming(clTiming) },
 		})
+		nodes[i] = &tlsClNode{
+			tlsAddr:  s.TLSAddr(),
+			tlsPort:  tlsPortOf(t, s.TLSAddr()),
+			plainBus: o.plainBus,
+		}
+		if tlsOnly {
+			c, err := testutil.DialTLS(addr, pki.ClientConfig(t, true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			nodes[i].clNode = clNode{s: s, addr: addr, c: c}
+			continue
+		}
 		_, p, _ := strings.Cut(addr, ":")
 		port, _ := strconv.Atoi(p)
-		c := testutil.MustDial(t, addr)
-		nodes[i] = &tlsClNode{
-			clNode:  clNode{s: s, addr: addr, port: port, c: c},
-			tlsAddr: s.TLSAddr(),
-			tlsPort: tlsPortOf(t, s.TLSAddr()),
-		}
+		nodes[i].clNode = clNode{s: s, addr: addr, port: port, c: testutil.MustDial(t, addr)}
 	}
 	return nodes
 }
 
-// tlsClMeet introduces every node to the first one by its TLS port and bus
-// port, and waits until all know each other.
+// tlsClMeet introduces every node to the first one by its client port of the
+// bus's kind (the TLS port with tls-cluster yes) and bus port, and waits
+// until all know each other.
 func tlsClMeet(t *testing.T, nodes []*tlsClNode) {
 	t.Helper()
 	for _, n := range nodes[1:] {
-		if got := nodes[0].c.DoS("CLUSTER", "MEET", "127.0.0.1", strconv.Itoa(n.tlsPort), strconv.Itoa(n.s.ClusterBusPort())); got != "+OK" {
+		port := n.tlsPort
+		if n.plainBus {
+			port = n.port
+		}
+		if got := nodes[0].c.DoS("CLUSTER", "MEET", "127.0.0.1", strconv.Itoa(port), strconv.Itoa(n.s.ClusterBusPort())); got != "+OK" {
 			t.Fatalf("CLUSTER MEET: %s", got)
 		}
 	}
@@ -196,82 +236,105 @@ func shardsPorts(t *testing.T, c *testutil.Client) map[string][2]int64 {
 	return out
 }
 
-// TestTLS_ClusterPortPerConnection checks that with tls-cluster yes, as in
-// Redis, MOVED, ASK, CLUSTER SLOTS and CLUSTER NODES give a client connected
-// on the plain port the nodes' plain ports and one connected over TLS their
-// TLS ports, and that CLUSTER SHARDS gives both of them port and tls-port.
+// TestTLS_ClusterPortPerConnection checks the ports a client is given in
+// MOVED, ASK, CLUSTER SLOTS, NODES and SHARDS, against what Redis 8.4 gives
+// for the same setups: whatever tls-cluster says, a client connected over
+// TLS gets every node's TLS port and one on the plain port the plain ports,
+// a TLS-only node being given to it with port 0; CLUSTER SHARDS lists port
+// (when the node has one) and tls-port to both.
 func TestTLS_ClusterPortPerConnection(t *testing.T) {
-	pki := testutil.NewTLSPKI(t)
-	nodes := tlsClStart(t, pki, 2)
-	mustDo(t, nodes[0].c, "+OK", "CLUSTER", "ADDSLOTSRANGE", "0", "8191")
-	mustDo(t, nodes[1].c, "+OK", "CLUSTER", "ADDSLOTSRANGE", "8192", "16383")
-	tlsClMeet(t, nodes)
-	clWaitOK(t, nodes[0].c0(), nodes[1].c0())
-	plain, overTLS := nodes[0].c, tlsClDial(t, pki, nodes[0])
-	// The plain port travels in the heartbeat extension, which a node sends
-	// once its peer has said it reads it.
-	clEventually(t, "node 0 to learn node 1's plain port", 15*time.Second, func() bool {
-		return strings.Contains(plain.DoS("CLUSTER", "NODES"), fmt.Sprintf("127.0.0.1:%d@", nodes[1].port))
-	})
-
-	k := keyIn(8192, 16383)
 	for _, tc := range []struct {
 		name string
+		o    tlsClOptions
+	}{
+		{"tls-cluster yes, node 0 TLS-only", tlsClOptions{tlsOnly: []int{0}}},
+		{"tls-cluster no", tlsClOptions{plainBus: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testClusterPortPerConnection(t, tc.o) })
+	}
+}
+
+// testClusterPortPerConnection runs TestTLS_ClusterPortPerConnection on
+// three nodes started with o, asking node 1 (which has both ports).
+func testClusterPortPerConnection(t *testing.T, o tlsClOptions) {
+	pki := testutil.NewTLSPKI(t)
+	nodes := tlsClStartOpts(t, pki, 3, o)
+	ranges := [][2]int{{0, 5460}, {5461, 10922}, {10923, 16383}}
+	for i, n := range nodes {
+		mustDo(t, n.c, "+OK", "CLUSTER", "ADDSLOTSRANGE", strconv.Itoa(ranges[i][0]), strconv.Itoa(ranges[i][1]))
+	}
+	tlsClMeet(t, nodes)
+	clWaitOK(t, nodes[0].c0(), nodes[1].c0(), nodes[2].c0())
+	plain, overTLS := nodes[1].c, tlsClDial(t, pki, nodes[1])
+	clients := []struct {
+		name string
 		c    *testutil.Client
-		port int
-	}{{"plain", plain, nodes[1].port}, {"TLS", overTLS, nodes[1].tlsPort}} {
-		want := fmt.Sprintf("-MOVED %d 127.0.0.1:%d", cluster.Slot(k), tc.port)
-		if got := tc.c.DoS("GET", k); got != want {
-			t.Errorf("%s client: GET on the wrong node: %s, want %s", tc.name, got, want)
-		}
+		// port is the port of n this client is to be given.
+		port func(n *tlsClNode) int
+	}{
+		{"plain", plain, func(n *tlsClNode) int { return n.port }},
+		{"TLS", overTLS, func(n *tlsClNode) int { return n.tlsPort }},
+	}
+	// The other client port travels in the heartbeat extension, which a
+	// node sends once its peer has said it reads it.
+	for _, cl := range clients {
+		clEventually(t, cl.name+" client: node 1 to learn every node's port", 15*time.Second, func() bool {
+			text := cl.c.DoS("CLUSTER", "NODES")
+			for _, n := range nodes {
+				if !strings.Contains(text, fmt.Sprintf("127.0.0.1:%d@%d", cl.port(n), n.s.ClusterBusPort())) {
+					return false
+				}
+			}
+			return true
+		})
 	}
 
-	for _, tc := range []struct {
-		name      string
-		c         *testutil.Client
-		port, not func(*tlsClNode) int
-	}{
-		{"plain", plain, func(n *tlsClNode) int { return n.port }, func(n *tlsClNode) int { return n.tlsPort }},
-		{"TLS", overTLS, func(n *tlsClNode) int { return n.tlsPort }, func(n *tlsClNode) int { return n.port }},
-	} {
-		text := tc.c.DoS("CLUSTER", "NODES")
+	k := keyIn(0, 5460)
+	for _, cl := range clients {
+		want := fmt.Sprintf("-MOVED %d 127.0.0.1:%d", cluster.Slot(k), cl.port(nodes[0]))
+		if got := cl.c.DoS("GET", k); got != want {
+			t.Errorf("%s client: GET on the wrong node: %s, want %s", cl.name, got, want)
+		}
+
+		text := cl.c.DoS("CLUSTER", "NODES")
 		for _, n := range nodes {
-			want := fmt.Sprintf("127.0.0.1:%d@%d", tc.port(n), n.s.ClusterBusPort())
-			if !strings.Contains(text, want) {
-				t.Errorf("%s client: CLUSTER NODES has no %s: %s", tc.name, want, text)
-			}
-			if bad := fmt.Sprintf(":%d@", tc.not(n)); strings.Contains(text, bad) {
-				t.Errorf("%s client: CLUSTER NODES has %s: %s", tc.name, bad, text)
+			for _, other := range []int{n.port, n.tlsPort} {
+				if other == cl.port(n) {
+					continue
+				}
+				if bad := fmt.Sprintf(":%d@%d", other, n.s.ClusterBusPort()); strings.Contains(text, bad) {
+					t.Errorf("%s client: CLUSTER NODES has %s: %s", cl.name, bad, text)
+				}
 			}
 		}
-		got := slotsPorts(t, tc.c)
-		want := []int64{int64(tc.port(nodes[0])), int64(tc.port(nodes[1]))}
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%s client: CLUSTER SLOTS ports %v, want %v", tc.name, got, want)
+		got := slotsPorts(t, cl.c)
+		want = fmt.Sprint([]int64{int64(cl.port(nodes[0])), int64(cl.port(nodes[1])), int64(cl.port(nodes[2]))})
+		if fmt.Sprint(got) != want {
+			t.Errorf("%s client: CLUSTER SLOTS ports %v, want %v", cl.name, got, want)
 		}
-		shards := shardsPorts(t, tc.c)
+		shards := shardsPorts(t, cl.c)
 		for _, n := range nodes {
 			id := clID(t, n.c0())
-			if want := [2]int64{int64(n.port), int64(n.tlsPort)}; shards[id] != want {
-				t.Errorf("%s client: CLUSTER SHARDS port, tls-port of %s = %v, want %v", tc.name, id, shards[id], want)
+			plainPort := int64(n.port)
+			if plainPort == 0 {
+				plainPort = -1 // no port field
+			}
+			if want := [2]int64{plainPort, int64(n.tlsPort)}; shards[id] != want {
+				t.Errorf("%s client: CLUSTER SHARDS port, tls-port of %s = %v, want %v", cl.name, id, shards[id], want)
 			}
 		}
 	}
 
-	// ASK: slot of k0 migrating from node 0 to node 1, k0 absent.
-	k0 := keyIn(0, 8191)
-	slot := strconv.Itoa(int(cluster.Slot(k0)))
+	// ASK: a slot of node 1 migrating to node 0, the key absent.
+	k1 := keyIn(5461, 10922)
+	slot := strconv.Itoa(int(cluster.Slot(k1)))
 	id0, id1 := clID(t, nodes[0].c0()), clID(t, nodes[1].c0())
-	mustDo(t, nodes[1].c, "+OK", "CLUSTER", "SETSLOT", slot, "IMPORTING", id0)
-	mustDo(t, nodes[0].c, "+OK", "CLUSTER", "SETSLOT", slot, "MIGRATING", id1)
-	for _, tc := range []struct {
-		name string
-		c    *testutil.Client
-		port int
-	}{{"plain", plain, nodes[1].port}, {"TLS", overTLS, nodes[1].tlsPort}} {
-		want := fmt.Sprintf("-ASK %s 127.0.0.1:%d", slot, tc.port)
-		if got := tc.c.DoS("GET", k0); got != want {
-			t.Errorf("%s client: GET of a key moving away: %s, want %s", tc.name, got, want)
+	mustDo(t, nodes[0].c, "+OK", "CLUSTER", "SETSLOT", slot, "IMPORTING", id1)
+	mustDo(t, nodes[1].c, "+OK", "CLUSTER", "SETSLOT", slot, "MIGRATING", id0)
+	for _, cl := range clients {
+		want := fmt.Sprintf("-ASK %s 127.0.0.1:%d", slot, cl.port(nodes[0]))
+		if got := cl.c.DoS("GET", k1); got != want {
+			t.Errorf("%s client: GET of a key moving away: %s, want %s", cl.name, got, want)
 		}
 	}
 }

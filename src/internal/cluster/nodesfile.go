@@ -41,8 +41,9 @@ func unixMilli(t time.Time) int64 {
 //	<ping-sent> <pong-recv> <config-epoch> <connected|disconnected> [slots...]
 //
 // The fields after the hostname are written to nodes.conf only (persist), as
-// in Redis: there port is n.port and the other client port, if any, follows
-// as tcp-port (with the bus on TLS) or tls-port.
+// in Redis: there port is n.port and the other client port, when known (0
+// for a node without one), follows as tcp-port (with the bus on TLS) or
+// tls-port.
 func (c *Cluster) appendNodeLine(b []byte, n *node, port int, persist bool) []byte {
 	b = append(b, n.id...)
 	b = append(b, ' ')
@@ -53,7 +54,7 @@ func (c *Cluster) appendNodeLine(b []byte, n *node, port int, persist bool) []by
 	b = strconv.AppendInt(b, int64(n.busPort), 10)
 	if persist {
 		b = append(b, ',', ',')
-		if n.altPort != 0 {
+		if n.altKnown {
 			if c.tlsBus() {
 				b = append(b, "tcp-port="...)
 			} else {
@@ -249,11 +250,11 @@ func (c *Cluster) parseConfig(data []byte) error {
 		if err != nil {
 			return bad(err.Error())
 		}
+		alt := ports.tls
 		if c.tlsBus() {
-			n.altPort = ports.tcp
-		} else {
-			n.altPort = ports.tls
+			alt = ports.tcp
 		}
+		n.altPort, n.altKnown = max(alt, 0), alt >= 0
 		flags, ok := parseFlags(f[2])
 		if !ok {
 			return bad("unknown flag")
@@ -306,7 +307,7 @@ func (c *Cluster) parseConfig(data []byte) error {
 	return nil
 }
 
-// auxPorts are the tcp-port and tls-port fields of a nodes.conf address, 0
+// auxPorts are the tcp-port and tls-port fields of a nodes.conf address, -1
 // when absent.
 type auxPorts struct{ tcp, tls int }
 
@@ -314,7 +315,7 @@ type auxPorts struct{ tcp, tls int }
 // returns the tcp-port and tls-port fields; the caller knows which of them is
 // n's other client port.
 func parseAddress(n *node, s string) (auxPorts, error) {
-	var ports auxPorts
+	ports := auxPorts{tcp: -1, tls: -1}
 	s, aux, _ := strings.Cut(s, ",")
 	addr, bus, ok := strings.Cut(s, "@")
 	i := strings.LastIndexByte(addr, ':')

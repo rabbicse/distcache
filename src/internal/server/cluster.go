@@ -57,8 +57,9 @@ func (s *Server) clusterConnections() int {
 //
 // With tls-cluster yes the bus speaks TLS and the default bus port is
 // tls-port plus 10000. As in Redis, the node announces both its client
-// ports, and MOVED, ASK, CLUSTER SLOTS and NODES give a client connected over
-// TLS the TLS ports and one on the plain port the plain ports.
+// ports whatever tls-cluster says, and MOVED, ASK, CLUSTER SLOTS, NODES and
+// REPLICAS give a client connected over TLS the TLS ports and one on the
+// plain port the plain ports (0 for a node without one).
 func (s *Server) startCluster(lns []net.Listener) error {
 	if s.cfg.ReplicaOf != "" {
 		return errors.New("replicaof directive not allowed in cluster mode")
@@ -154,15 +155,16 @@ func (s *Server) startCluster(lns []net.Listener) error {
 // (cluster.Config.AnnounceAltPort). As redis.conf documents, with
 // tls-cluster yes cluster-announce-tls-port is the TLS port and
 // cluster-announce-port the plain one, except that without
-// cluster-announce-tls-port, cluster-announce-port names the TLS port; with
-// tls-cluster no cluster-announce-tls-port has no effect.
+// cluster-announce-tls-port, cluster-announce-port names the TLS port. With
+// tls-cluster no cluster-announce-port is the plain port and
+// cluster-announce-tls-port the TLS one, which TLS clients are given.
 func (s *Server) clusterAnnouncePorts() (port, alt int) {
 	cs := &s.cfg.Cluster
-	plain := int(cs.AnnouncePort.Load())
+	plain, tlsPort := int(cs.AnnouncePort.Load()), int(cs.AnnounceTLSPort.Load())
 	if !s.cfg.TLS().Cluster {
-		return plain, 0
+		return plain, tlsPort
 	}
-	if tlsPort := int(cs.AnnounceTLSPort.Load()); tlsPort != 0 {
+	if tlsPort != 0 {
 		return tlsPort, plain
 	}
 	return plain, 0

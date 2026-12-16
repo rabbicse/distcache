@@ -386,7 +386,16 @@ name or address the certificate lists (`--sni` overrides it). See
 | Setting | Effect |
 |---------|--------|
 | `tls-replication yes` | A replica connects to its master with TLS. Point `replicaof` at the master's `tls-port`. The master needs nothing new. |
-| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. As in Redis, each node announces both its client ports, and a client gets the ports of the kind it is connected on: over TLS, `MOVED`, `ASK`, `CLUSTER SLOTS`, `NODES` and `REPLICAS` carry the TLS ports; on the plain port, the plain ports (or the TLS port of a node without a plain port). `CLUSTER SHARDS` lists both, as `port` and `tls-port`. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. `cluster-announce-tls-port` overrides the announced TLS port and `cluster-announce-port` the plain one; without `cluster-announce-tls-port`, `cluster-announce-port` overrides the TLS port, as in Redis. |
+| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. `cluster-announce-tls-port` overrides the announced TLS port and `cluster-announce-port` the plain one; without `cluster-announce-tls-port`, `cluster-announce-port` overrides the TLS port, as redis.conf documents. |
+
+In cluster mode each node announces both its client ports, with
+`tls-cluster` yes or no, and, as in Redis, the port a client is given
+depends only on its own connection: over TLS, `MOVED`, `ASK`,
+`CLUSTER SLOTS`, `NODES` and `REPLICAS` carry every node's TLS port; on the
+plain port, every node's plain port, and `0` for a TLS-only node (`port 0`).
+`CLUSTER SHARDS` gives both kinds of client `tls-port` and, for a node that
+has one, `port`. With `tls-cluster no`, `cluster-announce-port` overrides the
+announced plain port and `cluster-announce-tls-port` the TLS one.
 
 As the client in these links DistCache presents `tls-client-cert-file` and
 `tls-client-key-file`, or the server certificate when they are not set. It

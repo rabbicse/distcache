@@ -193,7 +193,7 @@ func (c *Cluster) setMyAddressLocked(ip string, port, altPort, busPort int) {
 	if port > 0 {
 		me.port = port
 	}
-	me.altPort = c.cfg.AltPort
+	me.altPort, me.altKnown = c.cfg.AltPort, true
 	if altPort > 0 {
 		me.altPort = altPort
 	}
@@ -401,16 +401,21 @@ func (c *Cluster) SetAnnounce(ip string, port, altPort, busPort int) {
 // node's port is its TLS port and its altPort its plain port.
 func (c *Cluster) tlsBus() bool { return c.cfg.ServerTLS != nil }
 
-// clientPort returns the port of n to give a client: as in Redis, with the
-// bus on TLS a client connected over TLS gets the TLS port and any other the
-// plain port, unless n announced none (or predates the announcement), when
-// it gets n's TLS port. Without TLS on the bus every client gets the plain
-// port.
+// clientPort returns the port of n to give a client, as Redis does: a
+// client connected over TLS gets n's TLS port and any other its plain port,
+// whether or not the bus is TLS, and 0 when n has no port of that kind (a
+// TLS-only node to a plain client). Only while n's other port is unknown (a
+// node that predates the heartbeat extension, or one not yet heard from) is
+// the one port known, n.port, given to every client.
 func (c *Cluster) clientPort(n *node, tlsClient bool) int {
-	if c.tlsBus() && !tlsClient && n.altPort != 0 {
-		return n.altPort
+	if !n.altKnown {
+		return n.port
 	}
-	return n.port
+	plainPort, tlsPort := c.plainAndTLSPorts(n)
+	if tlsClient {
+		return tlsPort
+	}
+	return plainPort
 }
 
 // plainAndTLSPorts returns n's plain and TLS client ports, 0 for one it has

@@ -22,18 +22,17 @@ const (
 
 // Endpoint is the client address of a node.
 type Endpoint struct {
-	// Addr is "ip:port" as MOVED and ASK replies print it (an IPv6 address is
-	// not bracketed, as in Redis), for a client connected over TLS.
+	// Addr is "ip:port" with Port.
 	Addr string
 	// IP is the node's address; it can be empty if not yet learned.
 	IP string
-	// Port is the node's client port: its TLS port when the bus is TLS.
+	// Port is the node's client port of the bus's kind: its TLS port when
+	// the bus is TLS, else its plain port.
 	Port int
-	// PlainAddr and PlainPort are Addr and Port for a client connected on
-	// the plain port. They differ only when the bus is TLS and the node
-	// announced a plain port too.
-	PlainAddr string
-	PlainPort int
+	// PlainAddr and TLSAddr are "ip:port" as MOVED and ASK replies print it
+	// (an IPv6 address is not bracketed, as in Redis) to a client on the
+	// plain port and to one connected over TLS; see Cluster.clientPort.
+	PlainAddr, TLSAddr string
 }
 
 // HostPort returns the endpoint in the form net.Dial accepts.
@@ -43,7 +42,7 @@ func (e Endpoint) HostPort() string { return net.JoinHostPort(e.IP, strconv.Itoa
 // (tlsClient) or on the plain port.
 func (e Endpoint) AddrFor(tlsClient bool) string {
 	if tlsClient {
-		return e.Addr
+		return e.TLSAddr
 	}
 	return e.PlainAddr
 }
@@ -153,10 +152,12 @@ func (c *Cluster) publishLocked() {
 
 // endpointOf returns the client addresses of n.
 func (c *Cluster) endpointOf(n *node) Endpoint {
-	e := Endpoint{Addr: n.ip + ":" + strconv.Itoa(n.port), IP: n.ip, Port: n.port}
-	e.PlainAddr, e.PlainPort = e.Addr, e.Port
-	if p := c.clientPort(n, false); p != n.port {
-		e.PlainAddr, e.PlainPort = n.ip+":"+strconv.Itoa(p), p
+	addr := func(port int) string { return n.ip + ":" + strconv.Itoa(port) }
+	return Endpoint{
+		Addr:      addr(n.port),
+		IP:        n.ip,
+		Port:      n.port,
+		PlainAddr: addr(c.clientPort(n, false)),
+		TLSAddr:   addr(c.clientPort(n, true)),
 	}
-	return e
 }
