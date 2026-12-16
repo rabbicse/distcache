@@ -6,11 +6,26 @@ A Swift package with:
   the gateway API on `URLSession` with async/await: `get`, `put` (TTL,
   only-if-absent), `delete`, `incr`, `mget`, `publish`, and `subscribe` as an
   `AsyncThrowingStream` over Server-Sent Events. iOS 16+, macOS 13+.
+  `batch` sends many operations in one request (`POST /v1/batch`), and
+  `GatewayFormat.protobuf` switches every call to protobuf bodies
+  (`application/x-protobuf`, schema `gateway/proto/gateway.proto`), with a
+  small codec in `ProtoWire.swift` and no dependency.
 - `gateway-demo` ([Sources/GatewayDemo/main.swift](Sources/GatewayDemo/main.swift)):
   a command-line run of each call, on macOS.
 
-It was not built in this repository's CI: it needs Xcode 15 (Swift 5.9) or
-newer.
+It needs Xcode 15 (Swift 5.9) or newer. The codec and client tests also run
+on Linux (`swift test`, the `swift:6.0` image); `subscribe` and the demo's
+certificate override are Apple-only. This repository's CI does not run them.
+
+## Test
+
+```sh
+cd examples/gateway/ios
+swift test
+```
+
+The tests check the protobuf bytes exactly, malformed and truncated bodies,
+and the client against a stubbed `URLProtocol`. They do not need a gateway.
 
 ## Run the demo on a Mac
 
@@ -34,6 +49,33 @@ try await client.put("profile", Data(json), ttl: 3600)
 let value = try await client.get("profile")
 for try await message in client.subscribe("inbox") { ... }
 ```
+
+
+## Batch and protobuf
+
+```swift
+let client = GatewayClient(base: base, token: token, format: .protobuf)
+let results = try await client.batch([
+    .put("a", Data("1".utf8), ttl: 60),
+    .incr("visits", by: 2),
+    .mget(["a", "visits", "missing"]),
+])
+for r in results {
+    switch r.outcome {
+    case .counter(let n): print("counter", n)
+    case .values(let v): print("values", v)       // nil for a missing key
+    case .failed(let e): print("failed", e)       // this op only
+    default: break
+    }
+}
+```
+
+- One request costs one rate-limit token per operation. The batch runs
+  pipelined and is **not atomic**; a failed operation does not fail the
+  others, and a malformed batch is refused whole with a 400.
+- The server allows 100 operations by default (`max-batch`).
+- The answers come back in the order sent. JSON text is sent as UTF-8 and
+  binary data as base64, so use protobuf for binary values.
 
 - Get the token from your own backend after the user signs in, one token per
   user, and keep it in the Keychain. The gateway confines it to that user's

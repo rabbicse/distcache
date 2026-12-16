@@ -13,5 +13,6 @@ let package = Package(
     targets: [
         .target(name: "GatewayClient"),
         .executableTarget(name: "GatewayDemo", dependencies: ["GatewayClient"]),
+        .testTarget(name: "GatewayClientTests", dependencies: ["GatewayClient"]),
     ]
 )

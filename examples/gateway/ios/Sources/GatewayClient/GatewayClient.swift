@@ -6,6 +6,17 @@
 // request instead of after the first answer.
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking // URLSession on Linux
+#endif
+
+/// Which body format the client uses: JSON (the default) or protobuf
+/// ([gateway.proto](../../../../../gateway/proto/gateway.proto)). Protobuf
+/// carries bytes as they are, with no base64, and is smaller.
+public enum GatewayFormat: Sendable {
+    case json
+    case protobuf
+}
 
 /// A value read from the gateway.
 public struct GatewayValue: Decodable, Sendable {
@@ -13,6 +24,21 @@ public struct GatewayValue: Decodable, Sendable {
     public let value: String
     /// "utf8" or "base64".
     public let encoding: String
+
+    public init(key: String, value: String, encoding: String = "utf8") {
+        self.key = key
+        self.value = value
+        self.encoding = encoding
+    }
+
+    /// From raw bytes: text is kept as UTF-8, anything else as base64.
+    init(key: String, data: Data) {
+        if let text = String(data: data, encoding: .utf8) {
+            self.init(key: key, value: text, encoding: "utf8")
+        } else {
+            self.init(key: key, value: data.base64EncodedString(), encoding: "base64")
+        }
+    }
 
     /// The value's bytes, decoding base64 when needed.
     public var data: Data {
@@ -46,18 +72,25 @@ public final class GatewayClient: Sendable {
     private let base: URL
     private let token: String
     private let session: URLSession
+    private let format: GatewayFormat
 
     /// - Parameters:
     ///   - base: the gateway, e.g. https://cache.example.com:8443
     ///   - token: the bearer token for this user (from your backend, kept in the Keychain)
     ///   - session: a URLSession; pass one with a delegate to trust a dev certificate
-    public init(base: URL, token: String, session: URLSession = .shared) {
+    ///   - format: JSON or protobuf bodies for every call except `subscribe`
+    public init(base: URL, token: String, session: URLSession = .shared, format: GatewayFormat = .json) {
         self.base = base
         self.token = token
         self.session = session
+        self.format = format
     }
 
+    private var protobuf: Bool { format == .protobuf }
+
     private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, json: Bool = false) -> URLRequest {
+        // json: the body is a JSON document, or a protobuf message when the
+        // client's format is protobuf; otherwise it is the raw bytes to store.
         var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         // percentEncodedPath keeps "/" inside a key escaped as %2F.
         comps.percentEncodedPath = path
@@ -65,11 +98,15 @@ public final class GatewayClient: Sendable {
         var req = URLRequest(url: comps.url!)
         req.httpMethod = method
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        #if !canImport(FoundationNetworking)
         req.assumesHTTP3Capable = true
+        #endif
         req.timeoutInterval = 15
+        if protobuf { req.setValue("application/x-protobuf", forHTTPHeaderField: "Accept") }
         if let body {
             req.httpBody = body
-            req.setValue(json ? "application/json" : "application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let type = json ? (protobuf ? "application/x-protobuf" : "application/json") : "application/octet-stream"
+            req.setValue(type, forHTTPHeaderField: "Content-Type")
         }
         return req
     }
@@ -86,7 +123,11 @@ public final class GatewayClient: Sendable {
         let http = resp as! HTTPURLResponse
         if (200..<300).contains(http.statusCode) { return data }
         if allow404 && http.statusCode == 404 { return nil }
-        var err = (try? JSONDecoder().decode(ErrorBody.self, from: data).error)
+        let isProtobuf = http.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-protobuf") ?? false
+        let decoded: GatewayError? = isProtobuf
+            ? (try? WireMessages.decodeError(data))
+            : (try? JSONDecoder().decode(ErrorBody.self, from: data).error)
+        var err = decoded
             ?? GatewayError(code: "http_\(http.statusCode)", message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         err.status = http.statusCode
         err.retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
@@ -96,7 +137,7 @@ public final class GatewayClient: Sendable {
     /// GET /v1/kv/{key}; nil when the key does not exist.
     public func get(_ key: String) async throws -> GatewayValue? {
         guard let data = try await send(request("GET", "/v1/kv/" + Self.escape(key)), allow404: true) else { return nil }
-        return try JSONDecoder().decode(GatewayValue.self, from: data)
+        return try protobuf ? WireMessages.decodeValue(data).value : JSONDecoder().decode(GatewayValue.self, from: data)
     }
 
     /// PUT /v1/kv/{key} with the raw bytes; ttl in seconds. Returns false
@@ -107,7 +148,8 @@ public final class GatewayClient: Sendable {
         if let ttl { q.append(URLQueryItem(name: "ttl", value: String(ttl))) }
         if onlyIfAbsent { q.append(URLQueryItem(name: "nx", value: "true")) }
         do {
-            _ = try await send(request("PUT", "/v1/kv/" + Self.escape(key), query: q, body: value))
+            _ = try await send(request("PUT", "/v1/kv/" + Self.escape(key), query: q,
+                                       body: protobuf ? WireMessages.payload(value) : value, json: protobuf))
             return true
         } catch let e as GatewayError where e.status == 412 {
             return false
@@ -119,30 +161,41 @@ public final class GatewayClient: Sendable {
     public func delete(_ key: String) async throws -> Int {
         struct R: Decodable { let deleted: Int }
         let data = try await send(request("DELETE", "/v1/kv/" + Self.escape(key)))!
-        return try JSONDecoder().decode(R.self, from: data).deleted
+        return try protobuf ? Int(WireMessages.decodeCounter(data)) : JSONDecoder().decode(R.self, from: data).deleted
     }
 
     /// POST /v1/kv/{key}/incr?by=N; returns the new value.
     public func incr(_ key: String, by: Int64 = 1) async throws -> Int64 {
         struct R: Decodable { let value: Int64 }
         let data = try await send(request("POST", "/v1/kv/" + Self.escape(key) + "/incr", query: [URLQueryItem(name: "by", value: String(by))]))!
-        return try JSONDecoder().decode(R.self, from: data).value
+        return try protobuf ? WireMessages.decodeCounter(data) : JSONDecoder().decode(R.self, from: data).value
     }
 
     /// POST /v1/mget; nil entries are missing keys.
     public func mget(_ keys: [String]) async throws -> [GatewayValue?] {
         struct R: Decodable { let values: [GatewayValue?] }
-        let body = try JSONEncoder().encode(["keys": keys])
+        let body = try protobuf ? WireMessages.mgetRequest(keys) : JSONEncoder().encode(["keys": keys])
         let data = try await send(request("POST", "/v1/mget", body: body, json: true))!
-        return try JSONDecoder().decode(R.self, from: data).values
+        return try protobuf ? WireMessages.decodeValues(data) : JSONDecoder().decode(R.self, from: data).values
     }
 
     /// POST /v1/publish/{channel}; returns how many subscribers received it.
     @discardableResult
     public func publish(_ channel: String, _ message: Data) async throws -> Int {
         struct R: Decodable { let receivers: Int }
-        let data = try await send(request("POST", "/v1/publish/" + Self.escape(channel), body: message))!
-        return try JSONDecoder().decode(R.self, from: data).receivers
+        let data = try await send(request("POST", "/v1/publish/" + Self.escape(channel),
+                                          body: protobuf ? WireMessages.payload(message) : message, json: protobuf))!
+        return try protobuf ? Int(WireMessages.decodeCounter(data)) : JSONDecoder().decode(R.self, from: data).receivers
+    }
+
+    /// POST /v1/batch: runs the ops in one request and returns one result
+    /// per op, in order. An op that fails (a 404, a refused `nx`, a rate
+    /// limit) is `.failed` in its result and does not fail the batch; a
+    /// malformed batch (no ops, more than the gateway's `max-batch`) throws.
+    public func batch(_ ops: [BatchOp]) async throws -> [BatchResult] {
+        let body = try protobuf ? BatchCodec.encodeProtobuf(ops) : BatchCodec.encodeJSON(ops)
+        let data = try await send(request("POST", "/v1/batch", body: body, json: true))!
+        return try protobuf ? BatchCodec.decodeProtobuf(data) : BatchCodec.decodeJSON(data, for: ops)
     }
 
     /// GET /v1/subscribe/{channel} as Server-Sent Events. The stream ends
@@ -152,6 +205,10 @@ public final class GatewayClient: Sendable {
         req.timeoutInterval = 24 * 3600 // the gateway sends a keep-alive every 15 s
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let session = self.session
+        #if canImport(FoundationNetworking)
+        // URLSession.bytes(for:) does not exist in swift-corelibs-foundation.
+        return AsyncThrowingStream { $0.finish(throwing: GatewayError(code: "unsupported", message: "subscribe needs Apple's URLSession")) }
+        #else
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -181,5 +238,6 @@ public final class GatewayClient: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+        #endif
     }
 }
