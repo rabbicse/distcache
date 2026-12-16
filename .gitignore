@@ -46,3 +46,7 @@ docs/diagrams/*.html
 docs/diagrams/*.delivery.json
 docs/diagrams/.receipts/
 .playwright-mcp/
+
+# Bench Lab (lab/): default data directory and Linux binaries from make lab-bins
+lab-data/
+bin/lab-linux/

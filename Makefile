@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
 
 build:
 	go build -o bin/distcache-server ./src/cmd/distcache-server
@@ -24,6 +24,26 @@ docker-gateway:
 # HTTP/3 vs HTTP/2 vs HTTP/1.1 under emulated latency and loss (Linux, Docker).
 gateway-netem:
 	./scripts/gateway-netem.sh
+
+# Bench Lab is its own module in lab/ (stdlib only): a web app that runs Redis
+# and DistCache side by side in Docker and stores the results.
+LAB_PKG ?= ./...
+LAB_RUN ?=
+lab:
+	cd lab && go build -o ../bin/distcache-lab ./cmd/distcache-lab
+
+# Linux binaries the lab uploads into the target containers when it runs natively.
+lab-bins:
+	mkdir -p bin/lab-linux
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -o bin/lab-linux/distcache-server ./src/cmd/distcache-server
+	cd lab && CGO_ENABLED=0 GOOS=linux go build -trimpath -o ../bin/lab-linux/distcache-lab ./cmd/distcache-lab
+
+# Runs on the Linux test host: needs Docker.
+test-lab:
+	cd lab && LAB_DOCKER=1 go test -race -count=1 $(if $(LAB_RUN),-run '$(LAB_RUN)') $(LAB_PKG)
+
+docker-lab:
+	docker build -f deploy/lab/Dockerfile -t distcache-lab:dev .
 
 # k6 load tests of the fullstack demo and the gateway, against DistCache or
 # Redis (Linux, Docker); BACKENDS="distcache redis" for a side by side.
