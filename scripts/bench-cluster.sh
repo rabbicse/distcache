@@ -11,9 +11,10 @@
 #             long the replicas take to catch up after a burst of writes,
 #             and GET throughput with every node serving its own clients.
 #   sharded   Redis Cluster with 3 and 5 masters against one DistCache node
-#             and one Redis node. DistCache has no cluster mode yet, so this
-#             asks whether one multi-core node keeps up with a sharded Redis
-#             on the same CPUs.
+#             and one Redis node: whether one multi-core node keeps up with a
+#             sharded Redis on the same CPUs. It was written before DistCache
+#             had a cluster mode; scripts/race/race.sh cluster compares a
+#             DistCache cluster with a Redis cluster.
 #   apply     one node as a replica of a fake master: how fast it applies
 #             2000000 streamed SETs, for DistCache and for Redis, on
 #             APPLY_CPU alone (one hyperthread). Run with SETUPS=apply.
