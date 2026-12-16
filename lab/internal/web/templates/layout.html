@@ -1,0 +1,33 @@
+{{/* The frame of every page but login: top bar with navigation, the
+     Docker banner, and the page's "content" template. Data is a web.page. */}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"503","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
+<title>{{.Title}} - Bench Lab</title>
+<link rel="stylesheet" href="/static/lab.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/htmx-ext-sse.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/runs"><span class="brand-mark" aria-hidden="true"></span><span>Bench Lab</span></a>
+  <nav aria-label="Main">
+    <a href="/runs"{{if eq .Active "runs"}} aria-current="page"{{end}}>Runs</a>
+    <a href="/results"{{if eq .Active "results"}} aria-current="page"{{end}}>Results</a>
+    {{- if .Logout}}
+    <form class="nav-form" method="post" action="/logout"><button type="submit">Log out</button></form>
+    {{- end}}
+  </nav>
+</header>
+{{if .DockerErr}}<div class="banner banner-error" role="alert"><strong>Docker unavailable:</strong> {{.DockerErr}}. Runs cannot start until the lab can reach the Docker socket; stored results stay readable.</div>
+{{end}}<main>
+{{block "content" .}}<h1>{{.Title}}</h1>
+<p>{{.Message}}</p>
+<p><a href="/runs">Back to Runs</a></p>
+{{end}}
+</main>
+<footer class="foot">distcache-lab {{.Version}}</footer>
+</body>
+</html>

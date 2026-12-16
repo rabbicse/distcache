@@ -1,0 +1,67 @@
+{{/* The live page of a running run, fed by /runs/{id}/events, and the
+     fragments those events carry. "content" gets a web.page whose Data is a
+     web.liveData; ev-status and ev-progress get a run.Event, ev-sample a
+     run.Sample, ev-summary a run.SummaryRow and ev-done a web.doneData. */}}
+{{define "content"}}{{with .Data.Run}}
+<div class="page-head">
+  <div>
+    <h1>Run <span class="mono">{{.ID}}</span></h1>
+    <p class="muted">started {{.Created.Format "2006-01-02 15:04:05 MST"}} · {{.Topology}} · {{.Load.Repeats}} repeats, repeats outermost</p>
+  </div>
+  <form method="post" action="/runs/{{.ID}}/cancel" hx-post="/runs/{{.ID}}/cancel" hx-swap="outerHTML" hx-confirm="Cancel run {{.ID}}? Its servers are removed and the run is stored as cancelled.">
+    <button class="danger" type="submit">Cancel run</button>
+  </form>
+</div>
+<section class="panel" aria-label="Setup">
+  <dl class="facts">
+    <div><dt>Targets</dt><dd>{{range $i, $t := .Targets}}{{if $i}}, {{end}}{{$t.Label}}{{end}}</dd></div>
+    <div><dt>Scenario</dt><dd>
+      {{- with .Scenario.Vector}}Vector: {{.Dataset}}, {{if .N}}{{.N}}{{else}}all{{end}} vectors{{if .Dims}} × {{.Dims}} dims{{end}}, k {{.K}}, {{.Quant}}, M {{.M}}, EF build {{.EFBuild}}, EF search {{if .EFSearch}}{{.EFSearch}}{{else}}default{{end}}, clients {{ints .Clients}}, {{.DurationS}}s per step{{end}}
+      {{- with .Scenario.KV}}KV: redis-benchmark, {{range $i, $t := .Tests}}{{if $i}}, {{end}}{{$t.Name}}{{end}}{{end -}}
+    </dd></div>
+    <div><dt>Server CPUs</dt><dd class="mono">{{with .Targets}}{{(index . 0).ServerCPUs}}{{end}}</dd></div>
+    <div><dt>Load</dt><dd><span class="mono">{{.Load.LoadCPUs}}</span> · {{.Load.Engine}}</dd></div>
+  </dl>
+  {{range .Warnings}}<p class="msg msg-warn" role="note">Warning: {{.}}</p>{{end}}
+</section>
+
+<section class="live" hx-ext="sse" sse-connect="/runs/{{.ID}}/events" sse-close="done">
+  <div class="status-line">
+    <p id="status" class="status" sse-swap="status" aria-live="polite">Connecting to the run…</p>
+    <p id="progress" class="progress muted" sse-swap="progress"></p>
+  </div>
+  <div id="done" sse-swap="done"></div>
+  <div hidden hx-get="/runs/{{.ID}}/live" hx-trigger="sse:done" hx-swap="none"></div>
+
+  <figure class="panel chart">
+    <figcaption>Ops per second, per target, over the seconds of load it has had so far</figcaption>
+    <div class="chart-body" sse-swap="chart"><p class="muted">No samples yet.</p></div>
+  </figure>
+
+  <h2>Step results</h2>
+  <div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Target</th><th>Step</th><th class="num">Repeat</th><th class="num">Ops/s</th><th class="num">Errors</th><th class="num">p50 ms</th><th class="num">p99 ms</th><th class="num">Recall</th><th class="num">Ingest s</th><th class="num">Catch-up ms</th><th class="num">Bytes/vector</th></tr></thead>
+    <tbody sse-swap="summary" hx-swap="beforeend"></tbody>
+  </table>
+  </div>
+
+  <h2>Per-second samples</h2>
+  <div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Target</th><th>Step</th><th class="num">Repeat</th><th class="num">Second</th><th class="num">Ops/s</th><th class="num">p50 ms</th><th class="num">p99 ms</th><th class="num">p99.9 ms</th><th class="num">Errors</th></tr></thead>
+    <tbody sse-swap="sample" hx-swap="beforeend"></tbody>
+  </table>
+  </div>
+</section>
+{{end}}{{end}}
+
+{{define "ev-status"}}{{if .Total}}<span class="step-count">{{.Done}}/{{.Total}}</span> {{end}}{{.Text}}{{end}}
+
+{{define "ev-progress"}}{{if .Target}}{{.Target}} · {{end}}{{.Step}}{{if .Text}}: {{.Text}}{{end}}{{if .Total}} {{.Done}}/{{.Total}}{{end}}{{end}}
+
+{{define "ev-sample"}}<tr><td>{{.Target}}</td><td class="mono">{{.Step}}</td><td class="num">{{.Repeat}}</td><td class="num">{{.Second}}</td><td class="num">{{.Ops}}</td><td class="num">{{ms .P50us}}</td><td class="num">{{ms .P99us}}</td><td class="num">{{ms .P999us}}</td><td class="num">{{.Errors}}</td></tr>{{end}}
+
+{{define "ev-summary"}}<tr><td>{{.Target}}</td><td class="mono">{{.Step}}</td><td class="num">{{.Repeat}}</td><td class="num">{{if or .Ops .MeasuresSpeed}}{{float .Ops}}{{end}}</td><td class="num">{{if or .Errors (eq .Kind "search")}}{{.Errors}}{{end}}</td><td class="num">{{if or .P50us .MeasuresSpeed}}{{ms .P50us}}{{end}}</td><td class="num">{{if or .P99us .MeasuresSpeed}}{{ms .P99us}}{{end}}</td><td class="num">{{if or .Recall .MeasuresRecall}}{{float .Recall}}{{end}}</td><td class="num">{{if .IngestS}}{{float .IngestS}}{{end}}</td><td class="num">{{if .CatchUpMs}}{{float .CatchUpMs}}{{end}}</td><td class="num">{{if .BytesPerVector}}{{float .BytesPerVector}}{{end}}</td></tr>{{end}}
+
+{{define "ev-done"}}<div class="msg{{if eq .Status "done"}} msg-ok{{else if eq .Status "failed"}} msg-error{{end}}" role="status">Run {{.ID}} {{.Status}}. <a href="/results/{{.ID}}">Open the result</a></div>{{end}}

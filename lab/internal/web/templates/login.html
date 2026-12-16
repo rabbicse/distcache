@@ -1,0 +1,24 @@
+{{/* The login page, on its own without the navigation. Data is a web.loginData. */}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in - Bench Lab</title>
+<link rel="stylesheet" href="/static/lab.css">
+</head>
+<body class="auth">
+<main class="auth-box">
+  <p class="auth-brand"><span class="brand-mark" aria-hidden="true"></span><span><b>Bench Lab</b><small>Redis and DistCache, side by side</small></span></p>
+  <form class="auth-card" method="post" action="/login">
+    <h1>Log in</h1>
+    <p class="lead">This lab can start containers on its Docker host. Enter the lab password.</p>
+    {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required autofocus>
+    </label>
+    <button type="submit">Log in</button>
+  </form>
+  <p class="auth-foot">A generated password is in <code>lab.password</code> in the lab's data directory. distcache-lab {{.Version}}</p>
+</main>
+</body>
+</html>

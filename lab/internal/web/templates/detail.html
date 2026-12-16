@@ -1,0 +1,90 @@
+{{/* The detail of one stored run: setup, the median table of every step
+     with the values of each repeat, the exports and the commands. "content"
+     gets a web.page whose Data is a web.detailData; "num" a web.numCell. */}}
+{{define "num"}}{{if .Missing}}<span class="muted">—</span>{{else}}<span title="{{.Exact}}">{{.Text}}</span>{{if .Recall}}<span class="sub">{{.RecallName}} {{.Recall}}</span>{{end}}{{if .Repeats}}<span class="sub repeats" title="values of the repeats, in order">{{.Repeats}}</span>{{end}}{{end}}{{end}}
+
+{{define "content"}}{{with .Data}}{{$d := .}}{{with .Run}}
+<div class="page-head">
+  <div>
+    <h1>Run <span class="mono">{{.ID}}</span></h1>
+    <p class="muted">{{$d.Scenario}} · {{.Topology}} · {{.Status}} · started {{.Created.Format "2006-01-02 15:04:05 MST"}}{{if not .Finished.IsZero}}, finished {{.Finished.Format "2006-01-02 15:04:05 MST"}}{{end}}</p>
+  </div>
+  <div class="actions">
+    <a class="button-link" href="/results/{{.ID}}/export.json" download>Export JSON</a>
+    <a class="button-link" href="/results/{{.ID}}/export.csv" download>Export CSV</a>
+    <a class="button-link" href="/results/{{.ID}}/samples.csv" download>Samples CSV</a>
+  </div>
+</div>
+{{if $d.Running}}<p class="msg" role="status">This run is still in progress; its <a href="/runs/{{.ID}}/live">live page</a> follows it.</p>{{end}}
+{{if .Error}}<p class="msg msg-error" role="alert">Error: {{.Error}}</p>{{end}}
+{{range .Warnings}}<p class="msg msg-warn" role="note">Warning: {{.}}</p>{{end}}
+
+<h2>Setup</h2>
+<section class="panel" aria-label="Setup">
+  <dl class="facts">
+    <div><dt>Scenario</dt><dd>
+      {{- with .Scenario.Vector}}Vector: {{.Dataset}}{{if .DatasetSHA256}} (sha256 <span class="mono">{{.DatasetSHA256}}</span>){{end}}, {{if .N}}{{.N}}{{else}}all{{end}} vectors{{if .Dims}} × {{.Dims}} dims{{end}}{{if .Seed}}, seed {{.Seed}}{{end}}{{if .Metric}}, metric {{.Metric}}{{end}}, k {{.K}}, {{.Quant}}, M {{.M}}, EF build {{.EFBuild}}, EF search {{if .EFSearch}}{{.EFSearch}}{{else}}default{{end}}{{if .Loaders}}, {{.Loaders}} loaders{{end}}, clients {{ints .Clients}}, {{.DurationS}}s per step{{end}}
+      {{- with .Scenario.KV}}KV: redis-benchmark, {{range $i, $t := .Tests}}{{if $i}}, {{end}}{{$t.Name}}{{end}}{{end -}}
+    </dd></div>
+    <div><dt>Lab version</dt><dd class="mono">{{or .LabVersion "—"}}</dd></div>
+    <div><dt>Git commit</dt><dd class="mono">{{or .GitCommit "—"}}</dd></div>
+    <div><dt>Server CPUs</dt><dd class="mono">{{or $d.ServerCPUs "—"}}</dd></div>
+    <div><dt>Load</dt><dd><span class="mono">{{or .Load.LoadCPUs "—"}}</span> · {{.Load.Engine}} · {{.Load.Repeats}} repeats</dd></div>
+    {{- range .Hosts}}
+    <div><dt>Host{{if .Name}} {{.Name}}{{end}}</dt><dd>{{.CPUModel}}, {{.CPUs}} CPUs{{if .Arch}}, {{.Arch}}{{end}}{{if .Kernel}}, kernel {{.Kernel}}{{end}}{{if .DockerVersion}}, Docker {{.DockerVersion}}{{end}}</dd></div>
+    {{- end}}
+    {{- with .Link}}
+    <div><dt>Link</dt><dd>{{float .MbitS}} Mbit/s ({{.Tool}})</dd></div>
+    {{- end}}
+    {{- if .Scenario.Vector}}
+    <div><dt>Ground truth</dt><dd>{{$d.Truth}}</dd></div>
+    <div><dt>Agreement with the dataset's truth</dt><dd>{{$d.Agreement}}</dd></div>
+    {{- end}}
+  </dl>
+</section>
+
+<div class="table-wrap">
+<table class="data-table">
+  <thead><tr><th>Target</th><th>Version</th><th>Image</th><th>Digest</th><th>DistCache build</th><th>Server CPUs</th><th>Flags</th><th>Nodes</th></tr></thead>
+  <tbody>
+  {{- range .Targets}}
+    <tr>
+      <td>{{.Label}}</td>
+      <td class="mono">{{or .Version "—"}}</td>
+      <td class="mono">{{.Image}}</td>
+      <td class="mono wrap">{{or .ImageDigest "—"}}</td>
+      <td class="mono wrap">{{if .BinSHA256}}<span title="volume {{.BinVolume}}">sha256:{{.BinSHA256}}</span>{{else}}—{{end}}</td>
+      <td class="mono">{{.ServerCPUs}}</td>
+      <td class="mono wrap">{{join .Flags " "}}</td>
+      <td class="wrap">{{range $i, $n := .Nodes}}{{if $i}}, {{end}}{{$n.Role}}{{if $n.Host}} on {{$n.Host}}{{end}}{{end}}</td>
+    </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+
+<h2>Medians</h2>
+<p class="hint">Each cell is the median over the repeats; below it, the value of every repeat in order. Latencies are in milliseconds; hover a number for its exact stored value.</p>
+{{range $d.Steps}}
+<h3 class="mono step-head">{{.Step}}</h3>
+<div class="table-wrap">
+<table class="data-table">
+  <thead><tr><th>Target</th>{{range .Columns}}<th class="num">{{.Header}}</th>{{end}}</tr></thead>
+  <tbody>
+  {{- range .Rows}}
+    <tr><td>{{.Target}}</td>{{range .Cells}}<td class="num">{{template "num" .}}</td>{{end}}</tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<p class="panel muted">This run has no step results.</p>
+{{end}}
+
+{{if .Commands}}
+<details class="panel commands">
+  <summary>Commands ({{len .Commands}}): the equivalent docker and load command lines</summary>
+  {{range .Commands}}<pre>{{.}}</pre>{{end}}
+</details>
+{{end}}
+{{end}}{{end}}{{end}}
