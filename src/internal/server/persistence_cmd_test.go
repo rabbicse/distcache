@@ -15,6 +15,33 @@ import (
 	"github.com/rabbicse/distcache/src/internal/testutil"
 )
 
+// TestPersistence_BgRewriteAOFInProgressOnReply checks that once
+// BGREWRITEAOF is acknowledged, INFO shows the rewrite either running or
+// counted in aof_rewrites: never idle with nothing done, which let a test
+// that waits for aof_rewrite_in_progress:0 shut down before the rewrite.
+func TestPersistence_BgRewriteAOFInProgressOnReply(t *testing.T) {
+	_, addr := testutil.StartServer(t, func(c *config.Config) { c.AppendOnly.Store(true) })
+	c := testutil.MustDial(t, addr)
+	persistence := func() string {
+		v, err := c.Do("INFO", "persistence")
+		if err != nil {
+			t.Fatalf("INFO persistence: %v", err)
+		}
+		return string(v.Str)
+	}
+	for i := range 200 {
+		before := infoField(persistence(), "aof_rewrites")
+		if got := c.DoS("BGREWRITEAOF"); got != "+Background append only file rewriting started" {
+			t.Fatalf("round %d: BGREWRITEAOF = %s", i, got)
+		}
+		info := persistence()
+		if infoField(info, "aof_rewrite_in_progress") == "0" && infoField(info, "aof_rewrites") == before {
+			t.Fatalf("round %d: right after BGREWRITEAOF, INFO shows no rewrite running and aof_rewrites still %s", i, before)
+		}
+		waitInfoField(t, c, "persistence", "aof_rewrite_in_progress:0")
+	}
+}
+
 func TestPersistence_BgRewriteAOFWithAppendOnly(t *testing.T) {
 	var dir string
 	_, addr := testutil.StartServer(t, func(c *config.Config) {

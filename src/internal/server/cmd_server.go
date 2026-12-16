@@ -743,12 +743,14 @@ func cmdBgSave(c *Ctx) {
 }
 
 func cmdBgRewriteAOF(c *Ctx) {
-	if c.server.aofRewriting.Load() {
+	// Take the flag before replying, as Redis does, so INFO and a second
+	// BGREWRITEAOF see the rewrite as soon as this one is acknowledged.
+	if !c.server.aofRewriting.CompareAndSwap(false, true) {
 		c.Err("ERR Background append only file rewriting already in progress")
 		return
 	}
 	srv := c.server // the context is reused once the handler returns
-	go func() { _ = srv.rewriteAOF() }()
+	go func() { _ = srv.rewriteAOFHeld() }()
 	c.W.WriteSimple("Background append only file rewriting started")
 }
 

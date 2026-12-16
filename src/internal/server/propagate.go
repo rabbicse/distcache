@@ -868,6 +868,12 @@ func (s *Server) rewriteAOF() error {
 	if !s.aofRewriting.CompareAndSwap(false, true) {
 		return errAOFRewriteInProgress
 	}
+	return s.rewriteAOFHeld()
+}
+
+// rewriteAOFHeld is rewriteAOF for a caller that has already set
+// aofRewriting; it clears the flag when the rewrite ends.
+func (s *Server) rewriteAOFHeld() error {
 	defer s.aofRewriting.Store(false)
 	p := s.propagator
 	dir := s.cfg.Dir
