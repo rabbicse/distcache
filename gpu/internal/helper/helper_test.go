@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -396,7 +397,8 @@ func TestSocketMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
+	// Registered before start, so it runs after the helper has stopped.
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "s.sock")
 
 	if err := os.WriteFile(sock, []byte("not a socket"), 0o644); err != nil {
@@ -418,20 +420,34 @@ func TestSocketMode(t *testing.T) {
 	}
 	ln.SetUnlinkOnClose(false)
 	ln.Close()
-	stale, err := os.Stat(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := start(t, b, Config{Socket: sock, BatchWait: 200 * time.Microsecond})
 	// start returns once any socket exists at the path, which may still be
-	// the stale one; a completed Hello proves the helper's own is listening.
-	r.hello(t)
+	// the stale one with no listener, so dial until the helper answers; a
+	// completed Hello proves the socket is the helper's own.
+	var conn net.Conn
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		conn, err = net.Dial("unix", sock)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, syscall.ENOENT) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("helper never answered: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	c := &client{t: t, conn: conn, r: bufio.NewReader(conn)}
+	c.send(gpuproto.KindHello, 1, &gpuproto.Hello{Proto: gpuproto.ProtoVersion})
+	if kind, _, _ := c.recv(); kind != gpuproto.KindHelloAck {
+		t.Fatalf("hello answered with %v", kind)
+	}
 	fi, err := os.Stat(sock)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if os.SameFile(fi, stale) {
-		t.Fatal("stale socket still in place")
 	}
 	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("socket mode %v", fi.Mode())
