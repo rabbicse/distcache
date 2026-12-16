@@ -20,6 +20,14 @@ type ShardStat struct {
 	LockWait time.Duration // total time spent blocked acquiring the shard lock
 }
 
+// CmdStat is one command's totals in a StatsSnapshot, as INFO commandstats
+// reports them.
+type CmdStat struct {
+	Name         string
+	Calls, Nanos int64
+	Write        bool // the command may modify the dataset
+}
+
 // StatsSnapshot is a point-in-time view of server statistics. Every field is
 // read from a counter or flag the server already maintains (the same ones
 // INFO reports); building a snapshot adds no work to the command path.
@@ -67,6 +75,10 @@ type StatsSnapshot struct {
 	Replicas     int
 	MasterLinkUp bool
 	MasterLastIO int64 // Unix time of the last I/O on the master link
+
+	// Cmds lists every command called at least once since start (or since
+	// CONFIG RESETSTAT), in no particular order.
+	Cmds []CmdStat
 }
 
 // Stats returns a snapshot of server statistics. Shards are read one at a
@@ -84,9 +96,14 @@ func (s *Server) Stats() StatsSnapshot {
 		shards[i] = ShardStat{Keys: sc.Keys, Ops: sc.Ops, LockWait: time.Duration(sc.LockWaitNanos)}
 	}
 	var calls, nanos int64
+	var cmds []CmdStat
 	for _, cmd := range s.commands {
-		calls += cmd.Calls.Load()
-		nanos += cmd.Nanos.Load()
+		c, n := cmd.Calls.Load(), cmd.Nanos.Load()
+		calls += c
+		nanos += n
+		if c > 0 {
+			cmds = append(cmds, CmdStat{Name: cmd.Name, Calls: c, Nanos: n, Write: cmd.Has(FlagWrite)})
+		}
 	}
 	user, sys := cpuTimes()
 	return StatsSnapshot{
@@ -121,6 +138,7 @@ func (s *Server) Stats() StatsSnapshot {
 		Replicas:         int(s.propagator.nreplicas.Load()),
 		MasterLinkUp:     s.replication.linkUp.Load(),
 		MasterLastIO:     s.replication.lastIO.Load(),
+		Cmds:             cmds,
 	}
 }
 

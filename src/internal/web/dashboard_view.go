@@ -308,6 +308,8 @@ type tilesView struct {
 	Main   tsChart
 	Charts []tsChart
 	Heat   heatView
+	// Mix is the command mix beside the throughput chart.
+	Mix mixView
 }
 
 // KPIs returns every figure, hero first.
@@ -325,6 +327,7 @@ func buildTiles(hist []point, cur, prev *server.StatsSnapshot, win window) tiles
 	t.Hero, t.Minor = k[:4], k[4:]
 	charts := buildCharts(hist, cur, win)
 	t.Main, t.Charts = charts[0], charts[1:]
+	t.Mix = buildMix(cur, prev)
 	if cur == nil {
 		return t
 	}
