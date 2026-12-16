@@ -564,6 +564,13 @@ func (s *Server) objectEncoding(v any) string {
 	return "unknown"
 }
 
+// lfuPolicy reports whether maxmemory-policy is an LFU policy, under which
+// OBJECT FREQ reports the access counter (and OBJECT IDLETIME refuses).
+func (s *Server) lfuPolicy() bool {
+	p := s.cfg.MaxMemoryPolicy.Load()
+	return p == config.PolicyAllKeysLFU || p == config.PolicyVolatileLFU
+}
+
 func cmdObject(c *Ctx) {
 	sub := strings.ToLower(c.Arg(1))
 	if sub == "help" {

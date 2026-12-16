@@ -3,7 +3,9 @@
 // (replApplier), in exactly the master's order. The two stages pass batches
 // through a bounded channel; batches are reused through a free list, so the
 // steady state allocates no batch, and at most replPipelineDepth batches
-// (about that many read buffers of input) exist per link.
+// (about that many read buffers of input) exist per link. The reader also
+// classifies and looks up each command, so the applier only applies, through
+// applyMaster, the master-link fast path of processCommand.
 //
 // With replica-apply-workers above 1 the applier also runs single-shard
 // writes on per-shard workers (replWorker): within a batch, a command that
@@ -42,17 +44,59 @@ const replPipelineDepth = 4
 // that command is not pinned for the life of the link.
 const replBatchKeepMax = 4 * replReadBufSize
 
+// replKind is how the applier treats a command of the master's stream. The
+// reader classifies each command by its name, exactly as the applier used
+// to, so that the applier, the one serial stage of the pipeline when there
+// is more than one CPU, compares no names.
+type replKind uint8
+
+const (
+	// replRun is an ordinary command: it is applied.
+	replRun replKind = iota
+	// replSkip is PING or REPLCONF: counted and forwarded, not applied.
+	replSkip
+	// replSelect is SELECT with one argument: applied, and its database is
+	// what the batch's publish tells the propagator.
+	replSelect
+	// replReplicaOf is REPLICAOF or SLAVEOF: applied, and nothing after it
+	// is when it ended the link.
+	replReplicaOf
+)
+
 // replCmd is one command of a batch, as the reader parsed it.
 type replCmd struct {
 	// args are the command's arguments; they own their memory. Empty for a
 	// blank line or an empty multibulk, which count in the offset but are
 	// not applied.
 	args [][]byte
+	// cmd is the command args[0] names, looked up by the reader; nil for an
+	// unknown name or an empty command. The command table does not change
+	// after startup, so this is the lookup processCommand would make.
+	cmd *Command
 	// end is the reader's consumed-byte count right after the command.
 	end int64
 	// rawEnd is len(raw) of the batch right after the command, when the
 	// batch is forwarded.
 	rawEnd int
+	// kind is how the applier treats the command; see replKind.
+	kind replKind
+}
+
+// classifyReplCmd returns how the applier treats args, a non-empty command
+// of the master's stream, by its name: PING and REPLCONF are skipped, SELECT
+// with one argument and REPLICAOF/SLAVEOF are marked, and anything else is
+// run.
+func classifyReplCmd(args [][]byte) replKind {
+	name := args[0]
+	switch {
+	case bytes.EqualFold(name, bReplconf), bytes.EqualFold(name, bPing):
+		return replSkip
+	case len(args) == 2 && bytes.EqualFold(name, bSelect):
+		return replSelect
+	case isReplicaOf(name):
+		return replReplicaOf
+	}
+	return replRun
 }
 
 // replBatch is a run of consecutive commands from the master's stream that
@@ -170,10 +214,12 @@ func (pl *replPipeline) send(b *replBatch) bool {
 // as an error) it sends a last batch carrying the commands parsed since the
 // previous batch and the error. Forwarding is decided per batch from
 // everActive, and the reader re-encodes the commands of a forwarded batch.
-// It closes pl.done when it returns.
+// It also classifies each command and looks it up (replCmd.kind, cmd), so
+// the applier does neither. It closes pl.done when it returns.
 func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 	defer close(pl.done)
-	p := r.server.propagator
+	s := r.server
+	p := s.propagator
 	// With one P nothing runs in parallel; read once, not per batch.
 	oneProc := runtime.GOMAXPROCS(0) == 1
 	var b *replBatch // the batch being filled
@@ -202,14 +248,21 @@ func (r *replication) readStream(pl *replPipeline, br *resp.Reader) {
 				r.lastIO.Store(time.Now().Unix())
 			}
 			getack := false
+			var cmd *Command
+			kind := replSkip // an empty command is counted, not applied
 			if len(args) > 0 {
 				if b.forward {
 					b.raw = resp.AppendCommand(b.raw, args...)
 				}
-				getack = len(args) >= 2 && bytes.EqualFold(args[0], bReplconf) && bytes.EqualFold(args[1], bGetack)
+				kind = classifyReplCmd(args)
+				if kind == replSkip {
+					getack = len(args) >= 2 && bytes.EqualFold(args[0], bReplconf) && bytes.EqualFold(args[1], bGetack)
+				} else {
+					cmd = s.lookupCommand(args[0])
+				}
 			}
 			end := br.Consumed()
-			b.cmds = append(b.cmds, replCmd{args: args, end: end, rawEnd: len(b.raw)})
+			b.cmds = append(b.cmds, replCmd{args: args, cmd: cmd, end: end, rawEnd: len(b.raw), kind: kind})
 			// The size bound keeps offsets, ACKs and forwarding moving
 			// and raw bounded while the replica catches up, when reads
 			// rarely end on a command boundary, and lets a waiting
@@ -356,24 +409,13 @@ func (a *replApplier) apply(b *replBatch) bool {
 	mc := a.mc
 	for i := range b.cmds {
 		c := &b.cmds[i]
-		if args := c.args; len(args) > 0 {
-			switch {
-			case bytes.EqualFold(args[0], bReplconf), bytes.EqualFold(args[0], bPing):
-			default:
-				if len(args) == 2 && bytes.EqualFold(args[0], bSelect) {
-					if n, ok := parseInt(args[1]); ok {
-						a.selectDB = int(n)
-					}
-				}
-				s.processCommand(mc, args)
-				mc.writer.Reset()
-				if isReplicaOf(args[0]) && a.stopped() {
-					// The master's REPLICAOF ended this link: as in Redis,
-					// nothing after it is applied.
-					a.done, a.rawDone = c.end, c.rawEnd
-					a.publish()
-					return true
-				}
+		if c.kind != replSkip {
+			if a.applyCmd(c) {
+				// The master's REPLICAOF ended this link: as in Redis,
+				// nothing after it is applied.
+				a.done, a.rawDone = c.end, c.rawEnd
+				a.publish()
+				return true
 			}
 		}
 		a.done, a.rawDone = c.end, c.rawEnd
@@ -384,6 +426,22 @@ func (a *replApplier) apply(b *replBatch) bool {
 		r.sendAck(mc.conn)
 	}
 	return false
+}
+
+// applyCmd applies c, a command that is not skipped, on the applier's client:
+// it notes the database of a SELECT, applies the command through
+// applyMaster, discards its reply, and reports whether it was a REPLICAOF
+// that ended the link.
+func (a *replApplier) applyCmd(c *replCmd) bool {
+	if c.kind == replSelect {
+		if n, ok := parseInt(c.args[1]); ok {
+			a.selectDB = int(n)
+		}
+	}
+	mc := a.mc
+	a.r.server.applyMaster(mc, c.cmd, c.args)
+	mc.writer.Reset()
+	return c.kind == replReplicaOf && a.stopped()
 }
 
 // isReplicaOf reports whether name is REPLICAOF or SLAVEOF.
@@ -403,6 +461,8 @@ func isReplicaOf(name []byte) bool {
 // command it publishes the commands before that one.
 func (a *replApplier) publish() {
 	b, p := a.b, a.r.server.propagator
+	// The workers flushed theirs at the end of their runs; they are idle.
+	a.mc.applyStats.flush(a.r.server)
 	var raw []byte
 	if b.forward {
 		raw = b.raw[:a.rawDone]
@@ -463,13 +523,14 @@ const replBarrierFlags = FlagLockAll | FlagGlobal | FlagTxControl | FlagBlocking
 // Anything inside MULTI ... EXEC is a barrier, so a transaction queues and
 // runs on the applier's client. Everything else, including SELECT, PING,
 // REPLCONF, keyless and multi-shard commands and unknown names, is a
-// barrier.
-func (a *replApplier) replRoute(args [][]byte, n int) int {
-	if a.mc.multi != nil {
+// barrier. The command is the one the reader resolved (c.cmd); only a
+// command of kind replRun can go to a worker.
+func (a *replApplier) replRoute(c *replCmd, n int) int {
+	if a.mc.multi != nil || c.kind != replRun {
 		return -1
 	}
 	s := a.r.server
-	cmd := s.lookupCommand(args[0])
+	cmd, args := c.cmd, c.args
 	if cmd == nil || !cmd.Has(FlagWrite) || cmd.Flags&replBarrierFlags != 0 ||
 		cmd.Keys != nil || cmd.LockKeys != nil || cmd.First <= 0 || cmd.Step <= 0 {
 		return -1
@@ -504,13 +565,11 @@ func (a *replApplier) replRoute(args [][]byte, n int) int {
 // the marks at the drain, and the rest of b is not applied.
 func (a *replApplier) applyParallel(b *replBatch, n int) bool {
 	a.startWorkers(n)
-	s := a.r.server
-	mc := a.mc
 	pending := false
 	for i := range b.cmds {
 		c := &b.cmds[i]
-		if args := c.args; len(args) > 0 {
-			if w := a.replRoute(args, n); w >= 0 {
+		if len(c.args) > 0 {
+			if w := a.replRoute(c, n); w >= 0 {
 				a.workers[w].list = append(a.workers[w].list, i)
 				pending = true
 				continue
@@ -522,22 +581,11 @@ func (a *replApplier) applyParallel(b *replBatch, n int) bool {
 					return true
 				}
 			}
-			switch {
-			case bytes.EqualFold(args[0], bReplconf), bytes.EqualFold(args[0], bPing):
-			default:
-				if len(args) == 2 && bytes.EqualFold(args[0], bSelect) {
-					if db, ok := parseInt(args[1]); ok {
-						a.selectDB = int(db)
-					}
-				}
-				s.processCommand(mc, args)
-				mc.writer.Reset()
-				if isReplicaOf(args[0]) && a.stopped() {
-					// As in the serial loop: nothing after the master's
-					// REPLICAOF is applied. No worker has pending work here.
-					a.done, a.rawDone = c.end, c.rawEnd
-					return true
-				}
+			if c.kind != replSkip && a.applyCmd(c) {
+				// As in the serial loop: nothing after the master's
+				// REPLICAOF is applied. No worker has pending work here.
+				a.done, a.rawDone = c.end, c.rawEnd
+				return true
 			}
 		}
 		if !pending {
@@ -623,6 +671,9 @@ func (a *replApplier) work(w *replWorker) {
 	s := a.r.server
 	for b := range w.run {
 		w.apply(s, b)
+		// Before Done: the batch's publish follows the drain, and its
+		// counts must be in by then.
+		w.mc.applyStats.flush(s)
 		a.running.Done()
 	}
 }
@@ -642,11 +693,11 @@ func (w *replWorker) apply(s *Server, b *replBatch) {
 	mc := w.mc
 	for i, ci := range w.list {
 		pos = i
-		args := b.cmds[ci].args
+		c := &b.cmds[ci]
 		if hook != nil {
-			(*hook)(args)
+			(*hook)(c.args)
 		}
-		s.processCommand(mc, args)
+		s.applyMaster(mc, c.cmd, c.args)
 		mc.writer.Reset()
 	}
 }

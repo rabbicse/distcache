@@ -181,6 +181,36 @@ func (s *Server) processCommand(c *Client, args [][]byte) {
 	}
 }
 
+// applyMaster runs args, whose command the replica's stream reader resolved
+// as cmd, for c, a master-link client (the replica's applier or one of its
+// parallel-apply workers). It does exactly what processCommand does for such
+// a client, without the steps that cannot apply to one:
+//
+//   - the command is already looked up (the table does not change after
+//     startup, so the reader's lookup is the one processCommand would make);
+//   - preExecRejection returns "" for a master client (every check in it is
+//     guarded by !c.isMaster), as do the cluster routing, enterWrite and
+//     feedMonitors steps.
+//
+// Anything else goes through processCommand unchanged: an unknown command, a
+// wrong arity (both answered with an error and counted), a client that is
+// not authenticated, has ACL permissions, is inside MULTI, has a reply mode
+// other than on, or is subscribed, and any client that is not a master
+// client. The command still waits for CLIENT PAUSE, as in processCommand.
+func (s *Server) applyMaster(c *Client, cmd *Command, args [][]byte) {
+	if cmd == nil || !c.isMaster || !c.authed || c.multi != nil || c.replyMode != replyOn ||
+		(cmd.Arity > 0 && len(args) != cmd.Arity) || (cmd.Arity < 0 && len(args) < -cmd.Arity) ||
+		c.perms.Load() != nil || (c.proto < 3 && c.inPubSub()) {
+		s.processCommand(c, args)
+		return
+	}
+	s.waitPause(cmd)
+	s.call(c, cmd, args, c.writer, nil, false, false)
+	if len(c.leftover) > 0 {
+		s.runLeftover(c)
+	}
+}
+
 func truncate(s string, n int) string {
 	if len(s) > n {
 		return s[:n]
@@ -368,7 +398,17 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		if !lockAll && !barrier && lockWrite && !ctx.canBlock && c != nil && len(keys) > 0 && !cmd.Has(FlagNoCombine) {
 			idx = s.keyspace.ShardSet(keys, shardBuf[:0])
 		}
-		if len(idx) == 1 {
+		if len(idx) == 1 && c.isMaster && s.replication.isReplica() && s.cfg.ReplicaReadOnly.Load() {
+			// The master link of a read-only replica is the only writer of
+			// its shards (one applier, or one worker per shard), so there is
+			// never a queue to combine: take the lock directly. Same steps
+			// as Combine's uncontended path (RunLocked), without its
+			// request, recover and interface call.
+			s.keyspace.CountOps(idx)
+			ctx.keysLocked = true
+			s.runShardLocked(ctx, idx[0])
+			combined = true
+		} else if len(idx) == 1 {
 			// A write to one shard that cannot block may run on that shard's
 			// combiner when the shard is busy; see storage.Keyspace.Combine.
 			// It never reaches callBlocking: handlers call Ctx.Block only when
@@ -449,7 +489,14 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 	// A command of a rolled-back debugging session leaves no statistics.
 	// inScript is false for every ordinary command, so they never read the flag.
 	quiet := inScript && s.quiet.Load()
-	if !quiet {
+	if !quiet && c != nil && c.applyStats != nil {
+		// A master-link client gathers its counts and flushes them per
+		// applied run; error replies are counted at once.
+		c.applyStats.count(cmd, dur, ctx.errored)
+		if ctx.errored {
+			s.stats.errorReplies.Add(1)
+		}
+	} else if !quiet {
 		cmd.Calls.Add(1)
 		cmd.Nanos.Add(int64(dur))
 		s.stats.commands.Add(1)
@@ -474,6 +521,15 @@ func (s *Server) call(c *Client, cmd *Command, args [][]byte, w *resp.Writer, un
 		}
 	}
 	return ctx
+}
+
+// runShardLocked runs ctx's command (Ctx.RunLocked: the handler, then its
+// propagation) holding shard i's write lock, which it releases also when
+// the command panics, as Combine does before it re-raises the panic.
+func (s *Server) runShardLocked(ctx *Ctx, i int) {
+	s.keyspace.LockShard(i, true)
+	defer s.keyspace.UnlockShard(i, true)
+	ctx.RunLocked()
 }
 
 // callBlocking is the part of a top-level call for a command that can block
@@ -682,7 +738,11 @@ func (s *Server) runHandler(ctx *Ctx) {
 		if quiet {
 			return
 		}
-		s.stats.dirtySinceSave.Add(ctx.dirty)
+		if as := ctx.applyStats(); as != nil {
+			as.dirty += ctx.dirty
+		} else {
+			s.stats.dirtySinceSave.Add(ctx.dirty)
+		}
 		if !cmd.Has(FlagNoPropagate) && !ctx.isMaster {
 			if ctx.propSet {
 				for _, p := range ctx.prop {
@@ -711,8 +771,21 @@ func (s *Server) runHandler(ctx *Ctx) {
 		}
 	}
 	if write {
-		s.stats.totalWritesProc.Add(1)
+		if as := ctx.applyStats(); as != nil {
+			as.writes++
+		} else {
+			s.stats.totalWritesProc.Add(1)
+		}
 	}
+}
+
+// applyStats returns the statistics a master-link client gathers for the
+// shared counters (see applyStats), or nil when the command counts at once.
+func (c *Ctx) applyStats() *applyStats {
+	if cl := c.client; cl != nil {
+		return cl.applyStats
+	}
+	return nil
 }
 
 // invokeHandler runs the command handler and reports whether it returned

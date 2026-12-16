@@ -215,7 +215,21 @@ func cmdSet(c *Ctx) {
 	// Only GET and the value conditions care what the key holds; a plain SET
 	// replaces any type.
 	var old []byte
-	e := c.Lookup(key)
+	// Redis touches the key in SET's write lookup and Overwrite keeps what
+	// that touch left (dbSetValue carries old->lru over). Under a policy
+	// other than LFU only the LRU clock is observable (OBJECT IDLETIME;
+	// OBJECT FREQ is an error), so a plain SET, which always overwrites,
+	// skips the full touch (an LFU decay and a random draw) and stores just
+	// the clock. NoTouch clients keep the old clock in both cases.
+	var e *storage.Entry
+	if !nx && !xx && !get && cond == condNone && !c.server.lfuPolicy() {
+		e = c.lookupNoTouch(key)
+		if e != nil {
+			c.DB.TouchLRU(e)
+		}
+	} else {
+		e = c.Lookup(key)
+	}
 	if get && e != nil {
 		b, isStr := storage.StringBytes(e.Value)
 		if !isStr {
@@ -223,9 +237,14 @@ func cmdSet(c *Ctx) {
 			return
 		}
 		old = b
+		// Redis's GET reads the key with its own lookup, a second touch.
+		c.DB.Touch(e)
 	}
 	abort := (nx && e != nil) || ((xx || cond == condIfEq || cond == condIfDeq) && e == nil)
 	if !abort && cond != condNone && e != nil {
+		// Redis reads the current value for a condition with another
+		// lookup, which touches the key again.
+		c.DB.Touch(e)
 		cur, isStr := storage.StringBytes(e.Value)
 		if !isStr {
 			c.WrongType()
@@ -277,7 +296,8 @@ func cmdSet(c *Ctx) {
 	}
 	ne := e
 	if e != nil {
-		// old still holds the previous bytes for GET.
+		// old still holds the previous bytes for GET. The entry keeps the
+		// access data the lookup left, as in Redis.
 		c.DB.Overwrite(key, e, stored, exp.keepTTL)
 	} else {
 		ne = c.DB.SetValue(key, stored, exp.keepTTL)
@@ -331,7 +351,8 @@ func setexGeneric(c *Ctx, unit string) {
 	}
 	key := c.Arg(1)
 	stored := c.stringValue(key, c.Args[3])
-	e := c.DB.SetValue(key, stored, false)
+	// Put, like Redis's setKey: an existing key keeps its touched access data.
+	e := c.DB.Put(key, stored, false)
 	c.DB.SetExpire(key, e, at)
 	c.Dirty(1)
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
@@ -351,7 +372,14 @@ func cmdGetSet(c *Ctx) {
 		return
 	}
 	stored := c.stringValue(c.Arg(1), c.Args[2])
-	c.DB.SetValue(c.Arg(1), stored, false)
+	if e != nil {
+		// Redis reads with GET's lookup and then writes with setKey's,
+		// so the key is touched twice and keeps its access data.
+		c.DB.Touch(e)
+		c.DB.Overwrite(c.Arg(1), e, stored, false)
+	} else {
+		c.DB.SetValue(c.Arg(1), stored, false)
+	}
 	c.Dirty(1)
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
 		c.Rewrite([]byte("SET"), c.Args[1], c.Args[2], tok)
@@ -448,9 +476,10 @@ func cmdMSet(c *Ctx) {
 		c.WrongArgs()
 		return
 	}
+	// Put, like Redis's setKey: an existing key keeps its touched access data.
 	for i := 1; i < len(c.Args); i += 2 {
 		key := c.Arg(i)
-		c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), false)
+		c.DB.Put(key, c.stringValue(key, c.Args[i+1]), false)
 	}
 	c.Dirty(int64(len(c.Args) / 2))
 	c.W.WriteOK()
@@ -1011,7 +1040,9 @@ func cmdMSetEX(c *Ctx) {
 	// the keys are expired by the next lookup or the active expiry cycle.
 	for i := 2; i < int(n)*2+2; i += 2 {
 		key := c.Arg(i)
-		ne := c.DB.SetValue(key, c.stringValue(key, c.Args[i+1]), exp.keepTTL)
+		// Put, like Redis's setKey: an existing key is touched once more
+		// (after the NX/XX check's lookup) and keeps its access data.
+		ne := c.DB.Put(key, c.stringValue(key, c.Args[i+1]), exp.keepTTL)
 		if exp.set {
 			c.DB.SetExpire(key, ne, exp.at)
 			c.server.notify(config.NotifyGeneric, "expire", key, c.DB.Idx)
