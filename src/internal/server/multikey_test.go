@@ -27,18 +27,20 @@ func TestMSet_OverwriteMatchesFreshKeys(t *testing.T) {
 		testutil.S(`"3"`, "GET", "c"),
 		testutil.S(":-1", "TTL", "b"),
 		testutil.S(":3", "DBSIZE"),
-		testutil.S("+OK", "MSET", "fa", "4", "fb", "2", "fc", "3"),
+		testutil.S("+OK", "MSET", "x", "4", "y", "2", "z", "3"),
 		testutil.S(":0", "MSETNX", "a", "9", "nx", "9"),
 		testutil.S(":1", "MSETNX", "nx1", "9", "nx2", "9"),
 		testutil.S(":-1", "TTL", "nx1"),
 		testutil.S(":8", "DBSIZE"),
 	})
-	for _, k := range []string{"a", "b", "c"} {
-		if got, want := c.DoS("MEMORY", "USAGE", k), c.DoS("MEMORY", "USAGE", "f"+k); got != want {
-			t.Errorf("MEMORY USAGE %s = %s, fresh key = %s", k, got, want)
+	// MEMORY USAGE counts the key name, so each fresh key has a name of the
+	// same length as the overwritten key it is compared with.
+	for k, fresh := range map[string]string{"a": "x", "b": "y", "c": "z"} {
+		if got, want := c.DoS("MEMORY", "USAGE", k), c.DoS("MEMORY", "USAGE", fresh); got != want {
+			t.Errorf("MEMORY USAGE %s = %s, fresh key %s = %s", k, got, fresh, want)
 		}
 	}
-	c.DoS("DEL", "a", "b", "c", "fa", "fb", "fc", "nx1", "nx2")
+	c.DoS("DEL", "a", "b", "c", "x", "y", "z", "nx1", "nx2")
 	if got := infoInt(t, c, "memory", "used_memory_dataset"); got != empty {
 		t.Fatalf("used_memory_dataset = %d after deleting every key, want %d", got, empty)
 	}
