@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -315,6 +316,31 @@ type keyRow struct {
 	Name, Href, Type, TypeClass, TTL, Mem string
 	// Empty marks a blank name, shown as a placeholder label.
 	Empty bool
+	// MemBytes is the MEMORY USAGE figure, -1 when the server did not say;
+	// Bar is the same on memBar's log scale, 0 to 100.
+	MemBytes int64
+	Bar      int
+	// Compression names the codec of a compressed string value ("lz4",
+	// "deflate"); empty otherwise.
+	Compression string
+}
+
+// The size bar runs on a log scale from memBarLow to memBarHigh, so keys of
+// a few bytes and of many megabytes are both visible and two rows compare
+// the same way on every page of the list.
+const (
+	memBarLow  = 32
+	memBarHigh = 64 << 20
+)
+
+// memBar maps a memory figure to the size bar's width, 0 to 100. Any known
+// size gets at least a sliver.
+func memBar(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	f := math.Log2(float64(n)/memBarLow) / math.Log2(memBarHigh/memBarLow)
+	return int(min(100, max(2, math.Round(f*100))))
 }
 
 // isBlankName reports whether a key name has nothing visible to show.
@@ -332,6 +358,11 @@ type keysView struct {
 	Rows          []keyRow
 	// Next is the link that loads the following batch; empty at the end.
 	Next string
+	// Totals is the strip above the list, nil when INFO failed; it is only
+	// loaded for the full page.
+	Totals *keysTotals
+	// Shown is the running total of the rows listed so far.
+	Shown shownTotals
 }
 
 // handleKeys serves the key list, or only the rows when htmx asks.
@@ -342,7 +373,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	kv := &keysView{Pattern: q.Get("pattern"), Type: q.Get("type"), Types: scanTypes}
+	kv := &keysView{Pattern: q.Get("pattern"), Type: q.Get("type"), Types: scanTypes, Shown: parseShown(q.Get("sn"), q.Get("sb"))}
 	cursor := q.Get("cursor")
 	if cursor == "" {
 		cursor = "0"
@@ -378,10 +409,18 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok {
 			kv.Rows = append(kv.Rows, row)
+			kv.Shown.Keys++
+			kv.Shown.Bytes += max(0, row.MemBytes)
 		}
 	}
 	if next := string(v.Elems[0].Str); next != "0" {
-		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next}}.Encode()
+		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next},
+			"sn": {strconv.FormatInt(kv.Shown.Keys, 10)}, "sb": {strconv.FormatInt(kv.Shown.Bytes, 10)}}.Encode()
+	}
+	if r.Header.Get("HX-Request") == "" {
+		if kv.Totals, err = loadKeysTotals(s); err != nil {
+			c.log.Warn("web keys totals", "err", err)
+		}
 	}
 	p := page{Title: "Keys", Active: "keys", Insecure: c.insecure(), Keys: kv}
 	p.setSession(s)
@@ -395,7 +434,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 // keyRow loads the list columns for one key; the bool is false when the key
 // vanished since SCAN returned it.
 func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
-	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k)}
+	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k), MemBytes: -1}
 	v, err := s.doOK("TYPE", k)
 	if err != nil {
 		return row, false, err
@@ -415,7 +454,16 @@ func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
 		return row, false, err
 	}
 	if !v.Null {
-		row.Mem = humanBytes(v.Int)
+		row.Mem, row.MemBytes, row.Bar = humanBytes(v.Int), v.Int, memBar(v.Int)
+	}
+	if row.Type == "string" {
+		// An error reply (compression unsupported or the key just went)
+		// only leaves the badge off.
+		if v, err = s.do("OBJECT", "COMPRESSION", k); err == nil && v.Type != '-' && !v.Null {
+			if c := string(v.Str); c != "none" {
+				row.Compression = c
+			}
+		}
 	}
 	return row, true, nil
 }
