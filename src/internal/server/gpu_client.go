@@ -537,13 +537,16 @@ func (c *gpuConn) enqueue(kind gpuproto.Kind, reqID uint64, msg interface{ Appen
 const gpuFrameHeader = 4 + 1 + 8
 
 // gpuFrameLen returns the encoded frame size of the messages that can be
-// large (MirrorPut, Search), and 0 for the others, which are small.
+// large (MirrorPut, MirrorFree, Search), and 0 for the others, which are
+// small.
 func gpuFrameLen(msg interface{ AppendTo([]byte) []byte }) int {
 	switch m := msg.(type) {
 	case *gpuproto.MirrorPut:
 		return gpuFrameHeader + 8 + 4 + 4*len(m.Slots) + len(m.Live) + 4 + len(m.Vecs) + 4 + 4*len(m.Ranges)
 	case *gpuproto.Search:
 		return gpuFrameHeader + 8 + 4 + 4 + len(m.Query) + 4
+	case *gpuproto.MirrorFree:
+		return gpuFrameHeader + 8 + 4 + 4*len(m.Slots)
 	}
 	return 0
 }

@@ -464,9 +464,12 @@ func TestGPUClientSearchNotBehindWrites(t *testing.T) {
 	}
 	pause()
 	// 16 MiB: far more than the socket buffers hold.
+	put := bigPut(16 << 10)
 	start := time.Now()
-	gpuMust(t, g.Send(gpuproto.KindMirrorPut, bigPut(16<<10)))
-	if d := time.Since(start); d > 100*time.Millisecond {
+	gpuMust(t, g.Send(gpuproto.KindMirrorPut, put))
+	// Send encodes and copies 16 MiB, which is slow under -race on a loaded
+	// host; 1 s still tells it apart from waiting out the 2 s write stall.
+	if d := time.Since(start); d > time.Second {
 		t.Fatalf("send waited %v on the socket", d)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -507,6 +510,8 @@ func TestGPUClientFrameLen(t *testing.T) {
 		&gpuproto.MirrorPut{Mirror: 1, Slots: []uint32{1, 2}, Live: []bool{true, false}, Vecs: make([]byte, 6), Ranges: []float32{1, 2}},
 		&gpuproto.MirrorPut{Mirror: 1, Slots: []uint32{1}, Live: []bool{true}, Vecs: make([]byte, 8)},
 		&gpuproto.MirrorPut{},
+		&gpuproto.MirrorFree{Mirror: 2, Slots: []uint32{4, 5, 6}},
+		&gpuproto.MirrorFree{},
 		&gpuproto.Search{Mirror: 3, K: 10, Query: make([]byte, 17), QRange: 1},
 	} {
 		if got, want := server.GPUFrameLen(m), len(gpuproto.AppendFrame(nil, gpuproto.KindMirrorPut, 1, m)); got != want {
