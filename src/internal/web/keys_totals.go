@@ -19,8 +19,9 @@ type keysTotals struct {
 	Keys, AllKeys int64
 	DB            int
 	// Memory is the memory of every key in every database (used_memory_
-	// dataset), PerKey that over AllKeys.
+	// dataset), Dataset the same in bytes, PerKey that over AllKeys.
 	Memory, PerKey string
+	Dataset        int64
 	// Comp is set when any value is stored compressed.
 	Comp *compTotals
 }
@@ -95,7 +96,7 @@ func buildKeysTotals(memInfo, ksInfo string, db int) *keysTotals {
 	f := infoFields(memInfo)
 	num := func(name string) int64 { n, _ := strconv.ParseInt(f[name], 10, 64); return n }
 	dataset := num("used_memory_dataset")
-	t.Memory = humanBytes(dataset)
+	t.Memory, t.Dataset = humanBytes(dataset), dataset
 	if t.AllKeys > 0 {
 		t.PerKey = humanBytes(dataset / t.AllKeys)
 	}

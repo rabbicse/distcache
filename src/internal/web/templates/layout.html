@@ -24,11 +24,12 @@
   <a class="brand" href="/"><img src="{{asset "logo-mark.svg"}}" alt="" width="28" height="28"><span>DistCache</span></a>
   <nav aria-label="Main">
     <a href="/"{{if eq .Active "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
-    <details class="nav-menu" id="nav-data"{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "pubsub")}} data-current="true"{{end}}>
+    <details class="nav-menu" id="nav-data"{{if or (eq .Active "keys") (eq .Active "keyspace") (eq .Active "memory") (eq .Active "pubsub")}} data-current="true"{{end}}>
       <summary>Data</summary>
       <div class="nav-menu-list">
         <a href="/keys"{{if eq .Active "keys"}} aria-current="page"{{end}}><b>Keys</b><span>Browse, search, view and edit keys</span></a>
         <a href="/keyspace"{{if eq .Active "keyspace"}} aria-current="page"{{end}}><b>Keyspace</b><span>Databases, types, sizes and expiry</span></a>
+        <a href="/memory"{{if eq .Active "memory"}} aria-current="page"{{end}}><b>Memory</b><span>Where memory goes: prefixes, biggest keys, compression</span></a>
         <a href="/pubsub"{{if eq .Active "pubsub"}} aria-current="page"{{end}}><b>Pub/Sub</b><span>Channels, subscribers, publish and listen</span></a>
       </div>
     </details>
@@ -54,7 +55,7 @@
 {{if .Insecure}}<div class="insecure-banner" role="alert" id="insecure-banner">Insecure connection: this console is served over plain HTTP.</div>{{end}}
 <main{{if eq .Active "dashboard"}} class="wide"{{end}}>
   <h1{{if eq .Active "dashboard"}} class="sr-only"{{end}}>{{.Title}}</h1>
-  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else if .Settings}}{{template "settings" .Settings}}{{else if .Connect}}{{template "connect" .Connect}}{{else if .Docs}}{{template "docpage" .Docs}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
+  {{if eq .Active "console"}}{{template "console" .}}{{else if eq .Active "dashboard"}}{{template "dashboard" .}}{{else if .Key}}{{template "key" .Key}}{{else if .NewKey}}{{template "newkey" .NewKey}}{{else if .Keyspace}}{{template "keyspace" .Keyspace}}{{else if .MemPage}}{{template "memory-page" .MemPage}}{{else if .Keys}}{{template "keys" .Keys}}{{else if .Explore}}{{template "explore" .Explore}}{{else if .Playground}}{{template "playground" .Playground}}{{else if .PubSub}}{{template "pubsub" .PubSub}}{{else if .Server}}{{template "server" .Server}}{{else if .Settings}}{{template "settings" .Settings}}{{else if .Connect}}{{template "connect" .Connect}}{{else if .Docs}}{{template "docpage" .Docs}}{{else}}<p class="muted">This page is coming soon.</p>{{end}}
 </main>
 </body>
 </html>

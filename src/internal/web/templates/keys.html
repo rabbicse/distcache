@@ -8,7 +8,7 @@
   </form>
   {{with .Totals}}<div class="keys-totals" role="group" aria-label="Totals">
     <div class="kt"><span class="kt-label">Keys</span><strong class="kt-num">{{.KeysText}}</strong><span class="kt-sub">in database {{.DB}}{{if ne .AllKeys .Keys}} · {{.AllKeysText}} in all databases{{end}}</span></div>
-    <div class="kt"><span class="kt-label">Memory, all keys</span><strong class="kt-num">{{.Memory}}</strong><span class="kt-sub">{{if .PerKey}}about {{.PerKey}} per key{{else}}no keys yet{{end}}</span></div>
+    <div class="kt"><span class="kt-label">Memory, all keys</span><strong class="kt-num">{{.Memory}}</strong><span class="kt-sub">{{if .PerKey}}about {{.PerKey}} per key · {{end}}<a href="/memory">Memory analysis</a></span></div>
     <div class="kt kt-comp"><span class="kt-label">Compression</span>{{with .Comp}}<strong class="kt-num">{{.Saved}} saved</strong><span class="kt-sub">{{.ValuesText}}: {{.Original}} stored as {{.Stored}}, {{.Pct}} smaller{{if .Ratio}} ({{.Ratio}}){{end}}</span>
       <svg class="comp-bars" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="{{.Stored}} stored of {{.Original}} original"><rect class="cb-orig" width="100" height="6" rx="3"/><rect class="cb-stored" width="{{.Bar}}" height="6" rx="3"/></svg>{{else}}<strong class="kt-num kt-off">No values compressed</strong><span class="kt-sub">Large values can be stored compressed. <a href="/settings#settings-compression">Value compression settings</a></span>{{end}}</div>
   </div>{{end}}

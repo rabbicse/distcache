@@ -1,0 +1,66 @@
+{{define "memory-page"}}<section class="memory">
+  <p class="page-help">Where the memory of this database goes: by key prefix, by key, by size and by type. The page reads a sample of keys with SCAN and MEMORY USAGE; a bigger sample is closer to exact and takes longer.</p>
+  <form class="key-filter mem-depth" method="get" action="/memory">
+    <label>Sample <select name="n">{{$cur := .Depth.Keys}}{{range .Depths}}<option value="{{.Param}}"{{if eq .Keys $cur}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <button type="submit">Analyze</button>
+  </form>
+  <div id="mem-report" hx-get="{{.ReportURL}}" hx-trigger="load" hx-swap="innerHTML"><p class="muted mem-loading" role="status">Reading up to {{.Depth.Label}}…</p></div>
+</section>{{end}}
+
+{{define "memory-report"}}{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{else if .Busy}}<p class="muted" role="status">Another memory analysis is running. Try again when it has finished.</p>{{else if .Empty}}<div class="empty-state"><strong>This database is empty.</strong><p>There is no memory to break down. Switch database on the <a href="/keyspace">Keyspace</a> page, or add keys from the Console.</p></div>{{else}}
+<div class="mem-summary">
+  <div class="kt"><span class="kt-label">{{.SampleLabel}}</span><strong class="kt-num">{{.SampleMem}}</strong><span class="kt-sub">{{.Scope}}</span></div>
+  {{if .Estimate}}<div class="kt"><span class="kt-label">Estimated, this database</span><strong class="kt-num">≈ {{.Estimate}}</strong><span class="kt-sub">scaled from the sample</span></div>{{end}}
+  {{if .Measured}}<div class="kt"><span class="kt-label">Measured, all databases</span><strong class="kt-num">{{.Measured}}</strong><span class="kt-sub">{{if .PerKey}}about {{.PerKey}} per key, counted by the server{{else}}counted by the server{{end}}</span></div>{{end}}
+</div>
+{{if .Note}}<p class="muted note">{{.Note}}{{with .Deeper}} <a href="/memory?n={{.Param}}">Read {{.Label}}</a>{{end}}</p>{{end}}
+{{if .Gap}}<p class="mem-gap" role="note">{{.Gap}} <a href="/memory?n=all">Read every key</a></p>{{end}}
+
+{{with .Map}}<section class="mem-card">
+  <header><h2>Memory by key prefix</h2><p class="muted">Each box is a prefix, sized by memory and coloured by the type holding most of it. Ids such as <code>user:42:cart</code> fold into <code>user:*:cart</code>. Click a box to list its keys.</p></header>
+  <svg class="treemap" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="Treemap of memory by key prefix">
+    {{range .Tiles}}<a href="{{.Href}}"><rect class="tm-tile {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="3"><title>{{.Title}}</title></rect>{{if .ShowLabel}}<text class="tm-label" x="{{.TextX}}" y="{{.TextY}}">{{.Label}}</text>{{end}}{{if .ShowSub}}<text class="tm-sub" x="{{.TextX}}" y="{{.TextY}}" dy="15">{{.Sub}}</text>{{end}}</a>
+    {{end}}{{range .Groups}}<rect class="tm-frame" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="4"/>{{if .ShowLabel}}<text class="tm-head" x="{{.X}}" y="{{.Y}}" dx="7" dy="14">{{.Label}}</text>{{end}}
+    {{end}}
+  </svg>
+</section>{{end}}
+
+<div class="mem-grid">
+<section class="mem-card">
+  <header><h2>Biggest keys</h2><p class="muted">{{if .Estimate}}The largest keys the sample met.{{else}}The largest keys in this database.{{end}}</p></header>
+  <table class="key-table mem-table">
+    <thead><tr><th scope="col">Key</th><th scope="col">Type</th><th scope="col" class="num">Memory</th><th scope="col" class="num">Share</th></tr></thead>
+    <tbody>{{range .TopShown}}<tr><td class="data"><a href="{{.Href}}">{{.Name}}</a><svg class="mem-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect class="mem-track" width="100" height="4" rx="2"/><rect class="mem-fill" width="{{.Bar}}" height="4" rx="2"/></svg></td><td><span class="badge {{.Class}}">{{.Type}}</span>{{if .Comp}} <span class="badge comp-badge">{{.Comp}}</span>{{end}}</td><td class="num">{{.Mem}}</td><td class="num muted">{{.Share}}</td></tr>
+    {{end}}</tbody>
+  </table>
+  {{with .TopMore}}<details class="mem-more"><summary>Show {{len .}} more</summary>
+  <table class="key-table mem-table"><tbody>{{range .}}<tr><td class="data"><a href="{{.Href}}">{{.Name}}</a><svg class="mem-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect class="mem-track" width="100" height="4" rx="2"/><rect class="mem-fill" width="{{.Bar}}" height="4" rx="2"/></svg></td><td><span class="badge {{.Class}}">{{.Type}}</span>{{if .Comp}} <span class="badge comp-badge">{{.Comp}}</span>{{end}}</td><td class="num">{{.Mem}}</td><td class="num muted">{{.Share}}</td></tr>
+    {{end}}</tbody></table></details>{{end}}
+</section>
+
+<section class="mem-card">
+  <header><h2>By type</h2></header>
+  {{template "mem-shares" .Types}}
+  <header class="mem-sub-head"><h2>By key size</h2>{{if .SizeInsight}}<p class="mem-insight">{{.SizeInsight}}</p>{{end}}</header>
+  {{template "mem-shares" .Sizes}}
+</section>
+</div>
+
+<section class="mem-card mem-comp">
+  <header><h2>Compression</h2>
+  <p class="muted">{{if not .Comp.Known}}The compression settings could not be read.{{else if .Comp.On}}Value compression is <strong>on</strong> for new string values of {{.Comp.MinSize}} or more.{{else}}Value compression is <strong>off</strong>.{{end}} <a href="/settings#settings-compression">Compression settings</a></p></header>
+  {{with .Comp.Totals}}<p class="mem-insight">{{.ValuesText}} stored compressed in all databases: {{.Original}} held as {{.Stored}}, {{.Saved}} saved ({{.Pct}} smaller{{if .Ratio}}, {{.Ratio}}{{end}}).</p>
+  <svg class="comp-bars" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="{{.Stored}} stored of {{.Original}} original"><rect class="cb-orig" width="100" height="6" rx="3"/><rect class="cb-stored" width="{{.Bar}}" height="6" rx="3"/></svg>{{end}}
+  {{if .Comp.Codecs}}<p class="muted">{{if .Estimate}}In the sample{{else}}In this database{{end}}: {{range $i, $c := .Comp.Codecs}}{{if $i}}, {{end}}{{$c.Keys}} {{$c.Label}} {{if eq $c.Keys "1"}}value{{else}}values{{end}} taking {{$c.Mem}}{{end}}.</p>{{end}}
+  {{if .Comp.CandText}}<h3>Large strings stored as is</h3>
+  <p class="muted">{{.Comp.CandText}} {{if .Comp.On}}Compression is on, so these were written before it was turned on, are under the minimum size, or did not shrink enough to be worth it.{{else}}Turning value compression on compresses string values written from then on.{{end}}</p>
+  <table class="key-table mem-table"><thead><tr><th scope="col">Key</th><th scope="col" class="num">Memory</th></tr></thead><tbody>{{range .Comp.Candidates}}<tr><td class="data"><a href="{{.Href}}">{{.Name}}</a></td><td class="num">{{.Mem}}</td></tr>
+  {{end}}</tbody></table>{{else if not .Comp.Totals}}<p class="muted">No large uncompressed strings{{if .Estimate}} in the sample{{end}}: compression would not save much here.</p>{{end}}
+</section>
+{{end}}{{end}}
+
+{{define "mem-shares"}}<table class="mem-shares">
+  <thead><tr><th scope="col"></th><th scope="col" class="num">Keys</th><th scope="col">Memory</th><th scope="col" class="num">Share</th></tr></thead>
+  <tbody>{{range .}}<tr><th scope="row">{{if .Class}}<span class="badge {{.Class}}">{{.Label}}</span>{{else}}{{.Label}}{{end}}</th><td class="num muted">{{.Keys}}</td><td><svg class="share-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="sb-track" width="100" height="8" rx="2"/><rect class="sb-keys" width="{{.KeysPct}}" height="3" rx="1.5"/><rect class="sb-mem" y="4" width="{{.MemPct}}" height="4" rx="2"/></svg><span class="sb-text">{{.Mem}}</span></td><td class="num">{{.MemPctText}}</td></tr>
+  {{end}}</tbody>
+</table><p class="share-legend muted"><span class="sw sw-keys"></span> share of keys <span class="sw sw-mem"></span> share of memory</p>{{end}}
