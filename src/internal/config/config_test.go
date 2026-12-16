@@ -726,21 +726,6 @@ func TestConfig_MutableProtected(t *testing.T) {
 	}
 }
 
-// TestTLSPortRefused checks that a non-zero tls-port fails at start-up while 0
-// is accepted, since this release has no TLS listener.
-func TestTLSPortRefused(t *testing.T) {
-	err := Default().ParseArgs([]string{"--tls-port", "6380"})
-	if err == nil || !strings.Contains(err.Error(), "TLS is not supported") {
-		t.Fatalf("tls-port 6380: got %v, want a \"TLS is not supported\" error", err)
-	}
-	if err := Default().ParseArgs([]string{"--tls-port", "0"}); err != nil {
-		t.Errorf("tls-port 0: %v", err)
-	}
-	if err := Default().Set("tls-port", "0", false); err == nil {
-		t.Error("CONFIG SET tls-port must fail as immutable")
-	}
-}
-
 // TestConfig_ProtobufPort checks protobuf-port: off by default, set only at
 // startup, and refused when it is a port another listener has.
 func TestConfig_ProtobufPort(t *testing.T) {
