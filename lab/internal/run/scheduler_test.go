@@ -269,15 +269,71 @@ func TestScheduler_ReplicaCatchUp(t *testing.T) {
 		t.Fatalf("summary %+v", r.Summary)
 	}
 	for _, row := range r.Summary {
-		if row.CatchUpMs < 0 {
-			t.Errorf("row %s: catch-up %g ms", row.Step, row.CatchUpMs)
+		if row.CatchUpMs != labtest.FakeCatchUpMs {
+			t.Errorf("row %s: catch-up %g ms, want the load's %g", row.Step, row.CatchUpMs, labtest.FakeCatchUpMs)
 		}
 	}
-	if len(f.Filtered("exec replica INFO replication")) == 0 {
-		t.Error("the replica's offset was never read")
+	// The catch-up is measured inside the load container, over RESP, not
+	// through docker exec.
+	if got := f.Filtered("exec replica INFO replication", "exec primary INFO replication"); len(got) != 0 {
+		t.Errorf("catch-up read through exec: %q", got)
+	}
+	cmd := f.Loads()[0].Cmd
+	primary, replica := deploy.ContainerName(id, 1, "primary"), deploy.ContainerName(id, 1, "replica")
+	want := rbench.WrapArgs(primary+":6379", []string{replica + ":6379"}, rbench.Args(primary, rbench.DefaultKV[0]))
+	if !slices.Equal(cmd, want) {
+		t.Errorf("load command %q, want %q", cmd, want)
 	}
 	if len(r.Targets[0].Nodes) != 2 || r.Targets[0].Nodes[1].Role != "replica" {
 		t.Errorf("nodes %+v", r.Targets[0].Nodes)
+	}
+}
+
+func TestScheduler_VectorReplicaCatchUp(t *testing.T) {
+	f := labtest.NewFakeDeployer()
+	s, st := newTestScheduler(t, f, testConfig())
+	req := vectorRequest(1, "T1")
+	req.Shape = deploy.ShapePrimaryReplica
+	id, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := waitDone(t, s, st, id)
+	if r.Status != StatusDone {
+		t.Fatalf("status %q, error %q", r.Status, r.Error)
+	}
+	cmd := f.Loads()[0].Cmd
+	i := slices.Index(cmd, "--replicas")
+	if i < 0 || cmd[i+1] != deploy.ContainerName(id, 1, "replica")+":6379" {
+		t.Errorf("load command %q lacks --replicas <replica>:6379", cmd)
+	}
+	for _, row := range r.Summary {
+		want := 0.0
+		if row.Step == "ingest" {
+			want = labtest.FakeCatchUpMs
+		}
+		if row.CatchUpMs != want {
+			t.Errorf("row %s: catch-up %g ms, want %g", row.Step, row.CatchUpMs, want)
+		}
+	}
+	if got := f.Filtered("exec replica INFO replication"); len(got) != 0 {
+		t.Errorf("catch-up read through exec: %q", got)
+	}
+}
+
+func TestScheduler_ReplicaNeedsCatchUp(t *testing.T) {
+	f := labtest.NewFakeDeployer()
+	f.NoCatchUp = true
+	s, st := newTestScheduler(t, f, testConfig())
+	req := vectorRequest(1, "T1")
+	req.Shape = deploy.ShapePrimaryReplica
+	id, err := s.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := waitDone(t, s, st, id)
+	if r.Status != StatusFailed || !strings.Contains(r.Error, "no catch-up result") {
+		t.Errorf("status %q, error %q; want a failure naming the missing catch-up", r.Status, r.Error)
 	}
 }
 

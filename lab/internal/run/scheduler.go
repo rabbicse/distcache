@@ -34,8 +34,6 @@ const (
 const (
 	// MaxRepeats is the most repeats one run may ask for.
 	MaxRepeats = 10
-	// CatchUpTimeout bounds how long a replica may take to catch up.
-	CatchUpTimeout = 5 * time.Minute
 	// VectorKey is the vector set key the vector workload loads into.
 	VectorKey = "lab-vectors"
 	// RecommendedCPUs is the host CPU count below which a run carries a

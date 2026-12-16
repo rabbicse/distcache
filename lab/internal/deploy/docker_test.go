@@ -405,19 +405,19 @@ func TestDocker_PrimaryReplica(t *testing.T) {
 				`for i in $(seq 1 1000); do echo "SET k$i v"; done | redis-cli -p 6379`}); err != nil {
 				t.Fatal(err)
 			}
-			took, err := deploy.CatchUp(ctx, d, ep, time.Minute)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if took >= 5*time.Second {
-				t.Errorf("CatchUp took %s, want < 5s", took)
-			}
-			out, err := d.Exec(ctx, replica, []string{"redis-cli", "-p", "6379", "DBSIZE"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.TrimSpace(out); got != "1000" {
-				t.Errorf("replica DBSIZE = %q, want 1000", got)
+			// The replica applies the writes; poll its DBSIZE.
+			deadline := time.Now().Add(time.Minute)
+			for {
+				out, err := d.Exec(ctx, replica, []string{"redis-cli", "-p", "6379", "DBSIZE"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.TrimSpace(out); got == "1000" {
+					break
+				} else if time.Now().After(deadline) {
+					t.Fatalf("replica DBSIZE = %q after a minute, want 1000", got)
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
 
 			stats, err := d.Stats(ctx, id)
@@ -433,13 +433,5 @@ func TestDocker_PrimaryReplica(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCatchUp_SingleNode(t *testing.T) {
-	ep := deploy.Endpoints{Nodes: []deploy.Node{{Role: "primary", Name: "p"}}}
-	took, err := deploy.CatchUp(context.Background(), nil, ep, time.Second)
-	if err != nil || took != 0 {
-		t.Errorf("CatchUp of a single node = %s, %v; want 0, nil", took, err)
 	}
 }

@@ -150,10 +150,11 @@ func (x *execution) target(ctx context.Context, rep, i int, spec deploy.TargetSp
 }
 
 // vector runs the vector workload against ep: used_memory before, the load
-// container with its output decoded as it arrives, the replicas' catch-up,
-// then the container memory, MEMORY USAGE of the key and used_memory after.
-// It adds one summary row per result; the memory figures and the catch-up
-// time go on the ingest row, and each search row carries the recall.
+// container with its output decoded as it arrives (with replicas, the load
+// engine measures their catch-up right after the ingest), then the
+// container memory, MEMORY USAGE of the key and used_memory after. It adds
+// one summary row per result; the memory figures and the catch-up time go
+// on the ingest row, and each search row carries the recall.
 func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy.Endpoints) error {
 	v := x.req.Vector
 	primary := ep.Nodes[0]
@@ -164,6 +165,8 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 
 	var rows []SummaryRow
 	var loadErr string
+	var catchUp float64
+	gotCatchUp := false
 	// recall is the recall measured before the searches; every search row
 	// carries it, so a speed number is never shown without its recall.
 	var recall float64
@@ -179,6 +182,10 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 			x.r.Samples = append(x.r.Samples, sm)
 			x.publish(Event{Kind: EventSample, Target: label, Step: sm.Step, Sample: &sm})
 		case loadproto.TypeResult:
+			if m.Phase == loadproto.PhaseCatchUp {
+				catchUp, gotCatchUp = m.CatchUpMs, true
+				return nil
+			}
 			row := SummaryRow{Target: label, Step: vectorStep(m), Repeat: rep}
 			switch m.Phase {
 			case loadproto.PhaseIngest:
@@ -204,7 +211,7 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 		RunID:        x.r.ID,
 		Network:      ep.Network,
 		LoadCPUs:     x.s.cfg.LoadCPUs,
-		Cmd:          vectorCmd(primary.Addr, v),
+		Cmd:          vectorCmd(primary.Addr, replicaAddrs(ep), v),
 		DatasetMount: v.Metric != "synthetic",
 	}, dec)
 	dec.flush()
@@ -230,10 +237,8 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 	if ingest < 0 {
 		return errors.New("the load gave no ingest result")
 	}
-
-	catchUp, err := deploy.CatchUp(ctx, x.s.d, ep, CatchUpTimeout)
-	if err != nil {
-		return err
+	if len(replicaAddrs(ep)) > 0 && !gotCatchUp {
+		return errors.New("the load gave no catch-up result for the replicas")
 	}
 	stats, err := x.s.d.Stats(ctx, x.r.ID)
 	if err != nil {
@@ -248,7 +253,7 @@ func (x *execution) vector(ctx context.Context, rep int, label string, ep deploy
 		return err
 	}
 	row := &rows[ingest]
-	row.CatchUpMs = millis(catchUp)
+	row.CatchUpMs = catchUp
 	row.KeyMemBytes = keyMem
 	for _, st := range stats {
 		if st.Node == primary.Name {
@@ -275,9 +280,24 @@ func vectorStep(m loadproto.Message) string {
 	return m.Phase
 }
 
-// vectorCmd is the load container's command for v against addr.
-func vectorCmd(addr string, v *VectorParams) []string {
+// replicaAddrs returns the host:port of every replica of ep.
+func replicaAddrs(ep deploy.Endpoints) []string {
+	var out []string
+	for _, n := range ep.Nodes {
+		if n.Role == "replica" {
+			out = append(out, n.Addr)
+		}
+	}
+	return out
+}
+
+// vectorCmd is the load container's command for v against addr, measuring
+// the catch-up of replicas (none for a single node).
+func vectorCmd(addr string, replicas []string, v *VectorParams) []string {
 	cmd := []string{"distcache-lab", "load", "vector", "--addr", addr, "--key", VectorKey}
+	if len(replicas) > 0 {
+		cmd = append(cmd, "--replicas", strings.Join(replicas, ","))
+	}
 	if v.Metric == "synthetic" {
 		cmd = append(cmd, "--dataset", "synthetic",
 			"--n", strconv.Itoa(v.N),
@@ -304,33 +324,58 @@ func vectorCmd(addr string, v *VectorParams) []string {
 }
 
 // kv runs every redis-benchmark cell against ep: FLUSHALL on the primary,
-// the load container, its CSV, then the replicas' catch-up. Each CSV row
-// becomes a summary row named "<cell> <command>".
+// then the load container and its CSV. With replicas the container runs
+// redis-benchmark under "distcache-lab load kv", which measures the
+// replicas' catch-up over RESP the moment redis-benchmark exits and reports
+// it after the CSV. Each CSV row becomes a summary row named "<cell>
+// <command>" carrying the cell's catch-up time.
 func (x *execution) kv(ctx context.Context, rep int, label string, ep deploy.Endpoints) error {
 	primary := ep.Nodes[0]
+	replicas := replicaAddrs(ep)
 	for _, t := range x.req.KV.Tests {
 		x.publish(Event{Kind: EventProgress, Target: label, Step: t.Name, Text: "redis-benchmark " + t.Name})
 		if _, err := x.s.d.Exec(ctx, primary, []string{"redis-cli", "-p", deploy.ServerPort, "FLUSHALL"}); err != nil {
 			return fmt.Errorf("FLUSHALL before %s: %w", t.Name, err)
+		}
+		cmd := rbench.Args(primary.Name, t)
+		if len(replicas) > 0 {
+			cmd = rbench.WrapArgs(primary.Addr, replicas, cmd)
 		}
 		var out bytes.Buffer
 		cmdLine, err := x.s.d.RunLoad(ctx, deploy.LoadSpec{
 			RunID:    x.r.ID,
 			Network:  ep.Network,
 			LoadCPUs: x.s.cfg.LoadCPUs,
-			Cmd:      rbench.Args(primary.Name, t),
+			Cmd:      cmd,
 		}, &out)
 		if rep == 1 && cmdLine != "" {
 			x.r.Commands = append(x.r.Commands, cmdLine)
 		}
-		if err != nil {
+		var catchUp float64
+		var gotCatchUp bool
+		var loadErr string
+		csv, perr := rbench.SplitOutput(out.String(), func(m loadproto.Message) error {
+			switch {
+			case m.Type == loadproto.TypeError:
+				loadErr = m.Err
+			case m.Type == loadproto.TypeResult && m.Phase == loadproto.PhaseCatchUp:
+				catchUp, gotCatchUp = m.CatchUpMs, true
+			}
+			return nil
+		})
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case loadErr != "":
+			return fmt.Errorf("%s: load: %s", t.Name, loadErr)
+		case err != nil:
 			return fmt.Errorf("%s: %w", t.Name, err)
+		case perr != nil:
+			return fmt.Errorf("%s: reading the load output: %w", t.Name, perr)
+		case len(replicas) > 0 && !gotCatchUp:
+			return fmt.Errorf("%s: the load gave no catch-up result for the replicas", t.Name)
 		}
-		results, err := rbench.ParseCSV(&out)
-		if err != nil {
-			return fmt.Errorf("%s: %w", t.Name, err)
-		}
-		catchUp, err := deploy.CatchUp(ctx, x.s.d, ep, CatchUpTimeout)
+		results, err := rbench.ParseCSV(strings.NewReader(csv))
 		if err != nil {
 			return fmt.Errorf("%s: %w", t.Name, err)
 		}
@@ -344,7 +389,7 @@ func (x *execution) kv(ctx context.Context, rep int, label string, ep deploy.End
 				Ops:       res.RPS,
 				P50us:     res.P50Ms * 1000,
 				P99us:     res.P99Ms * 1000,
-				CatchUpMs: millis(catchUp),
+				CatchUpMs: catchUp,
 			})
 		}
 		x.addRows(rows)
@@ -396,11 +441,6 @@ func memoryUsage(ctx context.Context, d deploy.Deployer, n deploy.Node, key stri
 		return 0, fmt.Errorf("MEMORY USAGE %s on %s: %q is not a byte count", key, n.Name, strings.TrimSpace(out))
 	}
 	return v, nil
-}
-
-// millis converts d to milliseconds.
-func millis(d time.Duration) float64 {
-	return float64(d) / float64(time.Millisecond)
 }
 
 // maxPendingLine bounds the unterminated output lineDecoder keeps; a

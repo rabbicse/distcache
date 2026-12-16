@@ -62,6 +62,10 @@ func (c *Conn) Do(args ...[]byte) ([]string, error) {
 // Close closes the connection.
 func (c *Conn) Close() error { return c.c.Close() }
 
+// SetDeadline sets the read and write deadline of the connection; a Do
+// that passes it fails with a timeout. The zero time means no deadline.
+func (c *Conn) SetDeadline(t time.Time) error { return c.c.SetDeadline(t) }
+
 // send buffers one command. Write errors stick in the bufio.Writer and
 // surface from the Flush in Do.
 func (c *Conn) send(args ...[]byte) {

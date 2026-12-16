@@ -447,10 +447,15 @@ func TestE2E_KVPrimaryReplica(t *testing.T) {
 			t.Errorf("%s: no rows", tg.Label)
 		}
 	}
+	// The catch-up is measured by "distcache-lab load kv" over RESP; with a
+	// replica it is always above 0 and far under the 60s timeout.
 	for _, row := range r.Summary {
-		if row.Ops <= 0 || row.CatchUpMs < 0 {
+		if row.Ops <= 0 || row.CatchUpMs <= 0 || row.CatchUpMs >= 60000 {
 			t.Errorf("%s %s: ops %g, catch-up %gms", row.Target, row.Step, row.Ops, row.CatchUpMs)
 		}
+	}
+	if !slices.ContainsFunc(r.Commands, func(c string) bool { return strings.Contains(c, "load kv --primary") }) {
+		t.Errorf("no load kv command among %q", r.Commands)
 	}
 }
 

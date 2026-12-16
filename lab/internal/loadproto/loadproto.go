@@ -21,11 +21,16 @@ const (
 	TypeError    = "error"
 )
 
-// Phases of a vector run.
+// Phases of a load. A vector load has ingest, catch-up (with replicas),
+// recall and search; a KV load with replicas a catch-up after the
+// redis-benchmark output.
 const (
 	PhaseIngest = "ingest"
 	PhaseRecall = "recall"
 	PhaseSearch = "search"
+	// PhaseCatchUp is the replicas' catch-up after the writes; its result
+	// carries CatchUpMs.
+	PhaseCatchUp = "catchup"
 )
 
 // Message is one line of the protocol. Type is one of the Type* constants;
@@ -46,6 +51,7 @@ type Message struct {
 	Recall        float64 `json:"recall,omitempty"`
 	IngestSeconds float64 `json:"ingest_seconds,omitempty"`
 	QPS           float64 `json:"qps,omitempty"`
+	CatchUpMs     float64 `json:"catch_up_ms,omitempty"`
 	Err           string  `json:"err,omitempty"`
 }
 

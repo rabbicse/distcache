@@ -3,7 +3,8 @@
 // stores the results so anyone can reproduce and compare them.
 //
 //	distcache-lab serve [--listen 127.0.0.1:7480] [--data ./lab-data] ...
-//	distcache-lab load vector --addr host:port [--dataset dir|synthetic] ...
+//	distcache-lab load vector --addr host:port [--dataset dir|synthetic] [--replicas a,b] ...
+//	distcache-lab load kv --primary host:port --replicas a,b -- redis-benchmark ...
 //	distcache-lab truth --dir /data/<name> [--n N] [--queries 1000] [--k 100] [--workers n] [--metric m]
 //	distcache-lab version
 package main
@@ -25,6 +26,7 @@ import (
 	"github.com/rabbicse/distcache/lab/internal/app"
 	"github.com/rabbicse/distcache/lab/internal/config"
 	"github.com/rabbicse/distcache/lab/internal/datasets"
+	"github.com/rabbicse/distcache/lab/internal/rbench"
 	labrun "github.com/rabbicse/distcache/lab/internal/run"
 	"github.com/rabbicse/distcache/lab/internal/vector"
 )
@@ -157,13 +159,18 @@ func truth(args []string, stdout, stderr io.Writer) int {
 }
 
 // load runs a load engine inside a load container; its messages go to
-// stdout as JSON lines.
+// stdout as JSON lines (after redis-benchmark's CSV for kv).
 func load(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "vector" {
-		fmt.Fprintln(stderr, "distcache-lab load: want a workload: vector")
-		return 2
+	if len(args) > 0 {
+		switch args[0] {
+		case "vector":
+			return vector.Command(args[1:], stdout, stderr)
+		case "kv":
+			return rbench.Command(args[1:], stdout, stderr)
+		}
 	}
-	return vector.Command(args[1:], stdout, stderr)
+	fmt.Fprintln(stderr, "distcache-lab load: want a workload: vector or kv")
+	return 2
 }
 
 // usage writes the command summary to w.
@@ -187,6 +194,9 @@ commands:
             --n N --dims D --seed S   vectors, synthetic dimensions and seed
             --k K --quant Q8|BIN|NOQUANT --m M --ef-build E --ef-search E
             --loaders L --clients 1,8,50 --duration 10s --recall-queries 1000
+            --replicas a,b         replicas whose catch-up after the ingest is measured
+  load kv   run redis-benchmark, then measure the replicas' catch-up
+            --primary host:port --replicas a,b [--timeout 60s] -- redis-benchmark args...
   truth     compute exact cosine ground truth for a prepared dataset
             --dir dir              dataset directory (base.fvecs, query.fvecs)
             --n N                  base vectors, the first N (default 0 = all)

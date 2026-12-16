@@ -37,6 +37,8 @@ type FakeDeployer struct {
 	// VectorOutput, when set, replaces WriteVectorOutput as the output of
 	// a vector load.
 	VectorOutput func(w io.Writer)
+	// NoCatchUp leaves the catch-up result out of a load with replicas.
+	NoCatchUp bool
 
 	mu       sync.Mutex
 	calls    []string
@@ -137,7 +139,8 @@ func (f *FakeDeployer) Host(ctx context.Context) (deploy.HostInfo, error) {
 }
 
 // Exec answers INFO memory (used_memory grows by 4000 per call), MEMORY
-// USAGE of any key (5000), INFO replication (equal offsets) and FLUSHALL.
+// USAGE of any key (5000), INFO replication (equal offsets; Up's link check
+// in the real deployer reads it) and FLUSHALL.
 func (f *FakeDeployer) Exec(ctx context.Context, n deploy.Node, cmd []string) (string, error) {
 	line := strings.Join(cmd[3:], " ")
 	f.record("exec %s %s", n.Role, line)
@@ -171,18 +174,31 @@ func (f *FakeDeployer) RunLoad(ctx context.Context, s deploy.LoadSpec, stdout io
 		<-ctx.Done()
 		return "docker run load", ctx.Err()
 	}
-	switch s.Cmd[0] {
-	case "distcache-lab":
+	switch {
+	case slices.Equal(s.Cmd[:min(3, len(s.Cmd))], []string{"distcache-lab", "load", "kv"}):
+		io.WriteString(stdout, KVCSV)
+		if !f.NoCatchUp {
+			_ = loadproto.Encode(stdout, loadproto.Message{Type: loadproto.TypeResult, Phase: loadproto.PhaseCatchUp, CatchUpMs: FakeCatchUpMs})
+		}
+	case s.Cmd[0] == "distcache-lab":
 		if f.VectorOutput != nil {
 			f.VectorOutput(stdout)
 		} else {
 			WriteVectorOutput(stdout)
 		}
-	case "redis-benchmark":
+		if slices.Contains(s.Cmd, "--replicas") && !f.NoCatchUp {
+			_ = loadproto.Encode(stdout, loadproto.Message{Type: loadproto.TypeResult, Phase: loadproto.PhaseCatchUp, CatchUpMs: FakeCatchUpMs})
+		}
+	case s.Cmd[0] == "redis-benchmark":
 		io.WriteString(stdout, KVCSV)
 	}
 	return "docker run load", f.LoadErr
 }
+
+// FakeCatchUpMs is the catch-up time the fake's load reports with replicas:
+// after the KV CSV for "distcache-lab load kv", and after the vector output
+// when the vector command has --replicas.
+const FakeCatchUpMs = 2.5
 
 // Cleanup counts the call and reports 3 removed objects.
 func (f *FakeDeployer) Cleanup(ctx context.Context) (int, error) {

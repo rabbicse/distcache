@@ -1,6 +1,7 @@
 // This file covers replication in a primary+replica topology: waiting for
-// a replica's link to come up, measuring how long replicas take to catch
-// up with their primary, and reading fields out of INFO replies.
+// a replica's link to come up and reading fields out of INFO replies. How
+// long replicas take to catch up is measured by the load engine over RESP
+// (package repl), not here through docker exec.
 
 package deploy
 
@@ -12,8 +13,8 @@ import (
 	"time"
 )
 
-// catchUpPoll is how often CatchUp and waitLinkUp read INFO replication.
-const catchUpPoll = 10 * time.Millisecond
+// linkPoll is how often waitLinkUp reads INFO replication.
+const linkPoll = 10 * time.Millisecond
 
 // InfoField returns the value of name in an INFO reply, or "" when the
 // reply has no such field.
@@ -36,76 +37,12 @@ func infoReplication(ctx context.Context, d Deployer, n Node) (string, error) {
 	return out, nil
 }
 
-// CatchUp waits until every replica of ep has applied everything its
-// primary has: every 10ms it reads master_repl_offset from the primary and
-// slave_repl_offset from each replica (INFO replication through Exec of
-// redis-cli) and returns the time until they are all equal. A topology
-// without replicas returns 0, nil. When timeout passes first, the error
-// names the last offsets read.
-func CatchUp(ctx context.Context, d Deployer, ep Endpoints, timeout time.Duration) (time.Duration, error) {
-	var primary *Node
-	var replicas []Node
-	for i, n := range ep.Nodes {
-		switch n.Role {
-		case "primary":
-			if primary == nil {
-				primary = &ep.Nodes[i]
-			}
-		case "replica":
-			replicas = append(replicas, n)
-		}
-	}
-	if len(replicas) == 0 {
-		return 0, nil
-	}
-	if primary == nil {
-		return 0, errors.New("catch-up: topology has replicas but no primary")
-	}
-
-	start := time.Now()
-	deadline := start.Add(timeout)
-	tick := time.NewTicker(catchUpPoll)
-	defer tick.Stop()
-	for {
-		info, err := infoReplication(ctx, d, *primary)
-		if err != nil {
-			return 0, err
-		}
-		master := InfoField(info, "master_repl_offset")
-		caught := master != ""
-		var lag []string
-		for _, r := range replicas {
-			info, err := infoReplication(ctx, d, r)
-			if err != nil {
-				return 0, err
-			}
-			slave := InfoField(info, "slave_repl_offset")
-			if slave == "" || slave != master {
-				caught = false
-				lag = append(lag, fmt.Sprintf("%s slave_repl_offset %q", r.Name, slave))
-			}
-		}
-		if caught {
-			return time.Since(start), nil
-		}
-		if time.Now().After(deadline) {
-			return 0, fmt.Errorf("replicas did not catch up within %s: %s master_repl_offset %q, %s",
-				timeout, primary.Name, master, strings.Join(lag, ", "))
-		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-tick.C:
-		}
-	}
-}
-
 // waitLinkUp reads INFO replication on replica n every 10ms until it
 // reports master_link_status:up or the ready timeout passes; the timeout
 // error carries the last status and the node's last log lines.
 func (d *Docker) waitLinkUp(ctx context.Context, n Node) error {
 	deadline := time.Now().Add(d.readyTimeout)
-	tick := time.NewTicker(catchUpPoll)
+	tick := time.NewTicker(linkPoll)
 	defer tick.Stop()
 	var status string
 	var last error

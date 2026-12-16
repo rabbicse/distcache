@@ -28,6 +28,7 @@ import (
 
 	"github.com/rabbicse/distcache/lab/internal/datasets"
 	"github.com/rabbicse/distcache/lab/internal/loadproto"
+	"github.com/rabbicse/distcache/lab/internal/repl"
 	"github.com/rabbicse/distcache/lab/internal/respc"
 )
 
@@ -60,6 +61,18 @@ type Options struct {
 	Clients []int
 	// Duration is the length of each search run.
 	Duration time.Duration
+	// Replicas are the host:port of the primary's replicas; with any,
+	// Ingest measures how long they take to catch up after the VADDs.
+	Replicas []string
+}
+
+// IngestResult is what Ingest measured.
+type IngestResult struct {
+	// Took covers the VADDs only.
+	Took time.Duration
+	// CatchUp is the time from the last VADD's reply until every replica
+	// reached the primary's replication offset; 0 without replicas.
+	CatchUp time.Duration
 }
 
 // dialTimeout bounds every connection attempt.
@@ -125,37 +138,47 @@ func (f *firstError) set(err error) {
 // Ingest deletes the key and loads every base vector with
 // VADD <key> FP32 <blob> e<i> CAS <Quant> [EF <EFBuild>] [M <M>] over Loaders
 // connections, connection w adding vectors w, w+Loaders, ... as vectorbench
-// does. It then checks that VCARD equals len(Base). progress, if not nil, is
-// called about once a second with the number of vectors added, and once at
-// the end. The returned duration covers the VADDs only.
+// does. With Replicas it then waits for them to catch up (see package repl;
+// the connections are opened before the VADDs, and the time counts from the
+// end of the VADDs). It then checks that VCARD equals len(Base). progress,
+// if not nil, is called about once a second with the number of vectors
+// added, and once at the end.
 //
 // Copied from load in src/cmd/vectorbench/main.go.
-func Ingest(ctx context.Context, o Options, progress func(done int)) (time.Duration, error) {
+func Ingest(ctx context.Context, o Options, progress func(done int)) (IngestResult, error) {
 	if err := o.check(); err != nil {
-		return 0, err
+		return IngestResult{}, err
 	}
 	switch o.Quant {
 	case "Q8", "BIN", "NOQUANT":
 	default:
-		return 0, fmt.Errorf("vector: quant must be Q8, BIN or NOQUANT, got %q", o.Quant)
+		return IngestResult{}, fmt.Errorf("vector: quant must be Q8, BIN or NOQUANT, got %q", o.Quant)
 	}
 	if o.Loaders < 1 {
-		return 0, fmt.Errorf("vector: loaders must be at least 1, got %d", o.Loaders)
+		return IngestResult{}, fmt.Errorf("vector: loaders must be at least 1, got %d", o.Loaders)
 	}
 	if len(o.Base) == 0 {
-		return 0, errors.New("vector: no base vectors to load")
+		return IngestResult{}, errors.New("vector: no base vectors to load")
 	}
 
 	ctrl, stopCtrl, err := dial(ctx, o.Addr)
 	if err != nil {
-		return 0, err
+		return IngestResult{}, err
 	}
 	defer func() {
 		stopCtrl()
 		_ = ctrl.Close()
 	}()
 	if _, err := ctrl.Do(respc.Words("DEL", o.Key)...); err != nil {
-		return 0, ctxErr(ctx, fmt.Errorf("vector: DEL %s: %w", o.Key, err))
+		return IngestResult{}, ctxErr(ctx, fmt.Errorf("vector: DEL %s: %w", o.Key, err))
+	}
+	var watch *repl.Watcher
+	if len(o.Replicas) > 0 {
+		watch, err = repl.Dial(o.Addr, o.Replicas)
+		if err != nil {
+			return IngestResult{}, err
+		}
+		defer watch.Close()
 	}
 
 	// Trailing arguments after the element name, the same for every VADD.
@@ -222,27 +245,34 @@ func Ingest(ctx context.Context, o Options, progress func(done int)) (time.Durat
 		})
 	}
 	wg.Wait()
-	took := time.Since(start)
+	wrote := time.Now()
+	res := IngestResult{Took: wrote.Sub(start)}
 	close(tickerDone)
 	tickers.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return IngestResult{}, err
 	}
 	if fail.err != nil {
-		return 0, fail.err
+		return IngestResult{}, fail.err
+	}
+	if watch != nil {
+		res.CatchUp, err = watch.Wait(ctx, wrote, repl.DefaultPoll, repl.DefaultTimeout)
+		if err != nil {
+			return IngestResult{}, err
+		}
 	}
 	if progress != nil {
 		progress(int(done.Load()))
 	}
 	card, err := ctrl.Do(respc.Words("VCARD", o.Key)...)
 	if err != nil {
-		return 0, ctxErr(ctx, fmt.Errorf("vector: VCARD %s: %w", o.Key, err))
+		return IngestResult{}, ctxErr(ctx, fmt.Errorf("vector: VCARD %s: %w", o.Key, err))
 	}
 	if len(card) != 1 || card[0] != strconv.Itoa(len(o.Base)) {
-		return 0, fmt.Errorf("vector: VCARD %s is %v, want %d", o.Key, card, len(o.Base))
+		return IngestResult{}, fmt.Errorf("vector: VCARD %s is %v, want %d", o.Key, card, len(o.Base))
 	}
-	return took, nil
+	return res, nil
 }
 
 // ctxErr returns ctx's error if it is done, which explains err better (a
@@ -450,7 +480,7 @@ collect:
 }
 
 // Run is the whole workload: ingest (progress messages, then a result with
-// IngestSeconds), recall (a result with Recall), then a search for each
+// IngestSeconds and, with Replicas, a catch-up result with CatchUpMs), recall (a result with Recall), then a search for each
 // client count (samples, then a result). On any error it emits an error
 // message and returns the error.
 func Run(ctx context.Context, o Options, emit func(loadproto.Message)) error {
@@ -472,13 +502,16 @@ func run(ctx context.Context, o Options, emit func(loadproto.Message)) error {
 		}
 	}
 	total := int64(len(o.Base))
-	took, err := Ingest(ctx, o, func(done int) {
+	ing, err := Ingest(ctx, o, func(done int) {
 		emit(loadproto.Message{Type: loadproto.TypeProgress, Phase: loadproto.PhaseIngest, Done: int64(done), Total: total})
 	})
 	if err != nil {
 		return err
 	}
-	emit(loadproto.Message{Type: loadproto.TypeResult, Phase: loadproto.PhaseIngest, IngestSeconds: took.Seconds(), Total: total})
+	emit(loadproto.Message{Type: loadproto.TypeResult, Phase: loadproto.PhaseIngest, IngestSeconds: ing.Took.Seconds(), Total: total})
+	if len(o.Replicas) > 0 {
+		emit(loadproto.Message{Type: loadproto.TypeResult, Phase: loadproto.PhaseCatchUp, CatchUpMs: Millis(ing.CatchUp)})
+	}
 
 	r, err := Recall(ctx, o)
 	if err != nil {
@@ -524,6 +557,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	clientList := fs.String("clients", "1,8,50", "client counts to search with")
 	duration := fs.Duration("duration", 10*time.Second, "length of each search run")
 	recallQueries := fs.Int("recall-queries", 1000, "queries used to measure recall, the first ones")
+	replicas := fs.String("replicas", "", "comma-separated host:port of the replicas whose catch-up after the ingest is measured")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -551,6 +585,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		M: *m, EFBuild: *efBuild, EFSearch: *efSearch,
 		Loaders: *loaders, RecallQueries: *recallQueries,
 		Clients: clients, Duration: *duration,
+		Replicas: SplitAddrs(*replicas),
 	}
 	if *dataset == "synthetic" {
 		err = loadSynthetic(&o, *seed, *n, *dims)
@@ -565,6 +600,23 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// SplitAddrs splits a comma-separated list of host:port addresses, dropping
+// empty entries; "" gives nil.
+func SplitAddrs(s string) []string {
+	var out []string
+	for a := range strings.SplitSeq(s, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Millis converts d to milliseconds.
+func Millis(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
 }
 
 // parseClients parses a comma-separated list of client counts.

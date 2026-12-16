@@ -275,12 +275,12 @@ func TestIngest_Args(t *testing.T) {
 	base := [][]float32{{1, 0}, {0, 1}, {1, 1}, {2, 1}, {1, 2}}
 	o := Options{Addr: srv.addr, Key: "vk", Quant: "BIN", K: 1, EFBuild: 200, M: 16, Loaders: 3, Base: base}
 	var progress []int
-	took, err := Ingest(context.Background(), o, func(done int) { progress = append(progress, done) })
+	res, err := Ingest(context.Background(), o, func(done int) { progress = append(progress, done) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took <= 0 {
-		t.Errorf("took %s, want > 0", took)
+	if res.Took <= 0 || res.CatchUp != 0 {
+		t.Errorf("took %s, catch-up %s; want > 0 and 0 without replicas", res.Took, res.CatchUp)
 	}
 	if len(progress) == 0 || progress[len(progress)-1] != len(base) {
 		t.Errorf("progress %v, want a last call with %d", progress, len(base))
@@ -376,5 +376,69 @@ func TestCommand_BadArgs(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"type":"error"`) {
 		t.Errorf("stdout %q, want an error message", stdout.String())
+	}
+}
+
+// infoBulk is an INFO reply carrying field:value.
+func infoBulk(field string, value int) string {
+	body := fmt.Sprintf("# Replication\r\n%s:%d\r\n", field, value)
+	return fmt.Sprintf("$%d\r\n%s\r\n", len(body), body)
+}
+
+func TestRun_CatchUpWithReplicas(t *testing.T) {
+	store := &vectorStore{}
+	primary := newFakeServer(t, func(args []string) string {
+		if strings.EqualFold(args[0], "INFO") {
+			return infoBulk("master_repl_offset", 300)
+		}
+		return store.handle(args)
+	})
+	var reads sync.Mutex
+	offset := 0
+	replica := newFakeServer(t, func(args []string) string {
+		reads.Lock()
+		defer reads.Unlock()
+		offset += 100
+		return infoBulk("slave_repl_offset", offset)
+	})
+	o := Options{Addr: primary.addr, Key: "vk", Quant: "Q8", K: 1, Loaders: 2,
+		Base: [][]float32{{1}, {2}, {3}}, Queries: [][]float32{{1}}, Truth: [][]int32{{0}},
+		Clients: []int{1}, Duration: time.Second, Replicas: []string{replica.addr}}
+	var rec recorder
+	if err := Run(context.Background(), o, rec.emit); err != nil {
+		t.Fatal(err)
+	}
+	msgs := rec.all()
+	var phases []string
+	for _, m := range msgs {
+		if m.Type == loadproto.TypeResult {
+			phases = append(phases, m.Phase)
+		}
+	}
+	if want := []string{"ingest", "catchup", "recall", "search"}; !slices.Equal(phases, want) {
+		t.Fatalf("result phases %q, want %q", phases, want)
+	}
+	for _, m := range msgs {
+		if m.Phase == loadproto.PhaseCatchUp && m.CatchUpMs <= 0 {
+			t.Errorf("catch-up result %+v, want CatchUpMs > 0", m)
+		}
+	}
+	if n := len(replica.commands()); n != 3 {
+		t.Errorf("replica read %d times, want 3 (100, 200, 300)", n)
+	}
+	// The catch-up is read before VCARD, right after the VADDs.
+	cmds := primary.commands()
+	i := slices.IndexFunc(cmds, func(c []string) bool { return c[0] == "INFO" })
+	if i < 0 || i+1 >= len(cmds) || cmds[i+1][0] != "VCARD" || cmds[i-1][0] != "VADD" {
+		t.Errorf("primary commands %q: want INFO between the last VADD and VCARD", cmds)
+	}
+}
+
+func TestSplitAddrs(t *testing.T) {
+	if got := SplitAddrs(" a:1, ,b:2 "); !slices.Equal(got, []string{"a:1", "b:2"}) {
+		t.Errorf("SplitAddrs = %q", got)
+	}
+	if got := SplitAddrs(""); got != nil {
+		t.Errorf("SplitAddrs(\"\") = %q, want nil", got)
 	}
 }

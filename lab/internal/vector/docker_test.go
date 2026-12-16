@@ -26,10 +26,11 @@ import (
 // syntheticN is the number of synthetic vectors the tests load.
 const syntheticN = 2000
 
-// runAgainst deploys target as a single server on CPU 0, runs the vector
-// workload on a synthetic set from a load container on CPU 1, checks the
-// messages and the server's VCARD, and removes the run.
-func runAgainst(t *testing.T, target deploy.TargetSpec) {
+// runAgainst deploys target in shape on CPU 0, runs the vector workload on
+// a synthetic set from a load container on CPU 1, checks the messages (with
+// a replica, a catch-up result measured over RESP) and the server's VCARD,
+// and removes the run.
+func runAgainst(t *testing.T, target deploy.TargetSpec, shape deploy.Shape) {
 	labtest.NeedDocker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -58,29 +59,33 @@ func runAgainst(t *testing.T, target deploy.TargetSpec) {
 		_ = d.Down(dctx, runID)
 	})
 
-	ep, err := d.Up(ctx, deploy.Topology{RunID: runID, Shape: deploy.ShapeSingle, Target: target, ServerCPUs: "0"})
+	ep, err := d.Up(ctx, deploy.Topology{RunID: runID, Shape: shape, Target: target, ServerCPUs: "0"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	node := ep.Nodes[0]
+	cmd := []string{"distcache-lab", "load", "vector", "--addr", node.Addr,
+		"--dataset", "synthetic", "--n", strconv.Itoa(syntheticN), "--dims", "32",
+		"--clients", "1,4", "--duration", "2s"}
+	if len(ep.Nodes) > 1 {
+		cmd = append(cmd, "--replicas", ep.Nodes[1].Addr)
+	}
 
 	var out bytes.Buffer
 	_, err = d.RunLoad(ctx, deploy.LoadSpec{
 		RunID:    runID,
 		Network:  ep.Network,
 		LoadCPUs: "1",
-		Cmd: []string{"distcache-lab", "load", "vector", "--addr", node.Addr,
-			"--dataset", "synthetic", "--n", strconv.Itoa(syntheticN), "--dims", "32",
-			"--clients", "1,4", "--duration", "2s"},
+		Cmd:      cmd,
 	}, &out)
 	if err != nil {
 		t.Fatalf("load: %v\noutput:\n%s", err, out.String())
 	}
 
 	var (
-		ingest, recall *loadproto.Message
-		searches       []loadproto.Message
-		samples        int
+		ingest, recall, catchUp *loadproto.Message
+		searches                []loadproto.Message
+		samples                 int
 	)
 	err = loadproto.Decode(bytes.NewReader(out.Bytes()), func(m loadproto.Message) error {
 		switch {
@@ -93,6 +98,8 @@ func runAgainst(t *testing.T, target deploy.TargetSpec) {
 			}
 		case m.Type == loadproto.TypeResult && m.Phase == loadproto.PhaseIngest:
 			ingest = &m
+		case m.Type == loadproto.TypeResult && m.Phase == loadproto.PhaseCatchUp:
+			catchUp = &m
 		case m.Type == loadproto.TypeResult && m.Phase == loadproto.PhaseRecall:
 			recall = &m
 		case m.Type == loadproto.TypeResult && m.Phase == loadproto.PhaseSearch:
@@ -108,6 +115,14 @@ func runAgainst(t *testing.T, target deploy.TargetSpec) {
 		t.Error("no ingest result")
 	} else if ingest.Total != syntheticN || ingest.IngestSeconds <= 0 {
 		t.Errorf("ingest result = %+v, want total %d and a positive time", *ingest, syntheticN)
+	}
+	switch {
+	case len(ep.Nodes) == 1 && catchUp != nil:
+		t.Errorf("catch-up result %+v without replicas", *catchUp)
+	case len(ep.Nodes) > 1 && catchUp == nil:
+		t.Error("no catch-up result with a replica")
+	case len(ep.Nodes) > 1 && (catchUp.CatchUpMs <= 0 || catchUp.CatchUpMs >= 60000):
+		t.Errorf("catch-up %g ms, want above 0 and under the 60s timeout", catchUp.CatchUpMs)
 	}
 	if recall == nil {
 		t.Error("no recall result")
@@ -150,9 +165,17 @@ func runAgainst(t *testing.T, target deploy.TargetSpec) {
 }
 
 func TestRun_AgainstRedis(t *testing.T) {
-	runAgainst(t, deploy.TargetSpec{Label: "Redis 8.4 default", Kind: deploy.KindRedis})
+	runAgainst(t, deploy.TargetSpec{Label: "Redis 8.4 default", Kind: deploy.KindRedis}, deploy.ShapeSingle)
 }
 
 func TestRun_AgainstDistCache(t *testing.T) {
-	runAgainst(t, deploy.TargetSpec{Label: "DistCache", Kind: deploy.KindDistCache})
+	runAgainst(t, deploy.TargetSpec{Label: "DistCache", Kind: deploy.KindDistCache}, deploy.ShapeSingle)
+}
+
+func TestRun_CatchUpRedis(t *testing.T) {
+	runAgainst(t, deploy.TargetSpec{Label: "Redis 8.4 default", Kind: deploy.KindRedis}, deploy.ShapePrimaryReplica)
+}
+
+func TestRun_CatchUpDistCache(t *testing.T) {
+	runAgainst(t, deploy.TargetSpec{Label: "DistCache", Kind: deploy.KindDistCache}, deploy.ShapePrimaryReplica)
 }
