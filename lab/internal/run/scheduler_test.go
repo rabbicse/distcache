@@ -1,7 +1,8 @@
-// Tests of the scheduler against a fake Deployer and Preparer: no Docker is
-// needed. The fake's RunLoad writes canned output (load protocol lines for
-// the vector engine, a redis-benchmark CSV for KV) and every call is
-// recorded, so the tests can check the order of Up, load and Down.
+// Tests of the scheduler against labtest.FakeDeployer, a fake Deployer and
+// Preparer: no Docker is needed. The fake's RunLoad writes canned output
+// (load protocol lines for the vector engine, a redis-benchmark CSV for KV)
+// and every call is recorded, so the tests can check the order of Up, load
+// and Down.
 package run
 
 import (
@@ -9,188 +10,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/rabbicse/distcache/lab/internal/config"
-	"github.com/rabbicse/distcache/lab/internal/datasets"
 	"github.com/rabbicse/distcache/lab/internal/deploy"
+	"github.com/rabbicse/distcache/lab/internal/labtest"
 	"github.com/rabbicse/distcache/lab/internal/loadproto"
 	"github.com/rabbicse/distcache/lab/internal/rbench"
 )
-
-// fakeDeployer is a scripted deploy.Deployer and deploy.Preparer.
-type fakeDeployer struct {
-	host deploy.HostInfo
-	// loadErr, when set, is returned by RunLoad after its output.
-	loadErr error
-	// block makes RunLoad wait for its context to end.
-	block bool
-	// loadStarted, when set, gets a value each time RunLoad starts.
-	loadStarted chan struct{}
-
-	mu       sync.Mutex
-	calls    []string
-	loads    []deploy.LoadSpec
-	usedMem  uint64
-	cleanups int
-}
-
-// newFake returns a fake on an 8-CPU host.
-func newFake() *fakeDeployer {
-	return &fakeDeployer{host: deploy.HostInfo{Name: "fake", CPUModel: "Fake CPU", CPUs: 8}, usedMem: 1_000_000}
-}
-
-// record appends a call.
-func (f *fakeDeployer) record(format string, args ...any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, fmt.Sprintf(format, args...))
-}
-
-// Calls returns the recorded calls.
-func (f *fakeDeployer) Calls() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.calls)
-}
-
-// filtered returns the recorded calls that start with one of prefixes.
-func (f *fakeDeployer) filtered(prefixes ...string) []string {
-	var out []string
-	for _, c := range f.Calls() {
-		for _, p := range prefixes {
-			if strings.HasPrefix(c, p) {
-				out = append(out, c)
-				break
-			}
-		}
-	}
-	return out
-}
-
-// Up, Down, Stats, Host, Exec, RunLoad and Cleanup implement
-// deploy.Deployer; Prepare implements deploy.Preparer.
-
-// Up returns one primary (and a replica for primary+replica) per call.
-func (f *fakeDeployer) Up(ctx context.Context, t deploy.Topology) (deploy.Endpoints, error) {
-	f.record("up %s", t.Target.Label)
-	ep := deploy.Endpoints{
-		Network:     deploy.NetworkName(t.RunID),
-		Version:     "8.4.0",
-		ImageDigest: "redis@sha256:fake",
-	}
-	roles := []string{"primary"}
-	if t.Shape == deploy.ShapePrimaryReplica {
-		roles = append(roles, "replica")
-	}
-	for _, role := range roles {
-		name := deploy.ContainerName(t.RunID, t.Index, role)
-		ep.Nodes = append(ep.Nodes, deploy.Node{Role: role, Host: "local", Name: name, ID: "id-" + name, Addr: name + ":6379", CPUs: t.ServerCPUs})
-		ep.Commands = append(ep.Commands, "docker run --name "+name)
-	}
-	return ep, nil
-}
-
-func (f *fakeDeployer) Down(ctx context.Context, runID string) error {
-	f.record("down")
-	return nil
-}
-
-func (f *fakeDeployer) Stats(ctx context.Context, runID string) ([]deploy.NodeStats, error) {
-	f.record("stats")
-	return []deploy.NodeStats{{Node: deploy.ContainerName(runID, 1, "primary"), ContainerMemBytes: 7_000_000, UsedMemory: 1}}, nil
-}
-
-func (f *fakeDeployer) Host(ctx context.Context) (deploy.HostInfo, error) {
-	f.record("host")
-	return f.host, nil
-}
-
-// Exec answers INFO memory (used_memory grows by 4000 per call), MEMORY
-// USAGE, INFO replication (equal offsets) and FLUSHALL.
-func (f *fakeDeployer) Exec(ctx context.Context, n deploy.Node, cmd []string) (string, error) {
-	line := strings.Join(cmd[3:], " ")
-	f.record("exec %s %s", n.Role, line)
-	switch line {
-	case "INFO memory":
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		v := f.usedMem
-		f.usedMem += 4000
-		return fmt.Sprintf("# Memory\r\nused_memory:%d\r\n", v), nil
-	case "MEMORY USAGE " + VectorKey:
-		return "5000\n", nil
-	case "INFO replication":
-		return "# Replication\r\nmaster_repl_offset:1234\r\nslave_repl_offset:1234\r\n", nil
-	case "FLUSHALL":
-		return "OK\n", nil
-	}
-	return "", fmt.Errorf("fake: unexpected exec %q", line)
-}
-
-func (f *fakeDeployer) RunLoad(ctx context.Context, s deploy.LoadSpec, stdout io.Writer) (string, error) {
-	f.record("load %s", s.Cmd[0])
-	f.mu.Lock()
-	f.loads = append(f.loads, s)
-	f.mu.Unlock()
-	if f.loadStarted != nil {
-		f.loadStarted <- struct{}{}
-	}
-	if f.block {
-		<-ctx.Done()
-		return "docker run load", ctx.Err()
-	}
-	switch s.Cmd[0] {
-	case "distcache-lab":
-		writeVectorOutput(stdout)
-	case "redis-benchmark":
-		io.WriteString(stdout, kvCSV)
-	}
-	return "docker run load", f.loadErr
-}
-
-func (f *fakeDeployer) Cleanup(ctx context.Context) (int, error) {
-	f.mu.Lock()
-	f.cleanups++
-	f.mu.Unlock()
-	f.record("cleanup")
-	return 3, nil
-}
-
-func (f *fakeDeployer) Prepare(ctx context.Context, ds datasets.Dataset, n int, progress func(string)) (datasets.Manifest, error) {
-	f.record("prepare %s", ds.Name)
-	progress("prepared")
-	return datasets.Manifest{Name: ds.Name, Dims: 100, Base: 1000, SourceSHA256: "abc",
-		Truth: []datasets.TruthFile{{File: datasets.TruthName(1000, deploy.TruthDepth), N: 1000, ShippedAgreement: 0.99}}}, nil
-}
-
-// writeVectorOutput writes the canned output of one vector load with one
-// search client count, 1: ingest progress and result, recall, two samples
-// and the search result.
-func writeVectorOutput(w io.Writer) {
-	for _, m := range []loadproto.Message{
-		{Type: loadproto.TypeProgress, Phase: loadproto.PhaseIngest, Done: 5, Total: 10},
-		{Type: loadproto.TypeResult, Phase: loadproto.PhaseIngest, IngestSeconds: 1.5, Total: 10},
-		{Type: loadproto.TypeResult, Phase: loadproto.PhaseRecall, Recall: 0.95},
-		{Type: loadproto.TypeSample, Phase: loadproto.PhaseSearch, Clients: 1, Second: 1, Ops: 100, P50us: 50, P99us: 90, P999us: 120},
-		{Type: loadproto.TypeSample, Phase: loadproto.PhaseSearch, Clients: 1, Second: 2, Ops: 110, P50us: 51, P99us: 91, P999us: 121},
-		{Type: loadproto.TypeResult, Phase: loadproto.PhaseSearch, Clients: 1, Ops: 210, QPS: 105, P50us: 50, P99us: 90, P999us: 120},
-	} {
-		_ = loadproto.Encode(w, m)
-	}
-}
-
-// kvCSV is redis-benchmark --csv output for SET and GET.
-const kvCSV = `"test","rps","avg_latency_ms","min_latency_ms","p50_latency_ms","p95_latency_ms","p99_latency_ms","max_latency_ms"
-"SET","120000.00","0.400","0.100","0.383","0.700","0.951","2.000"
-"GET","130000.00","0.380","0.090","0.375","0.650","0.900","1.900"
-`
 
 // testConfig is the configuration the tests run with.
 func testConfig() config.Config {
@@ -199,7 +30,7 @@ func testConfig() config.Config {
 
 // newTestScheduler returns a scheduler on f with a store in a temporary
 // directory.
-func newTestScheduler(t *testing.T, f *fakeDeployer, cfg config.Config) (*Scheduler, *Store) {
+func newTestScheduler(t *testing.T, f *labtest.FakeDeployer, cfg config.Config) (*Scheduler, *Store) {
 	t.Helper()
 	st, err := OpenStore(t.TempDir())
 	if err != nil {
@@ -269,7 +100,7 @@ follow:
 }
 
 func TestScheduler_VectorRunOrder(t *testing.T) {
-	f := newFake()
+	f := labtest.NewFakeDeployer()
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(vectorRequest(2, "T1", "T2"))
 	if err != nil {
@@ -281,11 +112,11 @@ func TestScheduler_VectorRunOrder(t *testing.T) {
 	}
 
 	want := []string{"up T1", "down", "up T2", "down", "up T1", "down", "up T2", "down"}
-	if got := f.filtered("up ", "down"); !slices.Equal(got, want) {
+	if got := f.Filtered("up ", "down"); !slices.Equal(got, want) {
 		t.Errorf("up/down calls = %q, want %q", got, want)
 	}
 	// Each load runs between its Up and its Down.
-	if got := f.filtered("up ", "load ", "down"); len(got) != 12 || got[1] != "load distcache-lab" {
+	if got := f.Filtered("up ", "load ", "down"); len(got) != 12 || got[1] != "load distcache-lab" {
 		t.Errorf("up/load/down calls = %q", got)
 	}
 
@@ -339,13 +170,13 @@ func TestScheduler_VectorRunOrder(t *testing.T) {
 		t.Errorf("record header %+v", r)
 	}
 
-	load := strings.Join(f.loads[0].Cmd, " ")
+	load := strings.Join(f.Loads()[0].Cmd, " ")
 	for _, part := range []string{"load vector", "--dataset synthetic", "--n 10", "--dims 4", "--clients 1", "--duration 2s", "--recall-queries 1000"} {
 		if !strings.Contains(load, part) {
 			t.Errorf("load command %q lacks %q", load, part)
 		}
 	}
-	if f.loads[0].DatasetMount {
+	if f.Loads()[0].DatasetMount {
 		t.Error("synthetic load mounts the datasets volume")
 	}
 
@@ -359,7 +190,7 @@ func TestScheduler_VectorRunOrder(t *testing.T) {
 }
 
 func TestScheduler_PreparedDataset(t *testing.T) {
-	f := newFake()
+	f := labtest.NewFakeDeployer()
 	s, st := newTestScheduler(t, f, testConfig())
 	req := vectorRequest(1, "T1")
 	req.Vector.Dataset = "glove-100-angular"
@@ -376,17 +207,17 @@ func TestScheduler_PreparedDataset(t *testing.T) {
 	if v.N != 1000 || v.Dims != 100 || v.DatasetSHA256 != "abc" || v.ShippedAgreement != 0.99 || v.Truth != TruthLabCosine {
 		t.Errorf("vector params after prepare %+v", v)
 	}
-	load := strings.Join(f.loads[0].Cmd, " ")
-	if !strings.Contains(load, "--dataset /data/glove-100-angular --n 1000") || !f.loads[0].DatasetMount {
-		t.Errorf("load %q, dataset mount %v", load, f.loads[0].DatasetMount)
+	load := strings.Join(f.Loads()[0].Cmd, " ")
+	if !strings.Contains(load, "--dataset /data/glove-100-angular --n 1000") || !f.Loads()[0].DatasetMount {
+		t.Errorf("load %q, dataset mount %v", load, f.Loads()[0].DatasetMount)
 	}
-	if got := f.filtered("prepare"); len(got) != 1 {
+	if got := f.Filtered("prepare"); len(got) != 1 {
 		t.Errorf("prepare calls %q", got)
 	}
 }
 
 func TestScheduler_KVRun(t *testing.T) {
-	f := newFake()
+	f := labtest.NewFakeDeployer()
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(kvRequest(deploy.ShapeSingle))
 	if err != nil {
@@ -412,18 +243,18 @@ func TestScheduler_KVRun(t *testing.T) {
 	if r.Load.Engine != EngineRedisBenchmark {
 		t.Errorf("engine %q", r.Load.Engine)
 	}
-	got := f.filtered("exec primary FLUSHALL", "load ")
+	got := f.Filtered("exec primary FLUSHALL", "load ")
 	if !slices.Equal(got, []string{"exec primary FLUSHALL", "load redis-benchmark"}) {
 		t.Errorf("FLUSHALL/load calls %q", got)
 	}
-	cmd := f.loads[0].Cmd
+	cmd := f.Loads()[0].Cmd
 	if !slices.Equal(cmd, rbench.Args(deploy.ContainerName(id, 1, "primary"), rbench.DefaultKV[0])) {
 		t.Errorf("load command %q", cmd)
 	}
 }
 
 func TestScheduler_ReplicaCatchUp(t *testing.T) {
-	f := newFake()
+	f := labtest.NewFakeDeployer()
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(kvRequest(deploy.ShapePrimaryReplica))
 	if err != nil {
@@ -441,7 +272,7 @@ func TestScheduler_ReplicaCatchUp(t *testing.T) {
 			t.Errorf("row %s: catch-up %g ms", row.Step, row.CatchUpMs)
 		}
 	}
-	if len(f.filtered("exec replica INFO replication")) == 0 {
+	if len(f.Filtered("exec replica INFO replication")) == 0 {
 		t.Error("the replica's offset was never read")
 	}
 	if len(r.Targets[0].Nodes) != 2 || r.Targets[0].Nodes[1].Role != "replica" {
@@ -450,15 +281,15 @@ func TestScheduler_ReplicaCatchUp(t *testing.T) {
 }
 
 func TestScheduler_Busy(t *testing.T) {
-	f := newFake()
-	f.block = true
-	f.loadStarted = make(chan struct{}, 1)
+	f := labtest.NewFakeDeployer()
+	f.Block = true
+	f.LoadStarted = make(chan struct{}, 1)
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(vectorRequest(1, "T1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-f.loadStarted
+	<-f.LoadStarted
 	if active, ok := s.Active(); !ok || active != id {
 		t.Errorf("Active() = %q, %v", active, ok)
 	}
@@ -475,15 +306,15 @@ func TestScheduler_Busy(t *testing.T) {
 }
 
 func TestScheduler_Cancel(t *testing.T) {
-	f := newFake()
-	f.block = true
-	f.loadStarted = make(chan struct{}, 1)
+	f := labtest.NewFakeDeployer()
+	f.Block = true
+	f.LoadStarted = make(chan struct{}, 1)
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(vectorRequest(2, "T1", "T2"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-f.loadStarted
+	<-f.LoadStarted
 	if err := s.Cancel("2026-12-16-9999"); !errors.Is(err, ErrNotActive) {
 		t.Errorf("Cancel of another id: %v, want ErrNotActive", err)
 	}
@@ -494,7 +325,7 @@ func TestScheduler_Cancel(t *testing.T) {
 	if r.Status != StatusCancelled {
 		t.Errorf("status %q, error %q", r.Status, r.Error)
 	}
-	if got := f.filtered("up ", "down"); !slices.Equal(got, []string{"up T1", "down"}) {
+	if got := f.Filtered("up ", "down"); !slices.Equal(got, []string{"up T1", "down"}) {
 		t.Errorf("up/down calls %q", got)
 	}
 	if r.Finished.IsZero() {
@@ -503,8 +334,8 @@ func TestScheduler_Cancel(t *testing.T) {
 }
 
 func TestScheduler_DownOnFailure(t *testing.T) {
-	f := newFake()
-	f.loadErr = errors.New("load exited 1: boom")
+	f := labtest.NewFakeDeployer()
+	f.LoadErr = errors.New("load exited 1: boom")
 	s, st := newTestScheduler(t, f, testConfig())
 	id, err := s.Start(vectorRequest(2, "T1", "T2"))
 	if err != nil {
@@ -514,7 +345,7 @@ func TestScheduler_DownOnFailure(t *testing.T) {
 	if r.Status != StatusFailed || !strings.Contains(r.Error, "boom") || !strings.Contains(r.Error, "T1") {
 		t.Errorf("status %q, error %q", r.Status, r.Error)
 	}
-	if got := f.filtered("up ", "down"); !slices.Equal(got, []string{"up T1", "down"}) {
+	if got := f.Filtered("up ", "down"); !slices.Equal(got, []string{"up T1", "down"}) {
 		t.Errorf("up/down calls %q", got)
 	}
 	if last := events[len(events)-1]; last.Text != StatusFailed {
@@ -535,8 +366,8 @@ func TestScheduler_RejectsBadCPUSets(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFake()
-			f.host.CPUs = c.cpus
+			f := labtest.NewFakeDeployer()
+			f.Info.CPUs = c.cpus
 			cfg := testConfig()
 			cfg.ServerCPUs, cfg.LoadCPUs = c.server, c.load
 			s, st := newTestScheduler(t, f, cfg)
@@ -544,7 +375,7 @@ func TestScheduler_RejectsBadCPUSets(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.wantSubstr) {
 				t.Fatalf("Start: %v, want an error naming %s", err, c.wantSubstr)
 			}
-			if got := f.filtered("up "); len(got) != 0 {
+			if got := f.Filtered("up "); len(got) != 0 {
 				t.Errorf("Up was called: %q", got)
 			}
 			if runs, _ := st.List(); len(runs) != 0 {
@@ -558,8 +389,8 @@ func TestScheduler_RejectsBadCPUSets(t *testing.T) {
 }
 
 func TestScheduler_WarnsUnder8CPUs(t *testing.T) {
-	f := newFake()
-	f.host.CPUs = 6
+	f := labtest.NewFakeDeployer()
+	f.Info.CPUs = 6
 	cfg := testConfig()
 	cfg.ServerCPUs, cfg.LoadCPUs = "0-2", "3-5"
 	s, st := newTestScheduler(t, f, cfg)
@@ -580,7 +411,7 @@ func TestScheduler_WarnsUnder8CPUs(t *testing.T) {
 }
 
 func TestScheduler_SubscribeReplaysThenStreams(t *testing.T) {
-	s, _ := newTestScheduler(t, newFake(), testConfig())
+	s, _ := newTestScheduler(t, labtest.NewFakeDeployer(), testConfig())
 	const id = "2026-12-16-0001"
 	s.mu.Lock()
 	s.addLog(id)
@@ -624,7 +455,7 @@ func TestScheduler_SubscribeReplaysThenStreams(t *testing.T) {
 }
 
 func TestScheduler_SlowSubscriberDropped(t *testing.T) {
-	s, _ := newTestScheduler(t, newFake(), testConfig())
+	s, _ := newTestScheduler(t, labtest.NewFakeDeployer(), testConfig())
 	const id = "2026-12-16-0001"
 	s.mu.Lock()
 	s.addLog(id)
@@ -658,7 +489,7 @@ func TestScheduler_SlowSubscriberDropped(t *testing.T) {
 }
 
 func TestScheduler_RecoverMarksRunFailed(t *testing.T) {
-	f := newFake()
+	f := labtest.NewFakeDeployer()
 	s, st := newTestScheduler(t, f, testConfig())
 	running := fixture()
 	running.ID = "2026-12-15-0003"
@@ -683,8 +514,8 @@ func TestScheduler_RecoverMarksRunFailed(t *testing.T) {
 	if r2, _ := st.Load(done.ID); r2.Status != StatusDone {
 		t.Errorf("finished run became %q", r2.Status)
 	}
-	if f.cleanups != 1 {
-		t.Errorf("Cleanup called %d times, want 1", f.cleanups)
+	if f.Cleanups() != 1 {
+		t.Errorf("Cleanup called %d times, want 1", f.Cleanups())
 	}
 	// A new run can start after recovery.
 	id, err := s.Start(vectorRequest(1, "T1"))
@@ -717,7 +548,7 @@ func TestScheduler_ValidateRequest(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFake()
+			f := labtest.NewFakeDeployer()
 			s, _ := newTestScheduler(t, f, testConfig())
 			req := vectorRequest(1, "T1")
 			c.mutate(&req)
@@ -734,7 +565,7 @@ func TestScheduler_ValidateRequest(t *testing.T) {
 
 func TestLineDecoder_SplitWrites(t *testing.T) {
 	var buf bytes.Buffer
-	writeVectorOutput(&buf)
+	labtest.WriteVectorOutput(&buf)
 	var got []loadproto.Message
 	d := &lineDecoder{fn: func(m loadproto.Message) error {
 		got = append(got, m)

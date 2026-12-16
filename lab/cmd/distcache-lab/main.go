@@ -9,16 +9,27 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
+	"time"
 
+	"github.com/rabbicse/distcache/lab/internal/auth"
 	"github.com/rabbicse/distcache/lab/internal/config"
 	"github.com/rabbicse/distcache/lab/internal/datasets"
+	"github.com/rabbicse/distcache/lab/internal/deploy"
+	"github.com/rabbicse/distcache/lab/internal/docker"
+	labrun "github.com/rabbicse/distcache/lab/internal/run"
 	"github.com/rabbicse/distcache/lab/internal/vector"
+	"github.com/rabbicse/distcache/lab/internal/web"
 )
 
 // Version and GitCommit are set at build time with
@@ -58,8 +69,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// serve parses the configuration and reports the listen address. The web UI
-// is added by later work.
+// serve runs the web UI: it resolves the password (generating one for a
+// non-loopback listen address without one), connects to Docker, removes
+// what a previous lab process left behind, and serves until interrupted.
+// Without a usable Docker socket it still serves, with every page saying
+// Docker is unavailable and runs disabled. A password is never logged, only
+// the path of a generated one.
 func serve(args []string, stdout, stderr io.Writer) int {
 	cfg, err := config.Parse(args, os.Getenv)
 	if err != nil {
@@ -70,9 +85,93 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "distcache-lab:", err)
 		return 2
 	}
-	fmt.Fprintln(stdout, "distcache-lab listening on", cfg.Listen)
+	logger := log.New(stderr, "distcache-lab: ", log.LstdFlags)
+
+	generated, err := auth.EnsurePassword(&cfg)
+	if err != nil {
+		logger.Println(err)
+		return 1
+	}
+	if generated != "" {
+		logger.Printf("the login password is in %s", generated)
+	}
+
+	store, err := labrun.OpenStore(cfg.DataDir)
+	if err != nil {
+		logger.Println(err)
+		return 1
+	}
+
+	// A nil interface, not a nil *deploy.Docker, when Docker is
+	// unavailable: the scheduler and the UI test for nil.
+	var (
+		deployer deploy.Deployer
+		preparer deploy.Preparer
+	)
+	client := docker.New(cfg.DockerSocket)
+	vctx, cancel := context.WithTimeout(context.Background(), dockerProbeTimeout)
+	_, dockerErr := client.Negotiate(vctx)
+	cancel()
+	if dockerErr != nil {
+		logger.Printf("Docker unavailable at %s: %v; serving without runs", cfg.DockerSocket, dockerErr)
+	} else {
+		d := deploy.NewDocker(client, cfg)
+		deployer, preparer = d, d
+	}
+
+	sched := labrun.NewScheduler(deployer, preparer, store, cfg, labrun.BuildInfo{Version: Version, GitCommit: GitCommit}, nil)
+	rctx, cancel := context.WithTimeout(context.Background(), recoverTimeout)
+	if err := sched.Recover(rctx); err != nil {
+		logger.Printf("recovering after the last run: %v", err)
+	}
+	cancel()
+
+	guard := &auth.Guard{Password: cfg.Password, Sessions: auth.NewSessions(nil), Loopback: cfg.Loopback()}
+	srv := &http.Server{
+		Addr: cfg.Listen,
+		Handler: web.New(web.Deps{
+			Guard:     guard,
+			Scheduler: sched,
+			Store:     store,
+			Deployer:  deployer,
+			DockerErr: dockerErr,
+			Config:    cfg,
+			Version:   Version,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog:          logger,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	logger.Printf("listening on http://%s", cfg.Listen)
+	select {
+	case err := <-errc:
+		logger.Println(err)
+		return 1
+	case <-ctx.Done():
+	}
+	// Event streams stay open until their client leaves, so shutdown waits
+	// only a moment before closing them.
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		srv.Close()
+	}
 	return 0
 }
+
+// Timeouts of serve.
+const (
+	// dockerProbeTimeout bounds the first call to the Docker socket.
+	dockerProbeTimeout = 5 * time.Second
+	// recoverTimeout bounds removing what a previous lab process left.
+	recoverTimeout = 2 * time.Minute
+	// shutdownTimeout is how long open requests get to finish on exit.
+	shutdownTimeout = 3 * time.Second
+)
 
 // truth computes the exact cosine ground truth of a prepared dataset and
 // records it in the dataset's manifest.

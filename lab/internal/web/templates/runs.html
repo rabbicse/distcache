@@ -1,0 +1,120 @@
+{{/* The Runs page: the host and CPU split, and the form that starts a run.
+     "content" gets a web.page whose Data is a web.runsData; "runform" gets
+     the web.runsData itself, so htmx can swap the form alone. */}}
+{{define "content"}}{{with .Data}}
+<div class="page-head">
+  <h1>Runs</h1>
+  {{if .ActiveRun}}<a class="button-link" href="/runs/{{.ActiveRun}}/live">Watch run {{.ActiveRun}}</a>{{end}}
+</div>
+<section class="panel host" aria-label="Host">
+  <dl class="facts">
+    <div><dt>Host</dt><dd>
+      {{- if .Host}}{{with .Host}}{{if .Name}}{{.Name}}: {{end}}{{if .CPUModel}}{{.CPUModel}}{{else}}{{.Arch}}{{end}}, {{.CPUs}} CPUs, Linux {{.Kernel}}, Docker {{.DockerVersion}}{{end}}
+      {{- else if .HostErr}}<span class="form-error">could not describe the host: {{.HostErr}}</span>
+      {{- else if .HostPending}}<span class="muted">reading the host details (the first time may pull the Redis image); reload to see them</span>
+      {{- else}}<span class="muted">unknown: Docker is unavailable</span>{{end -}}
+    </dd></div>
+    <div><dt>Server CPUs</dt><dd class="mono">{{.ServerCPUs}}</dd></div>
+    <div><dt>Load CPUs</dt><dd class="mono">{{.LoadCPUs}}</dd></div>
+  </dl>
+  {{if .CPUWarning}}<p class="msg msg-warn" role="note">{{.CPUWarning}}</p>{{end}}
+</section>
+{{template "runform" .}}
+{{end}}{{end}}
+
+{{define "runform"}}<form id="run-form" class="run-form" method="post" action="/runs" hx-post="/runs" hx-target="this" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+  {{if .Error}}<div class="msg msg-error" role="alert">{{.Error}}{{if .ActiveRun}} <a href="/runs/{{.ActiveRun}}/live">Watch run {{.ActiveRun}}</a>{{end}}</div>
+  {{else if .ActiveRun}}<div class="msg" role="status">Run <a href="/runs/{{.ActiveRun}}/live">{{.ActiveRun}}</a> is in progress. The lab runs one at a time.</div>
+  {{end}}
+  <fieldset>
+    <legend>Targets</legend>
+    <div class="choices">
+    {{range .Targets}}<label class="check"><input type="checkbox" name="target" value="{{.Label}}"{{if index $.Form.Targets .Label}} checked{{end}}><span>{{.Label}}</span></label>
+    {{end}}</div>
+    <p class="hint">Every target runs on fresh containers from the same image, pinned to the server CPUs, with <code>--save "" --appendonly no</code>.</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Topology</legend>
+    <div class="choices">
+      <label class="check"><input type="radio" name="shape" value="single"{{if eq .Form.Shape "single"}} checked{{end}}><span>single</span></label>
+      <label class="check"><input type="radio" name="shape" value="primary+replica"{{if eq .Form.Shape "primary+replica"}} checked{{end}}><span>primary+replica</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Scenario</legend>
+    <div class="choices">
+      <label class="check"><input type="radio" name="scenario" value="vector" id="scenario-vector"{{if eq .Form.Scenario "vector"}} checked{{end}}><span>Vector: ingest, recall, search</span></label>
+      <label class="check"><input type="radio" name="scenario" value="kv" id="scenario-kv"{{if eq .Form.Scenario "kv"}} checked{{end}}><span>KV: SET/GET with redis-benchmark</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="vector-fields">
+    <legend>Vector workload</legend>
+    <div class="fields">
+      <label>Dataset
+        <select name="dataset">
+        {{range .Datasets}}<option value="{{.Name}}"{{if eq $.Form.Dataset .Name}} selected{{end}}>{{.Name}}{{if .Dims}} ({{.Dims}} dims, {{.Metric}}){{end}}</option>
+        {{end}}</select>
+      </label>
+      <label>Vectors
+        <input class="mono" name="n" value="{{.Form.N}}" list="n-options" inputmode="numeric" size="9">
+        <datalist id="n-options"><option value="100000"><option value="all"></datalist>
+        <span class="hint">a count, or <code>all</code> for a prepared dataset</span>
+      </label>
+      <label class="synthetic-only">Dims
+        <input class="mono" type="number" name="dims" value="{{.Form.Dims}}" min="1">
+      </label>
+      <label class="synthetic-only">Seed
+        <input class="mono" type="number" name="seed" value="{{.Form.Seed}}" min="0">
+      </label>
+      <label>k
+        <input class="mono" type="number" name="k" value="{{.Form.K}}" min="1" max="100">
+      </label>
+      <label>Quant
+        <select name="quant">
+          <option{{if eq .Form.Quant "Q8"}} selected{{end}}>Q8</option>
+          <option{{if eq .Form.Quant "BIN"}} selected{{end}}>BIN</option>
+          <option{{if eq .Form.Quant "NOQUANT"}} selected{{end}}>NOQUANT</option>
+        </select>
+      </label>
+      <label>M
+        <input class="mono" type="number" name="m" value="{{.Form.M}}" min="0">
+      </label>
+      <label>EF build
+        <input class="mono" type="number" name="ef_build" value="{{.Form.EFBuild}}" min="0">
+      </label>
+      <label>EF search
+        <input class="mono" type="number" name="ef_search" value="{{.Form.EFSearch}}" min="0" placeholder="server default">
+      </label>
+      <label>Search clients
+        <input class="mono" name="clients" value="{{.Form.Clients}}" size="10">
+        <span class="hint">comma-separated; one search step each</span>
+      </label>
+      <label>Duration
+        <input class="mono" name="duration" value="{{.Form.Duration}}" size="6">
+        <span class="hint">per search step</span>
+      </label>
+    </div>
+  </fieldset>
+
+  <fieldset class="kv-fields">
+    <legend>KV workload</legend>
+    <p class="hint">redis-benchmark from the Redis image, against every target, the first three cells of <code>scripts/bench-compare.sh</code>:</p>
+    <table class="data-table">
+      <thead><tr><th>Cell</th><th class="num">Clients</th><th class="num">Pipeline</th><th class="num">Requests</th><th class="num">Keyspace</th><th>Commands</th></tr></thead>
+      <tbody>
+      {{range .KV}}<tr><td class="mono">{{.Name}}</td><td class="num">{{.Clients}}</td><td class="num">{{.Pipeline}}</td><td class="num">{{.Requests}}</td><td class="num">{{.Keyspace}}</td><td class="mono">{{join .Commands ", "}}</td></tr>
+      {{end}}</tbody>
+    </table>
+  </fieldset>
+
+  <div class="run-actions">
+    <label>Repeats
+      <input class="mono" type="number" name="repeats" value="{{.Form.Repeats}}" min="1" max="10">
+    </label>
+    <button type="submit"{{if .Disabled}} disabled title="Docker unavailable"{{end}}>Run</button>
+    <span class="htmx-indicator muted" role="status">Starting: checking the host and CPU sets…</span>
+  </div>
+</form>{{end}}
