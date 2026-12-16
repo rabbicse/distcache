@@ -4,11 +4,12 @@
     <button type="button" class="secondary" id="welcome-dismiss">Hide</button>
   </section>
   <div id="live" class="dash-live" hx-ext="sse" sse-connect="/events/stats?w={{.Tiles.Window.Key}}" sse-swap="tiles">{{template "tiles" .Tiles}}</div>
+  <section class="glance" aria-label="Keyspace at a glance" hx-get="/keyspace/glance" hx-trigger="load" hx-swap="innerHTML"><h2>Keyspace</h2><p class="muted">Sampling keys…</p></section>
   {{if or .Cluster .Memory}}<div class="dash-foot">{{with .Memory}}{{template "memory" .}}{{end}}{{with .Cluster}}{{template "cluster-tile" .}}{{end}}</div>{{end}}
 </div>{{end}}
 
-{{define "memory"}}<section id="memory-control" class="memory-control">
-  <h2>Memory limit</h2>
+{{define "memory"}}<details id="memory-control" class="memory-control"{{if or .Error .OK}} open{{end}}>
+  <summary><h2>Memory limit</h2><span class="mono">{{.Limit}}</span><span class="muted">· {{.Policy}}</span><span class="memory-change">Change</span></summary>
   <form hx-post="/settings/memory" hx-target="#memory-control" hx-swap="outerHTML">
     <label>maxmemory <input class="mono" type="text" name="maxmemory" value="{{.MaxMemory}}" maxlength="32" spellcheck="false" autocomplete="off" required></label>
     <label>policy <select name="policy">{{$cur := .Policy}}{{range .Policies}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
@@ -16,7 +17,27 @@
   </form>
   <p class="muted">A size such as 512mb or 4gb; 0 means unlimited.</p>
   {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else if .OK}}<p class="form-ok" role="status">Saved.</p>{{end}}
-</section>{{end}}
+</details>{{end}}
+
+{{/* The keyspace glance (dashboard_glance.go), sampled when the page opens and on Resample only: its TYPE, MEMORY USAGE and PTTL calls are load the dashboard would otherwise chart. */}}
+{{define "glance"}}<div class="glance-head"><h2>Keyspace</h2>{{with .Note}}<span class="muted">{{.}}</span>{{end}}<button type="button" class="secondary" hx-get="/keyspace/glance" hx-target="closest .glance" hx-swap="innerHTML">Resample</button><a href="/keyspace">Keyspace details</a></div>
+  {{if .Error}}<p class="muted">{{.Error}}</p>{{else if .Empty}}<p class="muted">Database db{{.DB}} is empty. Add keys from the <a href="/console">Console</a> or the <a href="/playground">Playground</a>.</p>{{else}}
+  <div class="glance-body">
+    <figure class="glance-mem"><figcaption>Memory by type</figcaption>
+      <div class="donut-wrap"><svg class="donut" viewBox="0 0 42 42" role="img" aria-label="Memory by type: {{range $i, $t := .Types}}{{if $i}}, {{end}}{{$t.Type}} {{$t.Share}}{{end}}"><circle class="donut-track" cx="21" cy="21" r="15.9155" pathLength="100"/>{{range .Donut}}<circle class="donut-seg {{.Class}}" cx="21" cy="21" r="15.9155" pathLength="100" stroke-dasharray="{{.Len}} 100" stroke-dashoffset="{{.Off}}"><title>{{.Label}}</title></circle>{{end}}</svg>
+        <p class="donut-mid"><b class="mono">{{.Total}}</b><span class="muted">{{.Keys}}</span></p></div>
+      <table class="glance-types"><thead><tr><th scope="col">Type</th><th scope="col">Memory</th><th scope="col">Share</th><th scope="col">Keys</th></tr></thead><tbody>{{range .Types}}
+        <tr><td><a href="{{.Href}}"><span class="swatch {{.Class}}"></span>{{.Type}}</a></td><td class="mono">{{.Mem}}</td><td class="mono">{{.Share}}</td><td class="mono">{{.Keys}}</td></tr>{{end}}</tbody></table>
+    </figure>
+    <div class="glance-side">
+      <figure><figcaption>Expiry</figcaption>
+        <svg class="expiry-bar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Keys by time to live: {{range $i, $e := .Expiry}}{{if $i}}, {{end}}{{$e.Label}} {{$e.Text}}{{end}}">{{range .Expiry}}<rect class="{{.Class}}" x="{{.X}}" width="{{.W}}" height="10"><title>{{.Label}}: {{.Text}}</title></rect>{{end}}</svg>
+        <ul class="expiry-key">{{range .Expiry}}<li><span class="swatch {{.Class}}"></span>{{.Label}} <span class="muted mono">{{.Text}}</span></li>{{end}}</ul>
+      </figure>
+      {{if .Prefixes}}<figure><figcaption>Top prefixes by memory</figcaption><ol class="mix-rows">{{range .Prefixes}}
+        <li class="mix-row prefix-row"><span class="mix-name mono">{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</span><svg class="mix-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="mix-track" width="100" height="8" rx="2"/><rect class="mix-read" width="{{.Pct}}" height="8" rx="2"/></svg><span class="mix-calls mono">{{.Mem}}</span></li>{{end}}</ol></figure>{{end}}
+    </div>
+  </div>{{end}}{{end}}
 
 {{define "cluster-tile"}}<section class="tile cluster-tile" hx-get="/server/cluster/tile" hx-trigger="every 5s" hx-swap="outerHTML"><h2>cluster</h2>
   {{if .Denied}}<p class="muted">Not allowed for your user.</p>{{else if .Error}}<p class="big mono"><span role="img" aria-label="not available">—</span></p><p class="muted">{{.Error}}</p>{{else}}<p class="big mono">{{.State}}</p>

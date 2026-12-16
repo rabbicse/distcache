@@ -221,8 +221,8 @@ func TestDashView_TilesNoSamples(t *testing.T) {
 	if len(v.Hero) != 4 || len(v.Minor) != 4 || len(v.KPIs()) != 8 {
 		t.Fatalf("got %d hero and %d strip figures, want 4 and 4", len(v.Hero), len(v.Minor))
 	}
-	if v.Main.ID != "throughput" || len(v.Charts) != 8 {
-		t.Fatalf("got main %q and %d secondary charts, want throughput and 8", v.Main.ID, len(v.Charts))
+	if v.Main.ID != "throughput" || len(v.Charts) != 6 {
+		t.Fatalf("got main %q and %d secondary charts, want throughput and 6", v.Main.ID, len(v.Charts))
 	}
 	for _, k := range v.KPIs() {
 		if !k.Value.Dash() {
@@ -286,7 +286,7 @@ func TestDashView_TilesNoReadsUnlimitedMemory(t *testing.T) {
 
 func TestDashView_TilesMeters(t *testing.T) {
 	prev := &server.StatsSnapshot{Hits: 0, Misses: 0, CPUUser: 1, Commands: 0, CmdCalls: 0}
-	cur := &server.StatsSnapshot{UsedMemory: 95, MaxMemory: 100, Hits: 3, Misses: 1, CPUUser: 1.5, Cores: 2, Commands: 10, Writes: 4, CmdCalls: 10, CmdNanos: 50_000}
+	cur := &server.StatsSnapshot{UsedMemory: 95, MaxMemory: 100, Hits: 300, Misses: 100, CPUUser: 1.5, Cores: 2, Commands: 10, Writes: 4, CmdCalls: 10, CmdNanos: 50_000}
 	hist := []point{at(0, pointOf(*prev)), at(1, pointOf(*cur))}
 	v := buildTiles(hist, cur, prev, windowOf("1m"))
 	mem := kpiByLabel(t, v, "memory")
@@ -294,8 +294,8 @@ func TestDashView_TilesMeters(t *testing.T) {
 		t.Fatalf("got gauge %+v, want 95%% in warning colour", mem.Gauge)
 	}
 	hit := kpiByLabel(t, v, "hit rate")
-	if hit.Value != "75.0%" || hit.Gauge == nil || hit.Gauge.Pct != 75 {
-		t.Fatalf("got %q %+v, want 75%%", hit.Value, hit.Gauge)
+	if hit.Value != "75.0%" || hit.Gauge == nil || hit.Gauge.Pct != 75 || hit.Sub != "of 400 lookups · 100 misses/s" {
+		t.Fatalf("got %q %q %+v, want 75%% of 400 lookups", hit.Value, hit.Sub, hit.Gauge)
 	}
 	if l := kpiByLabel(t, v, "latency"); l.Value != "5.0 µs" {
 		t.Fatalf("got latency %q, want 5.0 µs", l.Value)
@@ -304,7 +304,7 @@ func TestDashView_TilesMeters(t *testing.T) {
 		t.Fatalf("got cpu %+v, want 25%% of all cores, 0.5 of 2 cores", c)
 	}
 	o := kpiByLabel(t, v, "ops/s")
-	if o.Sub != "6 reads · 4 writes" || o.Split == nil || o.Peak != "peak 10 in 1m" {
+	if o.Value != "10" || o.Sub != "6 reads · 4 writes" || o.Split == nil || o.Peak != "peak 10 in 1m" {
 		t.Fatalf("got %+v", o)
 	}
 	if l := kpiByLabel(t, v, "latency"); l.Peak != "peak 5.0 µs in 1m" {
@@ -499,8 +499,8 @@ func TestDashView_Mini(t *testing.T) {
 		hist[i] = point{T: time.Unix(int64(i), 0), Keys: int64(i)}
 	}
 	m := newMini("keys", hist, gauge(func(p point) int64 { return p.Keys }))
-	if m == nil || len(m.Lines) != 1 || m.Lines[0].Area == "" || !strings.HasPrefix(m.Lines[0].Path, "M") {
-		t.Fatalf("got %+v, want one line with an area", m)
+	if m == nil || len(m.Lines) != 1 || m.Lines[0].Area != "" || !strings.HasPrefix(m.Lines[0].Path, "M") {
+		t.Fatalf("got %+v, want one line without a wash", m)
 	}
 	two := newMini("net", hist, gauge(func(p point) int64 { return p.Keys }), gauge(func(p point) int64 { return 1 }))
 	if len(two.Lines) != 2 || two.Lines[0].Area != "" || two.Lines[1].Class != "s2" {
@@ -534,5 +534,57 @@ func TestDashView_Cores(t *testing.T) {
 	}
 	if big := newCores(128, 64, 0); len(big.Cells) != maxCoreCells || big.Pct != 50 {
 		t.Fatalf("128 cores: %d cells at %d%%, want %d at 50%%", len(big.Cells), big.Pct, maxCoreCells)
+	}
+}
+
+func TestDashView_HitRateNeedsLookups(t *testing.T) {
+	cur := &server.StatsSnapshot{Hits: 1, Misses: 1}
+	hist := []point{at(0, pointOf(*cur)), at(1, pointOf(*cur))}
+	hit := kpiByLabel(t, buildTiles(hist, cur, cur, windowOf("1m")), "hit rate")
+	if hit.Value != "50.0%" || hit.Gauge != nil || hit.Sub != "only 2 lookups so far" {
+		t.Fatalf("two lookups: got %q %q gauge %v, want the rate, no gauge and a note", hit.Value, hit.Sub, hit.Gauge)
+	}
+}
+
+func TestDashView_ChartUnits(t *testing.T) {
+	// Two cores, 1.5 CPU-seconds in one second: 75% of all cores, on a
+	// fixed 0-100% scale, the same unit as the CPU tile.
+	hist := []point{at(0, point{CPUUser: 1}), at(1, point{CPUUser: 2.5, Commands: 10, CmdCalls: 10, CmdNanos: 5_000_000})}
+	cur := &server.StatsSnapshot{CPUUser: 2.5, Cores: 2}
+	var cpu, lat, tp tsChart
+	for _, c := range buildCharts(hist, cur, windowOf("1m")) {
+		switch c.ID {
+		case "cpu":
+			cpu = c
+		case "latency":
+			lat = c
+		case "throughput":
+			tp = c
+		}
+	}
+	if cpu.Series[0].Last != "75%" || cpu.YMax != "100%" || !strings.Contains(cpu.Note, "all 2 cores") {
+		t.Fatalf("cpu: got last %q, top %q, note %q", cpu.Series[0].Last, cpu.YMax, cpu.Note)
+	}
+	if lat.YMin != "1.0 µs" || lat.YMax != "1 ms" || lat.Series[0].Last != "500 µs" {
+		t.Fatalf("latency: got min %q max %q last %q, want a log scale from 1 µs", lat.YMin, lat.YMax, lat.Series[0].Last)
+	}
+	if tp.Series[0].Name != "all commands" || tp.Series[0].Last != "10" || tp.Hint != "" {
+		t.Fatalf("throughput: got %+v", tp.Series[0])
+	}
+}
+
+func TestDashView_IdleHint(t *testing.T) {
+	hist := []point{at(0, point{}), at(1, point{}), at(2, point{})}
+	c := buildCharts(hist, &server.StatsSnapshot{}, windowOf("1m"))[0]
+	if !strings.HasPrefix(c.Hint, "Idle: no commands in the last 1 minute") {
+		t.Fatalf("got hint %q", c.Hint)
+	}
+}
+
+func TestDashView_MemoryLimitSummary(t *testing.T) {
+	for in, want := range map[string]string{"0": "unlimited", "536870912": "512.0 MiB", "odd": "odd"} {
+		if got := (memoryView{MaxMemory: in}).Limit(); got != want {
+			t.Errorf("Limit(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

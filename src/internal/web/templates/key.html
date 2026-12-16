@@ -19,19 +19,31 @@
   <dl>
     <div><dt>Type</dt><dd><span class="badge {{.TypeClass}}">{{.Header.Type}}</span></dd></div>
     <div><dt>Encoding</dt><dd>{{.Header.Encoding}}</dd></div>
-    <div><dt>Memory</dt><dd>{{.Header.Memory}}</dd></div>
     <div><dt>{{.CountLabel}}</dt><dd>{{.Header.Count}}</dd></div>
     <div><dt>TTL</dt><dd>{{.TTLText}}{{if ge .Header.TTLms 0}} <svg class="ttl-bar" viewBox="0 0 100 6" width="100" height="6" role="img" aria-label="remaining time as a share of 24 hours"><rect class="ttl-track" x="0" y="0" width="100" height="6"/><rect class="ttl-fill" x="0" y="0" width="{{.Header.TTLBar}}" height="6"/><title>{{.Header.TTLBar}}% of 24 h</title></svg>{{end}}</dd></div>
   </dl>
+  {{with .Size}}{{template "size-card" .}}{{end}}
+</div>{{end}}
+
+{{/* How big the value is and what it takes in memory (keys_size.go). */}}
+{{define "size-card"}}<div class="size-card">
+  <h3>Size</h3>
+  <div class="size-rows">{{range .Rows}}
+    <div class="size-row"><span class="size-label">{{.Label}}</span><svg class="size-bar" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="size-track" width="100" height="10" rx="2"/><rect class="size-fill {{.Class}}" width="{{.Pct}}" height="10" rx="2"/></svg><span class="size-value mono">{{.Value}}</span></div>{{end}}
+  </div>
+  {{if .Headline}}<p class="size-headline{{if .Good}} is-good{{end}}">{{.Headline}}</p>{{end}}
+  {{if .Note}}<p class="muted size-note">{{.Note}}</p>{{end}}
 </div>{{end}}
 
 {{define "pager"}}<nav class="pager" aria-label="Pages">{{if .Prev}}<a class="prev" href="{{.Prev}}">Previous</a>{{end}}<span class="muted">Page {{.Page}}</span>{{if .Next}}<a class="next" href="{{.Next}}">Next</a>{{end}}</nav>{{end}}
 
 {{define "viewer-string"}}<div class="viewer" data-viewer="string" data-mode="{{.Mode}}">
+  <nav class="view-as" aria-label="View as"><span class="muted">View as</span>{{range .Views}}<a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}<span class="view-mode muted">showing {{.Mode}}</span></nav>
+  {{if .ViewNote}}<p class="muted view-note" role="status">{{.ViewNote}}; showing {{.Mode}} instead.</p>{{end}}
   {{if .Note}}<p class="muted">{{.Note}}</p>{{end}}
   {{if eq .Mode "json"}}<div class="json-tree">{{template "jsonnode" .Tree}}</div>
+  {{else if eq .Mode "protobuf"}}<p class="muted view-note">Decoded without a schema: numbers are field numbers, as protoc --decode_raw prints them.</p><div class="json-tree proto-tree">{{template "jsonnode" .Tree}}</div>
   {{else}}<pre class="value">{{.Text}}</pre>{{end}}
-  <p><a href="{{.ToggleHref}}">{{.ToggleLabel}}</a></p>
   {{if .Editable}}<div class="key-actions" data-edit-scope>
     <div class="edit-slot"></div>
     {{template "edit-open" .FormURL}}

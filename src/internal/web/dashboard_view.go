@@ -107,13 +107,15 @@ const miniSecs = 60
 
 // miniView is a tile's trend line: one or two series of the last minute in
 // the chart viewBox, scaled from zero so a flat line means steady, not zero.
+// It is a line with no wash beneath it: a filled box under a steady value
+// read as an empty progress bar.
 type miniView struct {
 	W, H  int
 	Lines []miniLine
 	Label string // accessible summary
 }
 
-// miniLine is one series of a miniView; Area is set for a single series.
+// miniLine is one series of a miniView; Area is always empty.
 type miniLine struct{ Class, Path, Area string }
 
 // newMini builds a trend line of fs over the last miniSecs of hist; nil until
@@ -138,7 +140,7 @@ func newMini(label string, hist []point, fs ...pairRate) *miniView {
 	}
 	m := &miniView{W: tsW, H: tsH, Label: label}
 	for i, vals := range all {
-		line, area := linePath(vals, miniSecs, top, len(fs) == 1)
+		line, area := linePath(vals, miniSecs, top, false)
 		m.Lines = append(m.Lines, miniLine{Class: "s" + strconv.Itoa(i+1), Path: line, Area: area})
 	}
 	return m
@@ -270,6 +272,8 @@ type tsChart struct {
 	Span      string
 	Window    string // the window key, for the x axis ("5m")
 	Empty     string // shown instead of the plot when set
+	Hint      string // shown over the plot when set, e.g. that the server is idle
+	YMin      string // value of the bottom line on a log scale; empty on linear ones
 	RefY      string // y of a reference line (maxmemory); empty for none
 	RefLabel  string
 	Summary   string // accessible description of the newest values
@@ -304,6 +308,8 @@ type tilesView struct {
 	Main   tsChart
 	Charts []tsChart
 	Heat   heatView
+	// Mix is the command mix beside the throughput chart.
+	Mix mixView
 }
 
 // KPIs returns every figure, hero first.
@@ -321,6 +327,7 @@ func buildTiles(hist []point, cur, prev *server.StatsSnapshot, win window) tiles
 	t.Hero, t.Minor = k[:4], k[4:]
 	charts := buildCharts(hist, cur, win)
 	t.Main, t.Charts = charts[0], charts[1:]
+	t.Mix = buildMix(cur, prev)
 	if cur == nil {
 		return t
 	}
@@ -481,11 +488,21 @@ type chartSpec struct {
 	id, title, note string
 	series          []seriesSpec
 	format          func(float64) string
-	bytes           bool // scale to binary sizes (niceCeilBytes)
+	bytes           bool    // scale to binary sizes (niceCeilBytes)
+	top             float64 // fixed top of the scale (100 for a percentage); 0 picks one from the data
+	logFloor        float64 // bottom of a log scale; 0 means linear from zero
+	noArea          bool    // no wash under a single series (levels, not rates)
 }
 
 // ceil rounds the chart's highest value up to its top gridline.
 func (s chartSpec) ceil(v float64) float64 {
+	if s.top > 0 {
+		return s.top
+	}
+	if s.logFloor > 0 {
+		// A whole decade at the top, at least one above the floor.
+		return math.Pow(10, math.Ceil(math.Log10(max(v, 10*s.logFloor))-1e-9))
+	}
 	if s.bytes {
 		return niceCeilBytes(v)
 	}
@@ -511,6 +528,16 @@ func buildChart(spec chartSpec, hist []point, win window) tsChart {
 	}
 	top := spec.ceil(hi)
 	c.YMax = spec.format(top)
+	// plot maps a value onto the linear 0..ptop scale linePath draws. A log
+	// scale keeps one slow command from pressing every normal value into the
+	// baseline: latency spans decades.
+	plot, ptop := func(v float64) float64 { return v }, top
+	if spec.logFloor > 0 {
+		lo := spec.logFloor
+		plot = func(v float64) float64 { return math.Log10(max(v, lo) / lo) }
+		ptop = plot(top)
+		c.YMin = spec.format(lo)
+	}
 	if len(all) > 0 {
 		c.N = len(all[0])
 	}
@@ -532,7 +559,14 @@ func buildChart(spec chartSpec, hist []point, win window) tsChart {
 			ts.Last = labels[len(labels)-1]
 		}
 		ts.Labels = strings.Join(labels, "|")
-		ts.Path, ts.Area = linePath(vals, c.Slots, top, len(spec.series) == 1)
+		pv := make([]float64, len(vals))
+		for j, v := range vals {
+			pv[j] = v
+			if !math.IsNaN(v) {
+				pv[j] = plot(v)
+			}
+		}
+		ts.Path, ts.Area = linePath(pv, c.Slots, ptop, len(spec.series) == 1 && !spec.noArea)
 		c.Series = append(c.Series, ts)
 		summary = append(summary, s.name+" "+ts.Last)
 	}
@@ -727,6 +761,11 @@ func opsRate(a, b point) float64 {
 	return float64(counterDelta(a.Commands, b.Commands)) / seconds(a, b)
 }
 
+// minLookups is how many lookups the hit rate needs before the dashboard
+// draws it as a gauge: one miss in two lookups is not a 50% hit rate worth a
+// meter.
+const minLookups = 100
+
 // buildKPIs builds the figures: four hero cards, then the compact strip.
 // Rates come from the newest two points, peaks from the window's history,
 // totals and gauges from the newest snapshot.
@@ -749,16 +788,14 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 		return "peak " + format(v) + " in " + win.Key
 	}
 	ops.Value = stat(strconv.FormatInt(cur.OpsPerSec, 10))
-	if r, w := lastRate(hist, readsPerSec), lastRate(hist, perSec(func(p point) int64 { return p.Writes })); !math.IsNaN(r) {
+	if r, w := lastRate(hist, readsPerSec), lastRate(hist, perSec(func(p point) int64 { return p.Writes })); !math.IsNaN(r) && r+w > 0 {
+		// The headline, the split and the throughput chart come from the same
+		// span, so the numbers on the card add up.
+		ops.Value = stat(fmtCount(r + w))
 		ops.Sub = fmt.Sprintf("%s reads · %s writes", fmtCount(r), fmtCount(w))
-		if cur.OpsPerSec == 0 && r+w > 0 {
-			// The server's own rate has gone quiet inside the span; keep the
-			// headline consistent with the split below it.
-			ops.Value = stat(fmtCount(r + w))
-		}
 		ops.Split = newSplit(r, w)
 	}
-	if cur.OpsPerSec == 0 && ops.Split == nil {
+	if ops.Split == nil && cur.OpsPerSec == 0 {
 		// An idle server reads as zero everywhere; say so, and show what it
 		// has done so the tile still carries information.
 		ops.Sub = "idle · " + fmtCount(float64(cur.Commands)) + " commands since start"
@@ -790,11 +827,17 @@ func buildKPIs(hist []point, cur *server.StatsSnapshot, win window) []kpi {
 	}
 	hit.Value = stat(hitRate(cur.Hits, cur.Misses))
 	hit.Idle = cur.Hits+cur.Misses == 0
-	if cur.Hits+cur.Misses > 0 {
-		hit.Gauge = newMeter("Keyspace hit rate, percent", float64(cur.Hits)/float64(cur.Hits+cur.Misses))
+	switch n := cur.Hits + cur.Misses; {
+	case n >= minLookups:
+		hit.Gauge = newMeter("Keyspace hit rate, percent", float64(cur.Hits)/float64(n))
 		hit.Gauge.Class = "" // a high hit rate is good, not a warning
-		hit.Sub = fmt.Sprintf("of %s lookups", fmtCount(float64(cur.Hits+cur.Misses)))
-	} else {
+		hit.Sub = fmt.Sprintf("of %s lookups", fmtCount(float64(n)))
+		if m := lastRate(hist, perSec(func(p point) int64 { return p.Misses })); m > 0 {
+			hit.Sub += " · " + fmtCount(m) + " misses/s"
+		}
+	case n > 0:
+		hit.Sub = fmt.Sprintf("only %d lookups so far", n)
+	default:
 		hit.Sub = "appears after the first lookup"
 	}
 	cli.Value = stat(strconv.FormatInt(cur.Clients, 10))
@@ -858,26 +901,21 @@ func buildCharts(hist []point, cur *server.StatsSnapshot, win window) []tsChart 
 	}
 	specs := []chartSpec{
 		{id: "throughput", title: "Throughput", note: "commands/s", format: fmtCount, series: []seriesSpec{
-			{"reads & other", readsPerSec},
+			{"all commands", opsRate},
 			{"writes", perSec(func(p point) int64 { return p.Writes })}}},
-		{id: "latency", title: "Latency", note: "mean per command", format: fmtMicros, series: []seriesSpec{
+		{id: "latency", title: "Latency", note: "mean per command, log scale", format: fmtMicros, logFloor: 1, series: []seriesSpec{
 			{"mean", latencyMicros}}},
-		{id: "cpu", title: "CPU", note: fmt.Sprintf("%% of one core; %d cores = %d%%", cores, 100*cores), format: fmtPct, series: []seriesSpec{
-			{"user", cpuPct(func(p point) float64 { return p.CPUUser })},
-			{"system", cpuPct(func(p point) float64 { return p.CPUSys })}}},
-		{id: "memory", title: "Memory", note: "used", format: fmtBytes, bytes: true, series: []seriesSpec{
+		{id: "cpu", title: "CPU", note: fmt.Sprintf("%% of all %d cores", cores), format: fmtPct, top: 100, series: []seriesSpec{
+			{"user", allCores(cores, cpuPct(func(p point) float64 { return p.CPUUser }))},
+			{"system", allCores(cores, cpuPct(func(p point) float64 { return p.CPUSys }))}}},
+		{id: "memory", title: "Memory", note: "used", format: fmtBytes, bytes: true, noArea: true, series: []seriesSpec{
 			{"used", gauge(func(p point) int64 { return p.Used })}}},
 		{id: "network", title: "Network", note: "bytes/s", format: fmtByteRate, bytes: true, series: []seriesSpec{
 			{"in", perSec(func(p point) int64 { return p.NetIn })},
 			{"out", perSec(func(p point) int64 { return p.NetOut })}}},
-		{id: "clients", title: "Clients", note: "connections", format: fmtCount, series: []seriesSpec{
-			{"connected", gauge(func(p point) int64 { return p.Clients })},
-			{"blocked", gauge(func(p point) int64 { return p.Blocked })}}},
 		{id: "lookups", title: "Lookups", note: "key lookups/s", format: fmtCount, series: []seriesSpec{
 			{"hits", perSec(func(p point) int64 { return p.Hits })},
 			{"misses", perSec(func(p point) int64 { return p.Misses })}}},
-		{id: "keys", title: "Keys", note: "all databases", format: fmtCount, series: []seriesSpec{
-			{"keys", gauge(func(p point) int64 { return p.Keys })}}},
 		{id: "churn", title: "Expiry & eviction", note: "keys removed/s", format: fmtCount, series: []seriesSpec{
 			{"expired", perSec(func(p point) int64 { return p.Expired })},
 			{"evicted", perSec(func(p point) int64 { return p.Evicted })}}},
@@ -886,6 +924,10 @@ func buildCharts(hist []point, cur *server.StatsSnapshot, win window) []tsChart 
 	for _, sp := range specs {
 		c := buildChart(sp, hist, win)
 		switch sp.id {
+		case "throughput":
+			if c.Empty == "" && allZero(c.Series[0].Labels) {
+				c.Hint = "Idle: no commands in the last " + win.Label + ". Run one in the Console or the Playground to see it here."
+			}
 		case "cpu":
 			if cur != nil && !cpuReported(cur) {
 				c.Empty = "CPU time is not reported on this OS."
@@ -901,6 +943,23 @@ func buildCharts(hist []point, cur *server.StatsSnapshot, win window) []tsChart 
 		charts = append(charts, c)
 	}
 	return charts
+}
+
+// allCores turns a percent-of-one-core rate into percent of all cores, the
+// unit the CPU tile uses, so the tile and the chart agree.
+func allCores(cores int, f pairRate) pairRate {
+	return func(a, b point) float64 { return f(a, b) / float64(max(1, cores)) }
+}
+
+// allZero reports whether every value of a joined label list is zero or
+// missing.
+func allZero(labels string) bool {
+	for _, l := range strings.Split(labels, "|") {
+		if l != "0" && l != noValue {
+			return false
+		}
+	}
+	return true
 }
 
 // addMaxMemoryLine marks maxmemory on the memory chart when it is set and
@@ -926,7 +985,7 @@ func addMaxMemoryLine(c *tsChart, hist []point) {
 	top := niceCeilBytes(float64(lim))
 	size := c.Step
 	vals := series(hist, gauge(func(p point) int64 { return p.Used }), size, c.Slots)
-	c.Series[0].Path, c.Series[0].Area = linePath(vals, c.Slots, top, true)
+	c.Series[0].Path, c.Series[0].Area = linePath(vals, c.Slots, top, false)
 	c.YMax = fmtBytes(top)
 	c.RefY = strconv.FormatFloat(round2(yAt(float64(lim), top)), 'f', -1, 64)
 	c.RefLabel = "maxmemory " + humanBytes(lim)

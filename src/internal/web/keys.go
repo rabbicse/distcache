@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -215,8 +216,13 @@ type keyHeader struct {
 	Key string
 	// Type is the TYPE reply and Encoding the OBJECT ENCODING reply.
 	Type, Encoding string
-	// Memory is the MEMORY USAGE figure, formatted.
-	Memory string
+	// Memory is the MEMORY USAGE figure, formatted; MemBytes the same in
+	// bytes, -1 when the server did not say.
+	Memory   string
+	MemBytes int64
+	// Compression is the OBJECT COMPRESSION reply of a string ("none",
+	// "lz4", "deflate"); empty for other types.
+	Compression string
 	// TTLms is the remaining time in milliseconds, or -1 without an expiry.
 	TTLms int64
 	// TTLBar is the remaining time as a percentage of 24 h, at most 100. The
@@ -235,7 +241,7 @@ var countCommand = map[string]string{
 // loadHeader gathers the header for key. The bool is false when the key no
 // longer exists.
 func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
-	h := keyHeader{Key: key, TTLms: -1}
+	h := keyHeader{Key: key, TTLms: -1, MemBytes: -1}
 	v, err := s.doOK("TYPE", key)
 	if err != nil {
 		return h, false, err
@@ -264,7 +270,14 @@ func loadHeader(s dbReader, key string) (keyHeader, bool, error) {
 		return h, false, err
 	}
 	if !v.Null {
-		h.Memory = humanBytes(v.Int)
+		h.Memory, h.MemBytes = humanBytes(v.Int), v.Int
+	}
+	if h.Type == "string" {
+		// GET and GETRANGE return the decompressed bytes; this says how the
+		// value is held in memory.
+		if v, err = s.do("OBJECT", "COMPRESSION", key); err == nil && v.Type != '-' && !v.Null {
+			h.Compression = string(v.Str)
+		}
 	}
 	cmd := countCommand[h.Type]
 	if mt := moduleType(h.Type); cmd == "" && mt != nil {
@@ -303,6 +316,31 @@ type keyRow struct {
 	Name, Href, Type, TypeClass, TTL, Mem string
 	// Empty marks a blank name, shown as a placeholder label.
 	Empty bool
+	// MemBytes is the MEMORY USAGE figure, -1 when the server did not say;
+	// Bar is the same on memBar's log scale, 0 to 100.
+	MemBytes int64
+	Bar      int
+	// Compression names the codec of a compressed string value ("lz4",
+	// "deflate"); empty otherwise.
+	Compression string
+}
+
+// The size bar runs on a log scale from memBarLow to memBarHigh, so keys of
+// a few bytes and of many megabytes are both visible and two rows compare
+// the same way on every page of the list.
+const (
+	memBarLow  = 32
+	memBarHigh = 64 << 20
+)
+
+// memBar maps a memory figure to the size bar's width, 0 to 100. Any known
+// size gets at least a sliver.
+func memBar(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	f := math.Log2(float64(n)/memBarLow) / math.Log2(memBarHigh/memBarLow)
+	return int(min(100, max(2, math.Round(f*100))))
 }
 
 // isBlankName reports whether a key name has nothing visible to show.
@@ -320,6 +358,11 @@ type keysView struct {
 	Rows          []keyRow
 	// Next is the link that loads the following batch; empty at the end.
 	Next string
+	// Totals is the strip above the list, nil when INFO failed; it is only
+	// loaded for the full page.
+	Totals *keysTotals
+	// Shown is the running total of the rows listed so far.
+	Shown shownTotals
 }
 
 // handleKeys serves the key list, or only the rows when htmx asks.
@@ -330,7 +373,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	kv := &keysView{Pattern: q.Get("pattern"), Type: q.Get("type"), Types: scanTypes}
+	kv := &keysView{Pattern: q.Get("pattern"), Type: q.Get("type"), Types: scanTypes, Shown: parseShown(q.Get("sn"), q.Get("sb"))}
 	cursor := q.Get("cursor")
 	if cursor == "" {
 		cursor = "0"
@@ -366,10 +409,18 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok {
 			kv.Rows = append(kv.Rows, row)
+			kv.Shown.Keys++
+			kv.Shown.Bytes += max(0, row.MemBytes)
 		}
 	}
 	if next := string(v.Elems[0].Str); next != "0" {
-		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next}}.Encode()
+		kv.Next = "/keys?" + url.Values{"pattern": {kv.Pattern}, "type": {kv.Type}, "cursor": {next},
+			"sn": {strconv.FormatInt(kv.Shown.Keys, 10)}, "sb": {strconv.FormatInt(kv.Shown.Bytes, 10)}}.Encode()
+	}
+	if r.Header.Get("HX-Request") == "" {
+		if kv.Totals, err = loadKeysTotals(s); err != nil {
+			c.log.Warn("web keys totals", "err", err)
+		}
 	}
 	p := page{Title: "Keys", Active: "keys", Insecure: c.insecure(), Keys: kv}
 	p.setSession(s)
@@ -383,7 +434,7 @@ func (c *Console) handleKeys(w http.ResponseWriter, r *http.Request) {
 // keyRow loads the list columns for one key; the bool is false when the key
 // vanished since SCAN returned it.
 func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
-	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k)}
+	row := keyRow{Name: displayName(k), Href: "/key?k=" + encodeKey(k), Empty: isBlankName(k), MemBytes: -1}
 	v, err := s.doOK("TYPE", k)
 	if err != nil {
 		return row, false, err
@@ -403,7 +454,16 @@ func (c *Console) keyRow(s *session, k string) (keyRow, bool, error) {
 		return row, false, err
 	}
 	if !v.Null {
-		row.Mem = humanBytes(v.Int)
+		row.Mem, row.MemBytes, row.Bar = humanBytes(v.Int), v.Int, memBar(v.Int)
+	}
+	if row.Type == "string" {
+		// An error reply (compression unsupported or the key just went)
+		// only leaves the badge off.
+		if v, err = s.do("OBJECT", "COMPRESSION", k); err == nil && v.Type != '-' && !v.Null {
+			if c := string(v.Str); c != "none" {
+				row.Compression = c
+			}
+		}
 	}
 	return row, true, nil
 }
@@ -435,6 +495,8 @@ type keyView struct {
 	Empty      bool
 	TTLText    string
 	CountLabel string
+	// Size compares the value's own bytes with what it takes in memory.
+	Size *sizeView
 	// Viewer names the viewer template and fills data-viewer.
 	Viewer string
 	Str    *stringView
@@ -548,6 +610,7 @@ func (c *Console) buildKeyView(s dbReader, q keyQuery) (*keyView, int, string) {
 	if h.Type == "string" {
 		kv.CountLabel = "Bytes"
 	}
+	kv.Size = buildSize(h)
 	if err := fillViewer(s, kv, q); err != nil {
 		c.log.Warn("web key viewer", "type", h.Type, "err", err)
 		return nil, http.StatusInternalServerError, "Could not read the key"
@@ -682,8 +745,10 @@ type stringView struct {
 	Tree *jsonNode
 	// Note is set when the value was cut at stringCap.
 	Note string
-	// ToggleHref and ToggleLabel switch between hex and the automatic view.
-	ToggleHref, ToggleLabel string
+	// Views are the "View as" choices; ViewNote says why the chosen view
+	// could not be used.
+	Views    []viewLink
+	ViewNote string
 	// K is the encoded key name for edit forms.
 	K string
 	// FormURL loads the edit form, which carries the value and its checksum.
@@ -719,27 +784,74 @@ func loadString(s dbReader, h keyHeader, q keyQuery) (*stringView, error) {
 	if cut {
 		sv.Note = fmt.Sprintf("showing %s of %s", humanBytes(int64(len(b))), humanBytes(h.Count))
 	}
-	switch {
-	case q.View == "hex":
-		sv.Mode = "hex"
-	case !cut && jsonOK(b, sv):
-		sv.Mode = "json"
-	case isPrintable(b, cut):
-		sv.Mode = "text"
-	default:
-		sv.Mode = "hex"
-	}
+	sv.Mode, sv.ViewNote = pickStringView(b, cut, q.View, sv)
 	if sv.Mode == "hex" {
 		sv.Text = fmt.Sprintf("% x", b)
 	} else if sv.Mode == "text" {
 		sv.Text = strings.ToValidUTF8(string(b), "�")
 	}
-	if q.View == "hex" {
-		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, ""), "Automatic view"
-	} else {
-		sv.ToggleHref, sv.ToggleLabel = q.href("", 1, "hex"), "Show as hex"
+	cur := q.View
+	if !slices.Contains(stringViews, cur) {
+		cur = ""
+	}
+	for _, v := range stringViews {
+		label := v
+		if v == "" {
+			label = "auto"
+		}
+		sv.Views = append(sv.Views, viewLink{Label: label, Href: q.href("", 1, v), Current: v == cur})
 	}
 	return sv, nil
+}
+
+// stringViews are the string viewer's "View as" choices; "" is automatic.
+var stringViews = []string{"", "text", "json", "protobuf", "hex"}
+
+// viewLink is one "View as" choice.
+type viewLink struct {
+	Label, Href string
+	Current     bool
+}
+
+// pickStringView chooses how to show b: the requested view when the value
+// fits it, else the automatic choice (JSON, then text, then protobuf, then
+// hex) with a note saying why. It fills sv.Tree for json and protobuf.
+func pickStringView(b []byte, cut bool, want string, sv *stringView) (mode, note string) {
+	switch want {
+	case "hex":
+		return "hex", ""
+	case "text":
+		return "text", ""
+	case "json":
+		if !cut && jsonOK(b, sv) {
+			return "json", ""
+		}
+		note = "Not a JSON object or array"
+	case "protobuf":
+		if !cut {
+			if t, ok := decodeProtoTree(b); ok {
+				sv.Tree = &t
+				return "protobuf", ""
+			}
+		}
+		note = "Does not parse as a protobuf message"
+	}
+	if cut && note != "" {
+		note += " (only the first part of the value is loaded)"
+	}
+	switch {
+	case !cut && jsonOK(b, sv):
+		return "json", note
+	case isPrintable(b, cut):
+		return "text", note
+	}
+	if !cut {
+		if t, ok := decodeProtoTree(b); ok {
+			sv.Tree = &t
+			return "protobuf", note
+		}
+	}
+	return "hex", note
 }
 
 // jsonOK fills sv.Tree when b is a JSON object or array.

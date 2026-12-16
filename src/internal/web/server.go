@@ -54,6 +54,9 @@ type Console struct {
 	cfg *config.Config
 	log *slog.Logger
 
+	// memBusy lets one Memory page analysis run at a time.
+	memBusy sync.Mutex
+
 	tmpl *template.Template
 	mux  *http.ServeMux // routes; handler wraps it with the middleware chain
 	h    http.Handler
@@ -133,6 +136,7 @@ type page struct {
 	Key        *keyView         // key page
 	NewKey     *newKeyView      // new-key form
 	Keyspace   *keyspaceView    // keyspace overview
+	MemPage    *memPage         // Memory analysis page
 	PubSub     *pubsubView      // Pub/Sub page
 	Explore    *exploreView     // Explore page
 	Server     *serverView      // Server section page
@@ -197,6 +201,8 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("POST /key/edit", c.handleEditSave)
 	c.mux.HandleFunc("POST /key/confirm", c.handleEditConfirm)
 	c.mux.HandleFunc("GET /keyspace", c.handleKeyspace)
+	c.mux.HandleFunc("GET /memory", c.handleMemoryPage)
+	c.mux.HandleFunc("GET /memory/report", c.handleMemoryReport)
 	c.mux.HandleFunc("POST /keyspace/db", c.handleKeyspaceDB)
 	c.mux.HandleFunc("POST /keyspace/flush", c.handleKeyspaceFlush)
 	c.mux.HandleFunc("GET /server", c.handleServer)
@@ -206,6 +212,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
 	c.mux.HandleFunc("GET /server/cluster", c.handleServerCluster)
 	c.passiveRoute("GET /server/cluster/tile", c.handleClusterTile)
+	c.passiveRoute("GET /keyspace/glance", c.handleGlance)
 	c.mux.HandleFunc("GET /server/monitor", c.handleServerMonitor)
 	c.mux.HandleFunc("POST /server/monitor/start", c.handleMonitorStart)
 	c.mux.HandleFunc("POST /server/monitor/reveal", c.handleMonitorReveal)

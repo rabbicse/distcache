@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -240,6 +241,19 @@ type memoryView struct {
 	Policies  []string
 	Error     string
 	OK        bool
+}
+
+// Limit is maxmemory for the collapsed summary: "unlimited" for 0, a
+// binary size for a byte count, or the value as the server gave it.
+func (v memoryView) Limit() string {
+	n, err := strconv.ParseInt(v.MaxMemory, 10, 64)
+	switch {
+	case err != nil:
+		return v.MaxMemory
+	case n <= 0:
+		return "unlimited"
+	}
+	return humanBytes(n)
 }
 
 // memoryControl reads the current maxmemory and policy through the data

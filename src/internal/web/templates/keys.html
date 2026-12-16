@@ -6,14 +6,21 @@
     <button type="submit">Filter</button>
     <a class="button-link push" href="/keys/new">New key</a>
   </form>
+  {{with .Totals}}<div class="keys-totals" role="group" aria-label="Totals">
+    <div class="kt"><span class="kt-label">Keys</span><strong class="kt-num">{{.KeysText}}</strong><span class="kt-sub">in database {{.DB}}{{if ne .AllKeys .Keys}} · {{.AllKeysText}} in all databases{{end}}</span></div>
+    <div class="kt"><span class="kt-label">Memory, all keys</span><strong class="kt-num">{{.Memory}}</strong><span class="kt-sub">{{if .PerKey}}about {{.PerKey}} per key · {{end}}<a href="/memory">Memory analysis</a></span></div>
+    <div class="kt kt-comp"><span class="kt-label">Compression</span>{{with .Comp}}<strong class="kt-num">{{.Saved}} saved</strong><span class="kt-sub">{{.ValuesText}}: {{.Original}} stored as {{.Stored}}, {{.Pct}} smaller{{if .Ratio}} ({{.Ratio}}){{end}}</span>
+      <svg class="comp-bars" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="{{.Stored}} stored of {{.Original}} original"><rect class="cb-orig" width="100" height="6" rx="3"/><rect class="cb-stored" width="{{.Bar}}" height="6" rx="3"/></svg>{{else}}<strong class="kt-num kt-off">No values compressed</strong><span class="kt-sub">Large values can be stored compressed. <a href="/settings#settings-compression">Value compression settings</a></span>{{end}}</div>
+  </div>{{end}}
+  <p class="shown-total muted" id="shown-total">{{.Shown.Text}}</p>
   <table class="key-table">
-    <thead><tr><th scope="col">Key</th><th scope="col">Type</th><th scope="col">TTL</th><th scope="col">Memory</th></tr></thead>
+    <thead><tr><th scope="col">Key</th><th scope="col">Type</th><th scope="col">TTL</th><th scope="col" title="MEMORY USAGE: value, key name and bookkeeping. The bar is on a log scale, 32 B to 64 MiB.">Memory</th></tr></thead>
     <tbody id="key-rows">{{template "keyrows" .}}</tbody>
   </table>
   {{if not .Rows}}{{if not .Next}}<div class="empty-state"><strong>No keys match.</strong><p>Try a wider pattern such as <code>*</code>, pick another type, or <a href="/keys/new">create a key</a>. The Console's <em>Load sample data</em> adds one key of every type, and the <a href="/playground">Playground</a> creates keys as you follow a tutorial.</p></div>{{end}}{{end}}
 </section>{{end}}
 
-{{define "keyrows"}}{{range .Rows}}<tr><td class="data"><a href="{{.Href}}">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</a></td><td><span class="badge {{.TypeClass}}">{{.Type}}</span></td><td>{{.TTL}}</td><td>{{.Mem}}</td></tr>
+{{define "keyrows"}}{{range .Rows}}<tr><td class="data"><a href="{{.Href}}">{{if .Empty}}<span class="empty-name">(empty)</span>{{else}}{{.Name}}{{end}}</a></td><td><span class="badge {{.TypeClass}}">{{.Type}}</span></td><td>{{.TTL}}</td><td class="mem-cell">{{if .Compression}}<span class="badge comp-badge" title="Stored compressed with {{.Compression}}; the size is the compressed footprint">{{.Compression}}</span>{{end}}{{if ge .MemBytes 0}}<span class="mem-num" title="{{.MemBytes}} bytes in memory">{{.Mem}}</span><svg class="mem-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect class="mem-track" width="100" height="4" rx="2"/><rect class="mem-fill" width="{{.Bar}}" height="4" rx="2"/></svg>{{end}}</td></tr>
 {{end}}{{if .Next}}<tr id="more-keys"><td colspan="4"><a href="{{.Next}}" hx-get="{{.Next}}" hx-target="#more-keys" hx-swap="outerHTML">Load more</a></td></tr>{{end}}{{end}}
 
-{{define "keyrows-fragment"}}{{template "keyrows" .Keys}}{{end}}
+{{define "keyrows-fragment"}}{{template "keyrows" .Keys}}<p class="shown-total muted" id="shown-total" hx-swap-oob="true">{{.Keys.Shown.Text}}</p>{{end}}
