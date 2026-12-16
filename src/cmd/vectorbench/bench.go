@@ -59,6 +59,9 @@ func (b *bench) vsimArgs(t int, q []float32, blob []byte) [][]byte {
 			args = append(args, []byte("FILTER-EF"), []byte(strconv.Itoa(c.filterEF)))
 		}
 	}
+	if c.truth {
+		args = append(args, []byte("TRUTH"))
+	}
 	return args
 }
 

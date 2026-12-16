@@ -58,7 +58,7 @@ func TestCSV(t *testing.T) {
 	want := []string{
 		"Redis 8.4.0", "glove-100-angular", "1183514", "100", "q8", "16", "200", "8", "10000",
 		"2.500", "4000.0", "1.235", "4.500", "0.9512", "321.500", "612.2",
-		"default", "10", "1", ".cat == 3, x", "5", "500", "file glove-gt.ivecs",
+		"default", "10", "1", ".cat == 3, x", "5", "500", "file glove-gt.ivecs", "false",
 	}
 	if !slices.Equal(recs[1], want) {
 		t.Fatalf("row\n got %q\nwant %q", recs[1], want)
