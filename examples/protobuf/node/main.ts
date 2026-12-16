@@ -1,7 +1,7 @@
 // Talk to DistCache's protobuf port with typed requests.
 // Set with a time to live, Get, Ttl, Incr, MGet and Delete, then one command
 // sent as args. Connects to 127.0.0.1:6390, or to DISTCACHE_PB_ADDR
-// (host:port). protobufjs reads proto/distcache.proto when the program starts,
+// (host:port), and sends AUTH first when DISTCACHE_PASSWORD is set. protobufjs reads proto/distcache.proto when the program starts,
 // so there is no generated code and no build step.
 import net from "node:net";
 import path from "node:path";
@@ -88,15 +88,29 @@ class Client {
     return new Client(sock, new Reader(sock));
   }
 
-  async call(name: string, request: object): Promise<void> {
+  /** Sends one request and returns its decoded reply. */
+  private async roundTrip(request: object): Promise<ReplyObject> {
     // encodeDelimited writes the varint length in front, as the port expects.
     this.sock.write(Request.encodeDelimited(Request.fromObject(request)).finish());
     const size = await this.reader.varint();
-    const reply = Reply.toObject(Reply.decode(await this.reader.exact(size)), {
+    return Reply.toObject(Reply.decode(await this.reader.exact(size)), {
       oneofs: true,
       longs: Number,
       bytes: Buffer,
     }) as ReplyObject;
+  }
+
+  /** Sends AUTH with the password and exits if the server refuses it. */
+  async authenticate(password: string): Promise<void> {
+    const reply = await this.roundTrip({ args: bytes("AUTH", password) });
+    if (reply.value === "error") {
+      console.error(`AUTH failed: ${reply.error}`);
+      process.exit(1);
+    }
+  }
+
+  async call(name: string, request: object): Promise<void> {
+    const reply = await this.roundTrip(request);
     if (reply.value === "error") {
       console.error(`${name}: ${reply.error}`);
       process.exit(1);
@@ -128,6 +142,7 @@ function show(r: ReplyObject): string {
 }
 
 const c = await Client.connect(process.env.DISTCACHE_PB_ADDR ?? "127.0.0.1:6390");
+if (process.env.DISTCACHE_PASSWORD) await c.authenticate(process.env.DISTCACHE_PASSWORD);
 await c.call("Set greeting (60 s)", { set: { key: Buffer.from("greeting"), value: Buffer.from("hello"), ttlMs: 60_000 } });
 await c.call("Get greeting", { get: { key: Buffer.from("greeting") } });
 await c.call("Ttl greeting", { ttl: { key: Buffer.from("greeting") } });

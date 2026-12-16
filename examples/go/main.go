@@ -17,7 +17,7 @@ func main() {
 		addr = "localhost:7390"
 	}
 	ctx := context.Background()
-	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("DISTCACHE_PASSWORD")})
 	defer rdb.Close()
 
 	check := func(step string, err error) {

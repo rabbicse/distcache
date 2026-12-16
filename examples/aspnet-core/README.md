@@ -18,6 +18,7 @@ A minimal API on .NET 10 that uses DistCache through StackExchange.Redis and the
 
 ```sh
 export DISTCACHE_ADDR=localhost:7390   # default
+export DISTCACHE_PASSWORD=...          # only if the server has a password
 dotnet run --project src/AspNetExample
 ```
 

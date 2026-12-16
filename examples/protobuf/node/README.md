@@ -24,7 +24,7 @@ docker run --rm --network host -v "$PWD":/src -w /src/examples/protobuf/node nod
   sh -c 'npm install --no-audit --no-fund && npm start'
 ```
 
-Set `DISTCACHE_PB_ADDR=host:port` to use another address.
+Set `DISTCACHE_PB_ADDR=host:port` to use another address. If the server has a password, set `DISTCACHE_PASSWORD`; the example sends `AUTH` first.
 
 ## Set and get
 

@@ -2,6 +2,7 @@
 // Lettuce with Kotlin coroutines. Prints "OK <step>" per check and exits 1 on the
 // first failure.
 import io.lettuce.core.RedisClient
+import io.lettuce.core.RedisURI
 import io.lettuce.core.ScriptOutputType
 import io.lettuce.core.SetArgs
 import io.lettuce.core.api.coroutines
@@ -27,7 +28,11 @@ private fun <T> expect(got: T, want: T) {
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 fun main() = runBlocking {
     val addr = System.getenv("DISTCACHE_ADDR")?.takeIf { it.isNotEmpty() } ?: "localhost:7390"
-    val client = RedisClient.create("redis://$addr")
+    val password = System.getenv("DISTCACHE_PASSWORD")?.takeIf { it.isNotEmpty() }
+    val uri = RedisURI.builder(RedisURI.create("redis://$addr"))
+        .apply { if (password != null) withPassword(password.toCharArray()) }
+        .build()
+    val client = RedisClient.create(uri)
     val conn = client.connect()
     val redis: RedisCoroutinesCommands<String, String> = conn.coroutines()
 

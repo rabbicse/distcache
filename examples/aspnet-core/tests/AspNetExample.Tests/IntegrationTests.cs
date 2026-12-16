@@ -7,20 +7,29 @@ using Xunit;
 namespace AspNetExample.Tests;
 
 /// <summary>
-/// Runs the app in-process against a real DistCache at DISTCACHE_ADDR (default localhost:7390).
+/// Runs the app in-process against a real DistCache at DISTCACHE_ADDR (default localhost:7390),
+/// authenticating with DISTCACHE_PASSWORD when it is set.
 /// If the server is unreachable the factory fails to start and every test fails; nothing is skipped.
 /// </summary>
 public class IntegrationTests : IAsyncLifetime
 {
     private static string Addr => Environment.GetEnvironmentVariable("DISTCACHE_ADDR") ?? "localhost:7390";
 
+    private static string? Password => Environment.GetEnvironmentVariable("DISTCACHE_PASSWORD");
+
+    private static IWebHostBuilder Configure(IWebHostBuilder b) => b
+        .UseSetting("DISTCACHE_ADDR", Addr)
+        .UseSetting("DISTCACHE_PASSWORD", Password);
+
     private readonly WebApplicationFactory<Program> _factory = new WebApplicationFactory<Program>()
-        .WithWebHostBuilder(b => b.UseSetting("DISTCACHE_ADDR", Addr));
+        .WithWebHostBuilder(b => Configure(b));
     private ConnectionMultiplexer _redis = default!;
 
     public async ValueTask InitializeAsync()
     {
-        _redis = await ConnectionMultiplexer.ConnectAsync(Addr);
+        var options = ConfigurationOptions.Parse(Addr);
+        if (!string.IsNullOrEmpty(Password)) options.Password = Password;
+        _redis = await ConnectionMultiplexer.ConnectAsync(options);
         await DeleteAllAsync();
     }
 
@@ -98,7 +107,7 @@ public class IntegrationTests : IAsyncLifetime
         Assert.True(await _redis.GetDatabase().ListLengthAsync("ex:aspnet:dpkeys") >= 1);
 
         // A second, independent app instance must read the same keys from DistCache.
-        using var second = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseSetting("DISTCACHE_ADDR", Addr));
+        using var second = new WebApplicationFactory<Program>().WithWebHostBuilder(b => Configure(b));
         var plain = await (await second.CreateClient().PostAsync($"/unprotect?payload={Uri.EscapeDataString(payload)}", null)).Content.ReadAsStringAsync();
         Assert.Equal("secret", plain);
     }

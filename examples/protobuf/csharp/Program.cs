@@ -2,7 +2,7 @@
 //
 // Set with a time to live, Get, Ttl, Incr, MGet and Delete, then one command
 // sent as args. Connects to 127.0.0.1:6390, or to DISTCACHE_PB_ADDR
-// (host:port). The message classes are generated from proto/distcache.proto at
+// (host:port), and sends AUTH first when DISTCACHE_PASSWORD is set. The message classes are generated from proto/distcache.proto at
 // build time (Grpc.Tools) into the namespace Distcache.V1.
 using System.Net.Sockets;
 using Google.Protobuf;
@@ -34,6 +34,20 @@ Pb.Reply Call(string name, Pb.Request request)
     return reply;
 }
 
+// Authenticate sends AUTH as a generic command and exits if the server refuses it.
+void Authenticate(string password)
+{
+    new Pb.Request { Args = { B("AUTH"), B(password) } }.WriteDelimitedTo(stream);
+    stream.Flush();
+    var reply = new Pb.Reply();
+    reply.MergeDelimitedFrom(stream);
+    if (reply.ValueCase == Pb.Reply.ValueOneofCase.Error)
+    {
+        Console.Error.WriteLine($"AUTH failed: {reply.Error.ToStringUtf8()}");
+        Environment.Exit(1);
+    }
+}
+
 // Show renders a reply for printing.
 static string Show(Pb.Reply r) => r.ValueCase switch
 {
@@ -44,6 +58,11 @@ static string Show(Pb.Reply r) => r.ValueCase switch
     Pb.Reply.ValueOneofCase.Array => "[" + string.Join(", ", r.Array.Items.Select(Show)) + "]",
     _ => r.ToString(),
 };
+
+if (Environment.GetEnvironmentVariable("DISTCACHE_PASSWORD") is { Length: > 0 } password)
+{
+    Authenticate(password);
+}
 
 Call("Set greeting (60 s)", new Pb.Request
 {

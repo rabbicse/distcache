@@ -1,6 +1,7 @@
 // Command protobuf-example talks to DistCache's protobuf port with typed
 // requests: Set with a time to live, Get, Incr, MGet and Delete. It connects to
-// 127.0.0.1:6390, or to DISTCACHE_PB_ADDR.
+// 127.0.0.1:6390, or to DISTCACHE_PB_ADDR, and sends AUTH first when
+// DISTCACHE_PASSWORD is set.
 package main
 
 import (
@@ -45,6 +46,13 @@ func main() {
 	}
 	defer conn.Close()
 	c := &client{conn: conn, r: bufio.NewReader(conn)}
+
+	if password := os.Getenv("DISTCACHE_PASSWORD"); password != "" {
+		reply := c.do(&pb.Request{Args: [][]byte{[]byte("AUTH"), []byte(password)}})
+		if e, ok := reply.Value.(*pb.Reply_Error); ok {
+			log.Fatalf("AUTH failed: %s", e.Error)
+		}
+	}
 
 	steps := []struct {
 		name string

@@ -125,7 +125,11 @@ class DistCacheTest extends TestCase
     public function test_pub_sub_and_broadcasting(): void
     {
         // A second connection subscribes to everything; the first publishes.
-        $sub = new Client(['host' => config('database.redis.default.host'), 'port' => config('database.redis.default.port')]);
+        $sub = new Client([
+            'host' => config('database.redis.default.host'),
+            'port' => config('database.redis.default.port'),
+            'password' => config('database.redis.default.password'),
+        ]);
         $loop = $sub->pubSubLoop();
         $loop->psubscribe('*');
         $this->assertSame('psubscribe', $loop->current()->kind);

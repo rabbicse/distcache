@@ -28,6 +28,8 @@ cd examples/kotlin
 DISTCACHE_ADDR=127.0.0.1:6401 ./gradlew run
 ```
 
+Set `DISTCACHE_PASSWORD` if the server has a password.
+
 ## Expected output
 
 ```

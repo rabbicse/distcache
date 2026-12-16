@@ -1,16 +1,20 @@
 # Action Cable over the redis adapter: broadcasts are PUBLISH, subscriptions are SUBSCRIBE.
 <% addr = ENV.fetch("DISTCACHE_ADDR", "localhost:7390") %>
+<% password = ENV["DISTCACHE_PASSWORD"].presence&.to_json %>
 development:
   adapter: redis
   url: redis://<%= addr %>/0
+  password: <%= password %>
   channel_prefix: ex:rails
 
 test:
   adapter: redis
   url: redis://<%= addr %>/0
+  password: <%= password %>
   channel_prefix: ex:rails
 
 production:
   adapter: redis
   url: redis://<%= addr %>/0
+  password: <%= password %>
   channel_prefix: ex:rails

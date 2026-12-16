@@ -18,7 +18,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
- * Runs against a real DistCache server at DISTCACHE_ADDR (default localhost:7390).
+ * Runs against a real DistCache server at DISTCACHE_ADDR (default localhost:7390),
+ * authenticating with DISTCACHE_PASSWORD when it is set.
  * There is no skip: if the server is unreachable the tests fail.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)

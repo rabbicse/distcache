@@ -210,6 +210,5 @@ OK pubsub
 ```
 
 It exits with a non-zero code on the first failure. Use another server with
-`DISTCACHE_ADDR=host:port`. This example does not send a password; use it
-against a server on the same machine without one, or add
-`password=os.environ.get("DISTCACHE_PASSWORD")` to its `redis.Redis(...)` call.
+`DISTCACHE_ADDR=host:port`. If the server has a password, set
+`DISTCACHE_PASSWORD`; the example sends it when it is not empty.

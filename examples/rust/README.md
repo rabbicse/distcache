@@ -9,7 +9,7 @@ Keys use the `ex:rs:` prefix and are deleted at the end.
 
 ## Prerequisites
 
-A running DistCache server (default `localhost:7390`). Set `DISTCACHE_ADDR=host:port` to use another.
+A running DistCache server (default `localhost:7390`). Set `DISTCACHE_ADDR=host:port` to use another, and `DISTCACHE_PASSWORD` if the server has a password.
 
 ## Run with Docker (no local Rust)
 

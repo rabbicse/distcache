@@ -282,9 +282,8 @@ pattern. Never create one per request.
 
 ## 9. The matching example project
 
-`examples/aspnet-core` is this app with tests. It reads only `DISTCACHE_ADDR`
-and does not send a password (use a server on the same machine without one, or
-add the `options` code above).
+`examples/aspnet-core` is this app with tests. It reads `DISTCACHE_ADDR`
+and, when the server has a password, `DISTCACHE_PASSWORD`.
 
 ```sh
 cd examples/aspnet-core

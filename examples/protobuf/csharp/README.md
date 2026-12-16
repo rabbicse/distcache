@@ -18,6 +18,8 @@ dotnet run
 DISTCACHE_PB_ADDR=127.0.0.1:6391 dotnet run
 ```
 
+If the server has a password, set `DISTCACHE_PASSWORD`; the example sends `AUTH` first.
+
 With Docker, from the repository root (the server on the same host). The whole
 repository is mounted because the schema is outside this folder:
 

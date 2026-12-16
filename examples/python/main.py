@@ -9,7 +9,8 @@ import time
 import redis
 
 host, _, port = os.environ.get("DISTCACHE_ADDR", "localhost:7390").partition(":")
-r = redis.Redis(host=host, port=int(port), decode_responses=True)
+password = os.environ.get("DISTCACHE_PASSWORD") or None
+r = redis.Redis(host=host, port=int(port), password=password, decode_responses=True)
 
 
 def check(step, ok):
