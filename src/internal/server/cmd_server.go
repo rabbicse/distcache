@@ -676,6 +676,8 @@ func (s *Server) applyConfigChange(name string) {
 	case "cluster-node-timeout", "cluster-require-full-coverage", "cluster-replica-no-failover",
 		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
 		s.applyClusterConfig(name)
+	case "vset-gpu", "vset-gpu-socket", "dir":
+		s.gpu.reconfigure(s.gpuSocketPath())
 	}
 }
 

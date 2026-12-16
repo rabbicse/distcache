@@ -221,6 +221,9 @@ type Server struct {
 	tlsAddr atomic.Value // string
 	// tlsSuitesWarned is set once the tls-ciphersuites warning is logged.
 	tlsSuitesWarned atomic.Bool
+	// gpu is the client of the distcache-gpu helper (gpu_client.go), never
+	// nil; it dials only after Start.
+	gpu *gpuClient
 }
 
 // New creates a server from a configuration.
@@ -267,6 +270,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.scripts = newScriptEngine(s)
 	s.authThrottle = newAuthThrottle(time.Now)
 	s.authThrottle.log = log
+	s.gpu = newGPUClient(cfg, log)
 	s.initModuleStates()
 	s.registerCommands()
 	cfg.SetUserRewriter(s.aclRewriteUsers)
@@ -376,6 +380,7 @@ func (s *Server) Start() error {
 		"shards", s.keyspace.NumShards(), "databases", s.keyspace.NumDB)
 	s.wg.Add(1)
 	go s.cron()
+	s.gpu.start(s.gpuSocketPath())
 	if ro := s.cfg.ReplicaOf; ro != "" && s.cluster == nil {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {
@@ -540,6 +545,7 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			}
 		}
 		s.replication.stop()
+		s.gpu.stop()
 		s.migrate.closeAll()
 		s.propagator.closeAOF()
 		close(s.done)
