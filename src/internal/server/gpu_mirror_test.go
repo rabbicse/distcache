@@ -377,3 +377,89 @@ func TestMirrorBinNever(t *testing.T) {
 		t.Fatalf("%d mirrors for a BIN set", n)
 	}
 }
+
+// mirrorWaitUploading waits until the mirror of key is uploading and the fake
+// has received at least puts MirrorPut frames, so some chunks are sent and
+// most are not.
+func mirrorWaitUploading(t *testing.T, f *server.FakeGPU, s *server.Server, key string, puts int) {
+	t.Helper()
+	gpuWaitFor(t, "upload under way", 5*time.Second, func() bool {
+		return s.GPUMirrorState(0, key) == "uploading" && f.Count(gpuproto.KindMirrorPut) >= puts
+	})
+}
+
+// TestMirrorWritesBetweenChunks checks writes that land between the steps of
+// a many-chunk upload reach the mirror through the change log: frees of
+// slots already sent, puts of slots not sent yet, and new slots past the
+// capacity announced in MirrorCreate. No re-upload may be needed.
+func TestMirrorWritesBetweenChunks(t *testing.T) {
+	t.Cleanup(server.SetGPUMirrorUploadSteps(64, 20*time.Millisecond))
+	f, s, c := startMirrorServer(t)
+	rng := rand.New(rand.NewSource(8))
+	mirrorFill(t, c, rng, "vs", 3000, "")
+	mirrorVSim(t, c, rng, "vs")
+	// e<i> is in slot i: the first 5 chunks hold e0..e319.
+	mirrorWaitUploading(t, f, s, "vs", 5)
+	during, next := 0, 3000
+	for round := range 10 {
+		var cmds [][]string
+		for i := range 5 {
+			low := round*5 + i         // sent already
+			high := 2900 - round*5 - i // not sent yet
+			// New elements first, so the first ones take slots past
+			// the capacity sent in MirrorCreate.
+			cmds = append(cmds,
+				mirrorVAdd(rng, "vs", "n"+strconv.Itoa(next), ""),
+				mirrorVAdd(rng, "vs", "n"+strconv.Itoa(next+1), ""),
+				[]string{"VREM", "vs", "e" + strconv.Itoa(low)},
+				mirrorVAdd(rng, "vs", "e"+strconv.Itoa(100+low), ""),
+				mirrorVAdd(rng, "vs", "e"+strconv.Itoa(high), ""),
+				[]string{"VREM", "vs", "e" + strconv.Itoa(high-1000)})
+			next += 2
+		}
+		mirrorPipeline(t, c, cmds)
+		if s.GPUMirrorState(0, "vs") == "uploading" {
+			during++
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if during < 3 {
+		t.Fatalf("only %d write rounds landed during the upload; the test did not interleave", during)
+	}
+	mirrorWaitEqual(t, f, s, "vs", 10*time.Second)
+	if n := s.GPUMirrorReuploads(); n != 0 {
+		t.Fatalf("%d re-uploads, want 0: the log should have carried every write", n)
+	}
+	if n := f.Count(gpuproto.KindMirrorCreate); n != 1 {
+		t.Fatalf("%d MirrorCreate, want 1", n)
+	}
+}
+
+// TestMirrorOverflowMidUpload checks a change-log overflow in the middle of
+// a many-chunk upload restarts that upload from slot 0 on the same mirror,
+// which then ends current and equal to the set.
+func TestMirrorOverflowMidUpload(t *testing.T) {
+	t.Cleanup(server.SetGPUMirrorMaxPending(4))
+	t.Cleanup(server.SetGPUMirrorUploadSteps(64, 20*time.Millisecond))
+	f, s, c := startMirrorServer(t)
+	rng := rand.New(rand.NewSource(9))
+	mirrorFill(t, c, rng, "vs", 3000, "")
+	mirrorVSim(t, c, rng, "vs")
+	mirrorWaitUploading(t, f, s, "vs", 5)
+	// One transaction: the sender cannot drain between these writes.
+	cmds := [][]string{{"MULTI"}}
+	for i := range 25 {
+		cmds = append(cmds, mirrorVAdd(rng, "vs", "e"+strconv.Itoa(i*3), ""),
+			mirrorVAdd(rng, "vs", "e"+strconv.Itoa(2999-i*3), ""))
+	}
+	cmds = append(cmds, []string{"EXEC"})
+	mirrorPipeline(t, c, cmds)
+	gpuWaitFor(t, "re-upload", 5*time.Second, func() bool { return s.GPUMirrorReuploads() > 0 })
+	mirrorWaitEqual(t, f, s, "vs", 10*time.Second)
+	if n := s.GPUMirrorUploads(); n != 1 {
+		t.Fatalf("%d uploads started, want 1: the overflow should restart the first upload, not follow it", n)
+	}
+	if n := f.Count(gpuproto.KindMirrorCreate); n != 1 {
+		t.Fatalf("%d MirrorCreate, want 1", n)
+	}
+}

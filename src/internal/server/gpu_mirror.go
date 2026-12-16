@@ -72,6 +72,12 @@ const (
 // vectorset default. Tests shrink it.
 var gpuMirrorMaxPending atomic.Int64
 
+// gpuMirrorTestChunk, when positive, replaces the upload chunk size, and
+// gpuMirrorTestStepPause, when positive, is a pause (in nanoseconds) after
+// each upload step, outside the lock. Tests set them so uploads take many
+// steps with writes in between.
+var gpuMirrorTestChunk, gpuMirrorTestStepPause atomic.Int64
+
 // errGPUMirrorStopped is returned by a send of a mirror that was dropped or
 // of a server shutting down.
 var errGPUMirrorStopped = errors.New("gpu mirror stopped")
@@ -342,6 +348,24 @@ func (s *Server) gpuMirrorUpload(m *gpuMirror, b *gpuMirrorBufs, install bool) b
 			return true
 		}
 		next += uint32(r.copied)
+		if d := gpuMirrorTestStepPause.Load(); d > 0 && !s.gpuMirrorPause(m, time.Duration(d)) {
+			return false
+		}
+	}
+}
+
+// gpuMirrorPause waits d, and returns false if the mirror stops or the
+// server shuts down first.
+func (s *Server) gpuMirrorPause(m *gpuMirror, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-m.done:
+		return false
+	case <-s.gpuMirrorRT.ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 
@@ -526,8 +550,11 @@ func gpuMirrorSlotBytes(vb int, q8 bool) int {
 
 // gpuMirrorChunk returns the slots one upload step copies for a set of quant
 // and dim: gpuMirrorChunkSlots, fewer when they would pass
-// gpuMirrorChunkBytes.
+// gpuMirrorChunkBytes, or the test override.
 func gpuMirrorChunk(quant gpuproto.Quant, dim int) int {
+	if n := gpuMirrorTestChunk.Load(); n > 0 {
+		return int(n)
+	}
 	vb := dim
 	if quant == gpuproto.QuantF32 {
 		vb = 4 * dim

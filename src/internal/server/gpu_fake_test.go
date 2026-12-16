@@ -723,3 +723,33 @@ func (s *Server) GPUMirrorCount() int {
 // GPUMirrorReuploads returns how many uploads started again after a change
 // log overflowed.
 func (s *Server) GPUMirrorReuploads() uint64 { return s.gpuMirrorRT.reuploads.Load() }
+
+// SetGPUMirrorUploadSteps makes uploads copy chunk slots per step and pause
+// for pause after each step, and returns a function restoring the defaults.
+func SetGPUMirrorUploadSteps(chunk int, pause time.Duration) (restore func()) {
+	oldChunk := gpuMirrorTestChunk.Swap(int64(chunk))
+	oldPause := gpuMirrorTestStepPause.Swap(int64(pause))
+	return func() {
+		gpuMirrorTestChunk.Store(oldChunk)
+		gpuMirrorTestStepPause.Store(oldPause)
+	}
+}
+
+// GPUMirrorState returns the state of the mirror of the vector set at (db,
+// key): "uploading", "current" or "stale", or "" without one.
+func (s *Server) GPUMirrorState(db int, key string) string {
+	state := ""
+	s.gpuTestSet(db, key, func(set *vectorset.Set) {
+		if set == nil {
+			return
+		}
+		if v, ok := s.gpuMirrors.Load(weak.Make(set)); ok {
+			state = [...]string{"uploading", "current", "stale"}[v.(*gpuMirror).state.Load()]
+		}
+	})
+	return state
+}
+
+// GPUMirrorUploads returns how many uploads have started, first ones and
+// re-uploads.
+func (s *Server) GPUMirrorUploads() uint64 { return s.gpuMirrorRT.uploads.Load() }
