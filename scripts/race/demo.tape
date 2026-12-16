@@ -17,7 +17,7 @@ Type "export PS1='$ ' && clear"
 Enter
 Show
 
-Type "# The same job on the same CPUs: Redis 8.4 first, then DistCache."
+Type "# The same job on the same CPUs: Redis first, then DistCache."
 Sleep 800ms
 Enter
 Type "scripts/race/race.sh single"

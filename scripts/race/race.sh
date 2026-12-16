@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one fixed job on Redis 8.4 and then on DistCache, on the same CPUs,
+# Runs one fixed job on Redis and then on DistCache, on the same CPUs,
 # and prints how long each took to finish it.
 #
 #   scripts/race/race.sh <scenario> [--requests N] [--clients 50]
@@ -49,7 +49,8 @@
 #   DISTCACHE_BIN      a linux distcache-server binary to use instead of
 #                      building this tree
 #   RACE_IMAGE         image with redis-server, redis-cli, redis-benchmark
-#                      (default redis:8.4)
+#                      (default redis, the latest release, pulled again
+#                      each run; give a tag such as redis:8.4 to pin one)
 #   GOLANG_IMAGE       image that builds the server when Go is not installed
 #                      (default golang:1.27)
 #   SERVER_CPUS        CPUs for the servers (default 0,1,4,5)
@@ -69,7 +70,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-IMAGE="${RACE_IMAGE:-redis:8.4}"
+IMAGE="${RACE_IMAGE:-redis}"
 GOLANG_IMAGE="${GOLANG_IMAGE:-golang:1.27}"
 SERVER_CPUS="${SERVER_CPUS:-0,1,4,5}"
 CLIENT_CPUS="${CLIENT_CPUS:-2,3,6,7}"
@@ -175,7 +176,15 @@ if [ -n "${DISTCACHE_BIN:-}" ]; then
 else
   build_distcache "$WORK/distcache-server"
 fi
-docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null
+# A floating tag (none, or :latest) is pulled every run so it is the current
+# release, falling back to the local copy when the pull fails; a pinned tag or
+# digest is pulled only when missing.
+image_name="${IMAGE##*/}"
+if [[ "$IMAGE" != *@* && ("$image_name" != *:* || "$image_name" == *:latest) ]]; then
+  docker pull -q "$IMAGE" >/dev/null || docker image inspect "$IMAGE" >/dev/null
+else
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null
+fi
 
 # job.sh runs inside the load container: the timed job, then the results as
 # metric,value lines.
@@ -237,6 +246,14 @@ case "$SCENARIO" in
   replication) SERVERS=2 ;;
   cluster) SERVERS=3; REDIS_EXTRA=(--cluster-enabled yes); DC_EXTRA=(--cluster-enabled yes) ;;
 esac
+# Redis 8.12 and later refuse to start a cluster node whose bus has no TLS
+# unless told the bus port is reachable by trusted hosts only; every node here
+# binds 127.0.0.1. Older versions do not know the setting.
+if [ "$SCENARIO" = cluster ] && tool redis-server --version | awk '{
+  for (i = 1; i <= NF; i++) if ($i ~ /^v=/) { split(substr($i, 3), v, "."); exit !(v[1] > 8 || (v[1] == 8 && v[2] >= 12)) }
+  exit 1 }'; then
+  REDIS_EXTRA+=(--cluster-bus-port-protected-mode no)
+fi
 if [ "$SERVERS" -gt 1 ]; then
   cpus="$(ncpus "$SERVER_CPUS")"
   shared="${DC_SHARED_THREADS:-$(((cpus + SERVERS - 1) / SERVERS))}"

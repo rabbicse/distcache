@@ -1,6 +1,6 @@
-# Race: time to finish one fixed job, Redis 8.4 against DistCache
+# Race: time to finish one fixed job, Redis against DistCache
 
-These scripts run the same fixed job on Redis 8.4 and then on DistCache and
+These scripts run the same fixed job on Redis and then on DistCache and
 print how long each took. They are meant to be rerun by anyone with Docker on
 a Linux machine with at least 8 CPUs, and to be filmed as they run.
 
@@ -20,8 +20,9 @@ below 1 Redis did. The scripts print whatever the machine measures.
 
 ## What it measures
 
-The job is `redis-benchmark`, Redis's own load tool, from the `redis:8.4`
-image:
+The job is `redis-benchmark`, Redis's own load tool, from the `redis` image
+(the latest release, pulled again on every run; set `RACE_IMAGE=redis:8.4`
+or another tag to pin a version, which the header of each run prints):
 
 ```sh
 redis-benchmark -t set,get -n 10000000 -c 50 -P 16 -r 100000 --threads 4 [--cluster]
@@ -37,7 +38,7 @@ through and get every reply back. The table also shows each test's ops/s as
 | `single` | `redis-server`, defaults (`io-threads 1`) | `distcache-server`, defaults | the job |
 | `iothreads` | `redis-server --io-threads 4` | `distcache-server`, defaults | the job |
 | `replication` | primary + 1 replica (`--replicaof`) | primary + 1 replica (`--replicaof`), `--threads 2` each | the job on the primary, then until the replica's `slave_repl_offset` reaches the primary's `master_repl_offset` (both from `INFO replication`) |
-| `cluster` | 3 primaries, `--cluster-enabled yes`, `redis-cli --cluster create` | the same, `--threads 2` each | the job with `redis-benchmark --cluster` |
+| `cluster` | 3 primaries, `--cluster-enabled yes` (plus `--cluster-bus-port-protected-mode no` on Redis 8.12 and later, which otherwise refuses a cluster bus without TLS; every node binds 127.0.0.1), `redis-cli --cluster create` | the same, `--threads 2` each | the job with `redis-benchmark --cluster` |
 
 The replication time is split into the burst and the replica catch-up in the
 per-server line and in the CSV.
@@ -59,7 +60,7 @@ per-server line and in the CSV.
   several servers on one host; set `DC_SHARED_THREADS=0` to leave DistCache's
   automatic sizing instead. Redis has no equivalent setting and gets none.
 - **Same base and flags.** Both servers run in containers of the same
-  `redis:8.4` image, `--network host`, bound to `127.0.0.1`, with
+  `redis` image, `--network host`, bound to `127.0.0.1`, with
   persistence off by the same flags: `--save '' --appendonly no`, and the
   data directory on a tmpfs. DistCache adds `--web-port 0` (no web console).
   DistCache is a static binary built from this tree (or `DISTCACHE_BIN`)
@@ -123,7 +124,7 @@ and give the race a temp directory that is mounted at the same path.
 ```sh
 mkdir -p "$HOME/race-tmp"
 scripts/race/race.sh build "$HOME/race-tmp/distcache-server"
-docker pull redis:8.4
+docker pull redis
 docker run --rm \
   -v "$PWD":"$PWD" -w "$PWD" \
   -v "$HOME/race-tmp":"$HOME/race-tmp" -e TMPDIR="$HOME/race-tmp" \
