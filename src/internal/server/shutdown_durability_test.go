@@ -91,16 +91,18 @@ func TestShutdown_DoesNotHang(t *testing.T) {
 	if err := blocked.Send("BLPOP", "q", "0"); err != nil {
 		t.Fatal(err)
 	}
-	script := testutil.MustDial(t, addr)
-	if err := script.Send("EVAL", "redis.call('SET','x','1') while true do end", "0"); err != nil {
-		t.Fatal(err)
-	}
+	// Wait for BLPOP to block before starting the script: a script that
+	// runs first holds every shard lock, so BLPOP would never get to block.
 	deadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(admin.DoS("INFO", "clients"), `blocked_clients:1\r\n`) {
 		if time.Now().After(deadline) {
 			t.Fatal("client did not block")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	script := testutil.MustDial(t, addr)
+	if err := script.Send("EVAL", "redis.call('SET','x','1') while true do end", "0"); err != nil {
+		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond) // let the script start
 	done := make(chan error, 1)
