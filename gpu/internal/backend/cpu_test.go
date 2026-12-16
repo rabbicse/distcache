@@ -2,6 +2,7 @@ package backend
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"math/rand"
 	"sort"
@@ -109,11 +110,18 @@ func check(t *testing.T, want []expect, slots []uint32, dists []float32) {
 
 // TestCPUSearchExact checks batched top-k against a brute-force sort for Q8 and F32.
 func TestCPUSearchExact(t *testing.T) {
+	for _, threads := range []int{1, 4, 30000} {
+		t.Run(fmt.Sprint("threads", threads), func(t *testing.T) { searchExact(t, threads) })
+	}
+}
+
+// searchExact is TestCPUSearchExact for one thread count.
+func searchExact(t *testing.T, threads int) {
 	const n, nq, k = 20000, 64, 10
 	for _, q := range []gpuproto.Quant{gpuproto.QuantQ8, gpuproto.QuantF32} {
 		rng := rand.New(rand.NewSource(7))
 		set := makeSet(rng, q, n)
-		m, err := NewCPU(4).Alloc(q, testDim, n)
+		m, err := NewCPU(threads).Alloc(q, testDim, n)
 		if err != nil {
 			t.Fatal(err)
 		}

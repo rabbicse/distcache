@@ -24,6 +24,7 @@ type Store struct {
 
 // entry is one mirror and the bytes the store has reserved for it.
 type entry struct {
+	wmu      sync.Mutex // serializes Put and Free so reservations match the backend
 	id       uint64
 	s        *Store
 	inner    backend.Mirror
@@ -78,12 +79,25 @@ func (s *Store) Get(id uint64) (backend.Mirror, bool) {
 func (s *Store) Drop(id uint64) {
 	s.mu.Lock()
 	e, ok := s.mirrors[id]
+	s.mu.Unlock()
+	if ok {
+		s.dropEntry(e)
+	}
+}
+
+// dropEntry releases e only if it is still the mirror registered under its
+// id, so a stale handle cannot drop a mirror re-created with the same id.
+func (s *Store) dropEntry(e *entry) {
+	s.mu.Lock()
+	ok := s.mirrors[e.id] == e
 	if ok {
 		s.remove(e)
 	}
 	s.mu.Unlock()
 	if ok {
+		e.wmu.Lock()
 		e.inner.Release()
+		e.wmu.Unlock()
 	}
 }
 
@@ -119,6 +133,8 @@ func (s *Store) Used() uint64 {
 // Put implements backend.Mirror, reserving the growth a slot past the
 // capacity needs before the write and refusing it when over budget.
 func (e *entry) Put(p *gpuproto.MirrorPut) error {
+	e.wmu.Lock()
+	defer e.wmu.Unlock()
 	if len(p.Slots) > 0 {
 		hi := slices.Max(p.Slots)
 		s := e.s
@@ -161,7 +177,11 @@ func (e *entry) settle() {
 }
 
 // Free implements backend.Mirror.
-func (e *entry) Free(slots []uint32) error { return e.inner.Free(slots) }
+func (e *entry) Free(slots []uint32) error {
+	e.wmu.Lock()
+	defer e.wmu.Unlock()
+	return e.inner.Free(slots)
+}
 
 // Search implements backend.Mirror.
 func (e *entry) Search(queries [][]byte, qranges []float32, k int) ([][]uint32, [][]float32, error) {
@@ -172,4 +192,4 @@ func (e *entry) Search(queries [][]byte, qranges []float32, k int) ([][]uint32, 
 func (e *entry) Bytes() uint64 { return e.inner.Bytes() }
 
 // Release implements backend.Mirror by dropping the mirror from its store.
-func (e *entry) Release() { e.s.Drop(e.id) }
+func (e *entry) Release() { e.s.dropEntry(e) }
