@@ -24,7 +24,7 @@ written.
 | Security | Protected mode, protected configs, `enable-debug-command`, limits before `AUTH`, ACL users (commands, keys, channels, selectors, `ACL LOG`, aclfile) |
 | Tools | [Web console](guides/02-web-console.md), [`distcache-cli`](guides/04-cli.md), [HTTP gateway](guides/09-gateway.md), optional [protobuf port](guides/06-protobuf.md) |
 | Partial | `LATENCY` and `MODULE` (fixed replies); Windows release archives (preview) |
-| Planned | Automatic AOF rewrite, `min-replicas-to-write`, TLS, Prometheus metrics, the Redis 8 JSON, Query Engine and time series modules |
+| Planned | Automatic AOF rewrite, `min-replicas-to-write`, Prometheus metrics, the Redis 8 JSON, Query Engine and time series modules |
 
 DistCache implements all 259 of Redis 8.4's core commands and 65 of the 154
 module commands, 324 in all. `COPY` also duplicates vector sets and Bloom
@@ -127,7 +127,7 @@ Intentional differences are listed in
 | `DEBUG` gate | works | Off unless `enable-debug-command` allows it |
 | Disabling or renaming commands | works | `rename-command FLUSHALL ""` |
 | ACL users and permissions | works | Users with command, key and channel permissions and selectors, `ACL LOG`, the aclfile and `user` lines; the web console signs in through them. See [guides/05-security.md](guides/05-security.md) |
-| TLS | planned | |
+| TLS | works | `tls-port` with mutual TLS by default, `tls-replication`, `tls-cluster`, certificate reload with `CONFIG SET`. See [guides/05-security.md](guides/05-security.md#7-tls) |
 
 ## Operations
 

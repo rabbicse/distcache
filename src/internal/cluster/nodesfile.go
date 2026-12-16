@@ -34,22 +34,36 @@ func unixMilli(t time.Time) int64 {
 	return t.UnixMilli()
 }
 
-// appendNodeLine appends the description of n, without a newline:
+// appendNodeLine appends the description of n with client port port,
+// without a newline:
 //
-//	<id> <ip>:<port>@<busport>[,,shard-id=<id>] <flags> <primary-id|->
+//	<id> <ip>:<port>@<busport>[,,<tcp|tls>-port=<n>,shard-id=<id>] <flags> <primary-id|->
 //	<ping-sent> <pong-recv> <config-epoch> <connected|disconnected> [slots...]
 //
-// The shard-id field is written to nodes.conf only (persist), as in Redis.
-func (c *Cluster) appendNodeLine(b []byte, n *node, persist bool) []byte {
+// The fields after the hostname are written to nodes.conf only (persist), as
+// in Redis: there port is n.port and the other client port, when known (0
+// for a node without one), follows as tcp-port (with the bus on TLS) or
+// tls-port.
+func (c *Cluster) appendNodeLine(b []byte, n *node, port int, persist bool) []byte {
 	b = append(b, n.id...)
 	b = append(b, ' ')
 	b = append(b, n.ip...)
 	b = append(b, ':')
-	b = strconv.AppendInt(b, int64(n.port), 10)
+	b = strconv.AppendInt(b, int64(port), 10)
 	b = append(b, '@')
 	b = strconv.AppendInt(b, int64(n.busPort), 10)
 	if persist {
-		b = append(b, ",,shard-id="...)
+		b = append(b, ',', ',')
+		if n.altKnown {
+			if c.tlsBus() {
+				b = append(b, "tcp-port="...)
+			} else {
+				b = append(b, "tls-port="...)
+			}
+			b = strconv.AppendInt(b, int64(n.altPort), 10)
+			b = append(b, ',')
+		}
+		b = append(b, "shard-id="...)
 		b = append(b, n.shardID...)
 	}
 	b = append(b, ' ')
@@ -102,7 +116,7 @@ func (c *Cluster) encodeConfigLocked() []byte {
 		if n.flags.Has(FlagHandshake) {
 			continue
 		}
-		b = c.appendNodeLine(b, n, true)
+		b = c.appendNodeLine(b, n, n.port, true)
 		b = append(b, '\n')
 	}
 	return fmt.Appendf(b, "vars currentEpoch %d lastVoteEpoch %d\n", c.currentEpoch, c.lastVoteEpoch)
@@ -232,9 +246,15 @@ func (c *Cluster) parseConfig(data []byte) error {
 			return bad("node listed twice")
 		}
 		defined[n.id] = true
-		if err := parseAddress(n, f[1]); err != nil {
+		ports, err := parseAddress(n, f[1])
+		if err != nil {
 			return bad(err.Error())
 		}
+		alt := ports.tls
+		if c.tlsBus() {
+			alt = ports.tcp
+		}
+		n.altPort, n.altKnown = max(alt, 0), alt >= 0
 		flags, ok := parseFlags(f[2])
 		if !ok {
 			return bad("unknown flag")
@@ -287,29 +307,51 @@ func (c *Cluster) parseConfig(data []byte) error {
 	return nil
 }
 
-// parseAddress parses "ip:port@busport[,hostname[,key=value...]]" into n.
-func parseAddress(n *node, s string) error {
+// auxPorts are the tcp-port and tls-port fields of a nodes.conf address, -1
+// when absent.
+type auxPorts struct{ tcp, tls int }
+
+// parseAddress parses "ip:port@busport[,hostname[,key=value...]]" into n and
+// returns the tcp-port and tls-port fields; the caller knows which of them is
+// n's other client port.
+func parseAddress(n *node, s string) (auxPorts, error) {
+	ports := auxPorts{tcp: -1, tls: -1}
 	s, aux, _ := strings.Cut(s, ",")
 	addr, bus, ok := strings.Cut(s, "@")
 	i := strings.LastIndexByte(addr, ':')
 	if !ok || i < 0 || !validHost(addr[:i]) {
-		return fmt.Errorf("bad address %q", s)
+		return ports, fmt.Errorf("bad address %q", s)
 	}
 	port, err1 := strconv.ParseUint(addr[i+1:], 10, 16)
 	busPort, err2 := strconv.ParseUint(bus, 10, 16)
 	if err1 != nil || err2 != nil {
-		return fmt.Errorf("bad port in %q", s)
+		return ports, fmt.Errorf("bad port in %q", s)
 	}
 	n.ip, n.port, n.busPort = addr[:i], int(port), int(busPort)
 	for _, field := range strings.Split(aux, ",") {
-		if k, v, ok := strings.Cut(field, "="); ok && k == "shard-id" {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "shard-id":
 			if !validID(v) {
-				return fmt.Errorf("bad shard id %q", v)
+				return ports, fmt.Errorf("bad shard id %q", v)
 			}
 			n.shardID = v
+		case "tcp-port", "tls-port":
+			p, err := strconv.ParseUint(v, 10, 16)
+			if err != nil {
+				return ports, fmt.Errorf("bad %s %q", k, v)
+			}
+			if k == "tcp-port" {
+				ports.tcp = int(p)
+			} else {
+				ports.tls = int(p)
+			}
 		}
 	}
-	return nil
+	return ports, nil
 }
 
 // parseSlotField parses one slot field of a node line: "7", "0-5460",

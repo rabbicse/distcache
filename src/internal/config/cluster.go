@@ -30,8 +30,13 @@ type ClusterSettings struct {
 	// NodeTimeout is cluster-node-timeout in milliseconds.
 	NodeTimeout atomic.Int64
 	// AnnouncePort and AnnounceBusPort are cluster-announce-port and
-	// cluster-announce-bus-port; 0 means the real port.
+	// cluster-announce-bus-port; 0 means the real port. AnnouncePort
+	// replaces only the plain port, whatever tls-cluster says.
 	AnnouncePort, AnnounceBusPort atomic.Int64
+	// AnnounceTLSPort is cluster-announce-tls-port, the client port
+	// announced instead of tls-port, whatever tls-cluster says; 0 means
+	// tls-port.
+	AnnounceTLSPort atomic.Int64
 	// RequireFullCoverage is cluster-require-full-coverage.
 	RequireFullCoverage atomic.Bool
 	// ReplicaNoFailover is cluster-replica-no-failover.
@@ -92,6 +97,7 @@ func (c *Config) registerClusterParams() {
 	c.intParam("cluster-node-timeout", &cl.NodeTimeout, 0, math.MaxInt64)
 	c.intParam("cluster-announce-port", &cl.AnnouncePort, 0, 65535)
 	c.intParam("cluster-announce-bus-port", &cl.AnnounceBusPort, 0, 65535)
+	c.intParam("cluster-announce-tls-port", &cl.AnnounceTLSPort, 0, 65535)
 	c.boolParam("cluster-require-full-coverage", &cl.RequireFullCoverage)
 	c.boolParam("cluster-replica-no-failover", &cl.ReplicaNoFailover)
 }

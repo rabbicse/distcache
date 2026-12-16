@@ -242,8 +242,8 @@ the RESP port, and count the two ports together:
 
 `client-query-buffer-limit` bounds one request message.
 
-**There is no TLS**, as on the RESP port. Keep the port on a private network or
-put a TLS proxy in front of it. No Unix socket is opened for protobuf.
+**There is no TLS** on the protobuf port (the RESP clients have `tls-port`).
+Keep the port on a private network or put a TLS proxy in front of it. No Unix socket is opened for protobuf.
 
 **If you expose this port, set an output buffer limit for normal clients.** An
 array, map or set reply is held whole in memory before it is sent (section 7),

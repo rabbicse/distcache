@@ -4,6 +4,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -53,27 +54,54 @@ func (s *Server) clusterConnections() int {
 // cluster-port, or the data port plus 10000. A server started on port 0 (a
 // random port, as tests do) with cluster-port 0 takes a random bus port too,
 // since port+10000 could be out of range.
+//
+// With tls-cluster yes the bus speaks TLS and the default bus port is
+// tls-port plus 10000. As in Redis, the node announces both its client
+// ports whatever tls-cluster says, and MOVED, ASK, CLUSTER SLOTS, NODES and
+// REPLICAS give a client connected over TLS the TLS ports and one on the
+// plain port the plain ports (0 for a node without one).
 func (s *Server) startCluster(lns []net.Listener) error {
 	if s.cfg.ReplicaOf != "" {
 		return errors.New("replicaof directive not allowed in cluster mode")
 	}
-	var hosts []string
-	dataPort := 0
+	t := s.cfg.TLS()
+	var hosts, tlsHosts []string
+	plainPort, tlsPort := 0, 0
 	for _, ln := range lns {
 		a, ok := ln.Addr().(*net.TCPAddr)
 		if !ok {
 			continue
 		}
-		if dataPort == 0 {
-			dataPort = a.Port
+		if _, isTLS := ln.(tlsListener); isTLS {
+			if tlsPort == 0 {
+				tlsPort = a.Port
+			}
+			tlsHosts = append(tlsHosts, a.IP.String())
+			continue
+		}
+		if plainPort == 0 {
+			plainPort = a.Port
 		}
 		hosts = append(hosts, a.IP.String())
 	}
 	if len(hosts) == 0 {
+		hosts = tlsHosts // a TLS-only server: the bus binds the same addresses
+	}
+	if len(hosts) == 0 {
 		return errors.New("cluster mode needs a TCP listener")
 	}
+	dataPort, altPort, configuredPort := plainPort, tlsPort, s.cfg.Port
+	if t.Cluster {
+		dataPort, altPort, configuredPort = tlsPort, plainPort, t.Port
+	}
+	if dataPort == 0 {
+		if t.Cluster {
+			return errors.New("tls-cluster yes needs a tls-port")
+		}
+		return errors.New("cluster mode needs a plain TCP listener; set port, or tls-cluster yes for a TLS-only node")
+	}
 	busPort := s.cfg.Cluster.Port
-	if busPort == 0 && s.cfg.Port != 0 {
+	if busPort == 0 && configuredPort != 0 {
 		busPort = dataPort + 10000
 		if busPort > 65535 {
 			return fmt.Errorf("cluster bus port %d (port + 10000) is out of range; set cluster-port", busPort)
@@ -93,17 +121,22 @@ func (s *Server) startCluster(lns []net.Listener) error {
 		file = filepath.Join(s.cfg.Dir, file)
 	}
 	cs := &s.cfg.Cluster
+	announcePort, announceAltPort := s.clusterAnnouncePorts()
 	c, err := cluster.New(cluster.Config{
 		File:                 file,
 		BusListen:            listen,
 		Port:                 dataPort,
+		AltPort:              altPort,
 		AnnounceIP:           s.cfg.ClusterAnnounceIP(),
-		AnnouncePort:         int(cs.AnnouncePort.Load()),
+		AnnouncePort:         announcePort,
+		AnnounceAltPort:      announceAltPort,
 		AnnounceBusPort:      int(cs.AnnounceBusPort.Load()),
 		NodeTimeout:          time.Duration(cs.NodeTimeout.Load()) * time.Millisecond,
 		AllowPartialCoverage: !cs.RequireFullCoverage.Load(),
 		ReplicaNoFailover:    cs.ReplicaNoFailover.Load(),
 		Password:             s.cfg.RequirePass,
+		ServerTLS:            busTLS(t.Cluster, s.tlsBusServerConfig),
+		ClientTLS:            busTLS(t.Cluster, s.tlsClientConfig),
 		Logger:               s.log.With("component", "cluster"),
 		Timing:               s.clusterTiming,
 	}, clusterHost{s})
@@ -114,6 +147,31 @@ func (s *Server) startCluster(lns []net.Listener) error {
 	c.Start()
 	s.log.Info("cluster mode enabled", "bus_port", c.BusPort(), "config_file", file)
 	return nil
+}
+
+// clusterAnnouncePorts returns the client ports this node announces in
+// place of its real ones, 0 meaning the real port: port is the one of the
+// bus's kind (cluster.Config.AnnouncePort) and alt the other
+// (cluster.Config.AnnounceAltPort). As in Redis 8.4, whatever tls-cluster
+// says, cluster-announce-port replaces only the plain port and
+// cluster-announce-tls-port only the TLS port; neither falls back to the
+// other (redis.conf says cluster-announce-port names the TLS port when
+// cluster-announce-tls-port is unset, which Redis does not do).
+func (s *Server) clusterAnnouncePorts() (port, alt int) {
+	cs := &s.cfg.Cluster
+	plain, tlsPort := int(cs.AnnouncePort.Load()), int(cs.AnnounceTLSPort.Load())
+	if s.cfg.TLS().Cluster {
+		return tlsPort, plain
+	}
+	return plain, tlsPort
+}
+
+// busTLS returns f when the cluster bus uses TLS (on), else nil.
+func busTLS(on bool, f func() *tls.Config) func() *tls.Config {
+	if !on {
+		return nil
+	}
+	return f
 }
 
 // applyClusterConfig passes a runtime change of a cluster-* parameter on to
@@ -131,8 +189,9 @@ func (s *Server) applyClusterConfig(name string) {
 		c.SetAllowPartialCoverage(!cs.RequireFullCoverage.Load())
 	case "cluster-replica-no-failover":
 		c.SetReplicaNoFailover(cs.ReplicaNoFailover.Load())
-	case "cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port":
-		c.SetAnnounce(s.cfg.ClusterAnnounceIP(), int(cs.AnnouncePort.Load()), int(cs.AnnounceBusPort.Load()))
+	case "cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
+		port, alt := s.clusterAnnouncePorts()
+		c.SetAnnounce(s.cfg.ClusterAnnounceIP(), port, alt, int(cs.AnnounceBusPort.Load()))
 	}
 }
 

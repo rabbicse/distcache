@@ -14,10 +14,10 @@ import (
 )
 
 // secretConfig reports whether the console must never show the value of the
-// named setting: the passwords.
+// named setting: the passwords and the TLS key passphrases.
 func secretConfig(name string) bool {
 	switch strings.ToLower(name) {
-	case "requirepass", "masterauth":
+	case "requirepass", "masterauth", "tls-key-file-pass", "tls-client-key-file-pass":
 		return true
 	}
 	return false

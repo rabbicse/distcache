@@ -586,13 +586,29 @@ func cmdConfig(c *Ctx) {
 				"set allow-no-auth yes at startup to allow it")
 			return
 		}
+		// tlsOld holds the previous values of the tls-* parameters set
+		// here: they are applied together, by one rebuild of the TLS
+		// configuration, and put back if that fails.
+		var tlsOld [][2]string
 		for i := 2; i < len(c.Args); i += 2 {
 			name := strings.ToLower(c.Arg(i))
+			if config.IsTLSReloadParam(name) {
+				tlsOld = append(tlsOld, [2]string{name, cfg.Get(name)[0][1]})
+			}
 			if err := cfg.SetFromClient(c.Arg(i), c.Arg(i+1), c.client.isLocal()); err != nil {
+				c.server.restoreConfig(tlsOld)
 				c.Err("ERR " + err.Error())
 				return
 			}
 			c.server.applyConfigChange(name)
+		}
+		if tlsOld != nil {
+			if err := c.server.reloadTLS(); err != nil {
+				c.server.restoreConfig(tlsOld)
+				c.Err("ERR CONFIG SET failed (possibly related to argument '" + tlsOld[0][0] +
+					"') - Unable to update TLS configuration: " + err.Error())
+				return
+			}
 		}
 		c.W.WriteOK()
 	case "resetstat":
@@ -617,6 +633,16 @@ func cmdConfig(c *Ctx) {
 		})
 	default:
 		c.UnknownSub()
+	}
+}
+
+// restoreConfig puts back the parameter values in old (name, value pairs),
+// latest first, after a CONFIG SET that could not be applied whole.
+func (s *Server) restoreConfig(old [][2]string) {
+	for i := len(old) - 1; i >= 0; i-- {
+		if err := s.cfg.Set(old[i][0], old[i][1], false); err != nil {
+			s.log.Warn("cannot restore a parameter after a failed CONFIG SET", "name", old[i][0], "err", err)
+		}
 	}
 }
 
@@ -648,7 +674,7 @@ func (s *Server) applyConfigChange(name string) {
 		// that are authenticated stay so, like Redis.
 		s.aclApplyConfig(name)
 	case "cluster-node-timeout", "cluster-require-full-coverage", "cluster-replica-no-failover",
-		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port":
+		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
 		s.applyClusterConfig(name)
 	}
 }

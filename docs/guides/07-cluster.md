@@ -16,7 +16,11 @@ What is different from Redis:
   bus connection prove they know the password before anything else is read.
   Redis's bus has no authentication. Without a password, anyone who can
   reach the bus port can join, as in Redis: keep it on a private network.
-- No TLS on the bus or on the client port.
+- With `tls-cluster yes` the bus uses mutual TLS. Whatever `tls-cluster`
+  says, as in Redis, a client connected over TLS gets the nodes' TLS ports
+  in redirects and `CLUSTER` replies, and a client of the plain port their
+  plain ports (`0` for a TLS-only node). See
+  [05-security.md](05-security.md#74-replication-and-cluster).
 - `nodes.conf` is DistCache's own format.
 
 ## 1. Settings
@@ -28,7 +32,8 @@ What is different from Redis:
 | `cluster-node-timeout` | `15000` | Milliseconds without an answer before a node is suspected. |
 | `cluster-port` | `0` | Bus port; 0 means the client port + 10000. Startup only. |
 | `cluster-announce-ip` | empty | Address told to the other nodes; empty means the address they see. |
-| `cluster-announce-port`, `cluster-announce-bus-port` | `0` | Ports told to the other nodes, for NAT and containers. |
+| `cluster-announce-port`, `cluster-announce-bus-port` | `0` | Ports told to the other nodes, for NAT and containers. `cluster-announce-port` replaces only the plain client port. |
+| `cluster-announce-tls-port` | `0` | The TLS client port told to the other nodes, with `tls-cluster` yes or no. |
 | `cluster-require-full-coverage` | `yes` | Refuse key commands while any slot has no node. |
 | `cluster-replica-no-failover` | `no` | This replica never promotes itself. |
 

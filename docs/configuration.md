@@ -55,6 +55,11 @@ Beyond Redis, `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD_FILE`
 and Docker or Kubernetes secrets keep passwords off the command line, and
 `client-output-buffer-limit` is enforced.
 
+TLS is off by default. `tls-port`, `tls-cert-file`, `tls-key-file` and
+`tls-ca-cert-file` turn it on with mutual TLS (`tls-auth-clients yes`), as
+in Redis; `tls-replication` and `tls-cluster` cover replicas and the cluster
+bus. See the [security guide](guides/05-security.md#7-tls).
+
 Coming from 1.x: since 2.0.0 a server reachable from other hosts without a
 password generates one or refuses remote clients. Read the
 [release notes](release-notes.md) before upgrading.
@@ -62,7 +67,7 @@ password generates one or refuses remote clients. Read the
 ## More
 
 - [Security guide](guides/05-security.md): where passwords come from, ACL
-  users, output limits, AUTH pacing and a hardening checklist.
+  users, output limits, AUTH pacing, TLS and a hardening checklist.
 - [Threat model](threat-model.md): who the server defends against.
 - [Deployment guide](guides/03-deployment.md): settings that matter in
   production, several servers on one host, compressed snapshots.

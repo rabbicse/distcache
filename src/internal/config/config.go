@@ -114,6 +114,8 @@ type Config struct {
 
 	// Cluster holds the cluster-* settings (cluster.go).
 	Cluster ClusterSettings
+	// tls holds the tls-* settings (tls.go); read them with TLS.
+	tls TLSSettings
 	// threads is the threads setting (perf.go): GOMAXPROCS, 0 = automatic.
 	threads int
 	// netMode is net-mode (perf.go): "goroutine" or "epoll".
@@ -570,6 +572,7 @@ func (c *Config) registerParams() {
 		})
 	c.registerWebParams()
 	c.registerClusterParams()
+	c.registerTLSParams()
 	c.registerPerfParams()
 	c.strParam("dir", true, &c.Dir)
 	c.add("dbfilename", true, func(c *Config) string { return c.DBFilename },
@@ -620,13 +623,6 @@ func (c *Config) registerParams() {
 			}
 			c.UnixSocketPerm, c.unixSocketPermStr = fs.FileMode(n), v
 			return nil
-		})
-	c.add("tls-port", false, func(c *Config) string { return "0" },
-		func(c *Config, v string) error {
-			if v == "0" {
-				return nil
-			}
-			return errors.New("tls-port: TLS is not supported in this release yet; terminate TLS in a proxy or keep the port on a private network")
 		})
 	c.add("loglevel", true, func(c *Config) string { return c.LogLevel },
 		func(c *Config, v string) error {
@@ -849,10 +845,25 @@ func (c *Config) IsSet(name string) bool {
 }
 
 // Validate runs cross-field checks after parsing. It fails when an explicit
-// web-port equals port, or protobuf-port equals port or web-port.
+// web-port equals port, when protobuf-port or tls-port equals another
+// listener's port, or when the tls-* settings are incomplete (see
+// TLSSettings.Check).
 func (c *Config) Validate() error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if tp := c.tls.Port; tp != 0 {
+		switch tp {
+		case c.Port:
+			return fmt.Errorf("tls-port %d is the same as port; the TLS listener needs a port of its own", tp)
+		case c.ProtobufPort:
+			return fmt.Errorf("tls-port %d is the same as protobuf-port", tp)
+		case c.WebPort:
+			return fmt.Errorf("tls-port %d is the same as web-port; pick another, or web-port 0 to turn the console off", tp)
+		}
+	}
+	if err := c.tls.Check(); err != nil {
+		return err
+	}
 	if c.WebPort != 0 && c.WebPort == c.Port && c.set["web-port"] {
 		return fmt.Errorf("web-port %d is the same as port %d; pick another web-port, or 0 to turn the console off: %w",
 			c.WebPort, c.Port, ErrWebPortConflict)

@@ -51,6 +51,7 @@ func ipOf(a net.Addr) string {
 // without locks.
 func (c *Cluster) handleLocked(l *link, m *message, remoteIP, localIP string, now time.Time, deliver *func()) {
 	c.statsReceived[m.typ]++
+	l.peerExt = m.mflags&mflagExt != 0
 	me := c.myself
 	if m.sender == me.id {
 		return // a node cannot talk to itself, or somebody replays us
@@ -195,6 +196,7 @@ func (c *Cluster) handleHeartbeatLocked(l *link, m *message, sender *node, remot
 	if m.typ == msgPing {
 		c.updateAddressLocked(sender, senderIP, m.port, m.busPort) // the timer redials
 	}
+	c.noteAltPortLocked(sender, m)
 	if m.typ == msgPong && !l.inbound && l.node == sender {
 		sender.pongReceived = now
 		sender.pingSent = time.Time{}
@@ -280,6 +282,24 @@ func (c *Cluster) updateAddressLocked(n *node, ip string, port, busPort int) boo
 	}
 	c.changedLocked()
 	return true
+}
+
+// noteAltPortLocked records the client port of the other kind a heartbeat
+// from n announces. A heartbeat without the extension block leaves it as it
+// is, unless the sender does not read the block (a node that predates it,
+// perhaps after a downgrade), whose other port is then unknown.
+func (c *Cluster) noteAltPortLocked(n *node, m *message) {
+	alt, known := n.altPort, n.altKnown
+	switch {
+	case m.ext:
+		alt, known = m.altPort, true
+	case m.mflags&mflagExt == 0:
+		alt, known = 0, false
+	}
+	if (alt != n.altPort || known != n.altKnown) && n != c.myself {
+		n.altPort, n.altKnown = alt, known
+		c.changedLocked()
+	}
 }
 
 // startHandshakeLocked records a node met at ip:port, to be identified by its

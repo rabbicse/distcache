@@ -2,8 +2,8 @@
 
 // End-to-end tests of where the server takes its credentials from: the
 // password environment variables and files, the generated password, the
-// allow-no-auth switch and the TLS-port refusal, each against a real server
-// process.
+// allow-no-auth switch and the refusal of a TLS port without a certificate,
+// each against a real server process.
 package e2e
 
 import (
@@ -166,14 +166,15 @@ func TestAllowNoAuthEnv(t *testing.T) {
 	}
 }
 
-// TestTLSPortRefusedProcess checks that a server asked for a TLS port exits
-// instead of serving plain text there.
-func TestTLSPortRefusedProcess(t *testing.T) {
+// TestTLSPortWithoutCertificateProcess checks that a server asked for a TLS
+// port without a certificate exits and names the missing setting, instead
+// of serving without TLS.
+func TestTLSPortWithoutCertificateProcess(t *testing.T) {
 	stderr, code := runExpectExit(t, nil, "--tls-port", "6390")
 	if code == 0 {
 		t.Fatalf("exit code 0, want non-zero; stderr:\n%s", stderr)
 	}
-	if !strings.Contains(stderr, "TLS is not supported") {
+	if !strings.Contains(stderr, "tls-cert-file") {
 		t.Fatalf("stderr does not explain the refusal:\n%s", stderr)
 	}
 }

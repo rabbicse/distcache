@@ -57,6 +57,9 @@ type Client struct {
 	writeMu   sync.Mutex // serialises every write to conn: replies (via w.Mu), pushes, replication
 	db        int
 	proto     int
+	// overTLS says conn is a tls-port connection, so cluster redirects
+	// and CLUSTER SLOTS and NODES give it the nodes' TLS ports.
+	overTLS bool
 
 	name    atomic.Value // string
 	libName atomic.Value
@@ -222,6 +225,7 @@ func (s *Server) newClient(conn net.Conn) *Client {
 		s:         s,
 		id:        s.nextID.Add(1),
 		conn:      conn,
+		overTLS:   isTLSConn(conn),
 		in:        &countingReader{r: conn, n: &s.stats.netInput},
 		proto:     2,
 		created:   time.Now(),

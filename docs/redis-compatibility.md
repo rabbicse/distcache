@@ -17,7 +17,8 @@ by one, and running the comparison tests.
 | Data files | Not compatible. DistCache cannot read `dump.rdb`, and Redis cannot read `dump.dcs`. |
 | Replication with Redis | Not possible in either direction. DistCache replicates only with DistCache. |
 | Cluster | Implemented: Redis Cluster clients and `redis-cli --cluster` work; the node-to-node bus is DistCache's own, so DistCache and Redis nodes cannot share a cluster. See [guides/07-cluster.md](guides/07-cluster.md). |
-| Sentinel, TLS on the Redis port | Not implemented. |
+| TLS | Implemented: `tls-port`, client certificates, `tls-replication` and `tls-cluster` with Redis's directives. See [guides/05-security.md](guides/05-security.md#7-tls). |
+| Sentinel | Not implemented. |
 
 ## Default port
 
@@ -57,9 +58,9 @@ console stays on 7380.
 | Cluster mode | yes | yes | `cluster-enabled yes`. Same slots, redirections (`MOVED`, `ASK`, `TRYAGAIN`, `CROSSSLOT`, `CLUSTERDOWN`), `CLUSTER` replies and failover rules as Redis 8.4; database 0 only. Differences: the bus protocol is DistCache's own and is authenticated with `requirepass`; `CLUSTER SLOT-STATS`, `CLUSTER MIGRATION` and `TRIMSLOTS` are missing; replicas do not migrate between primaries; shard-channel subscribers are not unsubscribed when their slot moves. With cluster mode off, `CLUSTER`, `READONLY`, `READWRITE`, `ASKING` and `TRIMSLOTS` reply "cluster support disabled" as a standalone Redis does |
 | Password (`requirepass`, `AUTH`) | yes | yes | Also `requirepass-file`, `masterauth-file`, `DISTCACHE_PASSWORD*` and a generated password; see the [security guide](guides/05-security.md) |
 | `client-output-buffer-limit` | yes | yes | Same format and defaults (`normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60`), enforced by bytes. For replicas the usage is the bytes a replica is behind the end of the shared stream, checked on the server cron, so the interval depends on `hz`: 100 ms at the default `hz 10` (never more than 100 ms apart at `hz` 10 or more), `1/hz` seconds below that. A stalled replica can pass its limit by up to the stream rate times that interval |
-| ACL users and permissions | yes | yes | Users, selectors, command, key (`%R~`, `%W~`) and channel permissions, `ACL LOG`, `ACL DRYRUN`, the aclfile and `user` lines; differences are in the [security guide](guides/05-security.md#8-known-differences-from-redis) |
+| ACL users and permissions | yes | yes | Users, selectors, command, key (`%R~`, `%W~`) and channel permissions, `ACL LOG`, `ACL DRYRUN`, the aclfile and `user` lines; differences are in the [security guide](guides/05-security.md#9-known-differences-from-redis) |
 | Protected mode, protected configs, `enable-debug-command` | yes | yes | Same defaults as Redis |
-| TLS | yes | no | Use a TLS-terminating proxy or a private network |
+| TLS | yes | yes | `tls-port`, `tls-auth-clients`, `tls-replication`, `tls-cluster`, certificate reload with `CONFIG SET`. In cluster mode a client gets the nodes' TLS or plain ports by its own connection, with `tls-cluster` yes or no, as Redis 8.4 does. Go's TLS cannot restrict the TLS 1.3 suites, use finite-field DH or read PKCS#8-encrypted keys; see the [security guide](guides/05-security.md#7-tls). The protobuf port has no TLS |
 | Unix socket | yes | yes | |
 | Modules (`MODULE LOAD`) | yes | no | |
 | Command execution | one thread | all cores | Commands on different shards run in parallel |
@@ -82,12 +83,15 @@ console stays on 7380.
   loading skips empty collections.
 - `CONFIG RESETSTAT` keeps `acl_access_denied_auth`. Redis 8.4.8 does the
   same (verified).
-- `tls-port` with a non-zero value is a startup error. Redis would listen
-  with TLS.
+- TLS: `tls-ciphersuites`, `tls-prefer-server-ciphers`,
+  `tls-session-cache-size`, `tls-session-cache-timeout` and
+  `tls-dh-params-file` are accepted and have no effect; PKCS#8-encrypted
+  keys are refused. `port 0` without a `tls-port` picks a free port instead
+  of turning TCP off.
 - New directives with no Redis counterpart: `requirepass-file`,
   `masterauth-file`, `allow-no-auth`, `auth-throttle`.
 - ACL users differ from Redis in a few places, all listed in the
-  [security guide](guides/05-security.md#8-known-differences-from-redis):
+  [security guide](guides/05-security.md#9-known-differences-from-redis):
   among them, Bloom filter commands ask for read and write access to their
   key where RedisBloom asks for none, a command whose arguments do not fit
   its key specs (`PFMERGE dest` alone) still has its keys checked, and

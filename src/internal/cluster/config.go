@@ -3,6 +3,7 @@
 package cluster
 
 import (
+	"crypto/tls"
 	"log/slog"
 	"time"
 )
@@ -19,7 +20,8 @@ type Config struct {
 	// picks a free port (tests); the server passes cluster-port, or the data
 	// port plus 10000. All entries should use the same port.
 	BusListen []string
-	// Port is the data (client) port of this node.
+	// Port is the data (client) port of this node: its tls-port when the
+	// bus is TLS (ServerTLS set), as in Redis.
 	Port int
 
 	// AnnounceIP is cluster-announce-ip. Empty means other nodes use the
@@ -27,6 +29,14 @@ type Config struct {
 	AnnounceIP string
 	// AnnouncePort is cluster-announce-port; 0 means Port.
 	AnnouncePort int
+	// AltPort is the client port of the other kind than Port: the plain
+	// port when the bus is TLS (ServerTLS set, Port being tls-port), else
+	// the TLS port; 0 when the node has none. Clients connected over the
+	// other kind are given it (see Cluster.NodesText).
+	AltPort int
+	// AnnounceAltPort replaces AltPort in what the node announces; 0 means
+	// AltPort.
+	AnnounceAltPort int
 	// AnnounceBusPort is cluster-announce-bus-port; 0 means the port the bus
 	// listens on.
 	AnnounceBusPort int
@@ -44,6 +54,14 @@ type Config struct {
 	// It may be nil, and must be safe to call from any goroutine; it is
 	// called when a connection is set up.
 	Password func() string
+
+	// ServerTLS, when not nil, makes the bus TLS (tls-cluster): it returns
+	// the configuration for an incoming connection, which should require
+	// and verify a client certificate. ClientTLS returns the one for an
+	// outgoing connection. Both are called for each new connection, so a
+	// changed configuration applies to the next link; a nil result refuses
+	// the connection. They must be safe to call from any goroutine.
+	ServerTLS, ClientTLS func() *tls.Config
 
 	// Logger receives the cluster's log; nil discards it.
 	Logger *slog.Logger

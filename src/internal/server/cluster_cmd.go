@@ -113,7 +113,7 @@ func cmdCluster(c *Ctx) {
 	case "info":
 		c.W.WriteVerbatim(cl.InfoText(), "txt")
 	case "nodes":
-		c.W.WriteVerbatim(cl.NodesText(), "txt")
+		c.W.WriteVerbatim(cl.NodesText(c.overTLS()), "txt")
 	case "myid":
 		c.W.WriteBulkString(cl.MyID())
 	case "myshardid":
@@ -148,13 +148,13 @@ func cmdCluster(c *Ctx) {
 		}
 		c.W.WriteStrings(s.keysInSlot(int(slot), count))
 	case "slots":
-		writeClusterSlots(c.W, cl.Slots())
+		writeClusterSlots(c.W, cl.Slots(c.overTLS()))
 	case "shards":
 		writeClusterShards(c.W, cl.Shards())
 	case "links":
 		writeClusterLinks(c.W, cl.Links())
 	case "replicas", "slaves":
-		lines, err := cl.Replicas(c.Arg(2))
+		lines, err := cl.Replicas(c.Arg(2), c.overTLS())
 		if err != nil {
 			c.Err(err.Error())
 			return
@@ -381,11 +381,26 @@ func writeClusterShards(w *resp.Writer, shards []cluster.ShardInfo) {
 		w.WriteBulkString("nodes")
 		w.WriteArrayLen(len(sh.Nodes))
 		for _, n := range sh.Nodes {
-			w.WriteMapLen(7)
+			// As in Redis, port and tls-port appear only for a port the
+			// node has.
+			fields := 6
+			if n.Port != 0 {
+				fields++
+			}
+			if n.TLSPort != 0 {
+				fields++
+			}
+			w.WriteMapLen(fields)
 			w.WriteBulkString("id")
 			w.WriteBulkString(n.ID)
-			w.WriteBulkString("port")
-			w.WriteInt(int64(n.Port))
+			if n.Port != 0 {
+				w.WriteBulkString("port")
+				w.WriteInt(int64(n.Port))
+			}
+			if n.TLSPort != 0 {
+				w.WriteBulkString("tls-port")
+				w.WriteInt(int64(n.TLSPort))
+			}
 			w.WriteBulkString("ip")
 			w.WriteBulkString(n.IP)
 			w.WriteBulkString("endpoint")

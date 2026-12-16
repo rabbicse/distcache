@@ -177,6 +177,61 @@ func TestDecodeRejectsGarbage(t *testing.T) {
 
 func msgType() messageType { return numMessageTypes + 3 }
 
+// TestHeartbeatExtension checks the extension block: the other client port
+// round-trips, a heartbeat without the block is byte for byte the format of
+// nodes that predate it, unknown extensions are skipped and a malformed block
+// is refused.
+func TestHeartbeatExtension(t *testing.T) {
+	h := sampleHeader()
+	h.altPort = 6380
+	for _, typ := range []messageType{msgPing, msgPong, msgMeet} {
+		m := &message{typ: typ, header: h, ext: true}
+		got, err := decodeMessage(typ, mustEncode(t, m))
+		if err != nil {
+			t.Fatalf("%s: decode: %v", typeNames[typ], err)
+		}
+		if !got.ext || got.altPort != 6380 {
+			t.Errorf("%s: ext = %v, altPort = %d, want true, 6380", typeNames[typ], got.ext, got.altPort)
+		}
+	}
+
+	old := mustEncode(t, &message{typ: msgPing, header: sampleHeader()})
+	plain := mustEncode(t, &message{typ: msgPing, header: h})
+	if !bytes.Equal(old, plain) {
+		t.Error("a heartbeat without the extension block carries the other port")
+	}
+	if got, err := decodeMessage(msgPing, plain); err != nil || got.ext || got.altPort != 0 {
+		t.Errorf("without the block: ext = %v, altPort = %d, err = %v", got.ext, got.altPort, err)
+	}
+
+	block := func(entries ...[]byte) []byte {
+		b := binary.BigEndian.AppendUint16(bytes.Clone(old), uint16(len(entries)))
+		for _, e := range entries {
+			b = append(b, e...)
+		}
+		return b
+	}
+	entry := func(typ uint16, data ...byte) []byte {
+		e := binary.BigEndian.AppendUint16(nil, typ)
+		e = binary.BigEndian.AppendUint16(e, uint16(len(data)))
+		return append(e, data...)
+	}
+	got, err := decodeMessage(msgPing, block(entry(999, 1, 2, 3), entry(extAltPort, 0x1a, 0x0b)))
+	if err != nil || !got.ext || got.altPort != 0x1a0b {
+		t.Errorf("unknown extension then the port: ext = %v, altPort = %d, err = %v", got.ext, got.altPort, err)
+	}
+	for name, p := range map[string][]byte{
+		"short port":      block(entry(extAltPort, 1)),
+		"truncated entry": block(entry(999, 1, 2, 3))[:len(old)+5],
+		"missing entries": block(entry(extAltPort, 0, 1))[:len(old)+2],
+		"odd byte":        append(bytes.Clone(old), 0),
+	} {
+		if _, err := decodeMessage(msgPing, p); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+}
+
 func FuzzDecodeFrame(f *testing.F) {
 	for _, m := range []*message{
 		{typ: msgPing, header: sampleHeader(), gossip: []gossip{{id: strings.Repeat("d", idLen), flags: FlagPrimary, port: 1, busPort: 2, ip: "1.2.3.4"}}},

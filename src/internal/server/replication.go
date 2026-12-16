@@ -857,6 +857,11 @@ func (r *replication) syncWithMaster(host, port string, stop chan struct{}) erro
 	}()
 	d := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	if err == nil && r.server.cfg.TLS().Replication {
+		// tls-replication: the master is reached on its tls-port and its
+		// certificate chain is checked against the CA (see dialTLS).
+		conn, err = r.server.dialTLS(ctx, conn, r.linkTimeout())
+	}
 	close(dialed)
 	cancel()
 	if err != nil {
@@ -912,7 +917,7 @@ func (r *replication) syncOverConn(conn net.Conn, stop chan struct{}) error {
 	if strings.HasPrefix(line, "-NOAUTH") {
 		return errors.New("master requires authentication (set masterauth)")
 	}
-	if _, err := r.sendCmd(conn, br, "REPLCONF", "listening-port", strconv.Itoa(r.server.cfg.Port)); err != nil {
+	if _, err := r.sendCmd(conn, br, "REPLCONF", "listening-port", strconv.Itoa(r.server.replListeningPort())); err != nil {
 		return err
 	}
 	if _, err := r.sendCmd(conn, br, "REPLCONF", "capa", "eof", "capa", "psync2", "capa", capaCompression); err != nil {
@@ -1429,3 +1434,13 @@ func (r *replication) infoSection() string {
 }
 
 var _ = storage.EntryOverhead
+
+// replListeningPort is the port a replica reports with REPLCONF
+// listening-port: as in Redis, its tls-port when it replicates over TLS and
+// has one, else its port.
+func (s *Server) replListeningPort() int {
+	if t := s.cfg.TLS(); t.Replication && t.Port != 0 {
+		return t.Port
+	}
+	return s.cfg.Port
+}

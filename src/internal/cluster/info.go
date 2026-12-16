@@ -116,29 +116,32 @@ func (c *Cluster) InfoText() string {
 
 // NodesText returns the body of CLUSTER NODES: one line per node, each ending
 // in "\n", in the format described at appendNodeLine (without shard-id).
-// Nodes in handshake are included.
-func (c *Cluster) NodesText() string {
+// Nodes in handshake are included. tlsClient says the client asking is
+// connected over TLS, which picks the ports shown (see clientPort).
+func (c *Cluster) NodesText(tlsClient bool) string {
 	c.lock()
 	defer c.unlock()
-	return string(c.nodesTextLocked(nil))
+	return string(c.nodesTextLocked(nil, tlsClient))
 }
 
-// nodesTextLocked renders the nodes accepted by keep (all if nil).
-func (c *Cluster) nodesTextLocked(keep func(*node) bool) []byte {
+// nodesTextLocked renders the nodes accepted by keep (all if nil) for a
+// client connected over TLS (tlsClient) or not.
+func (c *Cluster) nodesTextLocked(keep func(*node) bool, tlsClient bool) []byte {
 	var b []byte
 	for _, n := range c.sortedNodesLocked() {
 		if keep != nil && !keep(n) {
 			continue
 		}
-		b = c.appendNodeLine(b, n, false)
+		b = c.appendNodeLine(b, n, c.clientPort(n, tlsClient), false)
 		b = append(b, '\n')
 	}
 	return b
 }
 
 // Replicas returns the CLUSTER NODES lines of the replicas of primary id
-// (CLUSTER REPLICAS and SLAVES).
-func (c *Cluster) Replicas(id string) ([]string, error) {
+// (CLUSTER REPLICAS and SLAVES), for a client connected over TLS (tlsClient)
+// or not.
+func (c *Cluster) Replicas(id string, tlsClient bool) ([]string, error) {
 	c.lock()
 	defer c.unlock()
 	n := c.nodes[id]
@@ -151,7 +154,7 @@ func (c *Cluster) Replicas(id string) ([]string, error) {
 	var out []string
 	for _, r := range c.sortedNodesLocked() {
 		if r.isReplica() && r.primary == n {
-			out = append(out, string(c.appendNodeLine(nil, r, false)))
+			out = append(out, string(c.appendNodeLine(nil, r, c.clientPort(r, tlsClient), false)))
 		}
 	}
 	return out, nil
@@ -172,8 +175,9 @@ type SlotRangeInfo struct {
 	Replicas   []SlotNode
 }
 
-// Slots returns the data of CLUSTER SLOTS in ascending slot order.
-func (c *Cluster) Slots() []SlotRangeInfo {
+// Slots returns the data of CLUSTER SLOTS in ascending slot order, with the
+// ports for a client connected over TLS (tlsClient) or not.
+func (c *Cluster) Slots(tlsClient bool) []SlotRangeInfo {
 	c.lock()
 	defer c.unlock()
 	var out []SlotRangeInfo
@@ -184,11 +188,11 @@ func (c *Cluster) Slots() []SlotRangeInfo {
 		var reps []SlotNode
 		for _, r := range c.sortedNodesLocked() {
 			if r.isReplica() && r.primary == p && !r.failed() {
-				reps = append(reps, slotNodeOf(r))
+				reps = append(reps, c.slotNodeOf(r, tlsClient))
 			}
 		}
 		for _, rg := range p.slots.ranges() {
-			out = append(out, SlotRangeInfo{Start: rg.Start, End: rg.End, Primary: slotNodeOf(p), Replicas: reps})
+			out = append(out, SlotRangeInfo{Start: rg.Start, End: rg.End, Primary: c.slotNodeOf(p, tlsClient), Replicas: reps})
 		}
 	}
 	slices.SortFunc(out, func(a, b SlotRangeInfo) int { return a.Start - b.Start })
@@ -196,7 +200,9 @@ func (c *Cluster) Slots() []SlotRangeInfo {
 }
 
 // slotNodeOf describes n for CLUSTER SLOTS.
-func slotNodeOf(n *node) SlotNode { return SlotNode{ID: n.id, IP: n.ip, Port: n.port} }
+func (c *Cluster) slotNodeOf(n *node, tlsClient bool) SlotNode {
+	return SlotNode{ID: n.id, IP: n.ip, Port: c.clientPort(n, tlsClient)}
+}
 
 // ShardNode is a node as CLUSTER SHARDS lists it.
 type ShardNode struct {
@@ -204,7 +210,10 @@ type ShardNode struct {
 	IP string
 	// Endpoint is the address clients should use; the same as IP.
 	Endpoint string
-	Port     int
+	// Port is the plain client port and TLSPort the TLS one, 0 for one the
+	// node has not announced; as in Redis, CLUSTER SHARDS lists both
+	// whatever the client's connection.
+	Port, TLSPort int
 	// Role is "master" or "replica".
 	Role       string
 	ReplOffset int64
@@ -239,7 +248,8 @@ func (c *Cluster) Shards() []ShardInfo {
 		if n.isPrimary() {
 			s.Slots = append(s.Slots, n.slots.ranges()...)
 		}
-		sn := ShardNode{ID: n.id, IP: n.ip, Endpoint: n.ip, Port: n.port, Role: "master", ReplOffset: n.replOffset, Health: "online"}
+		sn := ShardNode{ID: n.id, IP: n.ip, Endpoint: n.ip, Role: "master", ReplOffset: n.replOffset, Health: "online"}
+		sn.Port, sn.TLSPort = c.plainAndTLSPorts(n)
 		if n == c.myself {
 			sn.ReplOffset = c.myOffset
 		}

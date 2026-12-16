@@ -208,7 +208,7 @@ type nodeLine struct {
 // lines parses n's CLUSTER NODES by node ID.
 func (n *tnode) lines() map[string]nodeLine {
 	out := map[string]nodeLine{}
-	for _, l := range strings.Split(strings.TrimSpace(n.c.NodesText()), "\n") {
+	for _, l := range strings.Split(strings.TrimSpace(n.c.NodesText(false)), "\n") {
 		f := strings.Fields(l)
 		if len(f) < 8 {
 			continue
@@ -272,7 +272,7 @@ func logStateOnFailure(t *testing.T, nodes ...*tnode) {
 		for _, n := range nodes {
 			follows, prim, pauses, resumes := n.h.snapshot()
 			t.Logf("node port %d (%s): follows=%v becamePrimary=%d pauses=%d resumes=%d\n%s",
-				n.cfg.Port, n.id(), follows, prim, pauses, resumes, n.c.NodesText())
+				n.cfg.Port, n.id(), follows, prim, pauses, resumes, n.c.NodesText(false))
 		}
 	})
 }

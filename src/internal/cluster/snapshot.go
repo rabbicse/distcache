@@ -22,17 +22,30 @@ const (
 
 // Endpoint is the client address of a node.
 type Endpoint struct {
-	// Addr is "ip:port" as MOVED and ASK replies print it (an IPv6 address is
-	// not bracketed, as in Redis).
+	// Addr is "ip:port" with Port.
 	Addr string
 	// IP is the node's address; it can be empty if not yet learned.
 	IP string
-	// Port is the node's client port.
+	// Port is the node's client port of the bus's kind: its TLS port when
+	// the bus is TLS, else its plain port.
 	Port int
+	// PlainAddr and TLSAddr are "ip:port" as MOVED and ASK replies print it
+	// (an IPv6 address is not bracketed, as in Redis) to a client on the
+	// plain port and to one connected over TLS; see Cluster.clientPort.
+	PlainAddr, TLSAddr string
 }
 
 // HostPort returns the endpoint in the form net.Dial accepts.
 func (e Endpoint) HostPort() string { return net.JoinHostPort(e.IP, strconv.Itoa(e.Port)) }
+
+// AddrFor returns the "ip:port" to give a client connected over TLS
+// (tlsClient) or on the plain port.
+func (e Endpoint) AddrFor(tlsClient bool) string {
+	if tlsClient {
+		return e.TLSAddr
+	}
+	return e.PlainAddr
+}
 
 // Route is what routing needs to know about one slot.
 type Route struct {
@@ -110,7 +123,7 @@ func (c *Cluster) publishLocked() {
 		replica:   c.myself.isReplica(),
 		endpoints: make([]Endpoint, 2, len(c.nodes)+2),
 	}
-	s.endpoints[endpointSelf] = endpointOf(c.myself)
+	s.endpoints[endpointSelf] = c.endpointOf(c.myself)
 	index := map[*node]uint16{c.myself: endpointSelf}
 	of := func(n *node) uint16 {
 		if n == nil {
@@ -119,7 +132,7 @@ func (c *Cluster) publishLocked() {
 		i, ok := index[n]
 		if !ok {
 			i = uint16(len(s.endpoints))
-			s.endpoints = append(s.endpoints, endpointOf(n))
+			s.endpoints = append(s.endpoints, c.endpointOf(n))
 			index[n] = i
 		}
 		return i
@@ -137,7 +150,14 @@ func (c *Cluster) publishLocked() {
 	c.snap.Store(s)
 }
 
-// endpointOf returns the client address of n.
-func endpointOf(n *node) Endpoint {
-	return Endpoint{Addr: n.ip + ":" + strconv.Itoa(n.port), IP: n.ip, Port: n.port}
+// endpointOf returns the client addresses of n.
+func (c *Cluster) endpointOf(n *node) Endpoint {
+	addr := func(port int) string { return n.ip + ":" + strconv.Itoa(port) }
+	return Endpoint{
+		Addr:      addr(n.port),
+		IP:        n.ip,
+		Port:      n.port,
+		PlainAddr: addr(c.clientPort(n, false)),
+		TLSAddr:   addr(c.clientPort(n, true)),
+	}
 }

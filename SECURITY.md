@@ -46,7 +46,8 @@ Examples:
   handling, or access without a password.
 
 Things that are known and documented are not vulnerabilities by themselves:
-traffic is cleartext until TLS exists, and a Lua script that loops forever
+traffic on the plain port and the protobuf port is cleartext (use `tls-port`
+for TLS), and a Lua script that loops forever
 holds its locks (as in Redis). See [docs/threat-model.md](docs/threat-model.md).
 
 ## More

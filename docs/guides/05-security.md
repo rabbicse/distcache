@@ -297,7 +297,154 @@ not skip it. Replies are the same as without the wait.
   survives `CONFIG RESETSTAT`, as in Redis 8.4.8.
 - The web console keeps its own login lockout.
 
-## 7. Hardening checklist
+## 7. TLS
+
+DistCache serves Redis clients over TLS with Redis's directives and
+defaults. Any client that speaks `rediss://` or has a TLS option works
+(`redis-cli --tls`, `distcache-cli --tls`, go-redis, redis-py, Lettuce,
+ioredis, ...). TLS is off until `tls-port` is set.
+
+### 7.1 Certificates
+
+You need a CA certificate, a server certificate and its key, all PEM. For a
+trial, `scripts/gen-tls-certs.sh [dir]` writes a throwaway CA, a server
+certificate (for `localhost`, `127.0.0.1`, `::1` and the names in `HOSTS`)
+and a client certificate, like Redis's `utils/gen-test-certs.sh`:
+
+```sh
+HOSTS="cache1.internal 10.0.0.5" scripts/gen-tls-certs.sh /etc/distcache/tls
+```
+
+The same with plain `openssl`:
+
+```sh
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -nodes -sha256 -key ca.key -days 3650 -subj "/CN=My CA" -out ca.crt
+openssl genrsa -out server.key 2048
+openssl req -new -key server.key -subj "/CN=cache1" -out server.csr
+printf 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:cache1.internal,IP:10.0.0.5\n' > server.ext
+openssl x509 -req -sha256 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile server.ext -out server.crt
+```
+
+A certificate with an `extendedKeyUsage` must list `serverAuth` to be served
+to clients and `clientAuth` to be presented as a client (to a master, to
+cluster peers, or by a client application). One without the extension is
+accepted for both, as in OpenSSL.
+
+### 7.2 Server
+
+```
+tls-port 7391
+tls-cert-file /etc/distcache/tls/server.crt
+tls-key-file /etc/distcache/tls/server.key
+tls-ca-cert-file /etc/distcache/tls/ca.crt
+```
+
+`tls-port` listens on every `bind` address next to `port`. With `port 0`
+only TLS is served (`port 0` alone keeps its DistCache meaning, a free
+port). The handshake runs on the connection's own goroutine with a 10 s
+limit, so a slow or silent peer never holds up other connections, and a
+failed handshake is logged at `debug` level only. Protected mode and
+`maxclients` apply after the handshake, and their errors are sent over TLS.
+TLS connections are always served by goroutines; `net-mode epoll` applies to
+the plain port only.
+
+`tls-auth-clients` decides whether clients must present a certificate signed
+by the CA:
+
+| Value | Client certificate |
+|-------|--------------------|
+| `yes` (default) | required (mutual TLS) |
+| `optional` | verified if given, not required |
+| `no` | not asked for |
+
+With `yes` or `optional` the CA (`tls-ca-cert-file`, or `tls-ca-cert-dir`,
+a directory of PEM files) is required. A TLS client certificate does not log
+anyone in: AUTH and ACL users work as on the plain port.
+
+The server refuses to start, and says why, when `tls-port`,
+`tls-replication` or `tls-cluster` is set without `tls-cert-file` and
+`tls-key-file`, without a CA where one is needed, or with a file that cannot
+be read or a key that does not match its certificate.
+
+### 7.3 Clients
+
+```sh
+# mutual TLS (tls-auth-clients yes)
+distcache-cli -p 7391 --tls --cacert ca.crt --cert client.crt --key client.key PING
+redis-cli -p 7391 --tls --cacert ca.crt --cert client.crt --key client.key PING
+# tls-auth-clients no or optional
+distcache-cli -u rediss://:password@cache1.internal:7391 --cacert ca.crt
+```
+
+Clients check the server's name against the certificate, so connect with a
+name or address the certificate lists (`--sni` overrides it). See
+[04-cli.md](04-cli.md) for every `--tls` option.
+
+### 7.4 Replication and cluster
+
+| Setting | Effect |
+|---------|--------|
+| `tls-replication yes` | A replica connects to its master with TLS. Point `replicaof` at the master's `tls-port`. The master needs nothing new. |
+| `tls-cluster yes` | The cluster bus uses mutual TLS, `MIGRATE` connects to its target with TLS, and the default bus port is `tls-port` + 10000. Set `tls-replication yes` too, since cluster replicas follow their primary on its TLS port. |
+
+In cluster mode each node announces both its client ports, with
+`tls-cluster` yes or no, and, as in Redis, the port a client is given
+depends only on its own connection: over TLS, `MOVED`, `ASK`,
+`CLUSTER SLOTS`, `NODES` and `REPLICAS` carry every node's TLS port; on the
+plain port, every node's plain port, and `0` for a TLS-only node (`port 0`).
+`CLUSTER SHARDS` gives both kinds of client `tls-port` and, for a node that
+has one, `port`. As in Redis, `cluster-announce-port` overrides only the
+announced plain port and `cluster-announce-tls-port` only the TLS one, with
+`tls-cluster` yes or no: `cluster-announce-port` never stands in for the TLS
+port (redis.conf says it does when `cluster-announce-tls-port` is unset, but
+Redis 8.4 does not), and neither changes the bus port.
+
+As the client in these links DistCache presents `tls-client-cert-file` and
+`tls-client-key-file`, or the server certificate when they are not set. It
+verifies the master's or peer's certificate chain against the CA but not its
+name, like Redis: nodes are reached by IP and often share one certificate.
+The cluster bus always requires a client certificate, whatever
+`tls-auth-clients` says.
+
+### 7.5 Changing certificates at run time
+
+`CONFIG SET` of `tls-cert-file`, `tls-key-file`, `tls-key-file-pass`,
+`tls-client-*`, `tls-ca-cert-file`, `tls-ca-cert-dir`, `tls-auth-clients`,
+`tls-protocols`, `tls-ciphers`, `tls-ciphersuites`, `tls-session-caching`
+and `tls-replication` rebuilds the TLS configuration. New connections use
+the new one; established connections keep theirs. Set the certificate and
+its key in one command so they never mismatch:
+
+```
+CONFIG SET tls-cert-file /etc/distcache/tls/server-2027.crt tls-key-file /etc/distcache/tls/server-2027.key
+```
+
+If the new settings cannot be used (a missing file, a key that does not
+match, an unknown cipher) the command fails with the reason, the parameters
+keep their old values and the old configuration stays in use. `tls-port` and
+`tls-cluster` are fixed at startup, like `port`.
+
+### 7.6 Other settings and what Go does differently
+
+| Setting | Behaviour |
+|---------|-----------|
+| `tls-protocols` | `TLSv1.2`, `TLSv1.3` or both (the default, shown as `""` by `CONFIG GET`, as in Redis). `TLSv1` and `TLSv1.1` are refused. |
+| `tls-ciphers` | TLS 1.2 ciphers, OpenSSL names (`ECDHE-RSA-AES256-GCM-SHA384`) or Go's `TLS_...` names, colon-separated. Empty means Go's secure default. |
+| `tls-ciphersuites` | Checked and otherwise ignored, with a warning in the log: Go always offers its three TLS 1.3 suites. |
+| `tls-key-file-pass`, `tls-client-key-file-pass` | Decrypt a key in the legacy OpenSSL PEM encryption (`Proc-Type: 4,ENCRYPTED`, written by `openssl rsa -aes256 -traditional` or `openssl ec -aes256`). Keys in the PKCS#8 encrypted form (`ENCRYPTED PRIVATE KEY`, OpenSSL 3's default) are refused with an explanation, because Go's standard library cannot read them: convert the key, or store it unencrypted with mode 0600. |
+| `tls-session-caching` | `yes` (default) lets clients resume sessions with session tickets; `no` turns resumption off. |
+| `tls-session-cache-size`, `tls-session-cache-timeout` | Accepted and ignored: Go keeps no server-side session cache. |
+| `tls-prefer-server-ciphers` | Accepted and ignored: Go chooses the cipher order itself. |
+| `tls-dh-params-file` | Accepted and ignored: Go uses ECDHE, never finite-field DH. |
+
+The protobuf port (`protobuf-port`) has no TLS: keep it on a private network.
+For browsers and mobile apps, the HTTPS gateway ([09-gateway.md](09-gateway.md))
+is the encrypted way in.
+The web console has its own TLS settings (`web-tls*`,
+[02-web-console.md](02-web-console.md)).
+
+## 8. Hardening checklist
 
 - [ ] A password is set (`requirepass-file`, a secret mount or the
       generated one), and nothing passes it on the command line.
@@ -329,12 +476,15 @@ not skip it. Replies are the same as without the wait.
       enforce NetworkPolicy.
 - [ ] The data directory is not readable by other users. The server warns at
       startup about files that are.
-- [ ] Traffic is cleartext until TLS exists: AUTH passwords and data can be
-      read by anyone on the path. Use a private network or a service mesh
-      with mutual TLS.
-- [ ] `tls-port` is not set. It is a startup error in this release.
+- [ ] Clients from other hosts connect to `tls-port` (section 7), or the
+      plain port is on a private network: on the plain port AUTH passwords
+      and data can be read by anyone on the path. For a TLS-only server set
+      `port 0`.
+- [ ] With TLS, `tls-auth-clients` stays at `yes` unless every client has a
+      password or an ACL user, and replicas and cluster nodes use
+      `tls-replication yes` and `tls-cluster yes`.
 
-## 8. Known differences from Redis
+## 9. Known differences from Redis
 
 These come from the security work. They are also listed in
 [../redis-compatibility.md](../redis-compatibility.md).
@@ -384,12 +534,17 @@ These come from the security work. They are also listed in
   with no access requirement, and lets the command run. DistCache checks the
   keys the command would lock, with read access (and write access for a
   write command).
+- TLS (section 7): `tls-ciphersuites`, `tls-prefer-server-ciphers`,
+  `tls-session-cache-size`, `tls-session-cache-timeout` and
+  `tls-dh-params-file` have no effect, and PKCS#8-encrypted keys are
+  refused. A connection whose TLS handshake fails
+  is not counted in `total_connections_received`.
 - For a command whose keys depend on its arguments, DistCache also checks
   every key the command locks that the key specs miss: write access for a
   write command, read access otherwise. `GEORADIUS ... STORE a STORE b`
   writes `b`; Redis checks only `a`, DistCache both.
 
-## 9. Release notes: action needed
+## 10. Release notes: action needed
 
 See [../release-notes.md](../release-notes.md), section "2.0.0". In short: if
 you ran with no password and protected mode off, clients now need the

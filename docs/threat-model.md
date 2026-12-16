@@ -9,8 +9,9 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
 
 - The data set.
 - Credentials: passwords, ACL password hashes (SHA-256, in the aclfile, the
-  config file after `CONFIG REWRITE`, `ACL LIST` and `ACL GETUSER`) and, later,
-  TLS keys. A SHA-256 hash of a weak password can be brute-forced offline, as
+  config file after `CONFIG REWRITE`, `ACL LIST` and `ACL GETUSER`), and
+  TLS private keys and their passphrases (`tls-key-file-pass` is shown by
+  `CONFIG GET` and written by `CONFIG REWRITE`, as in Redis). A SHA-256 hash of a weak password can be brute-forced offline, as
   with Redis: use long random passwords (`ACL GENPASS`).
   A password from the environment, the command line, a secret file or
   generation is never written to the config file or the aclfile (`CONFIG
@@ -31,8 +32,8 @@ leaves to you. It reflects the 2.0.0 release. To report a problem, see
 | A web console user | An operator account with limited rights, a leaked console password | The console signs in through the ACL users with the same checks as `AUTH`, and its pages run as the user that signed in. Rotating a password with `ACL SETUSER` or `CONFIG SET requirepass`, turning a user off, or `ACL DELUSER` ends that user's open console sessions and applies to the next login. Without a password the console answers only this machine, and only while the default user is `on` and `nopass`. The dashboard is the exception: it samples as the default user, so it shows server-wide totals (ops/s, memory, clients, hits, keys per shard; no key names or values) to every console user, and it needs a default user that may run `INFO` and the other sampling commands. |
 | An authenticated client using `SCRIPT DEBUG` | A user with `+eval +script` (the `@scripting` category) starts a debugging session and goes quiet, or stops reading | Both debugger modes run the script inside `EVAL`, holding every shard lock, so while a session waits for its client no other client's key command runs. This is the trade-off for having no fork: Redis's `YES` mode forks and only blocks the child. Bounds: `script-debug-idle-timeout` (default 300 s, `0` = none) ends a session whose client completes no command for that long (a slow drip of an unfinished command does not reset it), in YES mode rolling the dataset back; `script-debug-max-session` (default 3600 s, `0` = none) caps the whole session however active the client is (it is checked at debugger prompts, so a runaway loop is stopped after `busy-reply-threshold` of free running: locks are held for up to the larger of the two); debugger output has a 5 s write deadline that ends the session too; `SCRIPT KILL` stops a session (a YES session even after writes, since they are rolled back); a client that disconnects releases the server at once. Until one of those fires, other clients wait on the locks. Deny `SCRIPT DEBUG` (`-script|debug`, or `-@scripting` for users who do not run scripts) to users who must not be able to stall the server, and lower `script-debug-idle-timeout` and `script-debug-max-session` on shared servers. See [the debugger](internals/lua-debugger.md). |
 | A stalled or slow consumer | A subscriber paused in a debugger | Output buffer limits by bytes, counted in `used_memory`. |
-| A malicious or impersonated master | `REPLICAOF attacker`, or a man in the middle on the replication link | Bounded, streamed and validated full sync. A panic on the link is recovered and the sync retried. No TLS yet. |
-| A network observer | Shared network, a compromised node, traffic mirroring | Nothing yet. Traffic is cleartext until TLS exists. Use a private network or a service mesh. |
+| A malicious or impersonated master | `REPLICAOF attacker`, or a man in the middle on the replication link | Bounded, streamed and validated full sync. A panic on the link is recovered and the sync retried. With `tls-replication yes` the replica checks the master's certificate chain against its CA (not the name, as Redis). |
+| A network observer | Shared network, a compromised node, traffic mirroring | TLS on `tls-port` (mutual by default), `tls-replication` and `tls-cluster`. The plain port and the protobuf port stay cleartext: keep them on a private network, or set `port 0`. |
 | A local unprivileged user on the host | Another account on a shared machine | Secret files must not be readable by others. Data files are created 0600 and the server warns about loose ones. |
 | Someone reading process metadata | `ps`, `docker inspect`, `/proc/<pid>/cmdline` | Secrets can come from files and environment variables. The server removes the variables after reading. The shipped Compose, Kubernetes and systemd files use files. |
 | A compromised CI dependency | A retagged GitHub Action | Pinned actions and base images, least-privilege tokens, a split release workflow. |
@@ -108,7 +109,7 @@ table gives the state in 2.0.0.
 | H2 | High | Pub/sub and MONITOR output capped by count, not bytes | Fixed. `client-output-buffer-limit` is enforced by bytes. |
 | M1 | Medium | A malicious master crashes the replica | Fixed. Full sync is bounded to 1 TiB, streamed to a file and validated. The link recovers from panics. |
 | M2 | Medium | `RESTORE` accepts invalid values | Fixed. Values are validated for `RESTORE`, snapshots, the AOF and full sync. Fuzz tests cover the loaders. |
-| M3 | Medium | No TLS; `tls-port` ignored silently | Open. `tls-port` is now a startup error. TLS is planned. |
+| M3 | Medium | No TLS; `tls-port` ignored silently | Fixed. `tls-port` serves TLS with Redis's directives (see the security guide, section 7); an incomplete TLS configuration is a startup error. |
 | L1 | Low | SLOWLOG records AUTH and password changes | Fixed by the web console redaction work before this release. |
 | L2 | Low | MONITOR shows AUTH passwords | Fixed, same work. |
 | L3 | Low | No AUTH brute-force throttling | Fixed. AUTH is paced per source. |
