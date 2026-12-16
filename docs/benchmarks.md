@@ -1,6 +1,7 @@
-# Benchmarks: DistCache and Redis 8.4
+# Benchmarks: DistCache and Redis
 
-Measured against Redis 8.4.8. The raw result files are in
+Measured against Redis 8.4.8, and from 2026-12-16 also against Redis
+8.12.2 (the race and the GloVe vector run). The raw result files are in
 [bench/results](../bench/results/); every number here comes from them.
 
 ## The short answer
@@ -1240,6 +1241,28 @@ Recall is the same within 0.004, so the speeds compare like with like.
 `used_memory` is what each server counts; the container figure is what the
 process holds from the system. DistCache counts less but holds more, so
 size machines by the container figure.
+
+The same run against Redis 8.12.2, the latest release, with the same
+settings and a fresh DistCache 2.1.0 run after it. The host's load average
+was 5.5 when it started. Raw output:
+[2026-12-16-linux-i7-4790-glove-redis-8.12.2.md](../bench/results/2026-12-16-linux-i7-4790-glove-redis-8.12.2.md).
+
+| | Redis 8.12.2, default | Redis 8.12.2, `--io-threads 4` | DistCache 2.1.0 |
+|---|---:|---:|---:|
+| Load time, s | 659.03 | 698.63 | 656.21 |
+| Vectors loaded per second | 1,796 | 1,694 | 1,804 |
+| Searches per second, 50 clients | 2,345 | 1,699 | 2,663 |
+| Search p50, ms | 20.323 | 28.368 | 16.861 |
+| Search p99, ms | 44.179 | 56.112 | 37.627 |
+| Recall at 10 | 0.8570 | 0.8543 | 0.8569 |
+| `used_memory` after load, MB | 982.8 | 983.4 | 640.5 |
+| `used_memory` per vector, bytes | 869 | 870 | 568 |
+| Container memory after the run | 1.006 GiB | 1022 MiB | 1.455 GiB |
+
+Redis 8.12.2 loads as fast as DistCache, where 8.4.8 took 37% longer, and
+searches 21% faster than 8.4.8. DistCache still does 1.14 times the
+searches of the default Redis with a 17% lower p50 and 35% less
+`used_memory` per vector, at the same recall.
 
 #### vectorbench
 

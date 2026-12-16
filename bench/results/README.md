@@ -27,6 +27,8 @@ explains the latest results.
 | `2026-12-02-linux-i7-4790-multi-node.md` | Several nodes in Docker on the Linux server |
 | `2026-12-03-linux-i7-4790-collection-writes.md` | `bench-compare.sh` runs and memory for the hash, set and sorted-set write work |
 | `2026-12-10-linux-i7-4790-full.md` | Every benchmark on the Linux server: one node, AOF, replicas, Redis Cluster, slow command |
+| `2026-12-16-linux-i7-4790-race-redis-8.12.2.md` | `scripts/race/all.sh` against Redis 8.12.2: four setups, three rounds, medians |
+| `2026-12-16-linux-i7-4790-glove-redis-8.12.2.md` | `vectorbench` on GloVe-100 against Redis 8.12.2 (default and `--io-threads 4`) and DistCache 2.1.0 |
 | `microbench-baseline.txt` | Go micro-benchmarks (`make microbench`) |
 
 ## Running in Docker
