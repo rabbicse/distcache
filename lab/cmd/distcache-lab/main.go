@@ -22,14 +22,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rabbicse/distcache/lab/internal/auth"
+	"github.com/rabbicse/distcache/lab/internal/app"
 	"github.com/rabbicse/distcache/lab/internal/config"
 	"github.com/rabbicse/distcache/lab/internal/datasets"
-	"github.com/rabbicse/distcache/lab/internal/deploy"
-	"github.com/rabbicse/distcache/lab/internal/docker"
 	labrun "github.com/rabbicse/distcache/lab/internal/run"
 	"github.com/rabbicse/distcache/lab/internal/vector"
-	"github.com/rabbicse/distcache/lab/internal/web"
 )
 
 // Version and GitCommit are set at build time with
@@ -87,57 +84,14 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	}
 	logger := log.New(stderr, "distcache-lab: ", log.LstdFlags)
 
-	generated, err := auth.EnsurePassword(&cfg)
+	lab, err := app.New(cfg, labrun.BuildInfo{Version: Version, GitCommit: GitCommit}, logger)
 	if err != nil {
 		logger.Println(err)
 		return 1
 	}
-	if generated != "" {
-		logger.Printf("the login password is in %s", generated)
-	}
-
-	store, err := labrun.OpenStore(cfg.DataDir)
-	if err != nil {
-		logger.Println(err)
-		return 1
-	}
-
-	// A nil interface, not a nil *deploy.Docker, when Docker is
-	// unavailable: the scheduler and the UI test for nil.
-	var (
-		deployer deploy.Deployer
-		preparer deploy.Preparer
-	)
-	client := docker.New(cfg.DockerSocket)
-	vctx, cancel := context.WithTimeout(context.Background(), dockerProbeTimeout)
-	_, dockerErr := client.Negotiate(vctx)
-	cancel()
-	if dockerErr != nil {
-		logger.Printf("Docker unavailable at %s: %v; serving without runs", cfg.DockerSocket, dockerErr)
-	} else {
-		d := deploy.NewDocker(client, cfg)
-		deployer, preparer = d, d
-	}
-
-	sched := labrun.NewScheduler(deployer, preparer, store, cfg, labrun.BuildInfo{Version: Version, GitCommit: GitCommit}, nil)
-	rctx, cancel := context.WithTimeout(context.Background(), recoverTimeout)
-	if err := sched.Recover(rctx); err != nil {
-		logger.Printf("recovering after the last run: %v", err)
-	}
-	cancel()
-
-	guard := &auth.Guard{Password: cfg.Password, Sessions: auth.NewSessions(nil), Loopback: cfg.Loopback()}
 	srv := &http.Server{
-		Addr: cfg.Listen,
-		Handler: web.New(web.Deps{
-			Guard:     guard,
-			Scheduler: sched,
-			Store:     store,
-			Deployer:  deployer,
-			DockerErr: dockerErr,
-			Config:    cfg,
-			Version:   Version,
-		}),
+		Addr:              cfg.Listen,
+		Handler:           lab.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          logger,
 	}
@@ -163,15 +117,8 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// Timeouts of serve.
-const (
-	// dockerProbeTimeout bounds the first call to the Docker socket.
-	dockerProbeTimeout = 5 * time.Second
-	// recoverTimeout bounds removing what a previous lab process left.
-	recoverTimeout = 2 * time.Minute
-	// shutdownTimeout is how long open requests get to finish on exit.
-	shutdownTimeout = 3 * time.Second
-)
+// shutdownTimeout is how long open requests get to finish when serve exits.
+const shutdownTimeout = 3 * time.Second
 
 // truth computes the exact cosine ground truth of a prepared dataset and
 // records it in the dataset's manifest.
