@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,18 +26,24 @@ var idPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-\d{4}$`)
 // Store keeps run records as <dir>/runs/<id>.json. It is safe for
 // concurrent use within one process.
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir  string
+	mu   sync.Mutex
+	logf func(format string, args ...any)
 }
 
-// OpenStore opens the store under dir, creating <dir>/runs if needed.
+// OpenStore opens the store under dir, creating <dir>/runs if needed. It
+// logs through the standard logger until SetLogger is called.
 func OpenStore(dir string) (*Store, error) {
 	runs := filepath.Join(dir, "runs")
 	if err := os.MkdirAll(runs, 0o755); err != nil {
 		return nil, fmt.Errorf("run: open store: %w", err)
 	}
-	return &Store{dir: runs}, nil
+	return &Store{dir: runs, logf: log.Printf}, nil
 }
+
+// SetLogger makes the store log through l; call it before the store is
+// used.
+func (s *Store) SetLogger(l *log.Logger) { s.logf = l.Printf }
 
 // path returns the file of run id, or ErrBadID.
 func (s *Store) path(id string) (string, error) {
@@ -115,8 +122,10 @@ func (s *Store) ids() ([]string, error) {
 	return ids, nil
 }
 
-// List returns every stored run, newest first (ids sort by date, then by
-// sequence number).
+// List returns every stored run that can be read, newest first (ids sort
+// by date, then by sequence number). A file that cannot be read or decoded
+// is logged and skipped, so one bad record does not hide the others; only
+// a failure to read the directory is an error.
 func (s *Store) List() ([]*Run, error) {
 	ids, err := s.ids()
 	if err != nil {
@@ -126,7 +135,8 @@ func (s *Store) List() ([]*Run, error) {
 	for i := len(ids) - 1; i >= 0; i-- {
 		r, err := s.Load(ids[i])
 		if err != nil {
-			return nil, err
+			s.logf("run store: skipping %s: %v", ids[i], err)
+			continue
 		}
 		runs = append(runs, r)
 	}

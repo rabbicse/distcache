@@ -61,6 +61,7 @@ func New(cfg config.Config, build run.BuildInfo, logger *log.Logger) (*App, erro
 	if err != nil {
 		return nil, err
 	}
+	store.SetLogger(logger)
 
 	// A nil interface, not a nil *deploy.Docker, when Docker is
 	// unavailable: the scheduler and the UI test for nil.

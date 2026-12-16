@@ -4,6 +4,7 @@ package run
 import (
 	"bytes"
 	"errors"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -188,5 +189,33 @@ func TestCompare_BothWays(t *testing.T) {
 	}
 	if x, y := ingest.Ratio(); !math.IsNaN(x) || !math.IsNaN(y) {
 		t.Fatalf("one-sided Ratio = %v, %v, want NaN", x, y)
+	}
+}
+
+func TestStore_ListSkipsBadFiles(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	s.SetLogger(log.New(&logged, "", 0))
+	good := fixture()
+	if err := s.Save(good); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "runs", "2026-12-16-0002.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != good.ID {
+		t.Fatalf("List = %d runs, want only %s", len(list), good.ID)
+	}
+	if !strings.Contains(logged.String(), "skipping 2026-12-16-0002") {
+		t.Errorf("log %q does not name the bad file", logged.String())
 	}
 }
