@@ -1,5 +1,5 @@
 // The client side of TLS: connections this server makes to its master
-// (tls-replication).
+// (tls-replication), to cluster peers and to MIGRATE targets (tls-cluster).
 
 package server
 
@@ -49,4 +49,23 @@ func handshakeTLS(ctx context.Context, conn net.Conn, cfg *tls.Config, timeout t
 		return nil, fmt.Errorf("TLS handshake: %w", err)
 	}
 	return tc, nil
+}
+
+// migrateTLS returns the configuration MIGRATE dials its target with: the
+// client configuration with tls-cluster yes (Redis's choice too), else nil
+// for a plain connection.
+func (s *Server) migrateTLS() *tls.Config {
+	if s.cfg.TLS().Cluster {
+		return s.tlsClientConfig()
+	}
+	return nil
+}
+
+// tlsBusServerConfig returns the configuration for incoming cluster bus
+// connections, or nil when TLS is not configured.
+func (s *Server) tlsBusServerConfig() *tls.Config {
+	if st := s.tls.Load(); st != nil {
+		return st.bus
+	}
+	return nil
 }

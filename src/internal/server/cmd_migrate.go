@@ -5,6 +5,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math"
@@ -69,11 +70,12 @@ type migrateCache struct {
 }
 
 // get returns a connection to name, a cached one if there is one, else a new
-// one dialed to host:port within timeout. Closing stop (the server's stop
-// signal) cancels the dial, so shutdown never waits for a connect to an
-// unresponsive address. The caller must hand the connection back with put
-// or drop.
-func (mc *migrateCache) get(stop <-chan struct{}, name, host, port string, timeout time.Duration) (*migrateConn, error) {
+// one dialed to host:port within timeout. With tc not nil (tls-cluster) a new
+// connection runs a TLS handshake with it within the same timeout. Closing
+// stop (the server's stop signal) cancels the dial and the handshake, so
+// shutdown never waits for a connect to an unresponsive address. The caller
+// must hand the connection back with put or drop.
+func (mc *migrateCache) get(stop <-chan struct{}, name, host, port string, timeout time.Duration, tc *tls.Config) (*migrateConn, error) {
 	mc.mu.Lock()
 	if mc.closed || mc.stopping {
 		mc.mu.Unlock()
@@ -101,12 +103,17 @@ func (mc *migrateCache) get(stop <-chan struct{}, name, host, port string, timeo
 		}
 	}()
 	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, port))
+	if err == nil {
+		if nc, ok := conn.(*net.TCPConn); ok {
+			_ = nc.SetNoDelay(true) // best-effort; Go's default already
+		}
+		if tc != nil {
+			conn, err = handshakeTLS(ctx, conn, tc, timeout)
+		}
+	}
 	cancel()
 	if err != nil {
 		return nil, err
-	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true) // best-effort; Go's default already
 	}
 	c := &migrateConn{name: name, conn: conn, r: bufio.NewReader(conn), lastDB: -1, lastUse: time.Now()}
 	mc.mu.Lock()
@@ -566,7 +573,7 @@ func cmdMigrate(c *Ctx) {
 		var err error
 		// Connect first, as Redis does, so nothing is serialized for a
 		// target that cannot be reached.
-		conn, err = cache.get(c.server.stopSignal(), name, host, migratePort(port), timeout)
+		conn, err = cache.get(c.server.stopSignal(), name, host, migratePort(port), timeout, c.server.migrateTLS())
 		if err != nil {
 			// Redis connects without blocking, so a refused or timed out
 			// connection shows up as a failed write; only an unresolvable

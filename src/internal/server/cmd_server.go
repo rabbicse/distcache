@@ -674,7 +674,7 @@ func (s *Server) applyConfigChange(name string) {
 		// that are authenticated stay so, like Redis.
 		s.aclApplyConfig(name)
 	case "cluster-node-timeout", "cluster-require-full-coverage", "cluster-replica-no-failover",
-		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port":
+		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
 		s.applyClusterConfig(name)
 	}
 }

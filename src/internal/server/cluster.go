@@ -4,6 +4,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -53,27 +54,52 @@ func (s *Server) clusterConnections() int {
 // cluster-port, or the data port plus 10000. A server started on port 0 (a
 // random port, as tests do) with cluster-port 0 takes a random bus port too,
 // since port+10000 could be out of range.
+//
+// With tls-cluster yes the bus speaks TLS, and, as in Redis, the node
+// announces its tls-port to clients (MOVED, ASK, CLUSTER SLOTS, SHARDS and
+// NODES) and the default bus port is tls-port plus 10000.
 func (s *Server) startCluster(lns []net.Listener) error {
 	if s.cfg.ReplicaOf != "" {
 		return errors.New("replicaof directive not allowed in cluster mode")
 	}
-	var hosts []string
-	dataPort := 0
+	t := s.cfg.TLS()
+	var hosts, tlsHosts []string
+	plainPort, tlsPort := 0, 0
 	for _, ln := range lns {
 		a, ok := ln.Addr().(*net.TCPAddr)
 		if !ok {
 			continue
 		}
-		if dataPort == 0 {
-			dataPort = a.Port
+		if _, isTLS := ln.(tlsListener); isTLS {
+			if tlsPort == 0 {
+				tlsPort = a.Port
+			}
+			tlsHosts = append(tlsHosts, a.IP.String())
+			continue
+		}
+		if plainPort == 0 {
+			plainPort = a.Port
 		}
 		hosts = append(hosts, a.IP.String())
 	}
 	if len(hosts) == 0 {
+		hosts = tlsHosts // a TLS-only server: the bus binds the same addresses
+	}
+	if len(hosts) == 0 {
 		return errors.New("cluster mode needs a TCP listener")
 	}
+	dataPort, configuredPort := plainPort, s.cfg.Port
+	if t.Cluster {
+		dataPort, configuredPort = tlsPort, t.Port
+	}
+	if dataPort == 0 {
+		if t.Cluster {
+			return errors.New("tls-cluster yes needs a tls-port")
+		}
+		return errors.New("cluster mode needs a plain TCP listener; set port, or tls-cluster yes for a TLS-only node")
+	}
 	busPort := s.cfg.Cluster.Port
-	if busPort == 0 && s.cfg.Port != 0 {
+	if busPort == 0 && configuredPort != 0 {
 		busPort = dataPort + 10000
 		if busPort > 65535 {
 			return fmt.Errorf("cluster bus port %d (port + 10000) is out of range; set cluster-port", busPort)
@@ -98,12 +124,14 @@ func (s *Server) startCluster(lns []net.Listener) error {
 		BusListen:            listen,
 		Port:                 dataPort,
 		AnnounceIP:           s.cfg.ClusterAnnounceIP(),
-		AnnouncePort:         int(cs.AnnouncePort.Load()),
+		AnnouncePort:         s.clusterAnnouncePort(),
 		AnnounceBusPort:      int(cs.AnnounceBusPort.Load()),
 		NodeTimeout:          time.Duration(cs.NodeTimeout.Load()) * time.Millisecond,
 		AllowPartialCoverage: !cs.RequireFullCoverage.Load(),
 		ReplicaNoFailover:    cs.ReplicaNoFailover.Load(),
 		Password:             s.cfg.RequirePass,
+		ServerTLS:            busTLS(t.Cluster, s.tlsBusServerConfig),
+		ClientTLS:            busTLS(t.Cluster, s.tlsClientConfig),
 		Logger:               s.log.With("component", "cluster"),
 		Timing:               s.clusterTiming,
 	}, clusterHost{s})
@@ -114,6 +142,25 @@ func (s *Server) startCluster(lns []net.Listener) error {
 	c.Start()
 	s.log.Info("cluster mode enabled", "bus_port", c.BusPort(), "config_file", file)
 	return nil
+}
+
+// clusterAnnouncePort is the client port this node announces when it is
+// set explicitly: cluster-announce-tls-port with tls-cluster yes, else
+// cluster-announce-port; 0 means the real port.
+func (s *Server) clusterAnnouncePort() int {
+	cs := &s.cfg.Cluster
+	if s.cfg.TLS().Cluster {
+		return int(cs.AnnounceTLSPort.Load())
+	}
+	return int(cs.AnnouncePort.Load())
+}
+
+// busTLS returns f when the cluster bus uses TLS (on), else nil.
+func busTLS(on bool, f func() *tls.Config) func() *tls.Config {
+	if !on {
+		return nil
+	}
+	return f
 }
 
 // applyClusterConfig passes a runtime change of a cluster-* parameter on to
@@ -131,8 +178,8 @@ func (s *Server) applyClusterConfig(name string) {
 		c.SetAllowPartialCoverage(!cs.RequireFullCoverage.Load())
 	case "cluster-replica-no-failover":
 		c.SetReplicaNoFailover(cs.ReplicaNoFailover.Load())
-	case "cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port":
-		c.SetAnnounce(s.cfg.ClusterAnnounceIP(), int(cs.AnnouncePort.Load()), int(cs.AnnounceBusPort.Load()))
+	case "cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
+		c.SetAnnounce(s.cfg.ClusterAnnounceIP(), s.clusterAnnouncePort(), int(cs.AnnounceBusPort.Load()))
 	}
 }
 

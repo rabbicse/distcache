@@ -4,10 +4,16 @@ package cluster
 
 import (
 	"bufio"
+	"crypto/tls"
+	"errors"
 	"net"
 	"sync"
 	"time"
 )
+
+// errNoTLSConfig refuses an outgoing bus connection when tls-cluster is on
+// but no TLS configuration is available.
+var errNoTLSConfig = errors.New("cluster bus: no TLS configuration")
 
 // maxQueuedBytes is how much a link may have queued for a peer that does not
 // read before the link is dropped.
@@ -198,6 +204,16 @@ func (c *Cluster) acceptLoop(ln net.Listener) {
 			c.log.Warn("cluster bus accept failed", "err", err)
 			return
 		}
+		if f := c.cfg.ServerTLS; f != nil {
+			// tls-cluster: the handshake runs on the first read of
+			// serveInbound, under its handshake deadline.
+			cfg := f()
+			if cfg == nil {
+				_ = conn.Close() // best-effort: no TLS configuration to accept with
+				continue
+			}
+			conn = tls.Server(conn, cfg)
+		}
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
@@ -241,6 +257,16 @@ func (c *Cluster) dialNode(n *node, addr string) {
 	defer c.wg.Done()
 	d := net.Dialer{Timeout: max(c.handshakeTimeout(), time.Second)}
 	conn, err := d.DialContext(c.ctx, "tcp", addr)
+	if err == nil && c.cfg.ClientTLS != nil {
+		// tls-cluster: the handshake runs on the first write of
+		// clientHandshake, under its handshake deadline.
+		if cfg := c.cfg.ClientTLS(); cfg != nil {
+			conn = tls.Client(conn, cfg)
+		} else {
+			_ = conn.Close() // best-effort: no TLS configuration to dial with
+			conn, err = nil, errNoTLSConfig
+		}
+	}
 	var keys *authKeys
 	if err == nil {
 		c.mu.Lock()

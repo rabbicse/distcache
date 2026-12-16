@@ -3,6 +3,7 @@
 package cluster
 
 import (
+	"crypto/tls"
 	"log/slog"
 	"time"
 )
@@ -44,6 +45,14 @@ type Config struct {
 	// It may be nil, and must be safe to call from any goroutine; it is
 	// called when a connection is set up.
 	Password func() string
+
+	// ServerTLS, when not nil, makes the bus TLS (tls-cluster): it returns
+	// the configuration for an incoming connection, which should require
+	// and verify a client certificate. ClientTLS returns the one for an
+	// outgoing connection. Both are called for each new connection, so a
+	// changed configuration applies to the next link; a nil result refuses
+	// the connection. They must be safe to call from any goroutine.
+	ServerTLS, ClientTLS func() *tls.Config
 
 	// Logger receives the cluster's log; nil discards it.
 	Logger *slog.Logger
