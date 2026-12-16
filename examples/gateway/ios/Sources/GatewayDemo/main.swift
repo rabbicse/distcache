@@ -7,7 +7,11 @@
 
 import Foundation
 import GatewayClient
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
+#if !canImport(FoundationNetworking)
 /// Trusts any server certificate: for a local dev gateway only.
 final class TrustAnyCertificate: NSObject, URLSessionDelegate {
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
@@ -17,15 +21,21 @@ final class TrustAnyCertificate: NSObject, URLSessionDelegate {
         return (.useCredential, URLCredential(trust: trust))
     }
 }
+#endif
 
 let env = ProcessInfo.processInfo.environment
 guard let token = env["GATEWAY_TOKEN"], let base = URL(string: env["GATEWAY_URL"] ?? "https://localhost:8443") else {
     print("set GATEWAY_TOKEN (and GATEWAY_URL)")
     exit(2)
 }
+#if !canImport(FoundationNetworking)
 let session = env["GATEWAY_INSECURE"] == "1"
     ? URLSession(configuration: .ephemeral, delegate: TrustAnyCertificate(), delegateQueue: nil)
     : URLSession(configuration: .ephemeral)
+#else
+// Linux: no certificate override; use a certificate the system trusts.
+let session = URLSession(configuration: .ephemeral)
+#endif
 let client = GatewayClient(base: base, token: token, session: session)
 
 do {
