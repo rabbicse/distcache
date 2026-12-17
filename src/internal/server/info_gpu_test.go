@@ -41,6 +41,17 @@ func infoGPUKeys(info string) ([]string, bool) {
 	return keys, keys != nil
 }
 
+// infoText sends an INFO command and returns the bulk reply as plain text;
+// DoS would quote it, hiding the CRLF line breaks infoGPUKeys splits on.
+func infoText(t *testing.T, c *testutil.Client, args ...string) string {
+	t.Helper()
+	v, err := c.Do(args...)
+	if err != nil || v.Type == '-' {
+		t.Fatalf("%v: %v %s", args, err, v.Str)
+	}
+	return string(v.Str)
+}
+
 // TestInfoGPUSection checks the section with a fake helper connected, with
 // vset-gpu off, and its absence from a plain INFO.
 func TestInfoGPUSection(t *testing.T) {
@@ -55,7 +66,7 @@ func TestInfoGPUSection(t *testing.T) {
 	gpuWaitFor(t, "connect", 3*time.Second, srv.GPU().Connected)
 	c := testutil.MustDial(t, addr)
 
-	info := c.DoS("INFO", "gpu")
+	info := infoText(t, c, "INFO", "gpu")
 	keys, ok := infoGPUKeys(info)
 	if !ok {
 		t.Fatalf("INFO gpu has no # Gpu section:\n%s", info)
@@ -72,12 +83,12 @@ func TestInfoGPUSection(t *testing.T) {
 	}
 
 	for _, arg := range []string{"all", "everything"} {
-		if _, ok := infoGPUKeys(c.DoS("INFO", arg)); !ok {
+		if _, ok := infoGPUKeys(infoText(t, c, "INFO", arg)); !ok {
 			t.Errorf("INFO %s has no # Gpu section", arg)
 		}
 	}
 	for _, args := range [][]string{{"INFO"}, {"INFO", "default"}, {"INFO", "server"}} {
-		if _, ok := infoGPUKeys(c.DoS(args...)); ok {
+		if _, ok := infoGPUKeys(infoText(t, c, args...)); ok {
 			t.Errorf("%v has a # Gpu section", args)
 		}
 	}
@@ -85,7 +96,7 @@ func TestInfoGPUSection(t *testing.T) {
 	if r, err := c.Do("CONFIG", "SET", "vset-gpu", "off"); err != nil || r.Type == 'e' {
 		t.Fatalf("CONFIG SET vset-gpu off: %v %v", r, err)
 	}
-	info = c.DoS("INFO", "gpu")
+	info = infoText(t, c, "INFO", "gpu")
 	if !strings.Contains(info, "gpu_helper:off\r\n") {
 		t.Errorf("vset-gpu off: INFO gpu lacks gpu_helper:off:\n%s", info)
 	}
