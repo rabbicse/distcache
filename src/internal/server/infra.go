@@ -225,8 +225,9 @@ func (s *Server) waitBlocked(c *Client, w *waiter, ctx *Ctx) int {
 // or paced) and closes the returned channel when the peer disconnects. Input
 // that follows the waiting command is read ahead (and replayed by c.in), so
 // a pipelined command cannot hide the disconnect. stop ends the watcher and
-// returns once it has; it is idempotent. Clients without a socket are never
-// reported closed.
+// returns once it has; it is idempotent, and only the goroutine running c's
+// loop may call it (it clears c.idleDeadline). Clients without a socket are
+// never reported closed.
 func (s *Server) watchDisconnect(c *Client) (closed <-chan struct{}, stop func()) {
 	closedCh := make(chan struct{})
 	peekDone := make(chan struct{})
@@ -252,6 +253,9 @@ func (s *Server) watchDisconnect(c *Client) (closed <-chan struct{}, stop func()
 			_ = c.conn.SetReadDeadline(time.Now())
 			<-peekDone
 			_ = c.conn.SetReadDeadline(time.Time{})
+			// The idle deadline is gone too: the client loop, whose
+			// goroutine calls stop, sets it again before its next read.
+			c.idleDeadline = 0
 		}
 	}
 	return closedCh, stop
