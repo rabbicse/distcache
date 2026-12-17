@@ -1,8 +1,9 @@
 //go:build linux
 
-// Routing VSIM ... TRUTH to the distcache-gpu helper from a client of an
-// event loop (net-mode epoll): the loop hands the client to a goroutine,
-// whose prepareVSim then sends the search (gpu_route.go).
+// Routing VSIM to the distcache-gpu helper from a client of an event loop
+// (net-mode epoll): for VSIM ... TRUTH the loop hands the client to a
+// goroutine, whose prepareVSim then sends the search; a search without
+// TRUTH stays on the loop and on the CPU, however busy (gpu_route.go).
 
 package server_test
 
@@ -66,4 +67,32 @@ func TestRouteEpollTruth(t *testing.T) {
 	}
 	routeCPUOff(t, s, c)
 	routeSame(t, "epoll", got, routeDo(t, e, q))
+}
+
+// TestBusyEpollStays checks, in net-mode epoll with vset-gpu-busy 1, that
+// eight loop clients searching at once without TRUTH never reach the
+// helper: a client on an event loop is not routed for a busy CPU, the loop
+// must not wait. The clients stay on their loops throughout.
+func TestBusyEpollStays(t *testing.T) {
+	f, s, _ := startRouteServer(t, "net-mode", "epoll", "loop-slow-handoff-us", "0", "vset-gpu-busy", "1")
+	admin := testutil.MustDial(t, s.Addr())
+	handoffs := infoInt(t, admin, "stats", "loop_handoffs_other")
+	before := routeSearches(f)
+	busyRun(t, func() *testutil.Client {
+		e := testutil.MustDial(t, s.Addr())
+		if got := e.DoS("PING"); got != "+PONG" {
+			t.Fatalf("PING: %s", got)
+		}
+		return e
+	})
+	if n := routeSearches(f) - before; n != 0 {
+		t.Fatalf("%d searches from loop clients reached the helper", n)
+	}
+	if st := s.GPU().Stats(); st.RoutedBusy != 0 {
+		t.Fatalf("routed busy %d from loop clients", st.RoutedBusy)
+	}
+	if got := infoInt(t, admin, "stats", "loop_handoffs_other"); got != handoffs {
+		t.Fatalf("loop_handoffs_other %d after the searches, want %d", got, handoffs)
+	}
+	busyNoFallback(t, s)
 }

@@ -224,6 +224,13 @@ type Server struct {
 	// gpu is the client of the distcache-gpu helper (gpu_client.go), never
 	// nil; it dials only after Start.
 	gpu *gpuClient
+	// vsimInFlight is the VSIM searches running on the CPU now, counted
+	// while a helper is connected with vset-gpu auto (gpuCountsBusy): the
+	// busy signal of prepareVSim (gpu_route.go). Padded on both sides so
+	// its writes do not evict the fields every command reads.
+	_            [64]byte
+	vsimInFlight atomic.Int64
+	_            [56]byte
 	// gpuMirrors maps the weak pointer of each vector set mirrored on the
 	// helper to its *gpuMirror (gpu_mirror.go).
 	gpuMirrors sync.Map

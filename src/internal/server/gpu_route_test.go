@@ -1,16 +1,18 @@
-// Tests of routing VSIM ... TRUTH to the distcache-gpu helper (gpu_route.go)
-// against the in-process fake helper (gpu_fake_test.go): a routed search is
-// answered from the helper with the reply the CPU gives, and a helper that
-// is slow, silent, gone or overtaken by a write leaves the search to the CPU
-// without the client seeing it. FILTER, MULTI and (until busy routing)
-// searches without TRUTH never reach the helper.
+// Tests of routing VSIM to the distcache-gpu helper (gpu_route.go) against
+// the in-process fake helper (gpu_fake_test.go): a routed search is answered
+// from the helper with the reply the CPU gives, and a helper that is slow,
+// silent, gone or overtaken by a write leaves the search to the CPU without
+// the client seeing it. FILTER and MULTI never reach the helper; a search
+// without TRUTH reaches it only with vset-gpu auto while the CPU is busy.
 
 package server_test
 
 import (
+	"fmt"
 	"math/rand"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -365,9 +367,10 @@ func TestRouteSkippedInMulti(t *testing.T) {
 	}
 }
 
-// TestRouteNormalVSIMNotRoutedYet checks that with vset-gpu auto a search
-// without TRUTH stays on the CPU (busy routing comes later).
-func TestRouteNormalVSIMNotRoutedYet(t *testing.T) {
+// TestRouteNormalVSIMIdleStaysCPU checks that with vset-gpu auto a search
+// without TRUTH on an idle server (no other search in flight) stays on the
+// CPU.
+func TestRouteNormalVSIMIdleStaysCPU(t *testing.T) {
 	f, s, c := startRouteServer(t)
 	before := routeSearches(f)
 	cmd := append([]string{"VSIM", routeKey}, mirrorVec(rand.New(rand.NewSource(26)))...)
@@ -440,4 +443,161 @@ func TestRouteTiesIdenticalToCPU(t *testing.T) {
 			t.Fatalf("%s query %d does not start with the tied run: %s", cmd[1], i, testutil.Render(want, false))
 		}
 	}
+}
+
+// busyClients and busyRounds are the parallel clients of the busy tests and
+// the searches each sends: enough overlap that, with vset-gpu-busy 1, many
+// searches find another one running on the CPU.
+const (
+	busyClients = 8
+	busyRounds  = 150
+)
+
+// busySeeds are the query vectors the busy tests search with.
+var busySeeds = []int64{60, 61, 62, 63}
+
+// busyQuery returns VSIM routeKey VALUES ... COUNT 10 WITHSCORES, without
+// TRUTH, with the vector of seed; with truth set, the same with TRUTH.
+func busyQuery(seed int64, truth bool) []string {
+	cmd := append([]string{"VSIM", routeKey}, mirrorVec(rand.New(rand.NewSource(seed)))...)
+	if truth {
+		cmd = append(cmd, "TRUTH")
+	}
+	return append(cmd, "COUNT", "10", "WITHSCORES")
+}
+
+// busyRun has busyClients new clients of addr send busyRounds searches
+// without TRUTH each, all at once, cycling through busySeeds, and returns
+// the rendered replies by seed index. dial runs on the test goroutine and
+// may check each client before it starts.
+func busyRun(t *testing.T, dial func() *testutil.Client) [][]string {
+	t.Helper()
+	clients := make([]*testutil.Client, busyClients)
+	for i := range clients {
+		clients[i] = dial()
+	}
+	cmds := make([][]string, len(busySeeds))
+	for i, seed := range busySeeds {
+		cmds[i] = busyQuery(seed, false)
+	}
+	var (
+		mu      sync.Mutex
+		replies = make([][]string, len(busySeeds))
+		wg      sync.WaitGroup
+		errs    = make(chan error, busyClients)
+		start   = make(chan struct{})
+	)
+	for ci, c := range clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for r := range busyRounds {
+				qi := (ci + r) % len(cmds)
+				v, err := c.Do(cmds[qi]...)
+				if err == nil && v.Type == '-' {
+					err = fmt.Errorf("%s", v.Str)
+				}
+				if err != nil {
+					errs <- fmt.Errorf("client %d round %d: %w", ci, r, err)
+					return
+				}
+				mu.Lock()
+				replies[qi] = append(replies[qi], testutil.Render(v, false))
+				mu.Unlock()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	return replies
+}
+
+// busyCPUReplies turns the helper off and returns, by seed index, the CPU's
+// replies to the TRUTH search and to the search without TRUTH.
+func busyCPUReplies(t *testing.T, s *server.Server, c *testutil.Client) (truth, plain []string) {
+	t.Helper()
+	routeCPUOff(t, s, c)
+	for _, seed := range busySeeds {
+		truth = append(truth, testutil.Render(routeDo(t, c, busyQuery(seed, true)), false))
+		plain = append(plain, testutil.Render(routeDo(t, c, busyQuery(seed, false)), false))
+	}
+	return truth, plain
+}
+
+// busyNoFallback fails if any fallback was counted: every search sent to
+// the helper was answered from it.
+func busyNoFallback(t *testing.T, s *server.Server) {
+	t.Helper()
+	for reason, n := range s.GPU().Stats().Fallback {
+		if n != 0 {
+			t.Fatalf("fallback %s counted %d", reason, n)
+		}
+	}
+}
+
+// TestBusyRoutes checks that with vset-gpu-busy 1 and eight clients
+// searching at once, searches without TRUTH reach the helper (counted as
+// routed busy), and that every reply is either the exact one (the CPU's
+// TRUTH reply), which a routed search gives, or the CPU's reply to the same
+// search. With no fallback counted, every routed search was answered by the
+// helper, so the exact replies are the routed ones.
+func TestBusyRoutes(t *testing.T) {
+	f, s, c := startRouteServer(t, "vset-gpu-timeout-ms", "5000")
+	if got := c.DoS("CONFIG", "SET", "vset-gpu-busy", "1"); got != "+OK" {
+		t.Fatalf("CONFIG SET vset-gpu-busy 1: %s", got)
+	}
+	before := routeSearches(f)
+	replies := busyRun(t, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	sent := routeSearches(f) - before
+	st := s.GPU().Stats()
+	if sent == 0 || st.RoutedBusy == 0 {
+		t.Fatalf("%d searches reached the helper, routed busy %d: want some of %d", sent, st.RoutedBusy, busyClients*busyRounds)
+	}
+	if st.RoutedTruth != 0 {
+		t.Fatalf("routed truth %d after searches without TRUTH", st.RoutedTruth)
+	}
+	if uint64(sent) != st.RoutedBusy {
+		t.Fatalf("%d searches reached the helper, routed busy %d", sent, st.RoutedBusy)
+	}
+	busyNoFallback(t, s)
+	truth, plain := busyCPUReplies(t, s, c)
+	exact := 0
+	for qi, got := range replies {
+		for _, r := range got {
+			switch r {
+			case truth[qi]:
+				exact++
+			case plain[qi]:
+			default:
+				t.Fatalf("seed %d: reply is neither the exact nor the CPU's\n got %s\nexact %s\n  cpu %s", busySeeds[qi], r, truth[qi], plain[qi])
+			}
+		}
+	}
+	if uint64(exact) < st.RoutedBusy {
+		t.Fatalf("%d exact replies, fewer than the %d routed searches", exact, st.RoutedBusy)
+	}
+}
+
+// TestBusyTruthOnlyMode checks that with vset-gpu truth-only a busy CPU
+// sends no search without TRUTH to the helper, while TRUTH still goes.
+func TestBusyTruthOnlyMode(t *testing.T) {
+	f, s, c := startRouteServer(t, "vset-gpu", "truth-only", "vset-gpu-busy", "1")
+	before := routeSearches(f)
+	busyRun(t, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	if n := routeSearches(f) - before; n != 0 {
+		t.Fatalf("%d searches without TRUTH reached the helper in truth-only", n)
+	}
+	if st := s.GPU().Stats(); st.RoutedBusy != 0 {
+		t.Fatalf("routed busy %d in truth-only", st.RoutedBusy)
+	}
+	routeDo(t, c, busyQuery(busySeeds[0], true))
+	if n := routeSearches(f) - before; n != 1 {
+		t.Fatalf("%d TRUTH searches reached the helper in truth-only, want 1", n)
+	}
+	busyNoFallback(t, s)
 }

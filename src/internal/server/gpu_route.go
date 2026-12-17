@@ -1,7 +1,8 @@
 // Routing VSIM to the distcache-gpu helper. prepareVSim runs before VSIM
 // takes its shard lock (the Prepare hook, so never inside MULTI or a
-// script): when a helper is connected and the search qualifies (TRUTH, no
-// FILTER, COUNT at most vset-gpu-max-count, a current mirror), it reads the
+// script): when a helper is connected and the search qualifies (TRUTH, or
+// with vset-gpu auto a busy CPU; no FILTER, COUNT at most
+// vset-gpu-max-count, a current mirror), it reads the
 // set's version and the quantized query under the read lock, releases it,
 // and waits for the helper's slots and distances outside every lock. The
 // handler (cmdVSim) then takes the read lock as usual and builds the reply
@@ -9,9 +10,15 @@
 // otherwise, and whenever the helper is slow, gone or refuses, it searches on
 // the CPU. Each such fallback is counted by reason; the client never sees it.
 //
+// The CPU is busy when vsimInFlight, the VSIM searches running on the CPU
+// now, is at least vset-gpu-busy (GOMAXPROCS when 0). cmdVSim keeps that
+// count only while a helper is connected with vset-gpu auto (gpuCountsBusy),
+// and a client on an event loop is never routed for it: the loop must not
+// wait on the helper.
+//
 // Without a helper, or with vset-gpu off, prepareVSim costs one atomic load,
-// and cmdVSim one nil check and one atomic load (gpuMirrorWarm, which starts
-// mirrors under the handler's lock as searches come).
+// and cmdVSim one nil check and two atomic loads (gpuMirrorWarm, which starts
+// mirrors under the handler's lock as searches come, and gpuCountsBusy).
 
 package server
 
@@ -68,17 +75,23 @@ func vsimHasTruth(args [][]byte) bool {
 
 // prepareVSim is VSIM's Prepare hook: it asks the helper for the answer of
 // a search that qualifies and leaves it in ctx.gpuPrepared, or leaves that
-// nil for the handler to search on the CPU. Only a TRUTH search is looked
-// at; any other returns before parsing or locking (the handler starts
-// mirrors, under its own lock: gpuMirrorWarm). A search from a client on an
-// event loop is sent only when it is a TRUTH, which the loop hands off
-// unless the helper connected after it looked.
+// nil for the handler to search on the CPU. A TRUTH search is looked at
+// with vset-gpu auto or truth-only; any other only with auto, from a client
+// not on an event loop, while the CPU is busy (gpuCPUBusy). The rest return
+// before parsing or locking (the handler starts mirrors, under its own
+// lock: gpuMirrorWarm). A TRUTH search from a client on an event loop is
+// sent too: the loop hands it off, unless the helper connected after the
+// loop looked, and then it waits on the loop once.
 func prepareVSim(ctx *Ctx) {
 	s := ctx.server
 	if s.gpu == nil || !s.gpu.connected() {
 		return
 	}
-	if vsetGPU.Get(s.cfg) == gpuModeOff || len(ctx.keys) != 1 || !vsimHasTruth(ctx.Args) {
+	mode := vsetGPU.Get(s.cfg)
+	if mode == gpuModeOff || len(ctx.keys) != 1 {
+		return
+	}
+	if !vsimHasTruth(ctx.Args) && (mode != gpuModeAuto || ctx.client.onLoop || !s.gpuCPUBusy()) {
 		return
 	}
 	// This runs outside the handler's panic recovery. Nothing here changes
@@ -94,17 +107,20 @@ func prepareVSim(ctx *Ctx) {
 	if errText != "" {
 		return // the handler replies the error
 	}
-	// Only TRUTH searches are sent until busy routing comes; the onLoop
-	// term is what will keep a busy one from an event loop.
+	// vsimHasTruth also matches an element or attribute named truth, so a
+	// search without TRUTH is checked for the busy reason again here.
 	truth := a.o.Truth
-	if !truth || a.o.Filter != nil || a.count > vsetGPUMaxCount.Get(s.cfg) || (!truth && ctx.client.onLoop) {
+	if !truth && (mode != gpuModeAuto || ctx.client.onLoop || !s.gpuCPUBusy()) {
+		return
+	}
+	if a.o.Filter != nil || a.count > vsetGPUMaxCount.Get(s.cfg) {
 		return
 	}
 	q, ok := s.gpuVSimLocked(ctx, &a)
 	if !ok {
 		return
 	}
-	s.gpu.noteRouted(true)
+	s.gpu.noteRouted(truth)
 	wait, cancel := context.WithTimeout(context.Background(), gpuTimeout(s.cfg))
 	slots, dists, err := s.gpu.search(wait, q.mirror, int(a.count), q.data, q.qrange)
 	cancel()
@@ -113,6 +129,23 @@ func prepareVSim(ctx *Ctx) {
 		return
 	}
 	ctx.gpuPrepared = &gpuPrepared{set: q.set, version: q.version, slots: slots, dists: dists}
+}
+
+// gpuCPUBusy reports whether the CPU counts as saturated by vector searches:
+// vsimInFlight is at least vset-gpu-busy (GOMAXPROCS when 0). The limit is
+// read only when a search is in flight, so an idle server does not take the
+// scheduler lock GOMAXPROCS takes.
+func (s *Server) gpuCPUBusy() bool {
+	n := s.vsimInFlight.Load()
+	return n > 0 && n >= int64(gpuBusyLimit(s.cfg))
+}
+
+// gpuCountsBusy reports whether cmdVSim counts its CPU search in
+// vsimInFlight: only while a helper is connected with vset-gpu auto, the
+// one case prepareVSim reads the count, so a server without a helper does
+// not contend on it.
+func (s *Server) gpuCountsBusy() bool {
+	return s.gpu != nil && s.gpu.connected() && vsetGPU.Get(s.cfg) == gpuModeAuto
 }
 
 // gpuVSimLocked does prepareVSim's part under the key's shard read lock: it

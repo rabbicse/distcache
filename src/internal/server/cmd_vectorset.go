@@ -7,8 +7,9 @@
 // so searches run in parallel, and VADD ... CAS searches for the new
 // element's neighbours under the read lock too (prepareVAdd) before it takes
 // the write lock to link them. NOTHREAD is accepted and changes nothing.
-// VSIM ... TRUTH of a large set may be answered by the distcache-gpu helper
-// instead (prepareVSim, gpu_route.go).
+// VSIM ... TRUTH of a large set, or any VSIM of one while the CPU is busy
+// with searches, may be answered by the distcache-gpu helper instead
+// (prepareVSim, gpu_route.go).
 
 package server
 
@@ -520,7 +521,11 @@ func cmdVSim(c *Ctx) {
 		c.server.gpuMirrorWarm(s, c.DB.Idx, c.Args[1], o.Truth)
 	}
 	if !fromGPU {
-		res = s.Search(vec, o)
+		if c.server.gpuCountsBusy() {
+			res = c.server.vsimCountedSearch(s, vec, o)
+		} else {
+			res = s.Search(vec, o)
+		}
 	}
 	if c.W.Proto >= 3 && (withScores || withAttribs) {
 		c.W.WriteMapLen(len(res))
@@ -550,6 +555,15 @@ func cmdVSim(c *Ctx) {
 			}
 		}
 	}
+}
+
+// vsimCountedSearch runs set.Search(vec, o) counted in vsimInFlight, the
+// busy signal of prepareVSim (gpu_route.go). The count is taken down on
+// return, also on a panic, so it never drifts.
+func (s *Server) vsimCountedSearch(set *vectorset.Set, vec []float32, o vectorset.SearchOptions) []vectorset.Result {
+	s.vsimInFlight.Add(1)
+	defer s.vsimInFlight.Add(-1)
+	return set.Search(vec, o)
 }
 
 // vsNear is the text a FILTER syntax error points at: the expression from
