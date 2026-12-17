@@ -23,7 +23,7 @@
 - **`gc-heap-floor auto`**, the new default, sizes the garbage collector's
   headroom from `maxmemory` or the machine's or container's memory (cgroup
   `memory.max`, `GOMEMLIMIT`) and keeps it above the live heap as the data
-  grows, so a write-heavy server collects far less often. `INFO memory`
+  grows, so a write-heavy server is expected to collect less often. `INFO memory`
   shows the setting (`gc_heap_floor`), the floor in effect
   (`gc_heap_floor_effective`) and `gc_percent`.
 

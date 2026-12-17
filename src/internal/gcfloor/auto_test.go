@@ -109,6 +109,26 @@ func TestCgroupLimit(t *testing.T) {
 			"proc/self/cgroup":                           {Data: []byte("4:memory:/\n")},
 			"sys/fs/cgroup/memory/memory.limit_in_bytes": {Data: []byte("9223372036854771712\n")},
 		}, 0},
+		{"overflowing number is ignored", fstest.MapFS{
+			"proc/self/cgroup":         {Data: []byte("0::/\n")},
+			"sys/fs/cgroup/memory.max": {Data: []byte("99999999999999999999\n")},
+		}, 0},
+		{"2^62 means no limit", fstest.MapFS{
+			"proc/self/cgroup":                           {Data: []byte("4:memory:/\n")},
+			"sys/fs/cgroup/memory/memory.limit_in_bytes": {Data: []byte("4611686018427387904\n")},
+		}, 0},
+		{"just under 2^62 is a limit", fstest.MapFS{
+			"proc/self/cgroup":                           {Data: []byte("4:memory:/\n")},
+			"sys/fs/cgroup/memory/memory.limit_in_bytes": {Data: []byte("4611686018427387903\n")},
+		}, 1<<62 - 1},
+		{"dot-dot path stays under the cgroup root", fstest.MapFS{
+			"proc/self/cgroup":         {Data: []byte("0::/../../x\n")},
+			"sys/fs/cgroup/memory.max": {Data: []byte("1073741824\n")},
+		}, 1 * gb},
+		{"dot-dot and trailing space are cleaned", fstest.MapFS{
+			"proc/self/cgroup":           {Data: []byte("0::/a/../b \n")},
+			"sys/fs/cgroup/b/memory.max": {Data: []byte("2147483648\n")},
+		}, 2 * gb},
 		{"garbage is ignored", fstest.MapFS{
 			"proc/self/cgroup":         {Data: []byte("0::/\n")},
 			"sys/fs/cgroup/memory.max": {Data: []byte("lots\n")},
@@ -137,8 +157,9 @@ func TestSmallestLimit(t *testing.T) {
 func TestMemoryLimitRespectsGOMEMLIMIT(t *testing.T) {
 	previous := debug.SetMemoryLimit(512 << 20)
 	defer debug.SetMemoryLimit(previous)
-	if got := MemoryLimit(); got != 512<<20 {
-		t.Errorf("MemoryLimit with GOMEMLIMIT 512 MB = %d, want %d", got, 512<<20)
+	// A smaller cgroup limit or machine may bound it further.
+	if got := MemoryLimit(); got <= 0 || got > 512<<20 {
+		t.Errorf("MemoryLimit with GOMEMLIMIT 512 MB = %d, want above 0 and at most %d", got, 512<<20)
 	}
 }
 
@@ -175,10 +196,68 @@ func TestStartPolicyAuto(t *testing.T) {
 	}
 }
 
+// TestUpdateHysteresis checks that a small drift of the target GOGC leaves
+// the setting alone, while larger changes and changes to or from the default
+// or the cap are applied.
+func TestUpdateHysteresis(t *testing.T) {
+	var calls []int
+	w := &watcher{percent: 1000, setPercent: func(p int) int { calls = append(calls, p); return 0 }}
+	steps := []struct {
+		from, to int
+		set      bool
+	}{
+		{1000, 1000, false},
+		{1000, 1030, false}, // 3%
+		{1000, 970, false},
+		{1000, 1050, false}, // exactly 5%
+		{1000, 1100, true},  // 10%
+		{1000, 800, true},
+		{104, defaultPercent, true}, // to the default: floor no longer in effect
+		{defaultPercent, 104, true}, // from the default
+		{99_000, maxPercent, true},  // to the cap
+		{maxPercent, 99_000, true},  // from the cap
+	}
+	for _, s := range steps {
+		w.percent, calls = s.from, nil
+		w.update(s.to)
+		if got := len(calls) == 1; got != s.set {
+			t.Errorf("update %d -> %d: set %v, want %v", s.from, s.to, got, s.set)
+		}
+		want := s.from
+		if s.set {
+			want = s.to
+		}
+		if w.percent != want {
+			t.Errorf("update %d -> %d: percent %d, want %d", s.from, s.to, w.percent, want)
+		}
+	}
+}
+
+// TestStartPolicyFollowsMaxMemory checks that under Auto the floor follows
+// maxmemory when it changes between collections.
+func TestStartPolicyFollowsMaxMemory(t *testing.T) {
+	const (
+		mb = int64(1) << 20
+		gb = int64(1) << 30
+	)
+	var floor, maxmemory atomic.Int64
+	floor.Store(Auto)
+	maxmemory.Store(1 * gb)
+	stop := StartPolicy(Policy{Floor: floor.Load, MaxMemory: maxmemory.Load})
+	defer stop()
+	if got := Applied(); got < 512*mb || got >= 2*gb {
+		t.Fatalf("Applied() = %d MB with maxmemory 1 GB, want from 512 MB to below 2 GB", got>>20)
+	}
+	maxmemory.Store(4 * gb)
+	waitFor(t, "a 2 GB headroom with maxmemory 4 GB", func() bool { return Applied() >= 2*gb })
+	maxmemory.Store(0)
+	waitFor(t, "the minimum headroom with maxmemory unset", func() bool { return Applied() < 512*mb })
+}
+
 // BenchmarkAdjust measures one watcher pass, run after every collection.
 func BenchmarkAdjust(b *testing.B) {
 	defer debug.SetGCPercent(debug.SetGCPercent(defaultPercent))
-	w := &watcher{policy: Policy{Floor: func() int64 { return Auto }, Limit: 16 << 30}, percent: defaultPercent}
+	w := &watcher{policy: Policy{Floor: func() int64 { return Auto }, Limit: 16 << 30}, percent: defaultPercent, setPercent: debug.SetGCPercent}
 	for b.Loop() {
 		w.apply()
 	}

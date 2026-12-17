@@ -26,6 +26,9 @@ import (
 const (
 	// defaultPercent is Go's default GOGC.
 	defaultPercent = 100
+	// driftPercent is the relative change of GOGC, in percent, below which
+	// the watcher leaves the setting alone.
+	driftPercent = 5
 	// maxPercent bounds the setting for very large floors.
 	maxPercent = 100_000
 	// runtimeMinHeap is the runtime's own smallest heap goal at GOGC=100; it
@@ -103,6 +106,8 @@ type watcher struct {
 	policy  Policy
 	percent int
 	stopped bool
+	// setPercent sets GOGC; debug.SetGCPercent unless a test replaces it.
+	setPercent func(int) int
 }
 
 // Start applies the floor now and again after every collection, reading it
@@ -114,7 +119,7 @@ func Start(floor func() int64) (stop func()) {
 
 // StartPolicy is Start with the floor read from p, which may ask for Auto.
 func StartPolicy(p Policy) (stop func()) {
-	w := &watcher{policy: p, percent: defaultPercent}
+	w := &watcher{policy: p, percent: defaultPercent, setPercent: debug.SetGCPercent}
 	previous := debug.SetGCPercent(defaultPercent)
 	w.adjust()
 	return func() {
@@ -158,8 +163,29 @@ func (w *watcher) apply() {
 	setting := resolve(w.policy.Floor(), live, maxmemory, w.policy.Limit)
 	floor := raisedFor(setting, live, int64(sample[3].Value.Uint64()))
 	applied.Store(max(floor, 0))
-	if p := Percent(floor, live, roots); p != w.percent {
-		w.percent = p
-		debug.SetGCPercent(p)
+	w.update(Percent(floor, live, roots))
+}
+
+// update sets GOGC to p unless it is within driftPercent of the current
+// value: under Auto the target moves with the live heap after nearly every
+// collection, and each SetGCPercent stops the world. Changes to or from the
+// default (the floor having no effect) or the cap are always applied.
+func (w *watcher) update(p int) {
+	if p == w.percent {
+		return
 	}
+	edge := p == defaultPercent || w.percent == defaultPercent || p == maxPercent || w.percent == maxPercent
+	if !edge && abs(p-w.percent)*100 <= w.percent*driftPercent {
+		return
+	}
+	w.percent = p
+	w.setPercent(p)
+}
+
+// abs returns the absolute value of n.
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

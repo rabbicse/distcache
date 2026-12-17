@@ -3,7 +3,7 @@
 // With the setting at Auto the floor is not a fixed heap size but a fixed
 // headroom above the live heap: the heap may grow by AutoBase bytes of garbage
 // between collections. While the live heap is below that headroom GOGC is
-// raised, so collections stay rare as the keyspace grows; once the live heap
+// raised, so collections are expected to stay rare as the keyspace grows; once the live heap
 // is larger, Go's default goal of twice the live heap is already more and the
 // floor stops having an effect. The extra memory is therefore at most the
 // headroom, reached while the live heap is about as large as it.
@@ -124,7 +124,7 @@ func cgroupLimit(fsys fs.FS) int64 {
 		default:
 			continue
 		}
-		for p := path.Clean("/" + fields[2]); ; p = path.Dir(p) {
+		for p := path.Clean("/" + strings.TrimSpace(fields[2])); ; p = path.Dir(p) {
 			if l := readLimit(fsys, path.Join(dir, p, file)); l > 0 && (least == 0 || l < least) {
 				least = l
 			}
