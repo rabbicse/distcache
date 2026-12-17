@@ -3,13 +3,15 @@
 // from the helper with the reply the CPU gives, and a helper that is slow,
 // silent, gone or overtaken by a write leaves the search to the CPU without
 // the client seeing it. FILTER and MULTI never reach the helper; a search
-// without TRUTH reaches it only with vset-gpu auto while the CPU is busy.
+// without TRUTH reaches it only with vset-gpu auto (not the default) while
+// the CPU is busy.
 
 package server_test
 
 import (
 	"fmt"
 	"math/rand"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -371,7 +373,7 @@ func TestRouteSkippedInMulti(t *testing.T) {
 // without TRUTH on an idle server (no other search in flight) stays on the
 // CPU.
 func TestRouteNormalVSIMIdleStaysCPU(t *testing.T) {
-	f, s, c := startRouteServer(t)
+	f, s, c := startRouteServer(t, "vset-gpu", "auto")
 	before := routeSearches(f)
 	cmd := append([]string{"VSIM", routeKey}, mirrorVec(rand.New(rand.NewSource(26)))...)
 	routeDo(t, c, append(cmd, "COUNT", "10"))
@@ -446,8 +448,8 @@ func TestRouteTiesIdenticalToCPU(t *testing.T) {
 }
 
 // busyClients and busyRounds are the parallel clients of the busy tests and
-// the searches each sends: enough overlap that, with vset-gpu-busy 1, many
-// searches find another one running on the CPU.
+// the searches each sends. The tests set the busy signal themselves
+// (setBusy), so these only need to give the routing some concurrency.
 const (
 	busyClients = 8
 	busyRounds  = 150
@@ -456,6 +458,14 @@ const (
 // busySeeds are the query vectors the busy tests search with, unless a
 // test picks its own.
 var busySeeds = []int64{60, 61, 62, 63}
+
+// setBusy makes the busy sampler see n goroutines waiting for a CPU and
+// waits until the signal it keeps is n.
+func setBusy(t *testing.T, s *server.Server, n int64) {
+	t.Helper()
+	s.SetGPURunnable(n)
+	gpuWaitFor(t, "busy signal", 3*time.Second, func() bool { return s.GPURunnable() == n })
+}
 
 // busyQuery returns VSIM routeKey VALUES ... COUNT 10 EF 10 WITHSCORES,
 // without TRUTH, with the vector of seed; with truth set, the same with
@@ -564,8 +574,9 @@ func busyDifferingSeeds(t *testing.T, c *testutil.Client) []int64 {
 	return seeds
 }
 
-// TestBusyRoutes checks that with vset-gpu-busy 1 and eight clients
-// searching at once, searches without TRUTH reach the helper (counted as
+// TestBusyRoutes checks that with a saturated CPU (the sampler sees 1000
+// goroutines waiting, vset-gpu-busy 1) and eight clients searching at once,
+// searches without TRUTH reach the helper (counted as
 // routed busy), and that every reply is either the exact one (the CPU's
 // TRUTH reply), which a routed search gives, or the CPU's reply to the same
 // search. The seeds are ones where the two differ, so a routed reply is
@@ -573,11 +584,12 @@ func busyDifferingSeeds(t *testing.T, c *testutil.Client) []int64 {
 // and with no fallback counted every routed search was answered by the
 // helper.
 func TestBusyRoutes(t *testing.T) {
-	f, s, c := startRouteServer(t, "vset-gpu-timeout-ms", "5000")
+	f, s, c := startRouteServer(t, "vset-gpu", "auto", "vset-gpu-timeout-ms", "5000")
 	seeds := busyDifferingSeeds(t, c)
 	if got := c.DoS("CONFIG", "SET", "vset-gpu-busy", "1"); got != "+OK" {
 		t.Fatalf("CONFIG SET vset-gpu-busy 1: %s", got)
 	}
+	setBusy(t, s, 1000)
 	before := routeSearches(f)
 	pre := s.GPU().Stats()
 	replies := busyRun(t, seeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
@@ -619,6 +631,7 @@ func TestBusyRoutes(t *testing.T) {
 // sends no search without TRUTH to the helper, while TRUTH still goes.
 func TestBusyTruthOnlyMode(t *testing.T) {
 	f, s, c := startRouteServer(t, "vset-gpu", "truth-only", "vset-gpu-busy", "1")
+	s.SetGPURunnable(1000)
 	before := routeSearches(f)
 	busyRun(t, busySeeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
 	if n := routeSearches(f) - before; n != 0 {
@@ -632,4 +645,95 @@ func TestBusyTruthOnlyMode(t *testing.T) {
 		t.Fatalf("%d TRUTH searches reached the helper in truth-only, want 1", n)
 	}
 	busyNoFallback(t, s)
+}
+
+// TestBusyDefaultTruthOnly checks that the default vset-gpu is truth-only:
+// with a saturated CPU and vset-gpu-busy 1, searches without TRUTH stay on
+// the CPU and the sampler keeps no busy signal, so the default costs the
+// search path nothing for busy routing.
+func TestBusyDefaultTruthOnly(t *testing.T) {
+	f, s, c := startRouteServer(t, "vset-gpu-busy", "1")
+	if got := c.DoS("CONFIG", "GET", "vset-gpu"); got != `*["vset-gpu", "truth-only"]` {
+		t.Fatalf("CONFIG GET vset-gpu: %s", got)
+	}
+	s.SetGPURunnable(1000)
+	time.Sleep(250 * time.Millisecond) // more than two idle checks of the sampler
+	if n := s.GPURunnable(); n != 0 {
+		t.Fatalf("busy signal %d with the default vset-gpu, want 0", n)
+	}
+	before := routeSearches(f)
+	busyRun(t, busySeeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	if n := routeSearches(f) - before; n != 0 {
+		t.Fatalf("%d searches without TRUTH reached the helper with the default vset-gpu", n)
+	}
+	if st := s.GPU().Stats(); st.RoutedBusy != 0 {
+		t.Fatalf("routed busy %d with the default vset-gpu", st.RoutedBusy)
+	}
+}
+
+// TestBusyIdleNotRouted checks that while no goroutine waits for a CPU,
+// eight clients searching at once with vset-gpu-busy 1 all stay on the CPU:
+// searches running at the same time alone do not make the CPU busy.
+func TestBusyIdleNotRouted(t *testing.T) {
+	f, s, _ := startRouteServer(t, "vset-gpu", "auto", "vset-gpu-busy", "1")
+	setBusy(t, s, 0)
+	before := routeSearches(f)
+	busyRun(t, busySeeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	if n := routeSearches(f) - before; n != 0 {
+		t.Fatalf("%d searches reached the helper with an idle CPU", n)
+	}
+	if st := s.GPU().Stats(); st.RoutedBusy != 0 {
+		t.Fatalf("routed busy %d with an idle CPU", st.RoutedBusy)
+	}
+}
+
+// TestBusyLimit checks vset-gpu-busy against the sampled run queue: 3
+// goroutines waiting route with a limit of 3, not with 4, and the default 0
+// means GOMAXPROCS.
+func TestBusyLimit(t *testing.T) {
+	f, s, c := startRouteServer(t, "vset-gpu", "auto", "vset-gpu-busy", "4")
+	setBusy(t, s, 3)
+	q := busyQuery(busySeeds[0], false)
+	before := routeSearches(f)
+	routeDo(t, c, q)
+	if n := routeSearches(f) - before; n != 0 {
+		t.Fatalf("3 waiting with vset-gpu-busy 4: %d searches routed", n)
+	}
+	if got := c.DoS("CONFIG", "SET", "vset-gpu-busy", "3"); got != "+OK" {
+		t.Fatalf("CONFIG SET vset-gpu-busy 3: %s", got)
+	}
+	routeDo(t, c, q)
+	if n := routeSearches(f) - before; n != 1 {
+		t.Fatalf("3 waiting with vset-gpu-busy 3: %d searches routed, want 1", n)
+	}
+	if got := c.DoS("CONFIG", "SET", "vset-gpu-busy", "0"); got != "+OK" {
+		t.Fatalf("CONFIG SET vset-gpu-busy 0: %s", got)
+	}
+	procs := int64(runtime.GOMAXPROCS(0))
+	setBusy(t, s, procs-1)
+	routeDo(t, c, q)
+	if n := routeSearches(f) - before; n != 1 {
+		t.Fatalf("GOMAXPROCS-1 waiting with vset-gpu-busy 0: %d searches routed, want 1", n)
+	}
+	setBusy(t, s, procs)
+	routeDo(t, c, q)
+	if n := routeSearches(f) - before; n != 2 {
+		t.Fatalf("GOMAXPROCS waiting with vset-gpu-busy 0: %d searches routed, want 2", n)
+	}
+}
+
+// TestBusySignalFollowsMode checks the sampler keeps the busy signal only
+// while busy routing is possible: it drops to 0 under vset-gpu truth-only
+// and comes back with auto.
+func TestBusySignalFollowsMode(t *testing.T) {
+	_, s, c := startRouteServer(t, "vset-gpu", "auto")
+	setBusy(t, s, 50)
+	if got := c.DoS("CONFIG", "SET", "vset-gpu", "truth-only"); got != "+OK" {
+		t.Fatalf("CONFIG SET vset-gpu truth-only: %s", got)
+	}
+	gpuWaitFor(t, "signal 0 in truth-only", 3*time.Second, func() bool { return s.GPURunnable() == 0 })
+	if got := c.DoS("CONFIG", "SET", "vset-gpu", "auto"); got != "+OK" {
+		t.Fatalf("CONFIG SET vset-gpu auto: %s", got)
+	}
+	gpuWaitFor(t, "signal back in auto", 3*time.Second, func() bool { return s.GPURunnable() == 50 })
 }

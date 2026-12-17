@@ -60,10 +60,10 @@ CONFIG SET ([GPU guide](../guides/12-gpu.md)):
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `vset-gpu` | `auto` | `auto`, `off`, or `truth-only` (only `VSIM ... TRUTH` is routed) |
+| `vset-gpu` | `truth-only` | `truth-only` (only `VSIM ... TRUTH` is routed), `auto` (also normal searches while the CPU is busy; opt-in, it cost throughput where measured), or `off` |
 | `vset-gpu-socket` | empty (`<dir>/distcache-gpu.sock`) | the helper's unix socket |
 | `vset-gpu-min-size` | `100000` | elements a set needs before it is mirrored |
-| `vset-gpu-busy` | `0` (GOMAXPROCS) | in-flight CPU searches that count as saturated |
+| `vset-gpu-busy` | `0` (GOMAXPROCS) | goroutines waiting for a CPU that count as saturated |
 | `vset-gpu-max-count` | `1000` | largest `COUNT` that is routed |
 | `vset-gpu-timeout-ms` | `1000` | how long a routed search waits before it runs on the CPU |
 

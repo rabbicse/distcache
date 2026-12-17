@@ -10,17 +10,17 @@
 // otherwise, and whenever the helper is slow, gone or refuses, it searches on
 // the CPU. Each such fallback is counted by reason; the client never sees it.
 //
-// The CPU is busy when vsimInFlight, the VSIM searches running on the CPU
-// now, is at least vset-gpu-busy (GOMAXPROCS when 0, cached in gpuProcs).
-// cmdVSim keeps that count only while a helper is connected with vset-gpu
-// auto (gpuCountsBusy), and a client on an event loop is never routed for
-// it: the loop must not wait on the helper. Nor is a search while no set is
-// mirrored at all (gpuMirrorCount), so that case neither parses nor locks
-// twice.
+// The CPU is busy when gpuRunnable, the goroutines waiting for a CPU as
+// gpuBusyLoop samples them (gpu_busy.go), is at least vset-gpu-busy
+// (GOMAXPROCS when 0, cached in gpuProcs). That loop samples only while a
+// helper is connected with vset-gpu auto and some set is mirrored. A client
+// on an event loop is never routed for it: the loop must not wait on the
+// helper. Nor is a search while no set is mirrored at all (gpuMirrorCount),
+// so that case neither parses nor locks twice.
 //
 // Without a helper, or with vset-gpu off, prepareVSim costs one atomic load,
-// and cmdVSim one nil check and two atomic loads (gpuMirrorWarm, which starts
-// mirrors under the handler's lock as searches come, and gpuCountsBusy).
+// and cmdVSim one nil check and one atomic load (gpuMirrorWarm, which starts
+// mirrors under the handler's lock as searches come).
 
 package server
 
@@ -148,20 +148,12 @@ func (s *Server) gpuBusyRoute(ctx *Ctx, mode string) bool {
 	return mode == gpuModeAuto && !ctx.client.onLoop && s.gpuMirrorCount.Load() > 0 && s.gpuCPUBusy()
 }
 
-// gpuCPUBusy reports whether the CPU counts as saturated by vector searches:
-// vsimInFlight is at least gpuBusyLimit. Both are atomic loads; GOMAXPROCS,
-// which takes the scheduler lock, is never called here.
+// gpuCPUBusy reports whether the CPU counts as saturated: gpuRunnable, the
+// goroutines waiting for a CPU, is at least gpuBusyLimit. Both are atomic
+// loads; GOMAXPROCS, which takes the scheduler lock, is never called here.
 func (s *Server) gpuCPUBusy() bool {
-	n := s.vsimInFlight.Load()
+	n := s.gpuRunnable.Load()
 	return n > 0 && n >= s.gpuBusyLimit()
-}
-
-// gpuCountsBusy reports whether cmdVSim counts its CPU search in
-// vsimInFlight: only while a helper is connected with vset-gpu auto, the
-// one case prepareVSim reads the count, so a server without a helper does
-// not contend on it.
-func (s *Server) gpuCountsBusy() bool {
-	return s.gpu != nil && s.gpu.connected() && vsetGPU.Get(s.cfg) == gpuModeAuto
 }
 
 // gpuVSimLocked does prepareVSim's part under the key's shard read lock: it

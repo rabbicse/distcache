@@ -24,7 +24,9 @@ import (
 const mirrorDim = 8
 
 // startMirrorServer starts a fake helper and a server using it with
-// vset-gpu-min-size 1000, and waits until the server is connected.
+// vset-gpu-min-size 1000 and vset-gpu auto, so any search starts a mirror
+// (the default truth-only starts one only for TRUTH), and waits until the
+// server is connected.
 func startMirrorServer(t *testing.T) (*server.FakeGPU, *server.Server, *testutil.Client) {
 	t.Helper()
 	f := server.StartFakeGPU(t)
@@ -32,6 +34,9 @@ func startMirrorServer(t *testing.T) (*server.FakeGPU, *server.Server, *testutil
 		Mutate: func(c *config.Config) {
 			if err := c.Set("vset-gpu-socket", f.Path, true); err != nil {
 				t.Fatalf("vset-gpu-socket: %v", err)
+			}
+			if err := c.Set("vset-gpu", "auto", true); err != nil {
+				t.Fatalf("vset-gpu: %v", err)
 			}
 			if err := c.Set("vset-gpu-min-size", "1000", true); err != nil {
 				t.Fatalf("vset-gpu-min-size: %v", err)

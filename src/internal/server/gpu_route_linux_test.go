@@ -74,7 +74,8 @@ func TestRouteEpollTruth(t *testing.T) {
 // helper: a client on an event loop is not routed for a busy CPU, the loop
 // must not wait. The clients stay on their loops throughout.
 func TestBusyEpollStays(t *testing.T) {
-	f, s, _ := startRouteServer(t, "net-mode", "epoll", "loop-slow-handoff-us", "0", "vset-gpu-busy", "1")
+	f, s, _ := startRouteServer(t, "net-mode", "epoll", "loop-slow-handoff-us", "0", "vset-gpu", "auto", "vset-gpu-busy", "1")
+	setBusy(t, s, 1000)
 	admin := testutil.MustDial(t, s.Addr())
 	handoffs := infoInt(t, admin, "stats", "loop_handoffs_other")
 	before := routeSearches(f)

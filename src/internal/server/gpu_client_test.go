@@ -158,7 +158,7 @@ func TestGPUConfigLive(t *testing.T) {
 	_, addr := testutil.StartServer(t, nil)
 	c := testutil.MustDial(t, addr)
 	defer func() { _ = c.Close() }()
-	want := `*["vset-gpu"=>"auto", "vset-gpu-busy"=>"0", "vset-gpu-max-count"=>"1000", ` +
+	want := `*["vset-gpu"=>"truth-only", "vset-gpu-busy"=>"0", "vset-gpu-max-count"=>"1000", ` +
 		`"vset-gpu-min-size"=>"100000", "vset-gpu-socket"=>"", "vset-gpu-timeout-ms"=>"1000"]`
 	v, err := c.Do("CONFIG", "GET", "vset-gpu*")
 	if err != nil {
@@ -181,14 +181,14 @@ func TestGPUConfigLive(t *testing.T) {
 		}
 	}
 	for _, ok := range [][2]string{
-		{"vset-gpu", "TRUTH-ONLY"}, {"vset-gpu-timeout-ms", "10000"}, {"vset-gpu-busy", "8"},
+		{"vset-gpu", "AUTO"}, {"vset-gpu-timeout-ms", "10000"}, {"vset-gpu-busy", "8"},
 		{"vset-gpu-min-size", "1"}, {"vset-gpu-max-count", "5000"},
 	} {
 		if got := c.DoS("CONFIG", "SET", ok[0], ok[1]); got != "+OK" {
 			t.Fatalf("CONFIG SET %s %s: %s", ok[0], ok[1], got)
 		}
 	}
-	if got := c.DoS("CONFIG", "GET", "vset-gpu"); got != `*["vset-gpu", "truth-only"]` {
+	if got := c.DoS("CONFIG", "GET", "vset-gpu"); got != `*["vset-gpu", "auto"]` {
 		t.Fatalf("CONFIG GET vset-gpu: %s", got)
 	}
 

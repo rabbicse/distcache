@@ -634,6 +634,16 @@ func (h GPUHandle) Stats() GPUStats { return h.g.stats() }
 // SetGPUOnDisconnect sets the hook run when the helper connection ends.
 func (s *Server) SetGPUOnDisconnect(fn func()) { s.gpu.setOnDisconnect(fn) }
 
+// SetGPURunnable makes the busy sampler (gpu_busy.go) read n goroutines
+// waiting for a CPU instead of the runtime metric.
+func (s *Server) SetGPURunnable(n int64) {
+	fn := func() int64 { return n }
+	s.gpuRunnableFn.Store(&fn)
+}
+
+// GPURunnable returns the busy signal the sampler keeps.
+func (s *Server) GPURunnable() int64 { return s.gpuRunnable.Load() }
+
 // GPUErrCode returns the helper's error code when err is an Error frame from
 // the helper.
 func GPUErrCode(err error) (uint16, bool) {

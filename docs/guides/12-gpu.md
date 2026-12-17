@@ -17,8 +17,25 @@ The server sends a `VSIM` to the helper when all of these hold:
   vectors in the helper; sets under `vset-gpu-min-size` elements have none),
 - the command has no `FILTER`, the quantization is Q8 or `NOQUANT` (`BIN`
   stays on the CPU), and `COUNT` is at most `vset-gpu-max-count`,
-- and either `TRUTH` was given, or (`vset-gpu auto`) the CPU is saturated:
-  at least `vset-gpu-busy` CPU searches are in flight.
+- and either `TRUTH` was given, or (only with `vset-gpu auto`, which is not
+  the default) the CPU is saturated: at least `vset-gpu-busy` goroutines are
+  waiting for a CPU (the Go run queue, sampled every 5 ms while busy routing
+  is possible).
+
+The default, `vset-gpu truth-only`, sends only `VSIM ... TRUTH` to the GPU.
+Busy routing (`auto`) is opt-in because it cost throughput where it was
+measured: an i7-6700 (server on 4 CPUs) with a GTX 970, 200,000 random
+100-dimensional Q8 vectors, `COUNT 10`, 15 s per run:
+
+| Clients | `truth-only` searches/s (p50 / p99 ms) | `auto` searches/s (p50 / p99 ms) |
+|---|---|---|
+| 8 | 7,918 (0.88 / 2.5) | 7,953 (0.87 / 2.5) |
+| 50 | 7,955 (4.6 / 24.1) | 5,780 (9.4 / 14.7) |
+| 100 | 7,932 (11.6 / 25.7) | 6,516 (16.2 / 24.1) |
+
+`auto` lowered p99 at 50 clients but did 18-27% fewer searches. Turn it on
+only if your own measurements show a gain, for example with a faster GPU or
+a slower CPU per query.
 
 Everything else runs on the CPU as before. In `net-mode epoll`, only a
 `VSIM ... TRUTH` is routed; a normal `VSIM` from an epoll client stays on the
@@ -36,9 +53,8 @@ speaks another protocol version, or the set changed during the search, the
 search runs on the CPU. The client sees no error; `INFO gpu` counts each
 fallback by reason.
 
-<!-- TODO(controller): add the measured numbers here once Gate 1 (TRUTH
-routing, GloVe-100) and Gate 2 (busy routing, 50 and 100 clients) have run on
-.196. No figures are claimed until then. -->
+<!-- TODO(controller): add the measured numbers for Gate 1 (TRUTH routing,
+GloVe-100) here. No figures are claimed until then. -->
 
 ## 2. Requirements
 
@@ -122,10 +138,10 @@ with `CONFIG SET`.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `vset-gpu` | `auto` | `auto`: route `TRUTH` and busy searches; `truth-only`: route only `TRUTH`; `off`: never use the helper (it is disconnected) |
+| `vset-gpu` | `truth-only` | `truth-only`: route only `TRUTH`; `auto`: route `TRUTH` and busy searches (opt-in, see section 1); `off`: never use the helper (it is disconnected) |
 | `vset-gpu-socket` | empty, meaning `<dir>/distcache-gpu.sock` | the helper's unix socket |
 | `vset-gpu-min-size` | `100000` | elements a set needs before it is mirrored; smaller sets never touch the GPU |
-| `vset-gpu-busy` | `0`, meaning GOMAXPROCS | in-flight CPU searches that count as saturated |
+| `vset-gpu-busy` | `0`, meaning GOMAXPROCS | goroutines waiting for a CPU that count as saturated |
 | `vset-gpu-max-count` | `1000` | largest `COUNT` that is routed |
 | `vset-gpu-timeout-ms` | `1000` | how long a routed search waits before it runs on the CPU |
 

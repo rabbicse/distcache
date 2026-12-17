@@ -27,10 +27,13 @@ const (
 	gpuModeTruthOnly = "truth-only"
 )
 
-// vsetGPU is vset-gpu: auto, off or truth-only.
+// vsetGPU is vset-gpu: auto, off or truth-only. The default is truth-only:
+// handing normal searches to a GTX 970 when the CPU was busy cut throughput
+// at 50 and 100 clients by 18-27% on an i7-6700 (and by 4-8% with the
+// searches waiting on the helper capped at 2-8), so auto is opt-in.
 var vsetGPU = config.RegisterModuleEnum(config.ModuleEnumParam{
 	Name:    "vset-gpu",
-	Default: gpuModeAuto,
+	Default: gpuModeTruthOnly,
 	Values:  []string{gpuModeAuto, gpuModeOff, gpuModeTruthOnly},
 })
 
@@ -47,8 +50,9 @@ var vsetGPUMinSize = config.RegisterModuleInt(config.ModuleIntParam{
 	Default: 100000, Min: 1, Max: math.MaxInt64,
 })
 
-// vsetGPUBusy is vset-gpu-busy, the in-flight CPU searches that count as a
-// saturated CPU; 0 means GOMAXPROCS.
+// vsetGPUBusy is vset-gpu-busy, the goroutines waiting for a CPU (the Go run
+// queue, sampled every few milliseconds and smoothed: gpu_busy.go) that count
+// as a saturated CPU; 0 means GOMAXPROCS.
 var vsetGPUBusy = config.RegisterModuleInt(config.ModuleIntParam{
 	Name:    "vset-gpu-busy",
 	Default: 0, Min: 0, Max: math.MaxInt32,

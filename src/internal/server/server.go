@@ -224,13 +224,14 @@ type Server struct {
 	// gpu is the client of the distcache-gpu helper (gpu_client.go), never
 	// nil; it dials only after Start.
 	gpu *gpuClient
-	// vsimInFlight is the VSIM searches running on the CPU now, counted
-	// while a helper is connected with vset-gpu auto (gpuCountsBusy): the
-	// busy signal of prepareVSim (gpu_route.go). Padded on both sides so
-	// its writes do not evict the fields every command reads.
-	_            [64]byte
-	vsimInFlight atomic.Int64
-	_            [56]byte
+	// gpuRunnable is the goroutines waiting for a CPU, smoothed, kept by
+	// gpuBusyLoop (gpu_busy.go) while busy routing is on and 0 otherwise:
+	// the busy signal of prepareVSim (gpu_route.go). It is written every few
+	// milliseconds at most, so it needs no padding.
+	gpuRunnable atomic.Int64
+	// gpuRunnableFn, when set, replaces the runtime metric gpuBusyLoop
+	// samples; only tests set it.
+	gpuRunnableFn atomic.Pointer[func() int64]
 	// gpuProcs is GOMAXPROCS, cached by gpuRefreshProcs (gpu_config.go) for
 	// the busy limit, so the VSIM path does not take the scheduler lock.
 	gpuProcs atomic.Int64
@@ -403,6 +404,8 @@ func (s *Server) Start() error {
 	go s.cron()
 	s.gpu.start(s.gpuSocket())
 	s.startGPUMirrors()
+	s.wg.Add(1)
+	go s.gpuBusyLoop()
 	if ro := s.cfg.ReplicaOf; ro != "" && s.cluster == nil {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {

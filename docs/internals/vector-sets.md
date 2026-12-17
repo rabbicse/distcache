@@ -98,8 +98,9 @@ for the vector-set code:
   updates recorded under the write lock; a mirror that fell behind is not
   used until it is current again.
 - `VSIM ... TRUTH` is routed to the GPU whenever the set has a current mirror.
-  In `auto` mode a normal `VSIM` is routed too while the CPU is saturated
-  (`vset-gpu-busy` searches in flight). `FILTER`, `BIN` quantization and a
+  In `auto` mode (opt-in; the default is `truth-only`) a normal `VSIM` is
+  routed too while the CPU is saturated (`vset-gpu-busy` goroutines waiting
+  for a CPU, sampled from the Go run queue). `FILTER`, `BIN` quantization and a
   `COUNT` above `vset-gpu-max-count` always stay on the CPU.
 - A routed normal `VSIM` returns exact results, what `TRUTH` returns, not the
   approximate answer HNSW would give. That is a more accurate answer to the
