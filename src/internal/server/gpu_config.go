@@ -7,6 +7,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -90,4 +91,50 @@ func gpuBusyLimit(cfg *config.Config) int {
 // gpuTimeout returns vset-gpu-timeout-ms as a duration.
 func gpuTimeout(cfg *config.Config) time.Duration {
 	return time.Duration(vsetGPUTimeoutMs.Get(cfg)) * time.Millisecond
+}
+
+// gpuInfoFields returns the name and value pairs of the INFO gpu section, in
+// the order the section lists them. gpu_helper is off when vset-gpu is off,
+// else connected or disconnected. The device, compute capability and memory
+// are those of the connected helper, "none" and 0 without one.
+func (s *Server) gpuInfoFields() []any {
+	var st gpuStats
+	if s.gpu != nil {
+		st = s.gpu.stats()
+	}
+	state := "disconnected"
+	switch {
+	case s.gpu == nil || vsetGPU.Get(s.cfg) == gpuModeOff:
+		state = "off"
+	case st.Connected:
+		state = "connected"
+	}
+	device, compute := "none", "none"
+	if st.Connected {
+		device = st.Device
+		compute = fmt.Sprintf("%d.%d", st.CC/10, st.CC%10)
+	}
+	var avgBatch, avgBatchUS float64
+	if st.Batches > 0 {
+		avgBatch = float64(st.Queries) / float64(st.Batches)
+		avgBatchUS = float64(st.GPUNanos) / float64(st.Batches) / 1000
+	}
+	return []any{
+		"gpu_helper", state,
+		"gpu_device", device,
+		"gpu_compute", compute,
+		"gpu_mem_used", st.MemUsed,
+		"gpu_mem_total", st.MemTotal,
+		"gpu_mirrors", st.Mirrors,
+		"gpu_routed_truth", st.RoutedTruth,
+		"gpu_routed_busy", st.RoutedBusy,
+		"gpu_fallback_stale", st.Fallback["stale"],
+		"gpu_fallback_version", st.Fallback["version"],
+		"gpu_fallback_timeout", st.Fallback["timeout"],
+		"gpu_fallback_error", st.Fallback["error"],
+		"gpu_fallback_nomirror", st.Fallback["nomirror"],
+		"gpu_batches", st.Batches,
+		"gpu_avg_batch", fmt.Sprintf("%.2f", avgBatch),
+		"gpu_avg_batch_us", fmt.Sprintf("%.1f", avgBatchUS),
+	}
 }

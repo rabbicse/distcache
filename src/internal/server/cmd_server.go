@@ -1368,6 +1368,9 @@ func cmdInfo(c *Ctx) {
 		}
 		add("Keyspace", kv...)
 	}
+	if want("gpu", false) {
+		add("Gpu", s.gpuInfoFields()...)
+	}
 	out := b.String()
 	if out != "" {
 		out += "\r\n"
