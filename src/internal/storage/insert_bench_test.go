@@ -1,5 +1,6 @@
 // Microbenchmarks for storing new keys into a growing keyspace: the
-// two-probe SetValue path SET used for a new key, against Insert.
+// two-probe SetValue path SET used for a new key, against Insert, and Insert
+// into a keyspace presized with the expected-keys hint.
 package storage
 
 import "testing"
@@ -65,4 +66,15 @@ func BenchmarkNewKeySetValueTTL(b *testing.B) {
 // BenchmarkNewKeyInsertTTL is BenchmarkNewKeyInsert with a TTL.
 func BenchmarkNewKeyInsertTTL(b *testing.B) {
 	benchGrow(b, unsized, func(db *DB, k string, v []byte) { db.Insert(k, v, baseMs+60_000) })
+}
+
+// BenchmarkNewKeyInsertPresized is BenchmarkNewKeyInsert on a keyspace
+// presized for the keys it will hold, so no insert grows a map.
+func BenchmarkNewKeyInsertPresized(b *testing.B) {
+	presized := func() *Keyspace {
+		ks := unsized()
+		ks.Presize(growKeyCount)
+		return ks
+	}
+	benchGrow(b, presized, func(db *DB, k string, v []byte) { db.Insert(k, v, 0) })
 }

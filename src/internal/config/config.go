@@ -120,6 +120,9 @@ type Config struct {
 	threads int
 	// netMode is net-mode (perf.go): "goroutine" or "epoll".
 	netMode string
+	// expectedKeys is expected-keys (perf.go): the keys to size the
+	// keyspace for at startup, 0 for none.
+	expectedKeys int
 
 	// Hot values.
 	MaxMemory atomic.Int64

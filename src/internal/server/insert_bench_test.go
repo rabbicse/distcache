@@ -105,3 +105,26 @@ func benchParallelSetNew(b *testing.B, mutate func(*config.Config)) {
 
 // BenchmarkParallelSetNewKeys is SET of new keys from GOMAXPROCS clients.
 func BenchmarkParallelSetNewKeys(b *testing.B) { benchParallelSetNew(b, nil) }
+
+// presizeTo returns a config mutation setting expected-keys to n.
+func presizeTo(b *testing.B, n int) func(*config.Config) {
+	return func(c *config.Config) {
+		if err := c.Set("expected-keys", strconv.Itoa(n), true); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkSetNewKeysPresized is BenchmarkSetNewKeys with expected-keys set
+// to the keys each run stores.
+func BenchmarkSetNewKeysPresized(b *testing.B) { benchSetNew(b, presizeTo(b, growCount)) }
+
+// parallelPresize is the expected-keys of BenchmarkParallelSetNewKeysPresized;
+// run it with -benchtime of at most this many iterations.
+const parallelPresize = 4 << 20
+
+// BenchmarkParallelSetNewKeysPresized is BenchmarkParallelSetNewKeys with
+// expected-keys set to parallelPresize.
+func BenchmarkParallelSetNewKeysPresized(b *testing.B) {
+	benchParallelSetNew(b, presizeTo(b, parallelPresize))
+}

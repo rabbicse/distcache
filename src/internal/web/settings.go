@@ -132,6 +132,7 @@ var settingsGroups = []settingsGroupSpec{
 		{name: "threads", help: "Worker threads.", kind: config.KindInt},
 		{name: "io-threads", help: "Threads that read and write client sockets.", kind: config.KindInt},
 		{name: "shards", help: "Keyspace shards that commands lock independently."},
+		{name: "expected-keys", help: "Keys the keyspace is sized for at startup, so inserts do not grow it. 0 grows as keys arrive.", unit: "keys", kind: config.KindInt},
 		{name: "hz", help: "Background task frequency: expiry, timeouts, eviction.", unit: "per second"},
 		{name: "reply-coalesce", help: "Batch replies to pipelined commands into fewer writes.", kind: config.KindBool},
 		{name: "repl-write-coalesce", help: "Batch writes to replicas into fewer packets.", kind: config.KindBool},

@@ -251,6 +251,12 @@ type Keyspace struct {
 
 	// compression totals the compressed string values (compressed.go).
 	compression compressionCounters
+
+	// expectedKeys is the expected-keys hint given to Presize, and
+	// shardHint the capacity it gives each shard's database 0 map; both
+	// are 0 when the maps start empty and grow (the default).
+	expectedKeys int
+	shardHint    int
 }
 
 // Now returns the current time according to the keyspace clock.
@@ -314,6 +320,32 @@ func New(nshards, ndb int) *Keyspace {
 	ks.LFUDecayTime.Store(1)
 	return ks
 }
+
+// Presize sizes every shard's database 0 key map for expectedKeys keys in
+// all, a share each plus an eighth for uneven spread, so that storing that
+// many keys does not grow the maps, and map growth (rehashing every key of a
+// table that fills up) stays off the request path. FLUSHDB and FLUSHALL keep
+// the size. The memory is taken at once, about 30 bytes per expected key and
+// up to twice that after rounding, instead of as keys arrive. Only database
+// 0 is sized: it is the only one in cluster mode and where most data lives
+// otherwise. 0 keeps the default of maps that start empty. Call it before
+// the keyspace holds data or is shared; a shard that already holds keys in
+// database 0 keeps its map.
+func (ks *Keyspace) Presize(expectedKeys int) {
+	if expectedKeys <= 0 || ks.NumDB == 0 {
+		return
+	}
+	per := (expectedKeys + len(ks.shards) - 1) / len(ks.shards)
+	ks.expectedKeys, ks.shardHint = expectedKeys, per+per/8
+	for _, sh := range ks.shards {
+		if len(sh.dbs[0].keys) == 0 {
+			sh.dbs[0].keys = make(map[string]*Entry, ks.shardHint)
+		}
+	}
+}
+
+// ExpectedKeys returns the hint Presize sized the keyspace for, 0 if none.
+func (ks *Keyspace) ExpectedKeys() int { return ks.expectedKeys }
 
 // NumShards returns the shard count.
 func (ks *Keyspace) NumShards() int { return len(ks.shards) }
@@ -863,7 +895,11 @@ func (ks *Keyspace) flushShard(i, db int) {
 	ks.used.Add(-mem)
 	ks.sizes[db].Add(-int64(len(p.keys)))
 	ks.expires[db].Add(-int64(len(p.volatile)))
-	p.keys = make(map[string]*Entry)
+	if db == 0 && ks.shardHint > 0 {
+		p.keys = make(map[string]*Entry, ks.shardHint)
+	} else {
+		p.keys = make(map[string]*Entry)
+	}
 	p.volatile = make(map[string]struct{})
 }
 
