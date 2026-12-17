@@ -613,6 +613,55 @@ func (db *DB) Set(key string, e *Entry) {
 	}
 }
 
+// Insert stores v under key with absolute expiry at (0 = none) and returns
+// its new entry. It is the store of a key the caller's write lookup has just
+// found missing, and writes the map once: Set would first look the key up
+// again to account for a value it replaces, so a new key cost a miss, a
+// second miss and the insert. Entry.Mem is left current.
+//
+// On a writable primary (Write set, ReplicaMode clear) a missing lookup means
+// the key is not stored: Lookup deletes an expired key there. A replica, or a
+// read view, keeps expired keys stored while Lookup reports them missing, so
+// Insert replaces through Set in those views. Requires the write lock.
+func (db *DB) Insert(key string, v any, at int64) *Entry {
+	e := db.KS.NewEntry(v)
+	e.ExpireAt = at
+	if db.ReplicaMode || !db.Write {
+		db.Set(key, e)
+		return e
+	}
+	_, p := db.part(key)
+	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(v)
+	db.KS.compression.count(v, 1)
+	db.KS.used.Add(e.Mem)
+	n := len(p.keys)
+	p.keys[key] = e
+	if len(p.keys) != n {
+		db.KS.sizes[db.Idx].Add(1)
+	} else {
+		db.insertedOverLive(key, p)
+	}
+	if at != 0 {
+		p.volatile[key] = struct{}{}
+		db.KS.expires[db.Idx].Add(1)
+	}
+	return e
+}
+
+// insertedOverLive repairs what it can after Insert replaced a key that was
+// still stored, which its callers rule out: the key count was right already,
+// and the replaced key's TTL leaves the expiry index (Insert adds the new
+// one). The replaced entry's memory and compression totals cannot be taken
+// back, since the map write discarded it.
+//
+//go:noinline
+func (db *DB) insertedOverLive(key string, p *dbShard) {
+	if _, ok := p.volatile[key]; ok {
+		delete(p.volatile, key)
+		db.KS.expires[db.Idx].Add(-1)
+	}
+}
+
 // Add stores a fresh value without TTL and returns its entry.
 func (db *DB) Add(key string, v any) *Entry {
 	e := db.KS.NewEntry(v)

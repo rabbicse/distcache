@@ -295,19 +295,20 @@ func cmdSet(c *Ctx) {
 	} else {
 		stored = c.stringValue(key, val)
 	}
-	ne := e
 	if e != nil {
 		// old still holds the previous bytes for GET. The entry keeps the
 		// access data the lookup left, as in Redis.
 		c.DB.Overwrite(key, e, stored, exp.keepTTL)
+		if exp.set {
+			c.DB.SetExpire(key, e, exp.at)
+		}
 	} else {
-		ne = c.DB.SetValue(key, stored, exp.keepTTL)
-	}
-	if exp.set {
-		c.DB.SetExpire(key, ne, exp.at)
+		// A new key: one map write, TTL included (exp.at is 0 without an
+		// expiry option, and KEEPTTL has no TTL to keep).
+		c.DB.Insert(key, stored, exp.at)
 	}
 	c.Dirty(1)
-	// Overwrite and SetValue accounted the memory; SetExpire changes none.
+	// Overwrite and Insert accounted the memory; SetExpire changes none.
 	c.memExact = true
 	// Propagate without NX, XX, GET and conditions, and with the
 	// compression decision when the write made one (compression.go). A
@@ -343,9 +344,9 @@ func cmdSetNX(c *Ctx) {
 		c.W.WriteInt(0)
 		return
 	}
-	c.DB.Add(key, c.stringValue(key, c.Args[2]))
+	c.DB.Insert(key, c.stringValue(key, c.Args[2]), 0)
 	c.Dirty(1)
-	c.memExact = true // Add accounted the memory
+	c.memExact = true // Insert accounted the memory
 	c.W.WriteInt(1)
 }
 
@@ -386,7 +387,7 @@ func cmdGetSet(c *Ctx) {
 		c.DB.Touch(e)
 		c.DB.Overwrite(c.Arg(1), e, stored, false)
 	} else {
-		c.DB.SetValue(c.Arg(1), stored, false)
+		c.DB.Insert(c.Arg(1), stored, 0) // getStr found no key
 	}
 	c.Dirty(1)
 	if tok := c.compressionToken(choiceNone, stored); tok != nil {
