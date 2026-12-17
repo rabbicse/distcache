@@ -1,0 +1,44 @@
+# systemd unit for the distcache-gpu helper (GPU vector search); see
+# docs/guides/12-gpu.md. Install it next to distcache.service:
+#
+#   sudo install -m 0755 distcache-gpu /usr/local/bin/
+#   sudo install -m 0644 distcache-gpu.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now distcache-gpu
+#
+# The helper runs as the server's user and puts its socket in the server's
+# "dir" (/var/lib/distcache), the default place the server looks. The server
+# connects when the socket appears and retries every few seconds, so
+# distcache.service works without this unit and is only ordered after it.
+# The unit needs the NVIDIA driver on the host; PrivateDevices is left off
+# so /dev/nvidia* is visible.
+[Unit]
+Description=DistCache GPU vector-search helper
+Documentation=https://github.com/rabbicse/distcache
+Before=distcache.service
+After=network-online.target
+
+[Service]
+Type=simple
+User=distcache
+Group=distcache
+WorkingDirectory=/var/lib/distcache
+ExecStart=/usr/local/bin/distcache-gpu --socket /var/lib/distcache/distcache-gpu.sock
+UMask=0077
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/distcache
+
+[Install]
+WantedBy=multi-user.target

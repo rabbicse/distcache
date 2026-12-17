@@ -239,7 +239,8 @@ Numbered guides: [1 manual testing](docs/guides/01-manual-testing.md) ·
 [4 distcache-cli](docs/guides/04-cli.md) · [5 security](docs/guides/05-security.md) ·
 [6 protobuf](docs/guides/06-protobuf.md) · [7 cluster](docs/guides/07-cluster.md) ·
 [8 compression](docs/guides/08-compression.md) · [9 gateway](docs/guides/09-gateway.md) ·
-[10 benchmarking](docs/guides/10-benchmarking.md) · [11 app integration](docs/guides/11-app-integration.md)
+[10 benchmarking](docs/guides/10-benchmarking.md) · [11 app integration](docs/guides/11-app-integration.md) ·
+[12 GPU vector search](docs/guides/12-gpu.md)
 
 ## Contributing and security
 
