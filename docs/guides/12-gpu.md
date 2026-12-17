@@ -127,7 +127,7 @@ with `CONFIG SET`.
 | `vset-gpu-min-size` | `100000` | elements a set needs before it is mirrored; smaller sets never touch the GPU |
 | `vset-gpu-busy` | `0`, meaning GOMAXPROCS | in-flight CPU searches that count as saturated |
 | `vset-gpu-max-count` | `1000` | largest `COUNT` that is routed |
-| `vset-gpu-timeout-ms` | `50` | how long a routed search waits before it runs on the CPU |
+| `vset-gpu-timeout-ms` | `1000` | how long a routed search waits before it runs on the CPU |
 
 GPU memory is the helper's budget: it accepts a mirror only if it fits under
 `--gpu-mem-limit`. As a size guide, 1,000,000 Q8 vectors of 768 dimensions

@@ -65,7 +65,7 @@ CONFIG SET ([GPU guide](../guides/12-gpu.md)):
 | `vset-gpu-min-size` | `100000` | elements a set needs before it is mirrored |
 | `vset-gpu-busy` | `0` (GOMAXPROCS) | in-flight CPU searches that count as saturated |
 | `vset-gpu-max-count` | `1000` | largest `COUNT` that is routed |
-| `vset-gpu-timeout-ms` | `50` | how long a routed search waits before it runs on the CPU |
+| `vset-gpu-timeout-ms` | `1000` | how long a routed search waits before it runs on the CPU |
 
 JSON (keys `1 1 1` unless noted):
 

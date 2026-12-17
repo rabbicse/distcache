@@ -250,10 +250,10 @@ func TestRouteVersionChangeFallsBack(t *testing.T) {
 }
 
 // TestRouteTimeoutFallsBack checks a helper that never answers costs the
-// search vset-gpu-timeout-ms (50 ms) on top of the CPU search, and counts
-// the timeout.
+// search vset-gpu-timeout-ms (set to 50 ms here) on top of the CPU search,
+// and counts the timeout.
 func TestRouteTimeoutFallsBack(t *testing.T) {
-	f, s, c := startRouteServer(t)
+	f, s, c := startRouteServer(t, "vset-gpu-timeout-ms", "50")
 	f.SetSearchAction(server.FakeSearchNoReply)
 	before := routeSearches(f)
 	q := routeQuery(routeKey, 21, "COUNT", "10")

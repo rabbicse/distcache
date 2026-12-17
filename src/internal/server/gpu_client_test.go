@@ -159,7 +159,7 @@ func TestGPUConfigLive(t *testing.T) {
 	c := testutil.MustDial(t, addr)
 	defer func() { _ = c.Close() }()
 	want := `*["vset-gpu"=>"auto", "vset-gpu-busy"=>"0", "vset-gpu-max-count"=>"1000", ` +
-		`"vset-gpu-min-size"=>"100000", "vset-gpu-socket"=>"", "vset-gpu-timeout-ms"=>"50"]`
+		`"vset-gpu-min-size"=>"100000", "vset-gpu-socket"=>"", "vset-gpu-timeout-ms"=>"1000"]`
 	v, err := c.Do("CONFIG", "GET", "vset-gpu*")
 	if err != nil {
 		t.Fatal(err)

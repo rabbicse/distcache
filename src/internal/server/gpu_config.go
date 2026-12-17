@@ -61,10 +61,13 @@ var vsetGPUMaxCount = config.RegisterModuleInt(config.ModuleIntParam{
 })
 
 // vsetGPUTimeoutMs is vset-gpu-timeout-ms, how long a routed search waits for
-// the helper before it runs on the CPU.
+// the helper before it runs on the CPU. The default leaves room for a loaded
+// helper: a GTX 970 took 50-81 ms per batch at 50 and more clients on 1.18M
+// vectors, so a 50 ms limit sent most searches back to a CPU that needs
+// 0.8-1.6 s for the same exact search.
 var vsetGPUTimeoutMs = config.RegisterModuleInt(config.ModuleIntParam{
 	Name:    "vset-gpu-timeout-ms",
-	Default: 50, Min: 1, Max: 10000,
+	Default: 1000, Min: 1, Max: 10000,
 })
 
 // gpuSocketFile is the socket's file name in dir when vset-gpu-socket is empty.
