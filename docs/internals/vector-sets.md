@@ -87,6 +87,31 @@ vector, norm, Q8 range and attribute, so master and replica digests agree.
 `COPY` makes an independent deep copy, graph included. This is a DistCache
 extension: Redis replies `ERR not supported for this module key`.
 
+## GPU search
+
+An optional helper, `distcache-gpu`, can answer large exact searches on an
+NVIDIA GPU; see the [GPU guide](../guides/12-gpu.md) for setup. What matters
+for the vector-set code:
+
+- A set with at least `vset-gpu-min-size` elements (default 100000) gets a
+  mirror in the helper while one is connected. Changes reach it as slot
+  updates recorded under the write lock; a mirror that fell behind is not
+  used until it is current again.
+- `VSIM ... TRUTH` is routed to the GPU whenever the set has a current mirror.
+  In `auto` mode a normal `VSIM` is routed too while the CPU is saturated
+  (`vset-gpu-busy` searches in flight). `FILTER`, `BIN` quantization and a
+  `COUNT` above `vset-gpu-max-count` always stay on the CPU.
+- A routed normal `VSIM` returns exact results, what `TRUTH` returns, not the
+  approximate answer HNSW would give. That is a more accurate answer to the
+  same query.
+- Q8 distances and `WITHSCORES` values are identical to the CPU's. With
+  `NOQUANT` the GPU is built to give the same bits as the CPU's sum; the
+  same caveat as on the CPU applies to elements with equal distances, which
+  may come in another order.
+- No shard lock is held while waiting for the helper. If the set changed in
+  the meantime, or the helper is slow, behind or gone, the search runs on the
+  CPU and the client sees no error; `INFO gpu` counts the fallback.
+
 ## Differences from Redis
 
 - Redis runs `VSIM`, and `VADD ... CAS`, on threads. Here a command runs on
