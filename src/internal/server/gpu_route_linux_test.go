@@ -78,7 +78,7 @@ func TestBusyEpollStays(t *testing.T) {
 	admin := testutil.MustDial(t, s.Addr())
 	handoffs := infoInt(t, admin, "stats", "loop_handoffs_other")
 	before := routeSearches(f)
-	busyRun(t, func() *testutil.Client {
+	busyRun(t, busySeeds, func() *testutil.Client {
 		e := testutil.MustDial(t, s.Addr())
 		if got := e.DoS("PING"); got != "+PONG" {
 			t.Fatalf("PING: %s", got)

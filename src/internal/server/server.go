@@ -231,6 +231,12 @@ type Server struct {
 	_            [64]byte
 	vsimInFlight atomic.Int64
 	_            [56]byte
+	// gpuProcs is GOMAXPROCS, cached by gpuRefreshProcs (gpu_config.go) for
+	// the busy limit, so the VSIM path does not take the scheduler lock.
+	gpuProcs atomic.Int64
+	// gpuMirrorCount is the number of mirrors in gpuMirrors; while it is 0
+	// prepareVSim does not look at a search without TRUTH (gpu_route.go).
+	gpuMirrorCount atomic.Int64
 	// gpuMirrors maps the weak pointer of each vector set mirrored on the
 	// helper to its *gpuMirror (gpu_mirror.go).
 	gpuMirrors sync.Map
@@ -269,6 +275,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.pushSessions = make(map[*Client]struct{})
 	s.sessions = make(map[*Client]struct{})
 	s.unixTime.Store(time.Now().Unix())
+	s.gpuRefreshProcs()
 	s.expireHook = s.onKeyExpired
 	s.stats.lastSaveTime.Store(time.Now().Unix())
 	s.stats.lastBgsaveOK.Store(true)
@@ -673,6 +680,7 @@ func (s *Server) cron() {
 		loops++
 		now := time.Now()
 		s.unixTime.Store(now.Unix())
+		s.gpuRefreshProcs()
 		dataNow := s.Now()
 		s.keyspace.Clock.Store(uint32(dataNow.Unix()))
 		s.keyspace.SetTime(dataNow)

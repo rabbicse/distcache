@@ -79,12 +79,22 @@ func (s *Server) gpuSocket() gpuTarget {
 	return gpuTarget{path: filepath.Join(s.cfg.Dir, gpuSocketFile)}
 }
 
-// gpuBusyLimit returns vset-gpu-busy, with 0 resolved to GOMAXPROCS.
-func gpuBusyLimit(cfg *config.Config) int {
-	if n := vsetGPUBusy.Get(cfg); n > 0 {
-		return int(n)
+// gpuBusyLimit returns vset-gpu-busy, with 0 resolved to GOMAXPROCS as
+// cached in gpuProcs: vset-gpu-busy is a live atomic, so CONFIG SET needs no
+// hook, and the command path never takes the scheduler lock GOMAXPROCS(0)
+// takes.
+func (s *Server) gpuBusyLimit() int64 {
+	if n := vsetGPUBusy.Get(s.cfg); n > 0 {
+		return n
 	}
-	return runtime.GOMAXPROCS(0)
+	return s.gpuProcs.Load()
+}
+
+// gpuRefreshProcs caches GOMAXPROCS in gpuProcs for gpuBusyLimit. New calls
+// it, and the cron on every tick: nothing in the server sets GOMAXPROCS, but
+// the runtime may change its default while running (container CPU limits).
+func (s *Server) gpuRefreshProcs() {
+	s.gpuProcs.Store(int64(runtime.GOMAXPROCS(0)))
 }
 
 // gpuTimeout returns vset-gpu-timeout-ms as a duration.

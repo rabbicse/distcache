@@ -237,6 +237,7 @@ func (s *Server) gpuMirrorStart(c *gpuConn, wp weak.Pointer[vectorset.Set], set 
 	if _, loaded := s.gpuMirrors.LoadOrStore(wp, m); loaded {
 		return
 	}
+	s.gpuMirrorCount.Add(1)
 	rt.wg.Add(1)
 	go s.gpuMirrorRun(m)
 }
@@ -255,10 +256,13 @@ func (m *gpuMirror) stop() {
 	})
 }
 
-// gpuMirrorRemove stops m and takes it out of the map.
+// gpuMirrorRemove stops m and takes it out of the map, and out of
+// gpuMirrorCount when it was still there.
 func (s *Server) gpuMirrorRemove(m *gpuMirror) {
 	m.stop()
-	s.gpuMirrors.CompareAndDelete(m.set, m)
+	if s.gpuMirrors.CompareAndDelete(m.set, m) {
+		s.gpuMirrorCount.Add(-1)
+	}
 }
 
 // gpuMirrorsDisconnected is the client's disconnect hook: the helper lost

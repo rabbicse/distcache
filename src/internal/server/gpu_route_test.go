@@ -453,36 +453,39 @@ const (
 	busyRounds  = 150
 )
 
-// busySeeds are the query vectors the busy tests search with.
+// busySeeds are the query vectors the busy tests search with, unless a
+// test picks its own.
 var busySeeds = []int64{60, 61, 62, 63}
 
-// busyQuery returns VSIM routeKey VALUES ... COUNT 10 WITHSCORES, without
-// TRUTH, with the vector of seed; with truth set, the same with TRUTH.
+// busyQuery returns VSIM routeKey VALUES ... COUNT 10 EF 10 WITHSCORES,
+// without TRUTH, with the vector of seed; with truth set, the same with
+// TRUTH. EF 10 keeps the graph search narrow, so for some vectors it misses
+// one of the exact ten.
 func busyQuery(seed int64, truth bool) []string {
 	cmd := append([]string{"VSIM", routeKey}, mirrorVec(rand.New(rand.NewSource(seed)))...)
 	if truth {
 		cmd = append(cmd, "TRUTH")
 	}
-	return append(cmd, "COUNT", "10", "WITHSCORES")
+	return append(cmd, "COUNT", "10", "EF", "10", "WITHSCORES")
 }
 
-// busyRun has busyClients new clients of addr send busyRounds searches
-// without TRUTH each, all at once, cycling through busySeeds, and returns
-// the rendered replies by seed index. dial runs on the test goroutine and
-// may check each client before it starts.
-func busyRun(t *testing.T, dial func() *testutil.Client) [][]string {
+// busyRun has busyClients new clients send busyRounds searches without
+// TRUTH each, all at once, cycling through seeds, and returns the rendered
+// replies by seed index. dial runs on the test goroutine and may check each
+// client before it starts.
+func busyRun(t *testing.T, seeds []int64, dial func() *testutil.Client) [][]string {
 	t.Helper()
 	clients := make([]*testutil.Client, busyClients)
 	for i := range clients {
 		clients[i] = dial()
 	}
-	cmds := make([][]string, len(busySeeds))
-	for i, seed := range busySeeds {
+	cmds := make([][]string, len(seeds))
+	for i, seed := range seeds {
 		cmds[i] = busyQuery(seed, false)
 	}
 	var (
 		mu      sync.Mutex
-		replies = make([][]string, len(busySeeds))
+		replies = make([][]string, len(seeds))
 		wg      sync.WaitGroup
 		errs    = make(chan error, busyClients)
 		start   = make(chan struct{})
@@ -519,10 +522,10 @@ func busyRun(t *testing.T, dial func() *testutil.Client) [][]string {
 
 // busyCPUReplies turns the helper off and returns, by seed index, the CPU's
 // replies to the TRUTH search and to the search without TRUTH.
-func busyCPUReplies(t *testing.T, s *server.Server, c *testutil.Client) (truth, plain []string) {
+func busyCPUReplies(t *testing.T, s *server.Server, c *testutil.Client, seeds []int64) (truth, plain []string) {
 	t.Helper()
 	routeCPUOff(t, s, c)
-	for _, seed := range busySeeds {
+	for _, seed := range seeds {
 		truth = append(truth, testutil.Render(routeDo(t, c, busyQuery(seed, true)), false))
 		plain = append(plain, testutil.Render(routeDo(t, c, busyQuery(seed, false)), false))
 	}
@@ -540,46 +543,75 @@ func busyNoFallback(t *testing.T, s *server.Server) {
 	}
 }
 
+// busyDifferingSeeds returns up to four seeds, from 60 on, for which the
+// graph search without TRUTH (on the CPU: the server is idle, so it is not
+// routed) answers differently from the TRUTH search, and fails when it
+// finds none in 200: a routed search can then be told from a CPU one by its
+// reply.
+func busyDifferingSeeds(t *testing.T, c *testutil.Client) []int64 {
+	t.Helper()
+	var seeds []int64
+	for seed := int64(60); seed < 260 && len(seeds) < 4; seed++ {
+		plain := testutil.Render(routeDo(t, c, busyQuery(seed, false)), false)
+		truth := testutil.Render(routeDo(t, c, busyQuery(seed, true)), false)
+		if plain != truth {
+			seeds = append(seeds, seed)
+		}
+	}
+	if len(seeds) == 0 {
+		t.Fatal("no seed in 60..259 where the graph search misses an exact result; widen the search")
+	}
+	return seeds
+}
+
 // TestBusyRoutes checks that with vset-gpu-busy 1 and eight clients
 // searching at once, searches without TRUTH reach the helper (counted as
 // routed busy), and that every reply is either the exact one (the CPU's
 // TRUTH reply), which a routed search gives, or the CPU's reply to the same
-// search. With no fallback counted, every routed search was answered by the
-// helper, so the exact replies are the routed ones.
+// search. The seeds are ones where the two differ, so a routed reply is
+// told apart: there are at least as many exact replies as routed searches,
+// and with no fallback counted every routed search was answered by the
+// helper.
 func TestBusyRoutes(t *testing.T) {
 	f, s, c := startRouteServer(t, "vset-gpu-timeout-ms", "5000")
+	seeds := busyDifferingSeeds(t, c)
 	if got := c.DoS("CONFIG", "SET", "vset-gpu-busy", "1"); got != "+OK" {
 		t.Fatalf("CONFIG SET vset-gpu-busy 1: %s", got)
 	}
 	before := routeSearches(f)
-	replies := busyRun(t, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	pre := s.GPU().Stats()
+	replies := busyRun(t, seeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
 	sent := routeSearches(f) - before
 	st := s.GPU().Stats()
-	if sent == 0 || st.RoutedBusy == 0 {
-		t.Fatalf("%d searches reached the helper, routed busy %d: want some of %d", sent, st.RoutedBusy, busyClients*busyRounds)
+	routed := st.RoutedBusy - pre.RoutedBusy
+	if sent == 0 || routed == 0 {
+		t.Fatalf("%d searches reached the helper, routed busy %d: want some of %d", sent, routed, busyClients*busyRounds)
 	}
-	if st.RoutedTruth != 0 {
-		t.Fatalf("routed truth %d after searches without TRUTH", st.RoutedTruth)
+	if st.RoutedTruth != pre.RoutedTruth {
+		t.Fatalf("routed truth %d -> %d during searches without TRUTH", pre.RoutedTruth, st.RoutedTruth)
 	}
-	if uint64(sent) != st.RoutedBusy {
-		t.Fatalf("%d searches reached the helper, routed busy %d", sent, st.RoutedBusy)
+	if uint64(sent) != routed {
+		t.Fatalf("%d searches reached the helper, routed busy %d", sent, routed)
 	}
 	busyNoFallback(t, s)
-	truth, plain := busyCPUReplies(t, s, c)
+	truth, plain := busyCPUReplies(t, s, c, seeds)
 	exact := 0
 	for qi, got := range replies {
+		if truth[qi] == plain[qi] {
+			t.Fatalf("seed %d: the CPU's replies with and without TRUTH are now equal", seeds[qi])
+		}
 		for _, r := range got {
 			switch r {
 			case truth[qi]:
 				exact++
 			case plain[qi]:
 			default:
-				t.Fatalf("seed %d: reply is neither the exact nor the CPU's\n got %s\nexact %s\n  cpu %s", busySeeds[qi], r, truth[qi], plain[qi])
+				t.Fatalf("seed %d: reply is neither the exact nor the CPU's\n got %s\nexact %s\n  cpu %s", seeds[qi], r, truth[qi], plain[qi])
 			}
 		}
 	}
-	if uint64(exact) < st.RoutedBusy {
-		t.Fatalf("%d exact replies, fewer than the %d routed searches", exact, st.RoutedBusy)
+	if uint64(exact) != routed {
+		t.Fatalf("%d exact replies, want one per routed search (%d)", exact, routed)
 	}
 }
 
@@ -588,7 +620,7 @@ func TestBusyRoutes(t *testing.T) {
 func TestBusyTruthOnlyMode(t *testing.T) {
 	f, s, c := startRouteServer(t, "vset-gpu", "truth-only", "vset-gpu-busy", "1")
 	before := routeSearches(f)
-	busyRun(t, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
+	busyRun(t, busySeeds, func() *testutil.Client { return testutil.MustDial(t, s.Addr()) })
 	if n := routeSearches(f) - before; n != 0 {
 		t.Fatalf("%d searches without TRUTH reached the helper in truth-only", n)
 	}

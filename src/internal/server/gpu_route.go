@@ -11,10 +11,12 @@
 // the CPU. Each such fallback is counted by reason; the client never sees it.
 //
 // The CPU is busy when vsimInFlight, the VSIM searches running on the CPU
-// now, is at least vset-gpu-busy (GOMAXPROCS when 0). cmdVSim keeps that
-// count only while a helper is connected with vset-gpu auto (gpuCountsBusy),
-// and a client on an event loop is never routed for it: the loop must not
-// wait on the helper.
+// now, is at least vset-gpu-busy (GOMAXPROCS when 0, cached in gpuProcs).
+// cmdVSim keeps that count only while a helper is connected with vset-gpu
+// auto (gpuCountsBusy), and a client on an event loop is never routed for
+// it: the loop must not wait on the helper. Nor is a search while no set is
+// mirrored at all (gpuMirrorCount), so that case neither parses nor locks
+// twice.
 //
 // Without a helper, or with vset-gpu off, prepareVSim costs one atomic load,
 // and cmdVSim one nil check and two atomic loads (gpuMirrorWarm, which starts
@@ -76,8 +78,8 @@ func vsimHasTruth(args [][]byte) bool {
 // prepareVSim is VSIM's Prepare hook: it asks the helper for the answer of
 // a search that qualifies and leaves it in ctx.gpuPrepared, or leaves that
 // nil for the handler to search on the CPU. A TRUTH search is looked at
-// with vset-gpu auto or truth-only; any other only with auto, from a client
-// not on an event loop, while the CPU is busy (gpuCPUBusy). The rest return
+// with vset-gpu auto or truth-only; any other only when gpuBusyRoute says
+// so, which is evaluated at most once per search. The rest return
 // before parsing or locking (the handler starts mirrors, under its own
 // lock: gpuMirrorWarm). A TRUTH search from a client on an event loop is
 // sent too: the loop hands it off, unless the helper connected after the
@@ -91,8 +93,14 @@ func prepareVSim(ctx *Ctx) {
 	if mode == gpuModeOff || len(ctx.keys) != 1 {
 		return
 	}
-	if !vsimHasTruth(ctx.Args) && (mode != gpuModeAuto || ctx.client.onLoop || !s.gpuCPUBusy()) {
-		return
+	// busy is whether gpuBusyRoute held, evaluated before parsing for a
+	// search that names no TRUTH.
+	busy := false
+	if !vsimHasTruth(ctx.Args) {
+		if !s.gpuBusyRoute(ctx, mode) {
+			return
+		}
+		busy = true
 	}
 	// This runs outside the handler's panic recovery. Nothing here changes
 	// data, so on a panic VSIM carries on and searches on the CPU.
@@ -107,10 +115,11 @@ func prepareVSim(ctx *Ctx) {
 	if errText != "" {
 		return // the handler replies the error
 	}
-	// vsimHasTruth also matches an element or attribute named truth, so a
-	// search without TRUTH is checked for the busy reason again here.
+	// vsimHasTruth also matches an element or attribute named truth: such a
+	// search without TRUTH did not check the busy reason yet, so it does
+	// here.
 	truth := a.o.Truth
-	if !truth && (mode != gpuModeAuto || ctx.client.onLoop || !s.gpuCPUBusy()) {
+	if !truth && !busy && !s.gpuBusyRoute(ctx, mode) {
 		return
 	}
 	if a.o.Filter != nil || a.count > vsetGPUMaxCount.Get(s.cfg) {
@@ -131,13 +140,20 @@ func prepareVSim(ctx *Ctx) {
 	ctx.gpuPrepared = &gpuPrepared{set: q.set, version: q.version, slots: slots, dists: dists}
 }
 
+// gpuBusyRoute reports whether a VSIM without TRUTH is sent to the helper
+// for a busy CPU: vset-gpu is auto (mode), the client is not on an event
+// loop, some set is mirrored, and the CPU is busy (gpuCPUBusy). All of it is
+// atomic loads.
+func (s *Server) gpuBusyRoute(ctx *Ctx, mode string) bool {
+	return mode == gpuModeAuto && !ctx.client.onLoop && s.gpuMirrorCount.Load() > 0 && s.gpuCPUBusy()
+}
+
 // gpuCPUBusy reports whether the CPU counts as saturated by vector searches:
-// vsimInFlight is at least vset-gpu-busy (GOMAXPROCS when 0). The limit is
-// read only when a search is in flight, so an idle server does not take the
-// scheduler lock GOMAXPROCS takes.
+// vsimInFlight is at least gpuBusyLimit. Both are atomic loads; GOMAXPROCS,
+// which takes the scheduler lock, is never called here.
 func (s *Server) gpuCPUBusy() bool {
 	n := s.vsimInFlight.Load()
-	return n > 0 && n >= int64(gpuBusyLimit(s.cfg))
+	return n > 0 && n >= s.gpuBusyLimit()
 }
 
 // gpuCountsBusy reports whether cmdVSim counts its CPU search in
