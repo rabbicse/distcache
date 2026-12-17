@@ -5,7 +5,8 @@
     <a href="/server/config"{{if eq .Tab "config"}} aria-current="page"{{end}}>Config</a>
     <a href="/server/replication"{{if eq .Tab "replication"}} aria-current="page"{{end}}>Replication</a>
     <a href="/server/cluster"{{if eq .Tab "cluster"}} aria-current="page"{{end}}>Cluster</a>
-    <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
+    {{if .GPU}}<a href="/server/gpu"{{if eq .Tab "gpu"}} aria-current="page"{{end}}>GPU</a>
+    {{end}}    <a href="/server/monitor"{{if eq .Tab "monitor"}} aria-current="page"{{end}}>Monitor</a>
   </nav>
   <div id="edit-panel" class="edit-panel" aria-live="polite"></div>
   {{if eq .Tab "slowlog"}}<form class="key-filter" hx-post="/server/action" hx-target="#edit-panel" hx-swap="innerHTML">
@@ -70,6 +71,29 @@
     <tr><th scope="rowgroup" colspan="9">{{if .Class}}<span class="badge {{.Class}}">{{.Label}}</span>{{else}}{{.Label}}{{end}}</th></tr>
     {{range .Rows}}<tr><td class="mono" title="{{.ID}}">{{.Short}}</td><td class="mono">{{.Addr}}</td><td>{{.Role}}</td><td>{{range .Flags}}<span class="badge {{.Class}}">{{.Text}}</span> {{end}}</td><td>{{.Link}}</td><td>{{if .Slots}}<span class="mono">{{.Slots}}</span> <span class="muted mono">{{.Ranges}}</span>{{else}}<span class="muted">0</span>{{end}}</td><td class="mono">{{.Offset}}</td><td>{{.Ping}}</td><td>{{.Pong}}</td></tr>
     {{end}}</tbody>{{end}}
+</table>{{end}}{{end}}
+
+{{define "server-gpu-body"}}{{if .Off}}<div class="empty-state">
+  <strong>The GPU helper is off.</strong>
+  <p>Vector set searches run on the CPU. Set <code>vset-gpu</code> to <code>auto</code> to let them use a distcache-gpu helper.</p>
+</div>{{else if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{else}}<div class="key-card gpu-state">
+  <dl>
+    <div><dt>Helper</dt><dd>{{if eq .Helper "connected"}}<span class="badge flag-ok">connected</span>{{else}}<span class="badge flag-pfail">{{.Helper}}</span>{{end}}</dd></div>
+    <div><dt>Device</dt><dd class="mono">{{.Device}}</dd></div>
+    <div><dt>Compute capability</dt><dd class="mono">{{.Compute}}</dd></div>
+    <div><dt>Memory</dt><dd class="mono">{{.MemUsed}} of {{.MemTotal}}</dd></div>
+    <div><dt>Mirrors</dt><dd class="mono">{{.Mirrors}}</dd></div>
+    <div><dt>Routed for TRUTH</dt><dd class="mono">{{.RoutedTruth}}</dd></div>
+    <div><dt>Routed while busy</dt><dd class="mono">{{.RoutedBusy}}</dd></div>
+    <div><dt>Batches</dt><dd class="mono">{{.Batches}}</dd></div>
+    <div><dt>Average batch</dt><dd class="mono">{{.AvgBatch}} searches, {{.AvgBatchUS}} µs</dd></div>
+  </dl>
+</div>
+<h2>Fallbacks</h2>
+<p class="muted">Searches the helper could not answer, which the CPU ran instead. Clients never see them.</p>
+<table class="slowlog">
+  <thead><tr><th scope="col">Reason</th><th scope="col">Count</th></tr></thead>
+  <tbody>{{range .Fallbacks}}<tr><td>{{.Reason}}</td><td class="mono">{{.Count}}</td></tr>{{end}}</tbody>
 </table>{{end}}{{end}}
 
 {{define "server-slowlog-body"}}<p class="muted">Commands slower than <a href="/server/config?q=slowlog" class="mono">slowlog-log-slower-than</a> <span class="mono">{{.Threshold}}</span> µs are kept, up to <a href="/server/config?q=slowlog" class="mono">slowlog-max-len</a> <span class="mono">{{.MaxLen}}</span> entries. Newest first.</p>
