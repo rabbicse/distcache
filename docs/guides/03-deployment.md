@@ -249,8 +249,13 @@ and cache misses. Give each one its share: `threads` = CPUs ÷ servers,
 rounded up, for example `--threads 2` for six nodes on twelve cores. Or pin
 each one to its own CPUs with `taskset -c 0,1 distcache-server ...` (or
 `cpuset` in a container): automatic sizing then counts only those CPUs.
-`INFO server` shows the result in `gomaxprocs` (and the setting in
-`threads`).
+Pinning is the better of the two, since each server then also keeps its own
+caches. A container CPU limit (cgroup `cpu.max`, for example
+`docker run --cpus 2`) needs nothing: with `threads 0` Go sizes to the limit
+and follows it, and the affinity mask, when either changes at run time. An
+explicit `threads` (or the `GOMAXPROCS` environment variable) stops that
+following. `INFO server` shows the result in `gomaxprocs` (and the setting
+in `threads`).
 
 On `SIGTERM` or Ctrl-C the server stops taking commands, writes its data and
 exits. Give it time to finish: a large data set can take tens of seconds.
