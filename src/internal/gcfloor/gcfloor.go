@@ -20,9 +20,11 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"sync"
+	"sync/atomic"
 )
 
 const (
+	// defaultPercent is Go's default GOGC.
 	defaultPercent = 100
 	// maxPercent bounds the setting for very large floors.
 	maxPercent = 100_000
@@ -65,9 +67,40 @@ func raisedFor(floor, live, goroutines int64) int64 {
 // whose objects can outlive their last reference.
 type sentinel struct{ _ *byte }
 
+// Policy says where the watcher reads the floor from.
+type Policy struct {
+	// Floor returns the setting: a heap size in bytes, 0 for off, or Auto.
+	Floor func() int64
+	// MaxMemory returns maxmemory for Auto (nil or 0: not set). It is read
+	// on every pass, so a CONFIG SET takes effect at the next collection.
+	MaxMemory func() int64
+	// Limit is the memory limit Auto sizes from (see MemoryLimit); 0 when
+	// unknown.
+	Limit int64
+}
+
+// applied is the floor the running watcher set last; 0 when it is off or no
+// watcher runs.
+var applied atomic.Int64
+
+// Applied returns the heap floor in effect: the one the watcher applied after
+// the last collection, raised for the number of goroutines. It is 0 when the
+// floor is off or nothing manages GOGC (the GOGC environment variable is set,
+// or the process is not the server).
+func Applied() int64 { return applied.Load() }
+
+// GOGC returns the runtime's current GOGC setting: the one the watcher set,
+// the GOGC environment variable's, or the default.
+func GOGC() int64 {
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(s)
+	return int64(s[0].Value.Uint64())
+}
+
+// watcher re-applies the floor after every collection.
 type watcher struct {
 	mu      sync.Mutex
-	floor   func() int64
+	policy  Policy
 	percent int
 	stopped bool
 }
@@ -76,7 +109,12 @@ type watcher struct {
 // from floor each time, until the returned function is called, which restores
 // the previous GOGC. It owns the process-wide GOGC setting meanwhile.
 func Start(floor func() int64) (stop func()) {
-	w := &watcher{floor: floor, percent: defaultPercent}
+	return StartPolicy(Policy{Floor: floor})
+}
+
+// StartPolicy is Start with the floor read from p, which may ask for Auto.
+func StartPolicy(p Policy) (stop func()) {
+	w := &watcher{policy: p, percent: defaultPercent}
 	previous := debug.SetGCPercent(defaultPercent)
 	w.adjust()
 	return func() {
@@ -84,6 +122,7 @@ func Start(floor func() int64) (stop func()) {
 		defer w.mu.Unlock()
 		if !w.stopped {
 			w.stopped = true
+			applied.Store(0)
 			debug.SetGCPercent(previous)
 		}
 	}
@@ -97,6 +136,12 @@ func (w *watcher) adjust() {
 	if w.stopped {
 		return
 	}
+	w.apply()
+	runtime.AddCleanup(new(sentinel), (*watcher).adjust, w)
+}
+
+// apply reads the heap and sets GOGC for the floor; the caller holds w.mu.
+func (w *watcher) apply() {
 	sample := []metrics.Sample{
 		{Name: "/gc/heap/live:bytes"},
 		{Name: "/gc/scan/stack:bytes"},
@@ -106,10 +151,15 @@ func (w *watcher) adjust() {
 	metrics.Read(sample)
 	live := int64(sample[0].Value.Uint64())
 	roots := int64(sample[1].Value.Uint64() + sample[2].Value.Uint64())
-	floor := raisedFor(w.floor(), live, int64(sample[3].Value.Uint64()))
+	var maxmemory int64
+	if w.policy.MaxMemory != nil {
+		maxmemory = w.policy.MaxMemory()
+	}
+	setting := resolve(w.policy.Floor(), live, maxmemory, w.policy.Limit)
+	floor := raisedFor(setting, live, int64(sample[3].Value.Uint64()))
+	applied.Store(max(floor, 0))
 	if p := Percent(floor, live, roots); p != w.percent {
 		w.percent = p
 		debug.SetGCPercent(p)
 	}
-	runtime.AddCleanup(new(sentinel), (*watcher).adjust, w)
 }

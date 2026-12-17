@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/ds"
+	"github.com/rabbicse/distcache/src/internal/gcfloor"
 	"github.com/rabbicse/distcache/src/internal/resp"
 )
 
@@ -125,7 +126,8 @@ type Config struct {
 	MaxMemory atomic.Int64
 	// GCHeapFloor is the heap size below which the server collects garbage
 	// less often (see package gcfloor), which also leaves room per connection
-	// when there are thousands; 0 leaves Go's default in place.
+	// when there are thousands; 0 leaves Go's default in place and
+	// gcfloor.Auto (the default) sizes it from maxmemory or the machine.
 	GCHeapFloor      atomic.Int64
 	MaxMemoryPolicy  atomic.Int32
 	MaxMemorySamples atomic.Int64
@@ -375,7 +377,7 @@ func Default() *Config {
 	defLimits := DefaultOutputLimits()
 	c.outputLimits.Store(&defLimits)
 	c.MaxMemorySamples.Store(5)
-	c.GCHeapFloor.Store(64 << 20)
+	c.GCHeapFloor.Store(gcfloor.Auto)
 	c.MaxClients.Store(10000)
 	c.TCPKeepAlive.Store(300)
 	c.ReplicaReadOnly.Store(true)
@@ -675,7 +677,7 @@ func (c *Config) registerParams() {
 		return nil
 	})
 	c.memParam("maxmemory", &c.MaxMemory)
-	c.memParam("gc-heap-floor", &c.GCHeapFloor)
+	c.registerGCHeapFloor()
 	c.add("maxmemory-policy", true, func(c *Config) string { return PolicyName(c.MaxMemoryPolicy.Load()) },
 		func(c *Config, v string) error {
 			for i, n := range policyNames {

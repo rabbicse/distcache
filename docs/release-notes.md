@@ -20,8 +20,19 @@
   Go's TLS does differently (TLS 1.3 suites, DH parameters, PKCS#8-encrypted
   keys).
 
+- **`gc-heap-floor auto`**, the new default, sizes the garbage collector's
+  headroom from `maxmemory` or the machine's or container's memory (cgroup
+  `memory.max`, `GOMEMLIMIT`) and keeps it above the live heap as the data
+  grows, so a write-heavy server collects far less often. `INFO memory`
+  shows the setting (`gc_heap_floor`), the floor in effect
+  (`gc_heap_floor_effective`) and `gc_percent`.
+
 ### Upgrade notes
 
+- **`gc-heap-floor` defaults to `auto`** instead of `64mb`. On a machine
+  with 16 GB and no `maxmemory` a server may hold up to 1 GB more garbage
+  while its data is small (at most 2 GB, or half of `maxmemory`). Set
+  `gc-heap-floor 64mb` for the old behaviour, or `0` for Go's default.
 - **`tls-port` no longer fails the start.** A configuration that set it now
   needs `tls-cert-file`, `tls-key-file` and, with `tls-auth-clients` at its
   default `yes`, `tls-ca-cert-file` or `tls-ca-cert-dir`; the server refuses

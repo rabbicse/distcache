@@ -15,6 +15,7 @@ import (
 
 	"github.com/rabbicse/distcache/src/internal/config"
 	"github.com/rabbicse/distcache/src/internal/ds"
+	"github.com/rabbicse/distcache/src/internal/gcfloor"
 	"github.com/rabbicse/distcache/src/internal/storage"
 )
 
@@ -1230,6 +1231,10 @@ func cmdInfo(c *Ctx) {
 			"go_heap_alloc", ms.HeapAlloc,
 			"go_heap_objects", ms.HeapObjects,
 			"go_gc_cycles", ms.NumGC,
+			"gc_heap_floor", s.cfg.GCHeapFloorString(),
+			"gc_heap_floor_effective", gcfloor.Applied(),
+			"gc_heap_floor_effective_human", humanBytes(gcfloor.Applied()),
+			"gc_percent", gcfloor.GOGC(),
 			"maxmemory", maxm,
 			"maxmemory_human", humanBytes(maxm),
 			"maxmemory_policy", config.PolicyName(s.cfg.MaxMemoryPolicy.Load()),
