@@ -48,7 +48,8 @@ func replyString(v resp.Value) string {
 // memory against a recount and that a created key starts with a new key's
 // access data.
 func TestInsert_NewKeyOptions(t *testing.T) {
-	future := strconv.FormatInt(1<<40, 10) // an EXAT/PXAT far ahead
+	future := strconv.FormatInt(1<<40, 10)   // an EXAT far ahead, in seconds
+	futureMs := strconv.FormatInt(1<<50, 10) // a PXAT far ahead, in milliseconds
 	cases := []struct {
 		name    string
 		cmd     []string
@@ -60,7 +61,7 @@ func TestInsert_NewKeyOptions(t *testing.T) {
 		{"EX", []string{"SET", "k", "v", "EX", "100"}, "+OK", true, true},
 		{"PX", []string{"SET", "k", "v", "PX", "100000"}, "+OK", true, true},
 		{"EXAT", []string{"SET", "k", "v", "EXAT", future}, "+OK", true, true},
-		{"PXAT", []string{"SET", "k", "v", "PXAT", future}, "+OK", true, true},
+		{"PXAT", []string{"SET", "k", "v", "PXAT", futureMs}, "+OK", true, true},
 		{"EXAT in the past", []string{"SET", "k", "v", "EXAT", "1"}, "+OK", false, false},
 		{"KEEPTTL", []string{"SET", "k", "v", "KEEPTTL"}, "+OK", true, false},
 		{"NX", []string{"SET", "k", "v", "NX"}, "+OK", true, false},
@@ -165,8 +166,14 @@ func TestInsert_OverExpiredKey(t *testing.T) {
 			if got := insertStateOf(ks); got != want {
 				t.Fatalf("state %+v, want %+v", got, want)
 			}
-			if m := storage.EntryOverhead + 1 + storage.ValueBytes([]byte("v")); ks.UsedMemory() != m {
-				t.Fatalf("used %d, want %d", ks.UsedMemory(), m)
+			// Count the stored value's own capacity: the parser's buffer is
+			// rounded up to an allocation size class, so a literal "v" differs.
+			e = (&storage.DB{KS: ks, Idx: 0, IgnoreExpiry: true}).Peek("k")
+			if e == nil {
+				t.Fatal("no entry for k")
+			}
+			if m := storage.EntryOverhead + 1 + storage.ValueBytes(e.Value); ks.UsedMemory() != m {
+				t.Fatalf("used %d, want %d (the expired value's memory must be gone)", ks.UsedMemory(), m)
 			}
 		})
 	}
