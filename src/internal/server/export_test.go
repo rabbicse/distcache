@@ -20,6 +20,19 @@ func (s *Server) RegisterTestCommand(name string, h func(*Ctx)) {
 	s.addCommand(commandSpec{name, -1, "write", 1, 1, 1, "test", h, nil}, nil, nil)
 }
 
+// ClientReplyWrites returns how many times the reply writer of the client
+// with CLIENT ID id has written to its socket, or 0 when no such client is
+// connected. Reply-write tests compare it before and after a pipeline.
+func (s *Server) ClientReplyWrites(id int64) uint64 {
+	s.clientsMu.RLock()
+	c := s.clients[id]
+	s.clientsMu.RUnlock()
+	if c == nil {
+		return 0
+	}
+	return c.writer.Flushes()
+}
+
 // CommandNames returns the sorted names of every registered top-level command.
 // It reads s.cmds unsynchronised, so call it when no commands are executing.
 func (s *Server) CommandNames() []string { return s.sortedCommandNames() }
