@@ -218,6 +218,11 @@ type Client struct {
 	// and reads it after, to move a client whose command ran long
 	// (loop-slow-handoff-us).
 	lastDur time.Duration
+	// idleDeadline is the read deadline the client loop last set on conn
+	// for timeout, in Unix seconds, 0 when none is set (see
+	// refreshIdleDeadline). Only the goroutine running the client's loop
+	// touches it.
+	idleDeadline int64
 }
 
 // clockMaxAge is how long commandTime derives times from one full clock
@@ -428,11 +433,7 @@ func (s *Server) serveClientFrom(c *Client, first [][]byte) {
 		return
 	}
 	for {
-		if to := s.cfg.Timeout.Load(); to > 0 && !c.inPubSub() && !c.isMaster && !c.isReplica {
-			_ = c.conn.SetReadDeadline(time.Now().Add(time.Duration(to) * time.Second))
-		} else if to > 0 {
-			_ = c.conn.SetReadDeadline(time.Time{})
-		}
+		s.refreshIdleDeadline(c)
 		c.reader.Unauthenticated = !c.authed && s.acl.authRequired.Load()
 		if c.reader.Buffered() == 0 {
 			c.clockBase = time.Time{} // ReadCommand will wait for input
@@ -460,6 +461,39 @@ func (s *Server) serveClientFrom(c *Client, first [][]byte) {
 			return
 		}
 	}
+}
+
+// idleDeadlineSlack is how many seconds past timeout the client loop puts
+// its read deadline. The deadline is moved once it is less than slack-1
+// seconds past timeout, so about once a second for a busy client.
+const idleDeadlineSlack = 3
+
+// refreshIdleDeadline keeps the read deadline that backs up timeout on c's
+// socket before the client loop reads the next request. The cron closes
+// clients idle for longer than timeout (checkClientTimeouts), as Redis does;
+// the deadline is a backstop that lies between timeout+1 and timeout+3
+// seconds ahead. Moving it costs a runtime timer update on the socket, and
+// can wake an idle thread, so it is moved about once a second instead of
+// before every request. It is cleared when timeout is 0 and for the clients
+// timeout does not apply to: subscribers, the master link and replicas.
+func (s *Server) refreshIdleDeadline(c *Client) {
+	to := s.cfg.Timeout.Load()
+	if to <= 0 || c.inPubSub() || c.isMaster || c.isReplica {
+		if c.idleDeadline != 0 {
+			c.idleDeadline = 0
+			_ = c.conn.SetReadDeadline(time.Time{})
+		}
+		return
+	}
+	// The cron's clock in whole seconds, at most a tick behind: the
+	// deadline stays at least timeout+1 seconds ahead of the real time
+	// without a clock read per request.
+	now := s.unixTime.Load()
+	if c.idleDeadline-now >= to+idleDeadlineSlack-1 {
+		return
+	}
+	c.idleDeadline = now + to + idleDeadlineSlack
+	_ = c.conn.SetReadDeadline(time.Unix(c.idleDeadline, 0))
 }
 
 // serveCommand runs one request read from c and sends its reply when the
