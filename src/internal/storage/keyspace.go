@@ -251,6 +251,12 @@ type Keyspace struct {
 
 	// compression totals the compressed string values (compressed.go).
 	compression compressionCounters
+
+	// expectedKeys is the expected-keys hint given to Presize, and
+	// shardHint the capacity it gives each shard's database 0 map; both
+	// are 0 when the maps start empty and grow (the default).
+	expectedKeys int
+	shardHint    int
 }
 
 // Now returns the current time according to the keyspace clock.
@@ -314,6 +320,32 @@ func New(nshards, ndb int) *Keyspace {
 	ks.LFUDecayTime.Store(1)
 	return ks
 }
+
+// Presize sizes every shard's database 0 key map for expectedKeys keys in
+// all, a share each plus an eighth for uneven spread, so that storing that
+// many keys does not grow the maps, and map growth (rehashing every key of a
+// table that fills up) stays off the request path. FLUSHDB and FLUSHALL keep
+// the size. The memory is taken at once, about 30 bytes per expected key and
+// up to twice that after rounding, instead of as keys arrive. Only database
+// 0 is sized: it is the only one in cluster mode and where most data lives
+// otherwise. 0 keeps the default of maps that start empty. Call it before
+// the keyspace holds data or is shared; a shard that already holds keys in
+// database 0 keeps its map.
+func (ks *Keyspace) Presize(expectedKeys int) {
+	if expectedKeys <= 0 || ks.NumDB == 0 {
+		return
+	}
+	per := (expectedKeys + len(ks.shards) - 1) / len(ks.shards)
+	ks.expectedKeys, ks.shardHint = expectedKeys, per+per/8
+	for _, sh := range ks.shards {
+		if len(sh.dbs[0].keys) == 0 {
+			sh.dbs[0].keys = make(map[string]*Entry, ks.shardHint)
+		}
+	}
+}
+
+// ExpectedKeys returns the hint Presize sized the keyspace for, 0 if none.
+func (ks *Keyspace) ExpectedKeys() int { return ks.expectedKeys }
 
 // NumShards returns the shard count.
 func (ks *Keyspace) NumShards() int { return len(ks.shards) }
@@ -613,6 +645,55 @@ func (db *DB) Set(key string, e *Entry) {
 	}
 }
 
+// Insert stores v under key with absolute expiry at (0 = none) and returns
+// its new entry. It is the store of a key the caller's write lookup has just
+// found missing, and writes the map once: Set would first look the key up
+// again to account for a value it replaces, so a new key cost a miss, a
+// second miss and the insert. Entry.Mem is left current.
+//
+// On a writable primary (Write set, ReplicaMode clear) a missing lookup means
+// the key is not stored: Lookup deletes an expired key there. A replica, or a
+// read view, keeps expired keys stored while Lookup reports them missing, so
+// Insert replaces through Set in those views. Requires the write lock.
+func (db *DB) Insert(key string, v any, at int64) *Entry {
+	e := db.KS.NewEntry(v)
+	e.ExpireAt = at
+	if db.ReplicaMode || !db.Write {
+		db.Set(key, e)
+		return e
+	}
+	_, p := db.part(key)
+	e.Mem = EntryOverhead + int64(len(key)) + ValueBytes(v)
+	db.KS.compression.count(v, 1)
+	db.KS.used.Add(e.Mem)
+	n := len(p.keys)
+	p.keys[key] = e
+	if len(p.keys) != n {
+		db.KS.sizes[db.Idx].Add(1)
+	} else {
+		db.insertedOverLive(key, p)
+	}
+	if at != 0 {
+		p.volatile[key] = struct{}{}
+		db.KS.expires[db.Idx].Add(1)
+	}
+	return e
+}
+
+// insertedOverLive repairs what it can after Insert replaced a key that was
+// still stored, which its callers rule out: the key count was right already,
+// and the replaced key's TTL leaves the expiry index (Insert adds the new
+// one). The replaced entry's memory and compression totals cannot be taken
+// back, since the map write discarded it.
+//
+//go:noinline
+func (db *DB) insertedOverLive(key string, p *dbShard) {
+	if _, ok := p.volatile[key]; ok {
+		delete(p.volatile, key)
+		db.KS.expires[db.Idx].Add(-1)
+	}
+}
+
 // Add stores a fresh value without TTL and returns its entry.
 func (db *DB) Add(key string, v any) *Entry {
 	e := db.KS.NewEntry(v)
@@ -814,7 +895,11 @@ func (ks *Keyspace) flushShard(i, db int) {
 	ks.used.Add(-mem)
 	ks.sizes[db].Add(-int64(len(p.keys)))
 	ks.expires[db].Add(-int64(len(p.volatile)))
-	p.keys = make(map[string]*Entry)
+	if db == 0 && ks.shardHint > 0 {
+		p.keys = make(map[string]*Entry, ks.shardHint)
+	} else {
+		p.keys = make(map[string]*Entry)
+	}
 	p.volatile = make(map[string]struct{})
 }
 
