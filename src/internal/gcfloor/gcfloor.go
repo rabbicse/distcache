@@ -95,8 +95,11 @@ type Policy struct {
 	// EnvLimit is the limit GOMEMLIMIT set (see EnvLimit): 0 when the
 	// variable is unset.
 	EnvLimit int64
-	// Warn logs a warning, such as a memory limit raised above the live
-	// heap; nil drops them.
+	// Info logs a line at info level, such as a first raise of the memory
+	// limit; nil drops them.
+	Info func(string)
+	// Warn logs a warning, such as a memory limit raised repeatedly or held
+	// below a container's limit; nil drops them.
 	Warn func(string)
 }
 
@@ -114,6 +117,15 @@ func Applied() int64 { return applied.Load() }
 // the GOGC environment variable's, or the default.
 func GOGC() int64 {
 	s := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(s)
+	return int64(s[0].Value.Uint64())
+}
+
+// HeapGoal returns the runtime's heap goal now: the heap size at which the
+// next collection is due, the smaller of the GOGC goal and the memory
+// limit's.
+func HeapGoal() int64 {
+	s := []metrics.Sample{{Name: "/gc/heap/goal:bytes"}}
 	metrics.Read(s)
 	return int64(s[0].Value.Uint64())
 }
@@ -140,11 +152,16 @@ type watcher struct {
 	// setLimit sets the memory limit; debug.SetMemoryLimit unless a test
 	// replaces it. A negative argument only reads it.
 	setLimit func(int64) int64
-	// now returns the time for rate-limiting warnings; time.Now unless a test
-	// replaces it.
+	// now returns the time for rate-limiting log lines; time.Now unless a
+	// test replaces it.
 	now func() time.Time
-	// warned is when the last raise was logged.
-	warned time.Time
+	// raised is when the limit was last raised above its target.
+	raised time.Time
+	// raiseLogged is when a raise was last logged.
+	raiseLogged time.Time
+	// capLogged is when the limit held at a container's ceiling was last
+	// logged.
+	capLogged time.Time
 }
 
 // Start applies the floor now and again after every collection, reading it
@@ -193,41 +210,84 @@ func (w *watcher) start() (stop func()) {
 	}
 }
 
-// adjust sets GOGC for the current live heap and arranges to run again after
-// the next collection.
+// adjust runs a pass for the heap as it is now and arranges to run again
+// after the next collection.
 func (w *watcher) adjust() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.stopped {
-		return
+	if w.pass(readHeapState()) {
+		runtime.AddCleanup(new(sentinel), (*watcher).adjust, w)
 	}
-	w.apply()
-	runtime.AddCleanup(new(sentinel), (*watcher).adjust, w)
 }
 
-// apply reads the heap and sets GOGC for the floor and the memory limit;
-// the caller holds w.mu.
-func (w *watcher) apply() {
+// pass applies the settings for h under w.mu and logs what it noted after
+// releasing it, so a slow log never holds up a collection's cleanups or a
+// CONFIG SET. It reports false, doing nothing, once the watcher is stopped.
+func (w *watcher) pass(h heapState) bool {
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return false
+	}
+	n := w.apply(h)
+	w.mu.Unlock()
+	w.emit(n)
+	return true
+}
+
+// heapState is what one pass reads from runtime/metrics.
+type heapState struct {
+	// live is the heap that survived the last collection.
+	live int64
+	// roots is the goroutine stacks and globals the collector scans.
+	roots int64
+	// goroutines is the number of goroutines.
+	goroutines int64
+	// inUse is the memory the runtime counts against its limit, less the
+	// garbage not swept yet and free pages it can return (see inUseFrom).
+	inUse int64
+	// limiterOn reports that the GC CPU limiter was on in the last cycle.
+	limiterOn bool
+}
+
+// readHeapState reads the heap's state from runtime/metrics.
+func readHeapState() heapState {
 	sample := []metrics.Sample{
 		{Name: "/gc/heap/live:bytes"},
 		{Name: "/gc/scan/stack:bytes"},
 		{Name: "/gc/scan/globals:bytes"},
 		{Name: "/sched/goroutines:goroutines"},
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/gc/limiter/last-enabled:gc-cycle"},
+		{Name: "/gc/cycles/total:gc-cycles"},
 	}
 	metrics.Read(sample)
-	live := int64(sample[0].Value.Uint64())
-	roots := int64(sample[1].Value.Uint64() + sample[2].Value.Uint64())
+	u := func(i int) int64 { return int64(sample[i].Value.Uint64()) }
+	live := u(0)
+	return heapState{
+		live:       live,
+		roots:      u(1) + u(2),
+		goroutines: u(3),
+		inUse:      inUseFrom(live, u(4), u(5), u(6), u(7)),
+		limiterOn:  limiterOn(sample[8].Value.Uint64(), sample[9].Value.Uint64()),
+	}
+}
+
+// apply sets GOGC for the floor and the memory limit for h, and returns what
+// to log; the caller holds w.mu.
+func (w *watcher) apply(h heapState) note {
 	var maxmemory int64
 	if w.policy.MaxMemory != nil {
 		maxmemory = w.policy.MaxMemory()
 	}
 	if w.policy.Floor != nil {
-		setting := resolve(w.policy.Floor(), live, maxmemory, w.policy.Limit)
-		floor := raisedFor(setting, live, int64(sample[3].Value.Uint64()))
+		setting := resolve(w.policy.Floor(), h.live, maxmemory, w.policy.Limit)
+		floor := raisedFor(setting, h.live, h.goroutines)
 		applied.Store(max(floor, 0))
-		w.update(Percent(floor, live, roots))
+		w.update(Percent(floor, h.live, h.roots))
 	}
-	w.applyLimit(live, maxmemory)
+	return w.applyLimit(h, maxmemory)
 }
 
 // update sets GOGC to p unless it is within driftPercent of the current

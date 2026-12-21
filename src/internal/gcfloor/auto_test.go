@@ -254,11 +254,12 @@ func TestStartPolicyFollowsMaxMemory(t *testing.T) {
 	waitFor(t, "the minimum headroom with maxmemory unset", func() bool { return Applied() < 512*mb })
 }
 
-// BenchmarkAdjust measures one watcher pass, run after every collection.
+// BenchmarkAdjust measures one watcher pass with its metrics read, run after
+// every collection.
 func BenchmarkAdjust(b *testing.B) {
 	defer debug.SetGCPercent(debug.SetGCPercent(defaultPercent))
 	w := &watcher{policy: Policy{Floor: func() int64 { return Auto }, Limit: 16 << 30}, percent: defaultPercent, setPercent: debug.SetGCPercent}
 	for b.Loop() {
-		w.apply()
+		w.apply(readHeapState())
 	}
 }

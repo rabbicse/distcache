@@ -1238,6 +1238,7 @@ func cmdInfo(c *Ctx) {
 			"gc_memory_limit", s.cfg.GCMemoryLimitString(),
 			"gc_memory_limit_effective", gcfloor.EffectiveLimit(),
 			"gc_memory_limit_effective_human", humanBytes(gcfloor.EffectiveLimit()),
+			"gc_heap_goal", gcfloor.HeapGoal(),
 			"maxmemory", maxm,
 			"maxmemory_human", humanBytes(maxm),
 			"maxmemory_policy", config.PolicyName(s.cfg.MaxMemoryPolicy.Load()),

@@ -35,6 +35,7 @@ func TestGCMemoryLimit_Set(t *testing.T) {
 		{"off", "0", 0},
 		{"OFF", "0", 0},
 		{"1500mb", "1572864000", 1500 << 20},
+		{"32mb", "33554432", 32 << 20},
 		{"auto", "auto", gcfloor.Auto},
 		{" Auto ", "auto", gcfloor.Auto},
 	}
@@ -51,13 +52,32 @@ func TestGCMemoryLimit_Set(t *testing.T) {
 		}
 	}
 	c.GCMemoryLimit.Store(1 << 30)
-	for _, bad := range []string{"-1", "lots", "", "auto2", "offf"} {
+	for _, bad := range []string{"-1", "lots", "", "auto2", "offf", "1", "1mb", "31mb", "33554431"} {
 		if err := c.Set("gc-memory-limit", bad, false); err == nil {
 			t.Errorf("CONFIG SET gc-memory-limit %q accepted", bad)
 		}
 	}
 	if got := c.GCMemoryLimit.Load(); got != 1<<30 {
 		t.Errorf("gc-memory-limit after bad values = %d, want unchanged", got)
+	}
+}
+
+// TestGCMemoryLimit_TooSmallAtStartup checks that a size below the 32 MB
+// minimum in the configuration file stops the start, while 0 still loads.
+func TestGCMemoryLimit_TooSmallAtStartup(t *testing.T) {
+	dir := t.TempDir()
+	if err := Default().LoadFile(writeFile(t, dir, "small.conf", "gc-memory-limit 1mb\n")); err == nil {
+		t.Fatal("gc-memory-limit 1mb in a file was accepted")
+	}
+	c := Default()
+	if err := c.LoadFile(writeFile(t, dir, "off.conf", "gc-memory-limit 0\n")); err != nil {
+		t.Fatalf("gc-memory-limit 0 in a file: %v", err)
+	}
+	if got := c.GCMemoryLimit.Load(); got != 0 {
+		t.Fatalf("gc-memory-limit 0 from a file stored %d", got)
+	}
+	if err := Default().ParseArgs([]string{"--gc-memory-limit", "16mb"}); err == nil {
+		t.Fatal("--gc-memory-limit 16mb was accepted")
 	}
 }
 

@@ -104,6 +104,7 @@ func startGCWatcher(cfg *config.Config, log *slog.Logger) (stop func()) {
 	p := gcfloor.Policy{
 		MaxMemory: cfg.MaxMemory.Load, Limit: limit,
 		MemoryLimit: cfg.GCMemoryLimit.Load, Cgroup: cgroup, EnvLimit: env,
+		Info: func(msg string) { log.Info(msg) },
 		Warn: func(msg string) { log.Warn(msg) },
 	}
 	if os.Getenv("GOGC") == "" {

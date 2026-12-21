@@ -9,7 +9,8 @@ import (
 )
 
 // TestInfoMemory_GCMemoryLimit checks that INFO memory shows the
-// gc-memory-limit setting and the limit in effect, and follows CONFIG SET.
+// gc-memory-limit setting, the limit in effect and the heap goal, and
+// follows CONFIG SET.
 // An in-process server runs no watcher, so nothing changes the test
 // process's own memory limit.
 func TestInfoMemory_GCMemoryLimit(t *testing.T) {
@@ -32,6 +33,9 @@ func TestInfoMemory_GCMemoryLimit(t *testing.T) {
 	}
 	if infoField(s, "gc_memory_limit_effective_human") == "" {
 		t.Error("gc_memory_limit_effective_human missing")
+	}
+	if n, err := strconv.ParseInt(infoField(s, "gc_heap_goal"), 10, 64); err != nil || n <= 0 {
+		t.Errorf("gc_heap_goal = %q, want a byte count above 0", infoField(s, "gc_heap_goal"))
 	}
 	testutil.RunScript(t, c, []testutil.Step{
 		testutil.S("+OK", "CONFIG", "SET", "gc-memory-limit", "1gb"),
