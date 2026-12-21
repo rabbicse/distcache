@@ -29,19 +29,29 @@
 
 - **`gc-memory-limit auto`**, the new default, gives the Go runtime a soft
   memory limit when the server knows a ceiling: 90% of a cgroup memory limit,
-  or `maxmemory` plus half of it (at least 64 MB more), the smaller of the
-  two. Near the limit the garbage collector runs sooner and gives up the
-  `gc-heap-floor` headroom, so memory is expected to stay closer to the data
-  than Go's default of about twice the live heap. Without a cgroup limit or
-  `maxmemory`, or with `GOMEMLIMIT` set, nothing changes. A live heap that
-  comes within 10% of the limit raises the limit in effect to 1.25x the heap,
-  with a warning in the log, so the collector does not run without pause.
-  `INFO memory` shows the setting (`gc_memory_limit`) and the limit in effect
-  (`gc_memory_limit_effective`). `CONFIG SET gc-memory-limit` applies at
-  once; `0` turns it off.
+  or `maxmemory` plus half of it (at least 64 MB more) and about 24 KB per
+  connection, the smaller of the two. Near the limit the garbage collector
+  runs sooner and gives up the `gc-heap-floor` headroom, so memory is
+  expected to stay closer to the data than Go's default of about twice the
+  live heap. Without a cgroup limit or `maxmemory`, or with `GOMEMLIMIT` set,
+  nothing changes. When what the runtime uses (live heap, fragmentation,
+  stacks, metadata) comes within 10% of the limit, the limit in effect is
+  raised to 1.25x of it so the collector does not run constantly, but never
+  above 98% of a container's memory limit. `INFO memory` shows the setting
+  (`gc_memory_limit`), the limit in effect (`gc_memory_limit_effective`) and
+  the runtime's heap goal (`gc_heap_goal`). `CONFIG SET gc-memory-limit`
+  applies at once; `0` turns it off.
 
 ### Upgrade notes
 
+- **`gc-memory-limit` defaults to `auto`.** A server with `maxmemory`, or
+  in a container with a memory limit, now runs with a Go memory limit and
+  collects garbage sooner as it nears it. Set `gc-memory-limit 0` for the
+  old behaviour. Explicit sizes below 32 MB are refused.
+- **With `GOGC` in the environment the GC watcher now runs in limit-only
+  mode.** It still leaves `GOGC` and `gc-heap-floor` alone, as before, but it
+  now applies `gc-memory-limit`. Set `gc-memory-limit 0` (or `GOMEMLIMIT`)
+  to keep the runtime's own limit.
 - **`gc-heap-floor` defaults to `auto`** instead of `64mb`. On a machine
   with 16 GB and no `maxmemory` a server may hold up to 1 GB more garbage
   while its data is small (at most 2 GB, or half of `maxmemory`). Set
