@@ -236,6 +236,7 @@ arguments win. `deploy/distcache.conf` documents each setting.
 | `appendonly`, `appendfsync` | `no`, `everysec` | Turn `appendonly` on to keep every acknowledged write. With `everysec` and `no`, every write a client was told succeeded survives a crash of the process alone (`kill -9`, OOM killer). One difference from Redis: another client can read a new value a few microseconds before its AOF bytes reach the kernel, and if the process dies in that window the value is lost even though someone saw it (Redis writes the AOF before any reply). A write that depends on a value it read is acknowledged only after both are written. On a power loss `everysec` can lose about the last second and `no` whatever the OS had not flushed. `always` loses nothing and is slower. Turning `appendonly` on over an existing `dump.dcs` keeps its data: the first start writes the AOF from it. |
 | `save` | `3600 1 300 100 60 10000` | Automatic snapshots. They are also what a server without the AOF restarts from. |
 | `maxmemory`, `maxmemory-policy` | `0`, `noeviction` | Cap the data set, for example `4gb`. Leave room for client buffers and Go's own overhead: about 60% of the machine or container limit is a safe start. |
+| `gc-heap-floor` | `auto` | Garbage the heap may gather between collections while the data is small: half of `maxmemory`, else a sixteenth of the machine's or container's memory (or `GOMEMLIMIT`), at most 2 GB and an eighth of that memory. Fewer collections are expected to make writes faster, at the cost of up to that much extra memory; once the data is larger, Go's default applies. Set a size for a fixed floor, or `0` to turn it off and keep memory lowest. `INFO memory` shows `gc_heap_floor_effective`. |
 | `shards` | `256` | Number of keyspace shards. Fixed at startup; the default suits up to a few dozen cores. |
 | `threads` | `0` (automatic) | Threads that run requests (`GOMAXPROCS`). Automatic uses the CPUs the process may run on (its affinity mask, for example from `taskset`) capped by a container CPU limit. Set it when several servers share a host (see below). Fixed at startup; `io-threads` is accepted as an alias. |
 
@@ -248,8 +249,13 @@ and cache misses. Give each one its share: `threads` = CPUs ÷ servers,
 rounded up, for example `--threads 2` for six nodes on twelve cores. Or pin
 each one to its own CPUs with `taskset -c 0,1 distcache-server ...` (or
 `cpuset` in a container): automatic sizing then counts only those CPUs.
-`INFO server` shows the result in `gomaxprocs` (and the setting in
-`threads`).
+Pinning is the better of the two, since each server then also keeps its own
+caches. A container CPU limit (cgroup `cpu.max`, for example
+`docker run --cpus 2`) needs nothing: with `threads 0` Go sizes to the limit
+and follows it, and the affinity mask, when either changes at run time. An
+explicit `threads` (or the `GOMAXPROCS` environment variable) stops that
+following. `INFO server` shows the result in `gomaxprocs` (and the setting
+in `threads`).
 
 On `SIGTERM` or Ctrl-C the server stops taking commands, writes its data and
 exits. Give it time to finish: a large data set can take tens of seconds.
