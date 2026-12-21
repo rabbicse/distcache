@@ -27,6 +27,19 @@
   shows the setting (`gc_heap_floor`), the floor in effect
   (`gc_heap_floor_effective`) and `gc_percent`.
 
+- **`gc-memory-limit auto`**, the new default, gives the Go runtime a soft
+  memory limit when the server knows a ceiling: 90% of a cgroup memory limit,
+  or `maxmemory` plus half of it (at least 64 MB more), the smaller of the
+  two. Near the limit the garbage collector runs sooner and gives up the
+  `gc-heap-floor` headroom, so memory is expected to stay closer to the data
+  than Go's default of about twice the live heap. Without a cgroup limit or
+  `maxmemory`, or with `GOMEMLIMIT` set, nothing changes. A live heap that
+  comes within 10% of the limit raises the limit in effect to 1.25x the heap,
+  with a warning in the log, so the collector does not run without pause.
+  `INFO memory` shows the setting (`gc_memory_limit`) and the limit in effect
+  (`gc_memory_limit_effective`). `CONFIG SET gc-memory-limit` applies at
+  once; `0` turns it off.
+
 ### Upgrade notes
 
 - **`gc-heap-floor` defaults to `auto`** instead of `64mb`. On a machine
