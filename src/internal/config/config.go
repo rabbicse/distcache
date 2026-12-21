@@ -128,7 +128,11 @@ type Config struct {
 	// less often (see package gcfloor), which also leaves room per connection
 	// when there are thousands; 0 leaves Go's default in place and
 	// gcfloor.Auto (the default) sizes it from maxmemory or the machine.
-	GCHeapFloor      atomic.Int64
+	GCHeapFloor atomic.Int64
+	// GCMemoryLimit is the soft memory limit for the Go runtime (see
+	// gcfloor.ResolveLimit): a size, 0 for off, or gcfloor.Auto (the
+	// default), which derives it from a cgroup limit or maxmemory.
+	GCMemoryLimit    atomic.Int64
 	MaxMemoryPolicy  atomic.Int32
 	MaxMemorySamples atomic.Int64
 	MaxClients       atomic.Int64
@@ -378,6 +382,7 @@ func Default() *Config {
 	c.outputLimits.Store(&defLimits)
 	c.MaxMemorySamples.Store(5)
 	c.GCHeapFloor.Store(gcfloor.Auto)
+	c.GCMemoryLimit.Store(gcfloor.Auto)
 	c.MaxClients.Store(10000)
 	c.TCPKeepAlive.Store(300)
 	c.ReplicaReadOnly.Store(true)
@@ -678,6 +683,7 @@ func (c *Config) registerParams() {
 	})
 	c.memParam("maxmemory", &c.MaxMemory)
 	c.registerGCHeapFloor()
+	c.registerGCMemoryLimit()
 	c.add("maxmemory-policy", true, func(c *Config) string { return PolicyName(c.MaxMemoryPolicy.Load()) },
 		func(c *Config, v string) error {
 			for i, n := range policyNames {

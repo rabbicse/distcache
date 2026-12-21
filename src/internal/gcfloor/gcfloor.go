@@ -13,6 +13,10 @@
 // A server with thousands of connections also gets headroom in proportion to
 // them: every cycle scans each connection's stack, so cycles must stay rare,
 // and per-connection state is too small to provide that room by itself.
+//
+// The same watcher also applies the soft memory limit (gc-memory-limit, see
+// memlimit.go), which takes that headroom back as the process nears a known
+// memory ceiling.
 package gcfloor
 
 import (
@@ -21,6 +25,7 @@ import (
 	"runtime/metrics"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -70,16 +75,29 @@ func raisedFor(floor, live, goroutines int64) int64 {
 // whose objects can outlive their last reference.
 type sentinel struct{ _ *byte }
 
-// Policy says where the watcher reads the floor from.
+// Policy says where the watcher reads the floor and the memory limit from.
 type Policy struct {
 	// Floor returns the setting: a heap size in bytes, 0 for off, or Auto.
+	// When nil the watcher leaves GOGC alone (it is set in the environment).
 	Floor func() int64
 	// MaxMemory returns maxmemory for Auto (nil or 0: not set). It is read
 	// on every pass, so a CONFIG SET takes effect at the next collection.
 	MaxMemory func() int64
-	// Limit is the memory limit Auto sizes from (see MemoryLimit); 0 when
-	// unknown.
+	// Limit is the memory limit the floor's Auto sizes from (see
+	// MemoryLimit); 0 when unknown.
 	Limit int64
+	// MemoryLimit returns the gc-memory-limit setting: a size in bytes, 0
+	// for off, or Auto (see ResolveLimit). When nil the watcher leaves the
+	// runtime's memory limit alone.
+	MemoryLimit func() int64
+	// Cgroup is the cgroup memory limit (see CgroupLimit); 0 when none.
+	Cgroup int64
+	// EnvLimit is the limit GOMEMLIMIT set (see EnvLimit): 0 when the
+	// variable is unset.
+	EnvLimit int64
+	// Warn logs a warning, such as a memory limit raised above the live
+	// heap; nil drops them.
+	Warn func(string)
 }
 
 // applied is the floor the running watcher set last; 0 when it is off or no
@@ -100,14 +118,33 @@ func GOGC() int64 {
 	return int64(s[0].Value.Uint64())
 }
 
-// watcher re-applies the floor after every collection.
+// watcher re-applies the floor and the memory limit after every collection.
 type watcher struct {
-	mu      sync.Mutex
-	policy  Policy
+	// mu serialises passes, Reapply and stop.
+	mu sync.Mutex
+	// policy is where the settings are read from.
+	policy Policy
+	// percent is the GOGC the watcher set last.
 	percent int
+	// stopped is set once stop has run.
 	stopped bool
 	// setPercent sets GOGC; debug.SetGCPercent unless a test replaces it.
 	setPercent func(int) int
+	// limit is the memory limit the watcher applied last; 0 when it applies
+	// none and the runtime has startLimit.
+	limit int64
+	// startLimit is the runtime's memory limit when the watcher started
+	// (GOMEMLIMIT's, or math.MaxInt64 for none); it is put back when the
+	// watcher applies no limit or stops.
+	startLimit int64
+	// setLimit sets the memory limit; debug.SetMemoryLimit unless a test
+	// replaces it. A negative argument only reads it.
+	setLimit func(int64) int64
+	// now returns the time for rate-limiting warnings; time.Now unless a test
+	// replaces it.
+	now func() time.Time
+	// warned is when the last raise was logged.
+	warned time.Time
 }
 
 // Start applies the floor now and again after every collection, reading it
@@ -117,18 +154,41 @@ func Start(floor func() int64) (stop func()) {
 	return StartPolicy(Policy{Floor: floor})
 }
 
-// StartPolicy is Start with the floor read from p, which may ask for Auto.
+// StartPolicy is Start with the floor read from p, which may ask for Auto,
+// and the memory limit managed as p says. The returned function also restores
+// the memory limit the runtime had.
 func StartPolicy(p Policy) (stop func()) {
-	w := &watcher{policy: p, percent: defaultPercent, setPercent: debug.SetGCPercent}
-	previous := debug.SetGCPercent(defaultPercent)
+	w := &watcher{policy: p, percent: defaultPercent, setPercent: debug.SetGCPercent,
+		setLimit: debug.SetMemoryLimit, now: time.Now}
+	return w.start()
+}
+
+// start applies w now and after every collection, making it the watcher
+// Reapply runs, and returns the function that stops it.
+func (w *watcher) start() (stop func()) {
+	previous := 0
+	if w.policy.Floor != nil {
+		previous = w.setPercent(defaultPercent)
+	}
+	w.startLimit = w.setLimit(-1)
+	running.Store(w)
 	w.adjust()
 	return func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if !w.stopped {
-			w.stopped = true
-			applied.Store(0)
-			debug.SetGCPercent(previous)
+		if w.stopped {
+			return
+		}
+		w.stopped = true
+		running.CompareAndSwap(w, nil)
+		applied.Store(0)
+		appliedLimit.Store(0)
+		if w.policy.Floor != nil {
+			w.setPercent(previous)
+		}
+		if w.limit != 0 {
+			w.setLimit(w.startLimit)
+			w.limit = 0
 		}
 	}
 }
@@ -145,7 +205,8 @@ func (w *watcher) adjust() {
 	runtime.AddCleanup(new(sentinel), (*watcher).adjust, w)
 }
 
-// apply reads the heap and sets GOGC for the floor; the caller holds w.mu.
+// apply reads the heap and sets GOGC for the floor and the memory limit;
+// the caller holds w.mu.
 func (w *watcher) apply() {
 	sample := []metrics.Sample{
 		{Name: "/gc/heap/live:bytes"},
@@ -160,10 +221,13 @@ func (w *watcher) apply() {
 	if w.policy.MaxMemory != nil {
 		maxmemory = w.policy.MaxMemory()
 	}
-	setting := resolve(w.policy.Floor(), live, maxmemory, w.policy.Limit)
-	floor := raisedFor(setting, live, int64(sample[3].Value.Uint64()))
-	applied.Store(max(floor, 0))
-	w.update(Percent(floor, live, roots))
+	if w.policy.Floor != nil {
+		setting := resolve(w.policy.Floor(), live, maxmemory, w.policy.Limit)
+		floor := raisedFor(setting, live, int64(sample[3].Value.Uint64()))
+		applied.Store(max(floor, 0))
+		w.update(Percent(floor, live, roots))
+	}
+	w.applyLimit(live, maxmemory)
 }
 
 // update sets GOGC to p unless it is within driftPercent of the current
