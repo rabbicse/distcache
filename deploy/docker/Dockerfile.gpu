@@ -14,7 +14,7 @@
 #
 # The CUDA runtime is linked into distcache-gpu statically, so the run stage
 # needs only the driver libraries the container toolkit mounts in.
-FROM golang:1.27.4 AS go
+FROM golang:1.27.5 AS go
 
 FROM nvidia/cuda:12.4.1-devel-ubuntu22.04 AS build
 RUN apt-get update \
