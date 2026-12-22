@@ -332,14 +332,19 @@ jobs:
           docker rm -f dc
           # (e) the password is given in the arguments, which the check cannot
           # see, and a different one sits at the implicit path: the check
-          # must fail rather than pass with the wrong password.
+          # must fail rather than pass with the wrong password. Failures in the
+          # image's 60 s start period do not count, so the start period is cut
+          # to 1 ms (0 would mean the image's value).
           openssl rand -hex 32 > "$RUNNER_TEMP/other_password"
           chmod 444 "$RUNNER_TEMP/other_password"
-          docker run -d --name dc --health-interval 2s --health-retries 1 \
+          docker run -d --name dc --health-interval 2s --health-retries 1 --health-start-period 1ms \
             -v "$pwfile":/run/secrets/distcache_password:ro \
             -v "$RUNNER_TEMP/other_password":/run/secrets/other:ro \
             distcache:dev --dir /data --protected-mode no --requirepass-file /run/secrets/other
-          sleep 8
+          for _ in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' dc)" = unhealthy ] && break
+            sleep 1
+          done
           if [ "$(docker inspect -f '{{.State.Health.Status}}' dc)" != unhealthy ]; then
             echo "a password the check cannot find should make it unhealthy"
             docker inspect -f '{{json .State.Health}}' dc
