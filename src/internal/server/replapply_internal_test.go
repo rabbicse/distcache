@@ -13,6 +13,7 @@ package server
 
 import (
 	"net"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -183,7 +184,9 @@ func TestApplyMaster_MatchesProcessCommand(t *testing.T) {
 			t.Errorf("%s: calls/failed/rejected %d/%d/%d, processCommand %d/%d/%d", name,
 				fCalls, fc.Failed.Load(), fc.Rejected.Load(), sCalls, sc.Failed.Load(), sc.Rejected.Load())
 		}
-		if (fNanos == 0) != (sNanos == 0) {
+		// Windows' clock moves once per timer tick, so a fast command can
+		// measure 0 ns on one path and not on the other.
+		if runtime.GOOS != "windows" && (fNanos == 0) != (sNanos == 0) {
 			t.Errorf("%s: run time %d ns, processCommand %d ns", name, fNanos, sNanos)
 		}
 	}
