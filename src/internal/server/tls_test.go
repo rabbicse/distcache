@@ -365,9 +365,12 @@ func TestTLS_NotTLSPeer(t *testing.T) {
 	if got := plain.DoS("PING"); got != "+PONG" {
 		t.Fatalf("PING on the plain port after junk: %s", got)
 	}
-	if after := clField(plain, "connected_clients", "INFO", "clients"); after != before {
-		t.Errorf("connected_clients %s after junk, %s before: failed handshakes must not count", after, before)
-	}
+	// The TLS PING's own client leaves the count asynchronously after its
+	// close, so wait for it; a failed handshake that counted would keep the
+	// number above before for good.
+	waitFor(t, "connected_clients back to "+before+" (failed handshakes must not count)", func() bool {
+		return clField(plain, "connected_clients", "INFO", "clients") == before
+	})
 }
 
 // isReset reports whether err is a connection reset, which a peer closing
