@@ -15,6 +15,8 @@ commit.
   nothing else running on it while you measure. Every script runs the
   servers in the `redis:8.4` image (pin it with `BENCH_IMAGE=redis:8.4.8`,
   as the published runs did), so Redis and its tools come from the image.
+  The vector, memory and two-machine runs (sections 4.10 to 4.13) use
+  `redis:8.12.2`.
 - Go 1.27 where the scripts build DistCache. That is either the Linux
   machine itself, or your laptop when you drive the Linux machine over SSH
   (`BENCH_SSH`, section 3).
@@ -109,6 +111,10 @@ macOS): a laptop that sleeps looks like a hung server.
 | `scripts/bench-slow-command.sh` | What a long-running command does to everyone else's throughput and latency. |
 | `scripts/bench-cluster.sh` | Several nodes: a master with replicas, a replica's apply rate, and one DistCache node against Redis Cluster. |
 | `scripts/bench.sh` (`make bench`) | The older single-pass matrix (pipeline 1 and 16, 50 and 500 clients) against whatever `redis-server` is on the PATH. One run per cell; use `bench-compare.sh` to judge a change. |
+| `scripts/race/all.sh` | Time to finish one fixed job (`redis-benchmark` SET and GET) on Redis and on DistCache: one node, I/O threads, replication and a cluster on one machine (4.9). |
+| `vectorbench` (`src/cmd/vectorbench`) | Vector search: load rate, `VSIM` throughput, latency and recall, on random data (4.8), on GloVe-100 (4.10) and on the GPU (4.11). |
+| `distcache-bench` with `INFO memory` | Memory per key and SET/GET speed for one value size, with and without compression (4.12). |
+| `redis-benchmark --cluster` from two machines | A cluster spread over two machines, with and without replicas (4.13). |
 
 `make microbench` runs the Go micro-benchmarks and `make test-load` the load
 tests; the load tests check correctness under load, not speed
@@ -275,6 +281,164 @@ Start each server pinned with `taskset` yourself; the same `-seed` gives
 the same data on both. Real datasets (`-train`, `-test`, `-gt` fvecs/ivecs),
 tenants, filters, mixed writes, fixed-size runs and CSV output are described,
 with the fairness rules, in [benchmarks.md](../benchmarks.md#vectorbench).
+
+### 4.9 The race scripts
+
+```sh
+scripts/race/all.sh 2>&1 | tee race.txt
+SCENARIOS=cluster REPS=5 scripts/race/all.sh 2>&1 | tee race-cluster.txt
+```
+
+Each scenario runs the same `redis-benchmark -t set,get -n 10000000 -c 50
+-P 16 -r 100000 --threads 4` job on Redis and then on DistCache and prints
+the wall time of each and the ratio (above 1: DistCache finished first).
+`all.sh` repeats every scenario `REPS` times in turn and prints the median.
+[scripts/race/README.md](../../scripts/race/README.md) lists the scenarios
+and settings. These are the runs the race videos show.
+
+### 4.10 Vector search on real data (GloVe-100)
+
+The published GloVe numbers use `glove-100-angular` from ann-benchmarks
+(1,183,514 vectors of 100 dimensions, 10,000 queries). `vectorbench` reads
+`.fvecs`/`.ivecs`, not HDF5, so convert the file once, for example with
+Python and `h5py`:
+
+```python
+import h5py, numpy as np
+f = h5py.File("glove-100-angular.hdf5")
+def fvecs(name, a):
+    a = np.asarray(a, dtype=np.float32)
+    np.hstack([np.full((len(a), 1), a.shape[1], np.int32).view(np.float32), a]).tofile(name)
+def ivecs(name, a):
+    a = np.asarray(a, dtype=np.int32)
+    np.hstack([np.full((len(a), 1), a.shape[1], np.int32), a]).tofile(name)
+fvecs("glove-100-angular.train.fvecs", f["train"])
+fvecs("glove-100-angular.test.fvecs", f["test"])
+ivecs("glove-100-angular.gt.ivecs", f["neighbors"])
+```
+
+Then start one server at a time on CPUs 0,1,4,5 and run the load on
+2,3,6,7, with the same settings for every server:
+
+```sh
+# Redis, default and with I/O threads
+docker run -d --rm --network host --cpuset-cpus 0,1,4,5 --name bench-srv redis:8.12.2 \
+  redis-server --bind 127.0.0.1 --port 7411 --save '' --appendonly no            # or add --io-threads 8
+# DistCache (Linux binary in ./bin)
+docker run -d --rm --network host --cpuset-cpus 0,1,4,5 -v "$PWD/bin":/b:ro --name bench-srv redis:8.12.2 \
+  /b/distcache-server --bind 127.0.0.1 --port 7411 --save '' --appendonly no --web-port 0 --dir /tmp
+
+# the load, against whichever server is running
+docker run --rm --network host --cpuset-cpus 2,3,6,7 -v "$PWD/data":/data:ro -v "$PWD/bin":/b:ro redis:8.12.2 \
+  /b/vectorbench -addr 127.0.0.1:7411 -dataset glove-100-angular \
+    -train /data/glove-100-angular.train.fvecs -test /data/glove-100-angular.test.fvecs \
+    -gt /data/glove-100-angular.gt.ivecs -n 0 -quant q8 -m 16 -ef-construction 200 -ef 200 \
+    -count 10 -clients 1,8,50 -duration 20s -csv glove.csv
+docker rm -f bench-srv
+```
+
+`-n 0` loads the whole train set, which takes several minutes. The output
+has the load rate, then for each client count the searches per second, p50
+and p99 latency and recall@10 against the ground truth. Note
+`used_memory` and the container's memory (`docker stats --no-stream`)
+before you stop the server. To put the server on one machine and the load
+on another, start the server with `--bind 0.0.0.0 --requirepass <password>`
+on the first and pass `-addr <host>:7411 -a <password>` on the second.
+
+### 4.11 Vector search on the GPU
+
+With an NVIDIA card, the CUDA helper and the server set up as in
+[guide 12](12-gpu.md), the same `vectorbench` command measures the GPU:
+
+- add `-truth` to send `VSIM ... TRUTH` (exact search, a linear scan); run
+  it against Redis, against DistCache without the helper and against
+  DistCache with the helper, for the exact-search comparison;
+- start DistCache with `--vset-gpu auto` and leave `-truth` off to measure
+  busy routing: normal searches go to the GPU while every CPU is busy.
+
+Use `-clients 8,1,8,50,100`: the first 8-client round uploads the vectors
+to the GPU and is a warm-up, so read the last four rows.
+`nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv` after the
+run shows how much of the card it used.
+
+### 4.12 Memory per key
+
+```sh
+# start a fresh server named bench-srv on port 7411, as in 4.10, then:
+cli() { docker exec bench-srv redis-cli -p 7411 "$@" | tr -d '\r'; }
+used() { cli info memory | grep '^used_memory:' | cut -d: -f2; }
+before=$(used)
+docker run --rm --network host --cpuset-cpus 2,3,6,7 -v "$PWD/bin":/b:ro redis:8.12.2 \
+  /b/distcache-bench -h 127.0.0.1 -p 7411 -c 50 -P 16 -payload json -d 1024 -t set -n 3000000 -r 1000000 -csv
+after=$(used); keys=$(cli dbsize)
+echo "bytes per key: $(( (after - before) / keys ))"
+cli info memory | grep -E '^used_memory_rss:'
+```
+
+That writes 1,000,000 keys of 1 KB JSON-like values three times over and
+reports `used_memory` per key and the resident size. Start a fresh server
+for every run, and use the same command against Redis. The published runs
+use 1,000,000 keys for 64 B and 1 KB values, 200,000 for 4 KB and 100,000
+for 16 KB. To see what compression saves, start DistCache with
+`--value-compression yes --value-compression-min-size 512
+--value-compression-algorithm lz4` (or `deflate`); `OBJECT COMPRESSION
+<key>` shows how one value is stored. For a cap on memory, add
+`--maxmemory 1500mb --maxmemory-policy noeviction`: `INFO memory` then
+shows the limit the garbage collector works to as
+`gc_memory_limit_effective` ([deployment guide](03-deployment.md)).
+
+### 4.13 A cluster on two machines
+
+The two-machine cluster race runs one `redis-benchmark --cluster` job from
+each machine at the same second, against nodes spread over both. On each
+machine the nodes get CPUs 0,1,4,5 and the load 2,3,6,7. Replace `HOST_A`,
+`HOST_B` and `PASSWORD` with your own.
+
+1. Start the nodes on both machines, with the machine's own address in
+   `--cluster-announce-ip` (one node per machine on 7431; for three per
+   machine use 7431-7433):
+
+   ```sh
+   # DistCache
+   docker run -d --network host --cpuset-cpus 0,1,4,5 -v "$PWD/bin":/b:ro --name node-7431 redis:8.12.2 \
+     /b/distcache-server --port 7431 --bind 0.0.0.0 --protected-mode no --requirepass PASSWORD \
+       --masterauth PASSWORD --save '' --appendonly no --web-port 0 --dir /tmp \
+       --cluster-enabled yes --cluster-config-file /tmp/nodes-7431.conf --cluster-announce-ip HOST_A
+   # Redis: the same with redis-server ... --cluster-bus-port-protected-mode no --io-threads 1 (or 8)
+   ```
+
+2. Give each primary its slots and join them (from either machine):
+
+   ```sh
+   export REDISCLI_AUTH=PASSWORD
+   redis-cli -h HOST_A -p 7431 cluster addslotsrange 0 8191
+   redis-cli -h HOST_B -p 7431 cluster addslotsrange 8192 16383
+   redis-cli -h HOST_A -p 7431 cluster meet HOST_B 7431
+   ```
+
+   With replicas, start a second node on 7432 on each machine, meet it, and
+   make it a replica of the other machine's primary
+   (`redis-cli -h HOST_A -p 7432 cluster replicate <id of HOST_B:7431>`), so
+   replication crosses the network. Wait until `cluster info` says
+   `cluster_state:ok` on every node.
+
+3. Start the load on both machines at the same moment (here 10 s from now)
+   and compare the end times:
+
+   ```sh
+   AT=$(( $(date +%s) + 10 ))   # compute once, use the same value on both machines
+   docker run --rm --network host --cpuset-cpus 2,3,6,7 redis:8.12.2 bash -c "
+     while [ \$(date +%s) -lt $AT ]; do sleep 0.05; done; date +%s.%N
+     redis-benchmark -h HOST_A -p 7431 -a PASSWORD --cluster -t set,get -n 5000000 -c 50 -P 16 -r 100000 --threads 4 --csv
+     date +%s.%N"
+   ```
+
+   The job is finished when the later of the two machines finishes; that
+   time against Redis's is the result. Run Redis and DistCache in turns,
+   three times each, as the other scripts do.
+
+Keep the machines' clocks in sync (NTP) so both loads really start
+together.
 
 ## 5. Where the output goes and how to read it
 

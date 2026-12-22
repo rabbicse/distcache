@@ -34,6 +34,7 @@
   <a href="#build-an-app-on-it">Build an app</a> ·
   <a href="#vector-search-for-ai">Vector search</a> ·
   <a href="#performance">Performance</a> ·
+  <a href="docs/guides/10-benchmarking.md">Run the benchmarks</a> ·
   <a href="#features">Features</a> ·
   <a href="#documentation">Docs</a> ·
   <a href="https://github.com/rabbicse/distcache/wiki">Wiki</a>
@@ -193,7 +194,9 @@ median of three runs.
 Every number, the method, the append-only-file runs, replicas, clusters and
 one slow command against everyone else are in
 [docs/benchmarks.md](docs/benchmarks.md#full-run-with-vector-search-2026-12-11-557dfe8).
-To measure on your own machine, see [guide 10](docs/guides/10-benchmarking.md).
+To run every benchmark yourself (one node, the race scripts, vector search
+on GloVe-100 and on the GPU, memory per key and a cluster on two machines),
+follow [guide 10: running the benchmarks](docs/guides/10-benchmarking.md).
 
 ## Features
 
