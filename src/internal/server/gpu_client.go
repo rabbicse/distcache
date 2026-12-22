@@ -333,7 +333,7 @@ func (g *gpuClient) dial(t gpuTarget) {
 		if g.stopping() {
 			return // shutting down; not a failure
 		}
-		absent := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+		absent := errors.Is(err, fs.ErrNotExist) || connRefused(err)
 		badPath := errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG)
 		switch {
 		case !t.explicit && (absent || badPath):

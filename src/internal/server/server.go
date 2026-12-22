@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/rabbicse/distcache/src/internal/cluster"
@@ -469,7 +468,7 @@ func (s *Server) listenPort(port int) ([]net.Listener, error) {
 		lc := net.ListenConfig{KeepAlive: time.Duration(s.cfg.TCPKeepAlive.Load()) * time.Second}
 		ln, err := lc.Listen(context.Background(), "tcp", addr)
 		if err != nil {
-			if optional && (errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT)) {
+			if optional && addrUnavailable(err) {
 				s.log.Warn("skipping optional bind address that is not available", "addr", b, "err", err)
 				continue
 			}

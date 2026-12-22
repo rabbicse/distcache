@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"strconv"
@@ -280,9 +281,12 @@ func describeNetError(err error) string {
 	if errors.Is(err, io.EOF) {
 		return "Server closed the connection"
 	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return "No such file or directory" // ENOENT's text, on Windows too
+	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return capitalize(errno.Error())
+		return errnoText(errno)
 	}
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {

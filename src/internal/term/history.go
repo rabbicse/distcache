@@ -17,7 +17,8 @@ type History struct {
 	entries []string
 	// Limit caps the number of entries; the oldest are dropped first.
 	Limit int
-	// Path is the file Save writes to; "" or /dev/null disables saving.
+	// Path is the file Save writes to; "", /dev/null or os.DevNull (NUL on
+	// Windows) disables saving.
 	Path string
 	// Private, when set, reports lines that stay in memory but are never
 	// written to the file (commands carrying passwords).
@@ -46,9 +47,11 @@ func (h *History) Add(line string) {
 	}
 }
 
-// disabled reports whether the history file is turned off.
+// disabled reports whether the history file is turned off. /dev/null counts
+// on every platform, since redis-cli's documentation tells users to set
+// REDISCLI_HISTFILE to it.
 func (h *History) disabled() bool {
-	return h.Path == "" || h.Path == os.DevNull
+	return h.Path == "" || h.Path == "/dev/null" || h.Path == os.DevNull
 }
 
 // Load reads entries from Path; a missing file is not an error.
