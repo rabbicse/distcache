@@ -59,7 +59,13 @@ func main() {
 	log.Info(fmt.Sprintf("running with %d threads (threads %d, 0 = automatic)", runtime.GOMAXPROCS(0), cfg.Threads()))
 	// An explicit GOGC is the operator's own tuning and is left alone.
 	if os.Getenv("GOGC") == "" {
-		defer gcfloor.Start(cfg.GCHeapFloor.Load)()
+		// The memory limit is read once: gc-heap-floor auto sizes from it.
+		limit := gcfloor.MemoryLimit()
+		defer gcfloor.StartPolicy(gcfloor.Policy{
+			Floor: cfg.GCHeapFloor.Load, MaxMemory: cfg.MaxMemory.Load, Limit: limit,
+		})()
+		log.Info(fmt.Sprintf("gc-heap-floor %s (memory limit %d MB, auto headroom %d MB)",
+			cfg.GCHeapFloorString(), limit>>20, gcfloor.AutoBase(cfg.MaxMemory.Load(), limit)>>20))
 	}
 	srv := server.New(cfg, log)
 	sig := make(chan os.Signal, 1)

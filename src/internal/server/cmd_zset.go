@@ -151,7 +151,7 @@ loop:
 			return
 		}
 		z = ds.NewZSet()
-		c.DB.Add(key, z)
+		c.DB.Insert(key, z, 0) // getZSet found no key
 	}
 	var added, changed int64
 	var lastScore float64
@@ -234,7 +234,7 @@ func cmdZIncrBy(c *Ctx) {
 	}
 	if z == nil {
 		z = ds.NewZSet()
-		c.DB.Add(key, z)
+		c.DB.Insert(key, z, 0) // getZSet found no key
 	}
 	cur, _ := z.Score(member)
 	score := cur + incr

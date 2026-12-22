@@ -256,6 +256,8 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 		// Before any data is loaded: a slot's keys must share a shard.
 		ks.SetSlotPlacement()
 	}
+	// Also before any data: expected-keys sizes the maps up front.
+	ks.Presize(cfg.ExpectedKeys())
 	ks.LFULogFactor.Store(cfg.LFULogFactor.Load())
 	ks.LFUDecayTime.Store(cfg.LFUDecayTime.Load())
 	var id [20]byte

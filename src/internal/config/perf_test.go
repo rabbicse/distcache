@@ -89,3 +89,33 @@ func TestIOThreadsRewrite(t *testing.T) {
 		t.Errorf("rewritten file:\n%s", s)
 	}
 }
+
+// TestExpectedKeysParam checks the expected-keys hint: default 0 (no
+// presizing), parsing, bounds, CONFIG GET and that CONFIG SET refuses it at
+// run time.
+func TestExpectedKeysParam(t *testing.T) {
+	c := Default()
+	if c.ExpectedKeys() != 0 {
+		t.Fatalf("default expected-keys = %d, want 0", c.ExpectedKeys())
+	}
+	if err := c.ParseArgs([]string{"--expected-keys", "5000000"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.ExpectedKeys() != 5_000_000 {
+		t.Errorf("expected-keys = %d, want 5000000", c.ExpectedKeys())
+	}
+	if g := c.Get("expected-keys"); len(g) != 1 || g[0][1] != "5000000" {
+		t.Errorf("CONFIG GET expected-keys = %v", g)
+	}
+	for _, bad := range []string{"-1", "x", "1.5", "4294967297"} {
+		if err := Default().Set("expected-keys", bad, true); err == nil {
+			t.Errorf("expected-keys %q accepted", bad)
+		}
+	}
+	if err := c.Set("expected-keys", "10", false); err == nil || !strings.Contains(err.Error(), "immutable") {
+		t.Errorf("CONFIG SET expected-keys: %v, want immutable error", err)
+	}
+	if info, ok := c.Info("expected-keys"); !ok || info.Kind != KindInt || info.Mutable {
+		t.Errorf("Info(expected-keys) = %+v, %v; want an immutable int", info, ok)
+	}
+}

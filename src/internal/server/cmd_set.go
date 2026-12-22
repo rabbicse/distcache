@@ -31,7 +31,7 @@ func cmdSAdd(c *Ctx) {
 	}
 	if s == nil {
 		s = ds.NewSet()
-		c.DB.Add(key, s)
+		c.DB.Insert(key, s, 0) // getSet found no key
 	}
 	var n int64
 	for _, m := range c.Args[2:] {

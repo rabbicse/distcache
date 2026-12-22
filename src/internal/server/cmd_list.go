@@ -36,7 +36,7 @@ func pushGeneric(c *Ctx, left, onlyExisting bool) {
 			return
 		}
 		l = ds.NewList()
-		c.DB.Add(key, l)
+		c.DB.Insert(key, l, 0) // getList found no key
 	}
 	for _, v := range c.Args[2:] {
 		if left {

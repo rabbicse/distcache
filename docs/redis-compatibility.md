@@ -169,6 +169,10 @@ Subcommands that reply with an error:
   whole requests. `io-threads 1`, Redis's default, means automatic sizing,
   not one thread. `CONFIG GET io-threads` answers the threads in use. Both
   are fixed at startup.
+- `expected-keys` (DistCache only, default `0`, startup only): size the
+  maps of database 0 for this many keys at startup, so a growing keyspace
+  is not rehashed on the request path. The memory is taken at once and
+  kept across `FLUSHALL`; `0` starts empty and grows.
 - `reply-coalesce` (DistCache only, default `no`): before writing a
   pipelining client's replies, read input that already arrived and run it
   first, so a pipeline split across packets gets one write. Replies and

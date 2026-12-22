@@ -1,5 +1,6 @@
 // Performance settings: how many OS threads run Go code (threads, with
-// Redis's io-threads as an alias) and the write batching switches.
+// Redis's io-threads as an alias), the write batching switches and the
+// expected-keys sizing hint.
 
 package config
 
@@ -24,6 +25,18 @@ func (c *Config) NetMode() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.netMode
+}
+
+// MaxExpectedKeys is the largest accepted expected-keys value.
+const MaxExpectedKeys = 1 << 32
+
+// ExpectedKeys returns expected-keys: how many keys the keyspace is sized for
+// at startup (storage.Keyspace.Presize), 0 for maps that start empty and
+// grow. It is fixed at startup.
+func (c *Config) ExpectedKeys() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.expectedKeys
 }
 
 // MaxThreads is the largest accepted threads value.
@@ -58,9 +71,9 @@ func (c *Config) ApplyThreads() {
 }
 
 // registerPerfParams registers threads and its io-threads alias, both fixed
-// at startup (CONFIG GET reads them, CONFIG SET refuses them), net-mode,
-// and the batching switches and loop-slow-handoff-us, which CONFIG SET
-// changes at run time.
+// at startup (CONFIG GET reads them, CONFIG SET refuses them), net-mode and
+// expected-keys, also fixed at startup, and the batching switches and
+// loop-slow-handoff-us, which CONFIG SET changes at run time.
 //
 // io-threads differs from Redis's: Redis keeps one thread executing commands
 // and adds threads that only read and write sockets, while here every thread
@@ -108,6 +121,17 @@ func (c *Config) registerPerfParams() {
 	c.boolParam("repl-write-coalesce", &c.ReplWriteCoalesce)
 	c.boolParam("reply-coalesce", &c.ReplyCoalesce)
 	c.intParam("loop-slow-handoff-us", &c.LoopSlowHandoffUs, 0, MaxLoopSlowHandoffUs)
+	c.add("expected-keys", false, func(c *Config) string { return strconv.Itoa(c.expectedKeys) },
+		func(c *Config, v string) error {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 || n > MaxExpectedKeys {
+				return errors.New("argument must be between 0 and " + strconv.Itoa(MaxExpectedKeys) + " inclusive")
+			}
+			c.expectedKeys = int(n)
+			return nil
+		})
+	p := c.params["expected-keys"]
+	p.kind, p.min, p.max = KindInt, 0, MaxExpectedKeys
 }
 
 // loop-slow-handoff-us bounds.
