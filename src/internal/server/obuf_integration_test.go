@@ -179,7 +179,14 @@ func TestSoftLimitAfterSeconds(t *testing.T) {
 		if time.Since(over) > 10*time.Second {
 			t.Fatal("never closed after soft-seconds")
 		}
-		if _, err := ctl.Do("PUBLISH", "ch", "x"); err != nil {
+		// Keep the subscriber over the soft limit: where the kernel buffers
+		// more (Windows autotunes the send buffer) the server's queue drains
+		// into it, falls below the limit, and the soft-limit clock restarts.
+		msg := "x"
+		if infoInt(t, ctl, "memory", "mem_clients_normal") <= 256<<10 {
+			msg = payload
+		}
+		if _, err := ctl.Do("PUBLISH", "ch", msg); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)

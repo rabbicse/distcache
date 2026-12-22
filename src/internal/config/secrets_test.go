@@ -6,11 +6,16 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// fileModes reports whether this platform has Unix file modes and owners;
+// on Windows the secret-file rule checks only that the file is regular.
+const fileModes = runtime.GOOS != "windows"
 
 // mapLookup returns an environment lookup function backed by m.
 func mapLookup(m map[string]string) func(string) (string, bool) {
@@ -182,9 +187,11 @@ func TestRequirePassFileDirective(t *testing.T) {
 	}
 
 	loose := writeSecret(t, "pw\n", 0o644)
-	err := Default().ParseArgsEnv([]string{"--requirepass-file", loose}, nil)
-	if err == nil || !strings.Contains(err.Error(), "chmod 600") || !strings.Contains(err.Error(), "requirepass-file") {
-		t.Fatalf("err = %v, want a refusal naming requirepass-file and chmod 600", err)
+	if fileModes {
+		err := Default().ParseArgsEnv([]string{"--requirepass-file", loose}, nil)
+		if err == nil || !strings.Contains(err.Error(), "chmod 600") || !strings.Contains(err.Error(), "requirepass-file") {
+			t.Fatalf("err = %v, want a refusal naming requirepass-file and chmod 600", err)
+		}
 	}
 
 	// Both forms at the same level is an error naming both (pre-flight C17).
@@ -251,7 +258,7 @@ func TestImplicitSecretsPassword(t *testing.T) {
 		t.Fatalf("implicit file read although a source was set: %v", err)
 	}
 	// Without one, a bad implicit file stops startup.
-	if err := Default().ParseArgsEnv(nil, nil); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+	if err := Default().ParseArgsEnv(nil, nil); fileModes && (err == nil || !strings.Contains(err.Error(), "chmod 600")) {
 		t.Fatalf("err = %v, want refusal of the loose implicit file", err)
 	}
 }
@@ -512,6 +519,9 @@ func TestRewriteOmitsNonFileSecrets(t *testing.T) {
 }
 
 func TestRewriteKeepsMode(t *testing.T) {
+	if !fileModes {
+		t.Skip("no Unix file modes on Windows")
+	}
 	conf := writeConf(t, "port 7000\n")
 	if err := os.Chmod(conf, 0o640); err != nil {
 		t.Fatal(err)

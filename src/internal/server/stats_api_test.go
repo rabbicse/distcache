@@ -47,6 +47,9 @@ func TestServer_StatsSnapshotDashboardFields(t *testing.T) {
 	before := srv.Stats()
 	c.DoS("SET", "a", "1")
 	c.DoS("GET", "a")
+	// A command longer than a timer tick, so run time rises where the
+	// clock is coarse (Windows advances it every 0.5 to 15.6 ms).
+	c.DoS("DEBUG", "SLEEP", "0.02")
 	after := srv.Stats()
 	if after.Writes-before.Writes != 1 {
 		t.Errorf("writes: got +%d, want +1", after.Writes-before.Writes)

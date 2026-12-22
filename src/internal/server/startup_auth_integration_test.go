@@ -52,7 +52,7 @@ func TestGeneratedPasswordFirstStart(t *testing.T) {
 	if !strings.Contains(banner.String(), filepath.Join(dir, "distcache.password")) {
 		t.Fatalf("banner does not name the file:\n%s", banner.String())
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, "distcache.password")); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(filepath.Join(dir, "distcache.password")); testutil.FileModes && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v, want 0600", fi.Mode().Perm())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "distcache.password.tmp")); !os.IsNotExist(err) {
@@ -93,6 +93,7 @@ func TestGeneratedPasswordReusedOnRestart(t *testing.T) {
 // TestGeneratedPasswordUnwritableDirFails: when no password can be stored the
 // server refuses to start, naming the directory (Review Focus 1).
 func TestGeneratedPasswordUnwritableDirFails(t *testing.T) {
+	testutil.SkipWithoutFileModes(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -141,6 +142,7 @@ func TestGeneratedPasswordPartialFileFails(t *testing.T) {
 // TestGeneratedPasswordInsecureFileFails: a password file other users can
 // read is refused with the fix.
 func TestGeneratedPasswordInsecureFileFails(t *testing.T) {
+	testutil.SkipWithoutFileModes(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "distcache.password")
 	if err := os.WriteFile(path, []byte(strings.Repeat("ab", 32)+"\n"), 0o600); err != nil {

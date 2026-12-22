@@ -9,10 +9,12 @@ package server_test
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -376,7 +378,16 @@ func TestTLS_NotTLSPeer(t *testing.T) {
 // isReset reports whether err is a connection reset, which a peer closing
 // with unread input may cause.
 func isReset(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "reset") || strings.Contains(err.Error(), "broken pipe"))
+	if err == nil {
+		return false
+	}
+	// Windows reports a reset as WSAECONNRESET (10054, "forcibly closed by
+	// the remote host") or WSAECONNABORTED (10053).
+	var errno syscall.Errno
+	if errors.As(err, &errno) && (errno == 10053 || errno == 10054) {
+		return true
+	}
+	return strings.Contains(err.Error(), "reset") || strings.Contains(err.Error(), "broken pipe")
 }
 
 // TestTLS_Protocols checks tls-protocols TLSv1.3 refuses a TLS 1.2-only

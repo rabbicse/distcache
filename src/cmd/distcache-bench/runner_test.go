@@ -2,6 +2,7 @@ package main
 
 import (
 	"math/rand/v2"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +24,9 @@ func TestRun_AgainstInProcessServer(t *testing.T) {
 		if r.Requests != 2000 || r.OpsPerSec <= 0 {
 			t.Errorf("%s: got requests=%d ops=%v, want 2000 and >0", r.Test, r.Requests, r.OpsPerSec)
 		}
-		if r.P50 <= 0 || r.P99 < r.P50 {
+		// Windows' monotonic clock advances once per timer tick (0.5 to
+		// 15.6 ms), so a sub-millisecond request there can measure 0.
+		if (r.P50 <= 0 && runtime.GOOS != "windows") || r.P50 < 0 || r.P99 < r.P50 {
 			t.Errorf("%s: bad percentiles p50=%v p99=%v", r.Test, r.P50, r.P99)
 		}
 	}

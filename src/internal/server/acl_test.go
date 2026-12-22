@@ -435,7 +435,7 @@ func TestACLFileLoadSave(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "user carol on sanitize-payload #"+sha("pw")) {
 		t.Fatalf("saved file: %v\n%s", err, data)
 	}
-	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(file); testutil.FileModes && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 	// A broken file changes nothing.

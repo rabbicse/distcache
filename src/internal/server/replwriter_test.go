@@ -157,6 +157,9 @@ func spin(d time.Duration) {
 // order, in far fewer writes than appends: without the hold the writer
 // would write about once per append.
 func TestReplicaWriter_Coalesces(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the 7µs pacing needs a fine clock; Windows' advances once per timer tick")
+	}
 	f := newWriterFixture(t)
 	const frames = 10_000
 	frame := []byte("*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$1\r\n*\r\n")
