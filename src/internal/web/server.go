@@ -211,6 +211,7 @@ func New(o Options) (*Console, error) {
 	c.mux.HandleFunc("GET /server/config", c.handleServerConfig)
 	c.mux.HandleFunc("GET /server/replication", c.handleServerReplication)
 	c.mux.HandleFunc("GET /server/cluster", c.handleServerCluster)
+	c.mux.HandleFunc("GET /server/gpu", c.handleServerGPU)
 	c.passiveRoute("GET /server/cluster/tile", c.handleClusterTile)
 	c.passiveRoute("GET /keyspace/glance", c.handleGlance)
 	c.mux.HandleFunc("GET /server/monitor", c.handleServerMonitor)

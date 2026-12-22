@@ -676,6 +676,8 @@ func (s *Server) applyConfigChange(name string) {
 	case "cluster-node-timeout", "cluster-require-full-coverage", "cluster-replica-no-failover",
 		"cluster-announce-ip", "cluster-announce-port", "cluster-announce-bus-port", "cluster-announce-tls-port":
 		s.applyClusterConfig(name)
+	case "vset-gpu", "vset-gpu-socket", "dir":
+		s.gpu.reconfigure(s.gpuSocket())
 	}
 }
 
@@ -1365,6 +1367,9 @@ func cmdInfo(c *Ctx) {
 			kv = append(kv, "db"+strconv.Itoa(d), fmt.Sprintf("keys=%d,expires=%d,avg_ttl=0,subexpiry=0", n, s.keyspace.ExpiresCount(d)))
 		}
 		add("Keyspace", kv...)
+	}
+	if want("gpu", false) {
+		add("Gpu", s.gpuInfoFields()...)
 	}
 	out := b.String()
 	if out != "" {

@@ -57,8 +57,10 @@ func markLoopHandOff(table map[string]*Command) {
 // a running script (a command would wait for them holding up the loop), a
 // command markLoopHandOff flagged, a write under appendfsync always (its
 // reply waits for an fsync), a paced AUTH or HELLO, and CLIENT and CLUSTER
-// subcommands other than the quick ones clients send when they connect. An
-// unknown command stays: it only gets an error reply.
+// subcommands other than the quick ones clients send when they connect, and
+// a VSIM ... TRUTH while the distcache-gpu helper may answer it (it waits
+// for the helper; every other VSIM stays and runs on the CPU). An unknown
+// command stays: it only gets an error reply.
 func (s *Server) loopHandOff(c *Client, args [][]byte) (*Command, loopReason) {
 	cmd := s.lookupCommand(args[0])
 	if s.pauseEnd.Load() != 0 || s.failoverPaused.Load() || s.scripts.active.Load() > 0 {
@@ -81,6 +83,8 @@ func (s *Server) loopHandOff(c *Client, args [][]byte) (*Command, loopReason) {
 		leave = len(args) < 2 || !loopClientSub(args[1])
 	case "cluster":
 		leave = len(args) < 2 || !loopClusterSub(args[1])
+	case "vsim":
+		leave = s.gpuMayRouteTruth() && vsimHasTruth(args)
 	}
 	if leave {
 		return cmd, loopLeaveWait

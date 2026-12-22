@@ -17,6 +17,7 @@ Compose stack, and Kubernetes. It ends with a checklist for production.
 | winget (Windows) | `rabbicse.DistCache*.yaml` release assets | generated at release; not submitted to winget-pkgs, install with `--manifest` |
 | Install scripts | `scripts/install.sh` (Linux, macOS), `scripts/install.ps1` (Windows) | run in CI against a local copy of the release |
 | Docker | `deploy/docker/Dockerfile`, `docker-compose.yml` | built and smoke-tested in CI |
+| Docker with GPU vector search | `deploy/docker/Dockerfile.gpu` | built locally only, see [guide 12](12-gpu.md) |
 | Kubernetes | `deploy/kubernetes` (kustomize) | manifests render in CI; apply them to a test cluster before production |
 
 ## 1. Get the binaries

@@ -59,6 +59,7 @@ type runResult struct {
 	Count          int     `json:"count"`
 	Keys           int     `json:"keys"`
 	Filter         string  `json:"filter"`
+	Truth          bool    `json:"truth"` // VSIM ... TRUTH was sent
 	MixedWritesPct int     `json:"mixed_writes_pct"`
 	Clients        int     `json:"clients"`
 	Searches       int     `json:"searches"`
@@ -78,7 +79,7 @@ type runResult struct {
 var csvHeader = []string{
 	"server_version", "dataset", "n", "dim", "quant", "m", "ef", "clients", "searches",
 	"wall_s", "searches_per_s", "p50_ms", "p99_ms", "recall", "ingest_s", "bytes_per_vector",
-	"ef_construction", "count", "keys", "filter", "mixed_writes_pct", "writes", "ground_truth",
+	"ef_construction", "count", "keys", "filter", "mixed_writes_pct", "writes", "ground_truth", "truth",
 }
 
 // optInt formats a VADD/VSIM option value, where 0 means the option was not
@@ -107,6 +108,7 @@ func (r runResult) csvRecord() []string {
 		fmtFloat(r.Recall, 4), fmtFloat(r.IngestS, 3), fmtFloat(r.BytesPerVector, 1),
 		optInt(r.EFConstruction), strconv.Itoa(r.Count), strconv.Itoa(r.Keys), r.Filter,
 		strconv.Itoa(r.MixedWritesPct), strconv.Itoa(r.Writes), r.GroundTruth,
+		strconv.FormatBool(r.Truth),
 	}
 }
 
@@ -184,7 +186,7 @@ func ms(d time.Duration) float64 { return d.Seconds() * 1000 }
 
 // printRunHeader prints the column titles of the search table.
 func printRunHeader(w io.Writer, mixed bool) {
-	_, _ = fmt.Fprintf(w, "%-8s %10s %8s %12s %9s %9s", "clients", "searches", "wall_s", "searches/s", "p50_ms", "p99_ms")
+	_, _ = fmt.Fprintf(w, "%-8s %10s %8s %12s %9s %9s %6s", "clients", "searches", "wall_s", "searches/s", "p50_ms", "p99_ms", "truth")
 	if mixed {
 		_, _ = fmt.Fprintf(w, " %8s %10s", "writes", "w_p99_ms")
 	}
@@ -193,8 +195,8 @@ func printRunHeader(w io.Writer, mixed bool) {
 
 // printRun prints one row of the search table.
 func printRun(w io.Writer, r runResult, mixed bool, writeP99 time.Duration) {
-	_, _ = fmt.Fprintf(w, "%-8d %10d %8.2f %12.0f %9.3f %9.3f",
-		r.Clients, r.Searches, r.WallS, r.SearchesPerS, r.P50Ms, r.P99Ms)
+	_, _ = fmt.Fprintf(w, "%-8d %10d %8.2f %12.0f %9.3f %9.3f %6t",
+		r.Clients, r.Searches, r.WallS, r.SearchesPerS, r.P50Ms, r.P99Ms, r.Truth)
 	if mixed {
 		_, _ = fmt.Fprintf(w, " %8d %10.3f", r.Writes, ms(writeP99))
 	}

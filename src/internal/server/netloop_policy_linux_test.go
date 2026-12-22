@@ -7,6 +7,7 @@ package server
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/distcache/src/internal/config"
 )
@@ -125,5 +126,42 @@ func TestLoopHandOff_AOFAlways(t *testing.T) {
 	s.propagator.setAppendFsync("everysec")
 	if _, why := s.loopHandOff(c, set); why != loopStay {
 		t.Error("SET leaves the loop under everysec")
+	}
+}
+
+// TestLoopHandOffVSIM checks a VSIM ... TRUTH leaves the loop to wait for
+// the helper only while one is connected and vset-gpu is not off, and that
+// every other VSIM stays: the loop never waits on the helper.
+func TestLoopHandOffVSIM(t *testing.T) {
+	cfg := config.Default()
+	cfg.Dir = t.TempDir()
+	s := New(cfg, nil)
+	c := &Client{s: s}
+	truth := loopArgs("VSIM", "k", "VALUES", "2", "1", "0", "COUNT", "5", "truth")
+	plain := loopArgs("VSIM", "k", "VALUES", "2", "1", "0", "COUNT", "5")
+	if _, why := s.loopHandOff(c, truth); why != loopStay {
+		t.Errorf("VSIM TRUTH without a helper: %v, want stay", why)
+	}
+	f := StartFakeGPU(t)
+	s.gpu.start(gpuTarget{path: f.Path, explicit: true})
+	t.Cleanup(s.gpu.stop)
+	deadline := time.Now().Add(3 * time.Second)
+	for !s.gpu.connected() {
+		if time.Now().After(deadline) {
+			t.Fatal("helper not connected after 3s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, why := s.loopHandOff(c, truth); why != loopLeaveWait {
+		t.Errorf("VSIM TRUTH with a helper: %v, want wait", why)
+	}
+	if _, why := s.loopHandOff(c, plain); why != loopStay {
+		t.Errorf("VSIM without TRUTH with a helper: %v, want stay", why)
+	}
+	if err := cfg.Set("vset-gpu", "off", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := s.loopHandOff(c, truth); why != loopStay {
+		t.Errorf("VSIM TRUTH with vset-gpu off: %v, want stay", why)
 	}
 }

@@ -221,6 +221,29 @@ type Server struct {
 	tlsAddr atomic.Value // string
 	// tlsSuitesWarned is set once the tls-ciphersuites warning is logged.
 	tlsSuitesWarned atomic.Bool
+	// gpu is the client of the distcache-gpu helper (gpu_client.go), never
+	// nil; it dials only after Start.
+	gpu *gpuClient
+	// gpuRunnable is the goroutines waiting for a CPU, smoothed, kept by
+	// gpuBusyLoop (gpu_busy.go) while busy routing is on and 0 otherwise:
+	// the busy signal of prepareVSim (gpu_route.go). It is written every few
+	// milliseconds at most, so it needs no padding.
+	gpuRunnable atomic.Int64
+	// gpuRunnableFn, when set, replaces the runtime metric gpuBusyLoop
+	// samples; only tests set it.
+	gpuRunnableFn atomic.Pointer[func() int64]
+	// gpuProcs is GOMAXPROCS, cached by gpuRefreshProcs (gpu_config.go) for
+	// the busy limit, so the VSIM path does not take the scheduler lock.
+	gpuProcs atomic.Int64
+	// gpuMirrorCount is the number of mirrors in gpuMirrors; while it is 0
+	// prepareVSim does not look at a search without TRUTH (gpu_route.go).
+	gpuMirrorCount atomic.Int64
+	// gpuMirrors maps the weak pointer of each vector set mirrored on the
+	// helper to its *gpuMirror (gpu_mirror.go).
+	gpuMirrors sync.Map
+	// gpuMirrorRT is the rest of the mirror machinery: sweeper, senders,
+	// refusals and counters.
+	gpuMirrorRT gpuMirrorRuntime
 }
 
 // New creates a server from a configuration.
@@ -253,6 +276,7 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.pushSessions = make(map[*Client]struct{})
 	s.sessions = make(map[*Client]struct{})
 	s.unixTime.Store(time.Now().Unix())
+	s.gpuRefreshProcs()
 	s.expireHook = s.onKeyExpired
 	s.stats.lastSaveTime.Store(time.Now().Unix())
 	s.stats.lastBgsaveOK.Store(true)
@@ -267,6 +291,8 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 	s.scripts = newScriptEngine(s)
 	s.authThrottle = newAuthThrottle(time.Now)
 	s.authThrottle.log = log
+	s.gpu = newGPUClient(cfg, log)
+	s.initGPUMirrors()
 	s.initModuleStates()
 	s.registerCommands()
 	cfg.SetUserRewriter(s.aclRewriteUsers)
@@ -376,6 +402,10 @@ func (s *Server) Start() error {
 		"shards", s.keyspace.NumShards(), "databases", s.keyspace.NumDB)
 	s.wg.Add(1)
 	go s.cron()
+	s.gpu.start(s.gpuSocket())
+	s.startGPUMirrors()
+	s.wg.Add(1)
+	go s.gpuBusyLoop()
 	if ro := s.cfg.ReplicaOf; ro != "" && s.cluster == nil {
 		var host, port string
 		if _, err := fmt.Sscan(ro, &host, &port); err == nil {
@@ -540,6 +570,8 @@ func (s *Server) shutdown(save, abortOnSaveErr bool) error {
 			}
 		}
 		s.replication.stop()
+		s.stopGPUMirrors()
+		s.gpu.stop()
 		s.migrate.closeAll()
 		s.propagator.closeAOF()
 		close(s.done)
@@ -651,6 +683,7 @@ func (s *Server) cron() {
 		loops++
 		now := time.Now()
 		s.unixTime.Store(now.Unix())
+		s.gpuRefreshProcs()
 		dataNow := s.Now()
 		s.keyspace.Clock.Store(uint32(dataNow.Unix()))
 		s.keyspace.SetTime(dataNow)

@@ -1,0 +1,4 @@
+# CUDA build output of `make lib` and `make build`.
+/internal/backend/libdckernels.a
+/internal/backend/kernels.o
+/bin/

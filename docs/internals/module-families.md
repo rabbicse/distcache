@@ -53,8 +53,19 @@ Vector sets (all keys `1 1 1`):
 | VSIM, VRANDMEMBER, VISMEMBER, VRANGE | `readonly` |
 | VDIM, VCARD, VEMB, VLINKS, VINFO, VGETATTR | `readonly fast` |
 
-Vector sets have one configuration parameter,
-`vset-force-single-threaded-execution` (boolean, default `no`, mutable).
+Vector sets have one Redis-compatible configuration parameter,
+`vset-force-single-threaded-execution` (boolean, default `no`, mutable), and
+six DistCache parameters for the optional GPU helper, all mutable with
+CONFIG SET ([GPU guide](../guides/12-gpu.md)):
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `vset-gpu` | `truth-only` | `truth-only` (only `VSIM ... TRUTH` is routed), `auto` (also normal searches while the CPU is busy; opt-in, it cost throughput where measured), or `off` |
+| `vset-gpu-socket` | empty (`<dir>/distcache-gpu.sock`) | the helper's unix socket |
+| `vset-gpu-min-size` | `100000` | elements a set needs before it is mirrored |
+| `vset-gpu-busy` | `0` (GOMAXPROCS) | goroutines waiting for a CPU that count as saturated |
+| `vset-gpu-max-count` | `1000` | largest `COUNT` that is routed |
+| `vset-gpu-timeout-ms` | `1000` | how long a routed search waits before it runs on the CPU |
 
 JSON (keys `1 1 1` unless noted):
 

@@ -1,0 +1,69 @@
+# DistCache container image with the optional GPU vector-search helper.
+#
+#   docker build -f deploy/docker/Dockerfile.gpu -t distcache:dev-gpu .   (make docker-gpu)
+#   docker run --rm --device nvidia.com/gpu=all -p 127.0.0.1:7390:7390 \
+#     -v distcache-data:/data distcache:dev-gpu
+#   docker run --rm --gpus all -p 127.0.0.1:7390:7390 -v distcache-data:/data distcache:dev-gpu
+#
+# The entrypoint starts distcache-gpu next to the server when nvidia-smi
+# finds a GPU in the container; with no GPU only the server runs and
+# INFO gpu shows gpu_helper:disconnected. The GPU needs the NVIDIA Container
+# Toolkit on the host. The plain image (deploy/docker/Dockerfile) is
+# unchanged. Built locally only; the tag is distcache:<version>-gpu.
+# See docs/guides/12-gpu.md.
+#
+# The CUDA runtime is linked into distcache-gpu statically, so the run stage
+# needs only the driver libraries the container toolkit mounts in.
+FROM golang:1.27.4 AS go
+
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04 AS build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential make ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:/usr/local/cuda/bin:$PATH \
+    GOTOOLCHAIN=local \
+    GOFLAGS=-buildvcs=false
+# Optional: --build-arg VERSION=2.1.0 stamps the version the server reports.
+ARG VERSION=
+WORKDIR /src
+COPY go.mod ./
+COPY src ./src
+COPY gpu ./gpu
+# The server and client are static, as in the plain image.
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/server.Version=$VERSION}" \
+      -o /out/distcache-server ./src/cmd/distcache-server \
+    && CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w ${VERSION:+-X github.com/rabbicse/distcache/src/internal/cli.Version=$VERSION}" \
+      -o /out/distcache-cli ./src/cmd/distcache-cli
+# The helper: the CUDA kernels with nvcc, then the Go code with -tags cuda.
+RUN cd gpu && make lib && CGO_ENABLED=1 go build -trimpath -tags cuda -o /out/distcache-gpu ./cmd/distcache-gpu
+RUN mkdir /out/data
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+LABEL org.opencontainers.image.title="DistCache (GPU)" \
+      org.opencontainers.image.description="Redis-compatible multi-core in-memory server with optional GPU vector search" \
+      org.opencontainers.image.source="https://github.com/rabbicse/distcache" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.authors="Md Mehedi Hasan <rabbi.se@gmail.com>"
+COPY --from=build /out/distcache-server /usr/local/bin/distcache-server
+COPY --from=build /out/distcache-cli /usr/local/bin/distcache-cli
+COPY --from=build /out/distcache-gpu /usr/local/bin/distcache-gpu
+COPY deploy/docker/gpu-entrypoint.sh /usr/local/bin/gpu-entrypoint.sh
+# The data directory belongs to the unprivileged user (uid 65532).
+COPY --from=build --chown=65532:65532 /out/data /data
+# Ask the container toolkit for the compute libraries only.
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+USER 65532:65532
+EXPOSE 7390 7380
+VOLUME /data
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \
+  CMD ["/usr/local/bin/distcache-cli", "-t", "3", "--server-auth", "/data", "-e", "PING"]
+ENTRYPOINT ["/usr/local/bin/gpu-entrypoint.sh"]
+# Protected mode is off because every container client is remote; without a
+# password the server generates one (see docker logs) unless
+# DISTCACHE_ALLOW_NO_AUTH=yes. The helper's socket is /data/distcache-gpu.sock,
+# the server's default for dir /data.
+CMD ["--dir","/data","--protected-mode","no"]

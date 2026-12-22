@@ -1,8 +1,8 @@
 # DistCache developer tooling. Run `make help` for targets.
-.PHONY: gateway test-gateway docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
+.PHONY: gateway test-gateway test-gpu test-gpu-cuda docker-gpu docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz help
 
 help:
-	@echo "targets: gateway test-gateway docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
+	@echo "targets: gateway test-gateway test-gpu test-gpu-cuda docker-gpu docker-gateway gateway-netem lab lab-bins test-lab docker-lab k6-showcase build test test-unit test-integration test-functional test-e2e test-load test-smoke test-examples test-fullstack test-all lint cover bench bench-report microbench docker docker-multiarch dist docs-commands wiki screenshots demo-gif fuzz"
 	@echo "bench lab: lab (build), lab-bins (Linux binaries), test-lab [LAB_PKG=./test/] [LAB_RUN=regexp] (Linux + Docker), docker-lab (image distcache-lab:dev);"
 	@echo "           run it with: docker compose -f deploy/lab/compose.yaml up --build, then open http://127.0.0.1:7480"
 
@@ -19,6 +19,14 @@ gateway:
 
 test-gateway:
 	cd gateway && go test -race -count=1 ./...
+
+# The distcache-gpu helper is its own module in gpu/; test-gpu runs its tests
+# on the pure-Go CPU backend, test-gpu-cuda adds the CUDA backend (needs a GPU).
+test-gpu:
+	cd gpu && go test ./...
+
+test-gpu-cuda:
+	cd gpu && go test -tags cuda ./...
 
 docker-gateway:
 	docker build -f deploy/docker/gateway/Dockerfile -t distcache-gateway:dev .
@@ -129,6 +137,11 @@ microbench:
 
 docker:
 	docker build -f deploy/docker/Dockerfile -t distcache:dev .
+
+# GPU image (needs no GPU to build; the NVIDIA Container Toolkit to use it).
+# Built locally only; see docs/guides/12-gpu.md.
+docker-gpu:
+	docker build -f deploy/docker/Dockerfile.gpu -t distcache:dev-gpu .
 
 # Multi-architecture image (linux/amd64 + linux/arm64). Needs docker buildx;
 # add "--push" through DOCKER_FLAGS to publish, for example:

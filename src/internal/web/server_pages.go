@@ -45,10 +45,13 @@ type serverView struct {
 	ClusterOn bool
 	Key       string
 	KeySlot   *clusterKeyView
+	// GPU is true when the GPU tab is listed: INFO gpu reports a helper,
+	// connected or not.
+	GPU bool
 }
 
 // serverStreamPages are the tabs that refresh over the stream.
-var serverStreamPages = map[string]bool{"slowlog": true, "clients": true, "replication": true, "cluster": true}
+var serverStreamPages = map[string]bool{"slowlog": true, "clients": true, "replication": true, "cluster": true, "gpu": true}
 
 // handleServer sends /server to the first tab.
 func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +61,7 @@ func (c *Console) handleServer(w http.ResponseWriter, r *http.Request) {
 // serverTitles are the page titles of the Server tabs.
 var serverTitles = map[string]string{
 	"slowlog": "Slow log", "clients": "Clients", "config": "Config",
-	"replication": "Replication", "cluster": "Cluster", "monitor": "Monitor",
+	"replication": "Replication", "cluster": "Cluster", "gpu": "GPU", "monitor": "Monitor",
 }
 
 // serverPage renders the Server page for tab, reading its body on the
@@ -67,11 +70,13 @@ func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string)
 	s := sessionOf(r)
 	var body string
 	var keySlot *clusterKeyView
+	var gpuListed bool
 	key, hasKey := parseKeySlotQuery(r.URL.Query())
 	err := s.withData(func(db *server.Session) (berr error) {
 		if tab == "cluster" && hasKey && c.clusterOn() {
 			keySlot = c.clusterKeySlot(db, key)
 		}
+		gpuListed = c.gpuListed(db)
 		body, berr = c.serverBody(tab, r.URL.Query(), db)
 		return berr
 	})
@@ -84,7 +89,7 @@ func (c *Console) serverPage(w http.ResponseWriter, r *http.Request, tab string)
 		c.renderError(w, http.StatusInternalServerError, "The page could not be read.")
 		return
 	}
-	v := &serverView{Tab: tab, Body: template.HTML(body)}
+	v := &serverView{Tab: tab, Body: template.HTML(body), GPU: gpuListed}
 	if serverStreamPages[tab] {
 		v.Stream = "/events/server?page=" + tab
 	}
@@ -124,6 +129,8 @@ func (c *Console) serverBody(page string, q url.Values, d *server.Session) (stri
 		view = c.configView(parseConfigQuery(q), d)
 	case "cluster":
 		view = c.clusterView(d)
+	case "gpu":
+		view = c.gpuView(d)
 	case "monitor":
 		view = c.monitorBodyView()
 	default:

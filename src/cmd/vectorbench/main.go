@@ -45,6 +45,7 @@ type config struct {
 	filterAttrs           bool
 	filter                string
 	filterEF              int
+	truth                 bool // VSIM ... TRUTH: exact search, answered by the GPU helper when one is connected
 
 	keys, mixedWrites int
 	loaders, pipeline int
@@ -81,6 +82,7 @@ func parseFlags() config {
 	flag.BoolVar(&c.filterAttrs, "filter-attrs", false, `set {"cat":id%10,"year":2000+id%25} on each element with VADD SETATTR`)
 	flag.StringVar(&c.filter, "filter", "", "VSIM FILTER expression, e.g. '.cat == 3' (needs -filter-attrs)")
 	flag.IntVar(&c.filterEF, "filter-ef", 0, "VSIM FILTER-EF; 0 sends none: server default")
+	flag.BoolVar(&c.truth, "truth", false, "append TRUTH to every VSIM: exact brute-force search (GPU helper when connected)")
 	flag.IntVar(&c.keys, "keys", 1, "vector-set keys (tenants); id i goes to key i % keys")
 	flag.IntVar(&c.mixedWrites, "mixed-writes", 0, "percentage (0-99) of timed operations that VADD a new vector")
 	flag.IntVar(&c.loaders, "loaders", 8, "connections used to load")
@@ -280,6 +282,9 @@ func printHeader(c config, ds *dataset, server string) {
 	if c.filter != "" {
 		vsim += fmt.Sprintf(" FILTER %q FILTER-EF=%s", c.filter, optInt(c.filterEF))
 	}
+	if c.truth {
+		vsim += " TRUTH"
+	}
 	fmt.Printf("vsim      %s\n", vsim)
 	if c.gtMetric == "euclidean" {
 		fmt.Printf("note      %s is a euclidean dataset; VSIM ranks by cosine similarity, so recall is against exact cosine neighbours\n", ds.name)
@@ -352,7 +357,7 @@ func main() {
 		r := runResult{
 			Server: server, Dataset: ds.name, N: ds.n, Dim: ds.dim, Quant: c.quant,
 			M: c.m, EFConstruction: c.efConstruction, EF: c.ef, Count: c.count,
-			Keys: c.keys, Filter: c.filter, MixedWritesPct: c.mixedWrites,
+			Keys: c.keys, Filter: c.filter, Truth: c.truth, MixedWritesPct: c.mixedWrites,
 			Clients: clients, Searches: len(st.searchLat), Writes: len(st.writeLat),
 			WallS: st.wall.Seconds(), SearchesPerS: float64(len(st.searchLat)) / st.wall.Seconds(),
 			P50Ms: ms(percentile(st.searchLat, 0.50)), P99Ms: ms(percentile(st.searchLat, 0.99)),

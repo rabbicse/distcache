@@ -49,6 +49,7 @@ func (s *Set) AddPrepared(p *Insertion, name string, vec []float32, ef int, attr
 	slot := s.g.newNode(vec, p.level)
 	s.g.count++
 	s.g.link(slot, p.level, p.found)
+	s.changed(0, false, slot, true)
 	s.register(slot, name, attr)
 	return true
 }

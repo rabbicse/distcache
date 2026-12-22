@@ -142,6 +142,12 @@ type Client struct {
 	shutdownReq  bool
 	shutdownSave bool
 	dbAtomic     atomic.Int32
+	// onLoop is set while an event loop serves the client (net-mode epoll),
+	// from registration until handOff gives it a goroutine of its own. A
+	// command on the loop must not wait, so prepareVSim routes to the GPU
+	// helper only a TRUTH search from it (one loopHandOff let stay because
+	// the helper connected after that check).
+	onLoop bool
 	// spareCtx is a cleared command context that the client's next
 	// top-level command reuses instead of allocating one; see call.
 	spareCtx *Ctx

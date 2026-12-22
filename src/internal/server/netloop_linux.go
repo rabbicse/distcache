@@ -124,6 +124,7 @@ func (ls *netLoops) accept(conn net.Conn) bool {
 	}
 	h := &loopConn{fd: fd, laddr: laddr, raddr: raddr}
 	c := ls.s.newClient(h)
+	c.onLoop = true
 	h.c = c
 	l := ls.loops[int(ls.next.Add(1))%len(ls.loops)]
 	if err := l.register(h); err != nil {
@@ -398,10 +399,12 @@ func (l *netLoop) flush(h *loopConn) {
 // then runs first (when not nil) and the client's input from where the loop
 // left it (serveClientFrom). The client's write mutex is held from before
 // the hand-over until the backlog is out, so no other output (a push)
-// overtakes it. why is counted in INFO stats.
+// overtakes it. why is counted in INFO stats, and the client's onLoop is
+// cleared.
 func (l *netLoop) handOff(h *loopConn, first [][]byte, why loopReason) {
 	s, c := l.s, h.c
 	s.countHandOff(why)
+	c.onLoop = false
 	l.unregister(h)
 	c.writeMu.Lock()
 	backlog, err := h.detach()

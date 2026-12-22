@@ -42,6 +42,13 @@ type Set struct {
 	projIn int               // input dimension of the REDUCE projection, 0 without
 	uid    uint64
 
+	// version is raised by every change of a stored vector or slot (under
+	// the write lock); log, when set, records those changes for the GPU
+	// mirror. log is atomic because the server installs it under the read
+	// lock.
+	version uint64
+	log     atomic.Pointer[ChangeLog]
+
 	numAttrs  int   // elements with an attribute
 	nameBytes int64 // sum of name lengths
 	attrBytes int64 // sum of attribute lengths
@@ -129,6 +136,7 @@ func (s *Set) Add(name string, vec []float32, ef int, attr *string) bool {
 		old := s.g.nodes[slot]
 		s.g.remove(slot)
 		ns := s.g.insert(vec, ef)
+		s.changed(slot, true, ns, true)
 		n := &s.g.nodes[ns]
 		n.name, n.attr, n.hasAttr = old.name, old.attr, old.hasAttr
 		s.names[name] = ns
@@ -140,7 +148,9 @@ func (s *Set) Add(name string, vec []float32, ef int, attr *string) bool {
 		}
 		return false
 	}
-	s.register(s.g.insert(vec, ef), name, attr)
+	slot := s.g.insert(vec, ef)
+	s.changed(0, false, slot, true)
+	s.register(slot, name, attr)
 	return true
 }
 
@@ -180,6 +190,7 @@ func (s *Set) Remove(name string) bool {
 	}
 	s.clearAttr(&s.g.nodes[slot])
 	s.g.remove(slot)
+	s.changed(slot, true, 0, false)
 	delete(s.names, name)
 	s.lex.Rem(name)
 	s.nameBytes -= int64(len(name))
