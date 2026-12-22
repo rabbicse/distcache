@@ -57,16 +57,7 @@ func main() {
 	// threads 0 leaves Go's automatic sizing (affinity mask, cgroup limit).
 	cfg.ApplyThreads()
 	log.Info(fmt.Sprintf("running with %d threads (threads %d, 0 = automatic)", runtime.GOMAXPROCS(0), cfg.Threads()))
-	// An explicit GOGC is the operator's own tuning and is left alone.
-	if os.Getenv("GOGC") == "" {
-		// The memory limit is read once: gc-heap-floor auto sizes from it.
-		limit := gcfloor.MemoryLimit()
-		defer gcfloor.StartPolicy(gcfloor.Policy{
-			Floor: cfg.GCHeapFloor.Load, MaxMemory: cfg.MaxMemory.Load, Limit: limit,
-		})()
-		log.Info(fmt.Sprintf("gc-heap-floor %s (memory limit %d MB, auto headroom %d MB)",
-			cfg.GCHeapFloorString(), limit>>20, gcfloor.AutoBase(cfg.MaxMemory.Load(), limit)>>20))
-	}
+	defer startGCWatcher(cfg, log)()
 	srv := server.New(cfg, log)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -96,6 +87,36 @@ func main() {
 		log.Error("server error", "err", err)
 		os.Exit(1)
 	}
+}
+
+// startGCWatcher starts the watcher that applies gc-heap-floor and
+// gc-memory-limit after every collection, logs what each was resolved to, and
+// returns the function that stops it. GOGC in the environment is the
+// operator's own tuning, so the floor is then left out; the memory limit is
+// still managed, and auto defers to GOMEMLIMIT when that is set.
+func startGCWatcher(cfg *config.Config, log *slog.Logger) (stop func()) {
+	// Read once, before the watcher sets a limit of its own: gc-heap-floor
+	// auto sizes from the memory limit, gc-memory-limit auto from the cgroup
+	// limit and GOMEMLIMIT.
+	limit := gcfloor.MemoryLimit()
+	cgroup := gcfloor.CgroupLimit()
+	env := gcfloor.EnvLimit()
+	p := gcfloor.Policy{
+		MaxMemory: cfg.MaxMemory.Load, Limit: limit,
+		MemoryLimit: cfg.GCMemoryLimit.Load, Cgroup: cgroup, EnvLimit: env,
+		Info: func(msg string) { log.Info(msg) },
+		Warn: func(msg string) { log.Warn(msg) },
+	}
+	if os.Getenv("GOGC") == "" {
+		p.Floor = cfg.GCHeapFloor.Load
+	}
+	stop = gcfloor.StartPolicy(p)
+	if p.Floor != nil {
+		log.Info(fmt.Sprintf("gc-heap-floor %s (memory limit %d MB, auto headroom %d MB)",
+			cfg.GCHeapFloorString(), limit>>20, gcfloor.AutoBase(cfg.MaxMemory.Load(), limit)>>20))
+	}
+	log.Info(gcfloor.DescribeLimit(cfg.GCMemoryLimit.Load(), cfg.MaxMemory.Load(), cgroup, env))
+	return stop
 }
 
 // unsetSecretEnv removes the secret environment variables and their _FILE
