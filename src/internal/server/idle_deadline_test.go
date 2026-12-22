@@ -177,7 +177,7 @@ func benchUnpipelined(b *testing.B, to string) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }() // best-effort: test cleanup
 	accepted := make(chan net.Conn, 1)
 	go func() {
 		c, _ := ln.Accept()
@@ -187,12 +187,12 @@ func benchUnpipelined(b *testing.B, to string) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer dial.Close()
+	defer func() { _ = dial.Close() }() // best-effort: test cleanup
 	peer := <-accepted
 	if peer == nil {
 		b.Fatal("accept failed")
 	}
-	defer peer.Close()
+	defer func() { _ = peer.Close() }() // best-effort: test cleanup
 	conn := &oneByOneConn{req: resp.AppendCommandStrings(nil, "PING"), left: b.N, tcp: peer.(*net.TCPConn)}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -221,7 +221,7 @@ func BenchmarkPingRoundTripTimeout300(b *testing.B) {
 			b.Error(err)
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }() // best-effort: test cleanup
 		buf := make([]byte, 64)
 		for pb.Next() {
 			if _, err := c.Write(req); err != nil {
