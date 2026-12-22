@@ -7,7 +7,7 @@
 #
 # The image holds distcache-lab and a distcache-server built from this
 # repository, both in /usr/local/lib/distcache-lab: the lab copies them into a
-# labelled volume that the stock redis:8.4 target and load containers mount.
+# labelled volume that the stock redis:8.12.2 target and load containers mount.
 #
 # The lab drives Docker through the Engine API, so it needs the host's socket
 # mounted (-v /var/run/docker.sock:/var/run/docker.sock). Whoever can use that

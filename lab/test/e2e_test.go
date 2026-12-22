@@ -45,7 +45,7 @@ const (
 	password = "test"
 	// image is the image of targets, load containers and the foreign
 	// container.
-	image = "redis:8.4"
+	image = "redis:8.12.2"
 	// runTimeout bounds one run, from start to a final status.
 	runTimeout = 10 * time.Minute
 	// pollEvery is how often a running run's record is read.
@@ -301,7 +301,7 @@ func (l *lab) vectorRun(t *testing.T) *run.Run {
 			"duration":  {"2s"},
 			"repeats":   {"1"},
 		}
-		for _, tg := range run.DefaultTargets() {
+		for _, tg := range run.DefaultTargets(image) {
 			form.Add("target", tg.Label)
 		}
 		resp := l.post(t, "/runs", form)
@@ -328,7 +328,7 @@ func (l *lab) kvRun(t *testing.T) *run.Run {
 	if l.kvID == "" {
 		id, err := l.app.Scheduler.Start(run.Request{
 			Shape:   deploy.ShapePrimaryReplica,
-			Targets: run.DefaultTargets(),
+			Targets: run.DefaultTargets(image),
 			Repeats: 1,
 			KV:      &run.KVParams{Tests: []rbench.KVTest{kvTest}},
 		})
@@ -445,7 +445,7 @@ func TestE2E_KVPrimaryReplica(t *testing.T) {
 	if r.Scenario.KV == nil || len(r.Scenario.KV.Tests) != 1 || r.Scenario.KV.Tests[0].Name != kvTest.Name {
 		t.Errorf("stored KV scenario %+v", r.Scenario.KV)
 	}
-	for _, tg := range run.DefaultTargets() {
+	for _, tg := range run.DefaultTargets(image) {
 		if len(rowsOf(r, tg.Label)) == 0 {
 			t.Errorf("%s: no rows", tg.Label)
 		}

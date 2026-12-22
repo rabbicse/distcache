@@ -83,10 +83,10 @@ func (fx *fixture) do(t *testing.T, method, path string, form url.Values, header
 // defaultValues is the Runs form as first shown.
 func defaultValues() url.Values {
 	v := url.Values{}
-	for _, t := range run.DefaultTargets() {
+	for _, t := range run.DefaultTargets(testConfig().RedisImage) {
 		v.Add("target", t.Label)
 	}
-	f := defaultForm()
+	f := defaultForm(run.DefaultTargets(testConfig().RedisImage))
 	v.Set("shape", f.Shape)
 	v.Set("scenario", f.Scenario)
 	v.Set("dataset", f.Dataset)
@@ -108,7 +108,7 @@ func defaultValues() url.Values {
 func smallVector() run.Request {
 	return run.Request{
 		Shape:   deploy.ShapeSingle,
-		Targets: run.DefaultTargets()[:1],
+		Targets: run.DefaultTargets(testConfig().RedisImage)[:1],
 		Repeats: 1,
 		Vector: &run.VectorParams{Dataset: "synthetic", N: 10, Dims: 4, Seed: 1, K: 10, Quant: "Q8",
 			M: 16, EFBuild: 200, Clients: []int{1}, DurationS: 3},
@@ -211,7 +211,7 @@ func TestRunsPage_Defaults(t *testing.T) {
 	if got := strings.Count(body, `name="target"`); got != 3 {
 		t.Errorf("%d target checkboxes, want 3", got)
 	}
-	for _, tg := range run.DefaultTargets() {
+	for _, tg := range run.DefaultTargets(testConfig().RedisImage) {
 		if !strings.Contains(body, `value="`+tg.Label+`" checked>`) {
 			t.Errorf("target %q is not checked by default", tg.Label)
 		}

@@ -469,7 +469,8 @@ func metricHeader(m string) string {
 
 // metricCell formats a value of metric m: ops with thousands separators
 // and no decimals, latencies (stored in microseconds) as milliseconds with
-// at least 3 decimals, recall with at least 3, everything else exactly.
+// at least 3 decimals, recall with at least 3, ingest seconds, catch-up
+// milliseconds and bytes per vector with 2, everything else exactly.
 // Exact holds the unrounded value in the shown unit.
 func metricCell(m string, v float64) numCell {
 	switch {
@@ -480,6 +481,8 @@ func metricCell(m string, v float64) numCell {
 		return numCell{Text: formatMinDecimals(ms, 3), Exact: formatFloat(ms) + " ms"}
 	case strings.HasPrefix(m, "recall"):
 		return numCell{Text: formatMinDecimals(v, 3), Exact: formatFloat(v)}
+	case m == "ingest s" || m == "catch-up ms" || m == "bytes/vector":
+		return numCell{Text: formatFixed(v, 2), Exact: formatFloat(v)}
 	}
 	return numCell{Text: formatMinDecimals(v, 0), Exact: formatFloat(v)}
 }
@@ -509,6 +512,17 @@ func formatOps(v float64) string {
 		return formatFloat(v)
 	}
 	return groupDigits(strconv.FormatFloat(math.Round(v), 'f', 0, 64))
+}
+
+// formatFixed formats v rounded to dec decimals, with thousands separators
+// in the whole part. A value that is not zero but would show as zero is
+// shown exactly instead.
+func formatFixed(v float64, dec int) string {
+	s := strconv.FormatFloat(v, 'f', dec, 64)
+	if v != 0 && strings.Trim(s, "-0.") == "" {
+		return formatFloat(v)
+	}
+	return groupDigits(s)
 }
 
 // formatMinDecimals formats v exactly (every digit it has) with at least

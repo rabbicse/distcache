@@ -25,7 +25,7 @@ func TestParse_Defaults(t *testing.T) {
 		DataDir:      "./lab-data",
 		DockerSocket: "/var/run/docker.sock",
 		BinDir:       "/usr/local/lib/distcache-lab",
-		RedisImage:   "redis:8.4",
+		RedisImage:   "redis:8.12.2",
 		ServerCPUs:   "0-3",
 		LoadCPUs:     "4-7",
 	}

@@ -127,6 +127,8 @@ func parsePages() map[string]*template.Template {
 		"float": formatFloat,
 		"join":  strings.Join,
 		"ints":  joinInts,
+		"ops":   formatOps,
+		"fixed": formatFixed,
 	}
 	base := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html"))
 	pages := map[string]*template.Template{
@@ -288,7 +290,7 @@ type runForm struct {
 
 // defaultForm is the Runs form before anything is changed: every target,
 // one primary, a synthetic vector workload.
-func defaultForm() runForm {
+func defaultForm(targets []deploy.TargetSpec) runForm {
 	f := runForm{
 		Targets:  map[string]bool{},
 		Shape:    string(deploy.ShapeSingle),
@@ -306,7 +308,7 @@ func defaultForm() runForm {
 		Duration: "10s",
 		Repeats:  "3",
 	}
-	for _, t := range run.DefaultTargets() {
+	for _, t := range targets {
 		f.Targets[t.Label] = true
 	}
 	return f
@@ -341,10 +343,10 @@ func parseForm(r *http.Request) runForm {
 // request turns the form into a run request. It checks only what the form
 // itself must get right (numbers that parse, known targets); everything
 // else is the scheduler's to check, so its messages are the ones shown.
-func (f runForm) request() (run.Request, error) {
+func (f runForm) request(targets []deploy.TargetSpec) (run.Request, error) {
 	req := run.Request{Shape: deploy.Shape(f.Shape)}
 	known := map[string]bool{}
-	for _, t := range run.DefaultTargets() {
+	for _, t := range targets {
 		known[t.Label] = true
 		if f.Targets[t.Label] {
 			req.Targets = append(req.Targets, t)
@@ -473,7 +475,7 @@ func (s *server) runsPage(ctx context.Context, form runForm, errMsg string) runs
 	d := runsData{
 		ServerCPUs: s.d.Config.ServerCPUs,
 		LoadCPUs:   s.d.Config.LoadCPUs,
-		Targets:    run.DefaultTargets(),
+		Targets:    s.targets(),
 		Datasets:   datasets.Known,
 		KV:         rbench.DefaultKV,
 		Form:       form,
@@ -557,8 +559,12 @@ func (s *server) hostInfo(ctx context.Context) (host *deploy.HostInfo, pending b
 
 // handleRuns shows the Runs page with the default form.
 func (s *server) handleRuns(w http.ResponseWriter, r *http.Request) {
-	s.render(w, "runs", http.StatusOK, s.newPage("Runs", "runs", s.runsPage(r.Context(), defaultForm(), "")))
+	s.render(w, "runs", http.StatusOK, s.newPage("Runs", "runs", s.runsPage(r.Context(), defaultForm(s.targets()), "")))
 }
+
+// targets returns the targets the Runs form offers, named after the
+// configured Redis image.
+func (s *server) targets() []deploy.TargetSpec { return run.DefaultTargets(s.d.Config.RedisImage) }
 
 // handleStart starts a run from the form. Success goes to the live page; a
 // rejected form is shown again with the reason: 422 for a bad request,
@@ -578,7 +584,7 @@ func (s *server) handleStart(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, "Docker unavailable: "+s.d.DockerErr.Error())
 		return
 	}
-	req, err := form.request()
+	req, err := form.request(s.targets())
 	if err != nil {
 		fail(http.StatusUnprocessableEntity, err.Error())
 		return
