@@ -1,0 +1,8 @@
+# Check text files out with LF on every platform, Windows included: embedded
+# web templates, CLI reply goldens and test fixtures are compared byte for
+# byte, and core.autocrlf (on by default on Windows runners) would rewrite
+# them to CRLF. Files committed with CRLF (the gradlew.bat scripts, raw RESP
+# captures) are left as they are.
+* text=auto eol=lf
+# Windows batch scripts keep the CRLF they were committed with.
+*.bat -text
