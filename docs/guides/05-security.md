@@ -59,7 +59,10 @@ Rules:
 **Secret files.** The file must be a regular file. It must be mode 0600 or
 0400 and owned by the server's user or by root. A file under `/run/secrets`
 is also accepted when nobody can write it (for example 0444 or 0440), because
-Docker and Kubernetes mount secrets that way. The server reads at most 4 KiB,
+Docker and Kubernetes mount secrets that way. The same goes for a file in
+systemd's credentials directory (`$CREDENTIALS_DIRECTORY`, filled by
+`LoadCredential=`): newer systemd lets the service user read it through an
+ACL, so it shows as root-owned 0440. The server reads at most 4 KiB,
 removes one trailing newline and refuses an empty file. When it refuses a
 file, the message names the path, the mode found and the fix
 (`chmod 600 <path>`).

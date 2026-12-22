@@ -4,9 +4,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// skipWithoutModes skips a test of the permission rule where file modes and
+// owners are not available (Windows), since Read only checks the file kind there.
+func skipWithoutModes(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix file modes or owners on Windows; Read checks only that the file is regular")
+	}
+}
 
 // TestCheck covers the permission rule inside and outside the secrets directory.
 func TestCheck(t *testing.T) {
@@ -65,7 +75,7 @@ func TestReadContent(t *testing.T) {
 		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := readWithPolicy(p, t.TempDir(), os.Geteuid())
+		got, err := readWithPolicy(p, []string{t.TempDir()}, os.Geteuid())
 		if (err == nil) != tc.ok || got != tc.want {
 			t.Fatalf("Read(%q) = %q, %v; want %q ok=%v", tc.body, got, err, tc.want, tc.ok)
 		}
@@ -74,6 +84,7 @@ func TestReadContent(t *testing.T) {
 
 // TestReadSymlinkIntoSecretsJudgedByTarget checks the rule uses the link target.
 func TestReadSymlinkIntoSecretsJudgedByTarget(t *testing.T) {
+	skipWithoutModes(t)
 	sec, other := t.TempDir(), t.TempDir()
 	good := filepath.Join(sec, "pw")
 	if err := os.WriteFile(good, []byte("x\n"), 0o444); err != nil {
@@ -83,7 +94,7 @@ func TestReadSymlinkIntoSecretsJudgedByTarget(t *testing.T) {
 	if err := os.Symlink(good, link); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readWithPolicy(link, sec, os.Geteuid()); err != nil || got != "x" {
+	if got, err := readWithPolicy(link, []string{sec}, os.Geteuid()); err != nil || got != "x" {
 		t.Fatalf("link into secrets = %q, %v; want ok", got, err)
 	}
 	bad := filepath.Join(other, "bad")
@@ -94,19 +105,49 @@ func TestReadSymlinkIntoSecretsJudgedByTarget(t *testing.T) {
 	if err := os.Symlink(bad, link2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readWithPolicy(link2, sec, os.Geteuid()); err == nil {
+	if _, err := readWithPolicy(link2, []string{sec}, os.Geteuid()); err == nil {
 		t.Fatal("link inside secrets to a 0644 file outside passed")
 	}
 }
 
 // TestReadRefusalNamesFix checks the error tells the user how to fix the mode.
 func TestReadRefusalNamesFix(t *testing.T) {
+	skipWithoutModes(t)
 	p := filepath.Join(t.TempDir(), "pw")
 	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := readWithPolicy(p, t.TempDir(), os.Geteuid())
+	_, err := readWithPolicy(p, []string{t.TempDir()}, os.Geteuid())
 	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("err = %v, want chmod 600 hint", err)
+	}
+}
+
+// TestReadCredentialsDirectory checks a systemd credentials directory is
+// trusted like /run/secrets: newer systemd shares a LoadCredential= file with
+// the service user through an ACL, so it shows as root-owned 0440, and that
+// must be accepted there, while the same mode elsewhere is refused.
+func TestReadCredentialsDirectory(t *testing.T) {
+	skipWithoutModes(t)
+	creds, other := t.TempDir(), t.TempDir()
+	for _, dir := range []string{creds, other} {
+		p := filepath.Join(dir, "password")
+		if err := os.WriteFile(p, []byte("x\n"), 0o440); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trusted := []string{"", filepath.Join(other, "missing"), creds}
+	if got, err := readWithPolicy(filepath.Join(creds, "password"), trusted, os.Geteuid()); err != nil || got != "x" {
+		t.Fatalf("0440 in the credentials directory = %q, %v; want ok", got, err)
+	}
+	if _, err := readWithPolicy(filepath.Join(other, "password"), trusted, os.Geteuid()); err == nil {
+		t.Fatal("0440 outside the trusted directories passed")
+	}
+	w := filepath.Join(creds, "writable")
+	if err := os.WriteFile(w, []byte("x\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWithPolicy(w, trusted, os.Geteuid()); err == nil {
+		t.Fatal("a writable file in the credentials directory passed")
 	}
 }

@@ -21,9 +21,11 @@ User=distcache
 Group=distcache
 WorkingDirectory=/var/lib/distcache
 ExecStart=/usr/local/bin/distcache-server /etc/distcache/distcache.conf
-# systemd copies the password into a private credentials directory (%d) owned
-# by the service user with mode 0400, which the server's secret-file rule
-# accepts. The password never appears in the command line or the environment.
+# systemd copies the password into a credentials directory (%d) private to
+# this unit, read-only to the service user (owned by it with mode 0400, or on
+# newer systemd root-owned and shared through an ACL); the server's
+# secret-file rule trusts that directory. The password never appears in the
+# command line or the environment.
 LoadCredential=password:/etc/distcache/password
 Environment=DISTCACHE_PASSWORD_FILE=%d/password
 UMask=0077

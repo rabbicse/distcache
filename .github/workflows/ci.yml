@@ -197,7 +197,11 @@ jobs:
             if [ "$(distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
             sleep 0.5
           done
-          test "$(distcache-cli PING)" = PONG
+          if [ "$(distcache-cli PING)" != PONG ]; then
+            sudo systemctl status distcache --no-pager || true
+            sudo journalctl -u distcache --no-pager -n 50
+            exit 1
+          fi
           distcache-cli SET pkg-check kept
           # Removal stops the service (which saves) and deletes no data.
           sudo apt-get remove -y distcache
@@ -253,7 +257,11 @@ jobs:
             if [ "$(/usr/local/bin/distcache-cli PING 2>/dev/null)" = PONG ]; then break; fi
             sleep 0.5
           done
-          test "$(/usr/local/bin/distcache-cli PING)" = PONG
+          if [ "$(/usr/local/bin/distcache-cli PING)" != PONG ]; then
+            sudo systemctl status distcache --no-pager || true
+            sudo journalctl -u distcache --no-pager -n 50
+            exit 1
+          fi
           sudo systemctl disable --now distcache
       - name: Container image builds and answers
         run: |

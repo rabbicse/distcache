@@ -1,10 +1,13 @@
 // Package secretfile reads credentials from files under one permission rule.
 //
 // The rule: the file, after symlinks are resolved, must be a regular file.
-// Outside the secrets directory it must have no group or other permission bits
-// and belong to the effective user or root. Inside the secrets directory
-// (/run/secrets, where Compose and Kubernetes mount secrets, often 0444 and
-// owned by another user) any owner is accepted, but no write bit may be set.
+// Outside the trusted directories it must have no group or other permission
+// bits and belong to the effective user or root. Inside a trusted directory
+// any owner is accepted, but no write bit may be set. The trusted directories
+// are /run/secrets, where Compose and Kubernetes mount secrets (often 0444 and
+// owned by another user), and systemd's $CREDENTIALS_DIRECTORY, which holds
+// LoadCredential= files private to the unit: newer systemd grants the service
+// user read access to those with an ACL, so they show as root-owned 0440.
 // The encryption-at-rest key-file check uses the same rule.
 package secretfile
 
@@ -71,14 +74,19 @@ func Check(resolved string, mode fs.FileMode, owner, euid int, secretsDir string
 	return nil
 }
 
+// CredentialsDirEnv is the variable systemd sets to the unit's credentials
+// directory when it has LoadCredential= or SetCredential= entries.
+const CredentialsDirEnv = "CREDENTIALS_DIRECTORY"
+
 // Read returns the secret stored in the file at path, judged by the rule in
-// the package comment with SecretsDir as the secrets directory.
+// the package comment with SecretsDir and $CREDENTIALS_DIRECTORY trusted.
 func Read(path string) (string, error) {
-	return readWithPolicy(path, SecretsDir, os.Geteuid())
+	return readWithPolicy(path, []string{SecretsDir, os.Getenv(CredentialsDirEnv)}, os.Geteuid())
 }
 
-// readWithPolicy is Read with an explicit secrets directory and effective uid.
-func readWithPolicy(path, secretsDir string, euid int) (string, error) {
+// readWithPolicy is Read with explicit trusted directories and effective uid.
+// Empty or missing directories are skipped.
+func readWithPolicy(path string, trustedDirs []string, euid int) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -87,11 +95,14 @@ func readWithPolicy(path, secretsDir string, euid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if secretsDir != "" {
-		if d, err := filepath.EvalSymlinks(secretsDir); err == nil {
+	secretsDir := ""
+	for _, dir := range trustedDirs {
+		if dir == "" {
+			continue
+		}
+		if d, err := filepath.EvalSymlinks(dir); err == nil && inside(resolved, d) {
 			secretsDir = d
-		} else {
-			secretsDir = ""
+			break
 		}
 	}
 	fi, err := os.Stat(resolved)
