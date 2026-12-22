@@ -11,9 +11,11 @@
 #   distcache_<version>_<arch>.deb, distcache-<version>-1.<rpm-arch>.rpm
 #       distcache-server, distcache-cli and distcache-bench in /usr/bin, the
 #       systemd unit, /etc/distcache/distcache.conf (a config file kept on
-#       upgrade; listens on 127.0.0.1, data in /var/lib/distcache) and
-#       /var/lib/distcache. The postinstall script creates the distcache user
-#       and generates /etc/distcache/password; nothing is started.
+#       upgrade; listens on 127.0.0.1, data in /var/lib/distcache). The
+#       postinstall script creates the distcache user, /var/lib/distcache and
+#       /etc/distcache/password; nothing is started. The package does not own
+#       /var/lib/distcache, so removing it never deletes that directory (rpm
+#       and dpkg delete an empty directory a package owns).
 #   distcache-cli_<version>_<arch>.deb, distcache-cli-<version>-1.<rpm-arch>.rpm
 #       only /usr/bin/distcache-cli. The two packages conflict.
 #   nfpm/*.yaml   the nfpm configs used
@@ -166,11 +168,6 @@ EOF
     type: config|noreplace
     file_info:
       mode: 0640
-  # postinstall gives it to the distcache user.
-  - dst: /var/lib/distcache
-    type: dir
-    file_info:
-      mode: 0750
 scripts:
   postinstall: $ROOT/deploy/packages/postinstall.sh
   preremove: $ROOT/deploy/packages/preremove.sh
