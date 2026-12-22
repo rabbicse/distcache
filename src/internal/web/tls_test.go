@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +100,10 @@ func TestTLS_CertWithoutKeyRejected(t *testing.T) {
 	}
 }
 
+// fileModes is false on Windows, where os.Stat reports 0666 for any writable
+// file, so the tests skip their Unix mode checks there.
+const fileModes = runtime.GOOS != "windows"
+
 func TestTLS_SelfSignedPersistedAndReused(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
@@ -111,7 +116,7 @@ func TestTLS_SelfSignedPersistedAndReused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Mode().Perm() != 0o600 {
+		if fileModes && st.Mode().Perm() != 0o600 {
 			t.Errorf("%s: got mode %o, want 600", name, st.Mode().Perm())
 		}
 	}
@@ -310,7 +315,7 @@ func TestTLS_ReuseTightensKeyMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(keyPath)
-	if st.Mode().Perm() != 0o600 {
+	if fileModes && st.Mode().Perm() != 0o600 {
 		t.Errorf("got mode %o, want 600", st.Mode().Perm())
 	}
 	if !strings.Contains(lb.String(), "loose permissions") {

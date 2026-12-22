@@ -3,6 +3,7 @@ package cluster
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,8 @@ func TestNodesConfRoundTrip(t *testing.T) {
 	if !strings.Contains(string(data), ",,tls-port=0,shard-id="+f.shardID) {
 		t.Errorf("nodes.conf does not say the failing node has no TLS port:\n%s", data)
 	}
-	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 {
+	// Windows has no Unix modes: os.Stat reports 0666 for any writable file.
+	if st, err := os.Stat(file); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Errorf("nodes.conf mode = %v, %v", st.Mode(), err)
 	}
 	if left, _ := filepath.Glob(file + ".tmp-*"); len(left) != 0 {
