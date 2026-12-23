@@ -171,6 +171,7 @@ func (d *ldbSession) end() {
 	}
 	_ = d.cl.conn.SetReadDeadline(time.Time{})
 	d.cl.closeAfterReply = true
+	d.cl.drainOnClose = true
 	s.log.Info("Lua debugging session ended")
 }
 

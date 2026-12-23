@@ -134,6 +134,9 @@ type Client struct {
 	asking, askingCmd, readonly bool
 	addr, laddr                 string
 	closeAfterReply             bool
+	// drainOnClose makes the close after the reply a gentle one (see
+	// drainBeforeClose). Only a debugger session that ended sets it.
+	drainOnClose bool
 	// inflight is set while a write that may have passed the failover pause
 	// check executes; FAILOVER waits for it to clear (see enterWrite).
 	inflight atomic.Bool
@@ -557,7 +560,9 @@ func (s *Server) serveLooked(c *Client, cmd *Command, args [][]byte) bool {
 		c.writer.WriteError("ERR Errors trying to SHUTDOWN. Check logs.")
 	}
 	if c.closeAfterReply {
-		_ = c.flush()
+		if c.flush() == nil && c.drainOnClose {
+			drainBeforeClose(c.conn)
+		}
 		return false
 	}
 	if !s.flushBatch(c, tracked) {
@@ -887,4 +892,26 @@ func (c *Client) noteAckTarget(target int64) {
 	if c != nil && target > 0 {
 		c.ackTarget.Store(target)
 	}
+}
+
+// drainMax bounds how long and how much drainBeforeClose reads.
+const (
+	drainMaxWait  = time.Second
+	drainMaxBytes = 64 << 10
+)
+
+// drainBeforeClose ends the output side of conn and discards the client's
+// input until it closes too, for at most drainMaxWait and drainMaxBytes. A
+// client that sends one more command after the server decided to close (a
+// debugger session cut off by its time limits) otherwise gets a reset when
+// the socket closes with that command unread, and on Windows a reset throws
+// away the final reply the client has not read yet. It runs on the client's
+// goroutine with no locks held.
+func drainBeforeClose(conn net.Conn) {
+	cw, ok := conn.(interface{ CloseWrite() error })
+	if !ok || cw.CloseWrite() != nil {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(drainMaxWait))
+	_, _ = io.Copy(io.Discard, io.LimitReader(conn, drainMaxBytes))
 }
