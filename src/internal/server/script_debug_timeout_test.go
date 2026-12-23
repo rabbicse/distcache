@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,23 @@ func TestScriptDebugWriteDeadlineReleasesLocks(t *testing.T) {
 			t.Fatalf("SET after the stalled debugger = %s", got)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the stalled debugging client kept the server locked")
+		// Where the session is stuck tells a write that the deadline did not
+		// stop (flush) from output the socket took whole (readMore).
+		t.Fatalf("the stalled debugging client kept the server locked; debugger goroutines:\n%s", ldbStacks())
 	}
+}
+
+// ldbStacks returns the stacks of the goroutines inside the debugger.
+func ldbStacks() string {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	var out []string
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "ldbSession") {
+			out = append(out, g)
+		}
+	}
+	return strings.Join(out, "\n\n")
 }
 
 // readEnd reads the end of a session whose script did not return normally:
