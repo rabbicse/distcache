@@ -25,6 +25,12 @@ func TestScriptDebugWriteDeadlineReleasesLocks(t *testing.T) {
 	if err := c.Send("eval", "string.rep('x', 64*1024*1024)"); err != nil {
 		t.Fatal(err)
 	}
+	// Windows takes a whole send while the send buffer has any room left, so
+	// the first reply never blocks there and the session waits for the next
+	// command instead. The second reply finds the buffer full on every OS.
+	// Where the first one already ended the session, the server may have
+	// closed the connection, so this send's error is not checked.
+	_ = c.Send("eval", "string.rep('y', 64*1024*1024)")
 	d := testutil.MustDial(t, addr)
 	done := make(chan string, 1)
 	go func() { done <- d.DoS("SET", "after", "1") }()
