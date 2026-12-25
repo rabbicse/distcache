@@ -16,7 +16,7 @@
 # needs only the driver libraries the container toolkit mounts in.
 FROM golang:1.27.5 AS go
 
-FROM nvidia/cuda:12.4.1-devel-ubuntu22.04 AS build
+FROM nvidia/cuda:13.5.1-devel-ubuntu22.04 AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential make ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -41,7 +41,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 RUN cd gpu && make lib && CGO_ENABLED=1 go build -trimpath -tags cuda -o /out/distcache-gpu ./cmd/distcache-gpu
 RUN mkdir /out/data
 
-FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+FROM nvidia/cuda:13.5.1-runtime-ubuntu22.04
 LABEL org.opencontainers.image.title="DistCache (GPU)" \
       org.opencontainers.image.description="Redis-compatible multi-core in-memory server with optional GPU vector search" \
       org.opencontainers.image.source="https://github.com/rabbicse/distcache" \
